@@ -2,6 +2,7 @@
 //! Cookie validation and device reference issuance use synthetic fixture inputs.
 
 use super::*;
+mod live_context;
 use crate::{
     control_authorizer::SignalControlAuthorizer,
     entity::{model_probe_observation, model_provider},
