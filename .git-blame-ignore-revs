@@ -5,3 +5,6 @@
 
 # style: format workspace with rustfmt 1.90.0 (edition 2024)
 4251a2c0dea83c0fd28d4dbb6ae5d999b4dd5167
+
+# style: record the rustfmt 1.100.0 baseline
+87b1c1b92e1e249577d471a05fe86796f0107218
