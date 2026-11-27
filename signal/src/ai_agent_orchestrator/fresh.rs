@@ -9,8 +9,8 @@ pub(super) struct FreshContext {
     pub initial_agent_data:
         Option<Box<desk_diagnose_core::ai_agent::data_control::AgentDataSession>>,
     pub resume_reference: Option<String>,
-    pub children_wait_id: Option<String>,
-    pub children_notification_id: Option<String>,
+    /// A planning round the run's subagent updates started.
+    pub updates_round: bool,
     pub creation: Option<desk_diagnose_core::subagent::creation::CreationEnvelope>,
     pub gate: std::sync::Arc<crate::ai_agent_gate::AiAgentGate>,
 }
@@ -51,26 +51,24 @@ pub async fn resume_fresh_task(
     if authority.run().lease_owner.as_deref() != Some(node_id) {
         return Err(transport_error("task executor changed"));
     }
-    let children_wait_id = authority
+    let reference = authority
         .run()
         .result_ref
         .as_deref()
-        .and_then(|value| value.strip_prefix("children:"))
-        .filter(|id| {
-            current
-                .ready_subagent_wait
-                .as_ref()
-                .is_some_and(|wait| wait.wait_id == *id)
+        .filter(|value| {
+            value.starts_with("permission:")
+                || value.starts_with("directory:")
+                || value.starts_with("agent-context:")
         })
-        .map(str::to_owned);
-    let children_notification_id = authority
-        .run()
-        .result_ref
-        .as_deref()
-        .filter(|value| value.starts_with("answer-children:"))
-        .and(current.ready_subagent_notification.as_ref())
-        .map(|notice| notice.message_id.clone());
-    let resume_reference = if children_wait_id.is_some() || children_notification_id.is_some() {
+        .filter(|id| !id.is_empty());
+    // A planning round the run's subagent updates started has its own turn.
+    let updates_round = reference.is_none()
+        && current.current_turn_id.as_deref().is_some_and(|turn| {
+            turn.strip_prefix(current.conversation_id.as_str())
+                .and_then(|rest| rest.strip_prefix("-turn-"))
+                .is_some_and(|epoch| !epoch.is_empty())
+        });
+    let resume_reference = if updates_round {
         None
     } else if current.version == 1 {
         if current.conversation.len() != 1 || authority.run().result_ref.is_some() {
@@ -79,16 +77,7 @@ pub async fn resume_fresh_task(
         None
     } else {
         Some(
-            authority
-                .run()
-                .result_ref
-                .as_deref()
-                .filter(|value| {
-                    value.starts_with("permission:")
-                        || value.starts_with("directory:")
-                        || value.starts_with("agent-context:")
-                })
-                .filter(|id| !id.is_empty())
+            reference
                 .ok_or_else(|| transport_error("missing task approval claim"))?
                 .to_owned(),
         )
@@ -106,8 +95,7 @@ pub async fn resume_fresh_task(
             definition: authority.definition().clone(),
             initial_agent_data,
             resume_reference,
-            children_wait_id,
-            children_notification_id,
+            updates_round,
             creation: None,
             gate,
         }),

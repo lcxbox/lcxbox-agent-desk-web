@@ -572,7 +572,7 @@ pub async fn unfinished_count_on<C: ConnectionTrait>(
         .await?)
 }
 
-fn unfinished_states() -> [&'static str; 3] {
+pub fn unfinished_states() -> [&'static str; 3] {
     [
         SubAgentTaskState::Todo.as_str(),
         SubAgentTaskState::InProgress.as_str(),
@@ -823,7 +823,28 @@ pub async fn group_tasks_unfinished_on<C: ConnectionTrait>(
         > 0)
 }
 
+/// Which of these tasks of the main conversation are still unfinished.
+pub async fn unfinished_of_on<C: ConnectionTrait>(
+    db: &C,
+    root: &str,
+    task_ids: &[String],
+) -> Result<Vec<String>, AgentStoreError> {
+    if task_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(task_row::Entity::find()
+        .select_only()
+        .column(task_row::Column::TaskId)
+        .filter(task_row::Column::RootConversationId.eq(root))
+        .filter(task_row::Column::TaskId.is_in(task_ids.iter().map(String::as_str)))
+        .filter(task_row::Column::State.is_in(unfinished_states()))
+        .into_tuple()
+        .all(db)
+        .await?)
+}
+
 /// Send an ordinary message, once per key.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_message_on<C: ConnectionTrait>(
     db: &C,
     subagent: &subagent_row::Model,
@@ -898,6 +919,35 @@ pub async fn pending_on<C: ConnectionTrait>(
         .limit(limit)
         .all(db)
         .await?)
+}
+
+/// The read selection a subagent's turn may use: the newest one its main
+/// agent sent, among claimed entries only or also the unclaimed ones its
+/// next claim takes, with when that entry was sent.
+pub async fn latest_read_context_on<C: ConnectionTrait>(
+    db: &C,
+    subagent_id: &str,
+    include_pending: bool,
+) -> Result<Option<(ReadContextSelection, i64)>, AgentStoreError> {
+    let mut select = mailbox_row::Entity::find()
+        .filter(mailbox_row::Column::SubagentId.eq(subagent_id))
+        .filter(mailbox_row::Column::Direction.eq(MailboxDirection::ToSubAgent.as_str()))
+        .filter(mailbox_row::Column::VoidedAtMs.is_null());
+    if !include_pending {
+        select = select.filter(mailbox_row::Column::ConsumedAtMs.is_not_null());
+    }
+    let rows = select
+        .order_by_desc(mailbox_row::Column::Id)
+        .limit(64)
+        .all(db)
+        .await?;
+    for row in rows {
+        let payload = MailboxPayload::decode(&row.payload_json).map_err(|_| corrupt())?;
+        if let Some(selection) = payload.read_context {
+            return Ok(Some((selection, row.created_at)));
+        }
+    }
+    Ok(None)
 }
 
 /// Decode entries for a claim, naming their subagents.

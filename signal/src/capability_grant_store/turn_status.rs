@@ -34,21 +34,9 @@ impl SignalCapabilityGrantStore {
         }
         if let Some(session) = session.as_ref()
             && !session.agent_role.is_main()
+            && !crate::agent_subagent_store::check_child_action_on(&self.db, session).await?
         {
-            let fence =
-                desk_diagnose_core::action_turn_fence::AgentTurnFence::from_session(session)
-                    .map_err(|_| DbErr::Custom("invalid delegated turn state".into()))?
-                    .ok_or_else(|| DbErr::Custom("missing delegated turn state".into()))?;
-            if !crate::agent_subagent_store::check_child_action_on(
-                &self.db,
-                session,
-                &fence,
-                jiff::Timestamp::now().as_millisecond(),
-            )
-            .await?
-            {
-                return Ok(ComputerActionTurnState::Revoked);
-            }
+            return Ok(ComputerActionTurnState::Revoked);
         }
         // Use the database clock shared by all central instances. A current
         // reply never renews this lease or the device's local control deadline.

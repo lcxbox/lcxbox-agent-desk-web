@@ -237,7 +237,7 @@ pub async fn init_db(
         .await
 }
 
-const SIGNAL_SCHEMA_VERSION: i32 = 69;
+const SIGNAL_SCHEMA_VERSION: i32 = 70;
 const SCHEMA_LOCK_TABLE: &str = "signal_schema_init_lock";
 const LEGACY_SCHEMA_LOCK_TABLE: &str = "signal_schema_migration_lock";
 
@@ -342,8 +342,9 @@ async fn create_latest_schema<C: ConnectionTrait + crate::config::ConfigConnecti
     create_entity(db, &schema, crate::entity::agent_control_receipt::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_device_binding::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_delegation_group::Entity).await?;
-    create_entity(db, &schema, crate::entity::agent_subagent_run::Entity).await?;
-    create_entity(db, &schema, crate::entity::agent_subagent_inbox::Entity).await?;
+    create_entity(db, &schema, crate::entity::agent_subagent::Entity).await?;
+    create_entity(db, &schema, crate::entity::agent_subagent_task::Entity).await?;
+    create_entity(db, &schema, crate::entity::agent_subagent_mailbox::Entity).await?;
     create_entity(
         db,
         &schema,
@@ -483,8 +484,8 @@ async fn create_subagent_indexes<C: ConnectionTrait + crate::config::ConfigConne
     db: &C,
 ) -> Result<(), DbErr> {
     use crate::entity::{
-        agent_delegation_reservation as reservation, agent_subagent_inbox as inbox,
-        agent_subagent_run as run,
+        agent_delegation_reservation as reservation, agent_subagent as subagent,
+        agent_subagent_mailbox as mailbox, agent_subagent_task as task,
     };
     use sea_orm::sea_query::Index;
     for index in [
@@ -498,66 +499,45 @@ async fn create_subagent_indexes<C: ConnectionTrait + crate::config::ConfigConne
             .to_owned(),
         Index::create()
             .if_not_exists()
-            .name("idx_subagent_root_state")
-            .table(run::Entity)
-            .col(run::Column::RootConversationId)
-            .col(run::Column::State)
-            .col(run::Column::Id)
+            .name("idx_subagent_root")
+            .table(subagent::Entity)
+            .col(subagent::Column::RootConversationId)
+            .col(subagent::Column::DeletedAtMs)
+            .col(subagent::Column::Id)
             .to_owned(),
         Index::create()
             .if_not_exists()
-            .name("idx_subagent_due")
-            .table(run::Entity)
-            .col(run::Column::State)
-            .col(run::Column::NextAttemptAtMs)
-            .col(run::Column::Id)
+            .name("idx_subagent_task_subagent_state")
+            .table(task::Entity)
+            .col(task::Column::SubagentId)
+            .col(task::Column::State)
+            .col(task::Column::Id)
             .to_owned(),
         Index::create()
             .if_not_exists()
-            .name("idx_subagent_group_tasks")
-            .table(run::Entity)
-            .col(run::Column::GroupId)
-            .col(run::Column::Id)
+            .name("idx_subagent_task_root_group")
+            .table(task::Entity)
+            .col(task::Column::RootConversationId)
+            .col(task::Column::GroupId)
+            .col(task::Column::State)
             .to_owned(),
         Index::create()
             .if_not_exists()
-            .unique()
-            .name("uq_subagent_creation_origin")
-            .table(run::Entity)
-            .col(run::Column::RootConversationId)
-            .col(run::Column::GroupId)
-            .col(run::Column::OriginKind)
-            .col(run::Column::OriginRef)
+            .name("idx_subagent_mailbox_subagent_pending")
+            .table(mailbox::Entity)
+            .col(mailbox::Column::SubagentId)
+            .col(mailbox::Column::Direction)
+            .col(mailbox::Column::ConsumedAtMs)
+            .col(mailbox::Column::Id)
             .to_owned(),
         Index::create()
             .if_not_exists()
-            .name("idx_subagent_inbox_pending")
-            .table(inbox::Entity)
-            .col(inbox::Column::RootConversationId)
-            .col(inbox::Column::InterpretedAtMs)
-            .col(inbox::Column::Id)
-            .to_owned(),
-        Index::create()
-            .if_not_exists()
-            .name("idx_subagent_notification_due")
-            .table(inbox::Entity)
-            .col(inbox::Column::RootConversationId)
-            .col(inbox::Column::GroupId)
-            .col(inbox::Column::NotificationAttemptedTurnId)
-            .col(inbox::Column::ModelNotifiedAtMs)
-            .col(inbox::Column::EventKind)
-            .col(inbox::Column::Id)
-            .to_owned(),
-        Index::create()
-            .if_not_exists()
-            .name("idx_subagent_ui_attention")
-            .table(inbox::Entity)
-            .col(inbox::Column::RootConversationId)
-            .col(inbox::Column::ActorId)
-            .col(inbox::Column::DeviceId)
-            .col(inbox::Column::UiReadAtMs)
-            .col(inbox::Column::EventKind)
-            .col(inbox::Column::TaskId)
+            .name("idx_subagent_mailbox_root_pending")
+            .table(mailbox::Entity)
+            .col(mailbox::Column::RootConversationId)
+            .col(mailbox::Column::Direction)
+            .col(mailbox::Column::ConsumedAtMs)
+            .col(mailbox::Column::Id)
             .to_owned(),
     ] {
         db.execute(&index).await?;
@@ -723,8 +703,9 @@ async fn validate_latest_schema<C: ConnectionTrait + crate::config::ConfigConnec
     check_entity!(agent_control_receipt);
     check_entity!(agent_device_binding);
     check_entity!(agent_delegation_group);
-    check_entity!(agent_subagent_run);
-    check_entity!(agent_subagent_inbox);
+    check_entity!(agent_subagent);
+    check_entity!(agent_subagent_task);
+    check_entity!(agent_subagent_mailbox);
     check_entity!(agent_delegation_reservation);
     check_entity!(agent_goal_run);
     check_entity!(agent_goal_open_request);
@@ -915,8 +896,9 @@ mod tests {
             "host_remote_access_state",
             "agent_session",
             "agent_delegation_group",
-            "agent_subagent_run",
-            "agent_subagent_inbox",
+            "agent_subagent",
+            "agent_subagent_task",
+            "agent_subagent_mailbox",
             "agent_delegation_reservation",
             "agent_goal_run",
             "agent_goal_open_request",
@@ -1178,8 +1160,9 @@ pub(crate) async fn ensure_lifecycle_tables(db: &DatabaseConnection) {
         schema.entity_table(agent_approval_trace_part::Entity),
         schema.entity_table(agent_schedule::Entity),
         schema.entity_table(agent_delegation_group::Entity),
-        schema.entity_table(agent_subagent_run::Entity),
-        schema.entity_table(agent_subagent_inbox::Entity),
+        schema.entity_table(agent_subagent::Entity),
+        schema.entity_table(agent_subagent_task::Entity),
+        schema.entity_table(agent_subagent_mailbox::Entity),
         schema.entity_table(agent_delegation_reservation::Entity),
         schema.entity_table(agent_file_recovery_cleanup::Entity),
         schema.entity_table(agent_grant_reservation::Entity),

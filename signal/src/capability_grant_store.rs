@@ -2572,7 +2572,6 @@ mod tests {
             turn_fence: desk_diagnose_core::action_turn_fence::AgentTurnFence {
                 schema_version: 1,
                 control_revision: 1,
-                delegation: None,
                 conversation_id: "run-1".into(),
                 turn_id: "turn-1".into(),
                 actor_id: "actor-1".into(),

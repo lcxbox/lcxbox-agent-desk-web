@@ -39,7 +39,7 @@ pub(crate) async fn capture_user_input_on(
 ) -> Result<(), AgentStoreError> {
     use desk_agent_protocol::ai_agent::source::AgentSourceKind;
     if session.surface != desk_diagnose_core::session::AgentSessionSurface::AiAgent
-        || session.agent_role.binding().is_some()
+        || session.agent_role.subagent().is_some()
     {
         return Ok(());
     }

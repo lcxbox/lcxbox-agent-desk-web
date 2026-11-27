@@ -1,9 +1,11 @@
-//! Global metadata-only attention routes child work through its trusted root.
+//! Owner attention routes a subagent's questions and approvals to its main
+//! conversation, and lists subagents with ended tasks the owner has not read.
 use super::*;
-use crate::entity::agent_subagent_inbox as inbox;
+use desk_agent_data_store::entity::agent_subagent as subagent_row;
 use desk_signal_facade::controller::ai_agent_session::{
     AiAgentAttentionItemDto, AiAgentAttentionReason, AiAgentAttentionWorkRef,
 };
+use sea_orm::ExprTrait;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) async fn augment_owner_attention_on<
@@ -19,7 +21,6 @@ pub(crate) async fn augment_owner_attention_on<
         .filter(session_row::Column::ConversationSchemaVersion.eq(i32::from(
             desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
         )));
-
     if let Some(devices) = devices {
         if devices.is_empty() {
             return Ok(());
@@ -52,12 +53,12 @@ pub(crate) async fn augment_owner_attention_on<
     }
     let mut routed = Vec::with_capacity(items.len());
     for mut item in items.drain(..) {
-        if let Some(binding) = sessions
+        if let Some(identity) = sessions
             .get(&item.session_id)
-            .and_then(|session| session.agent_role.binding())
+            .and_then(|session| session.agent_role.subagent())
         {
             let Some(parent) = roots
-                .get(&binding.root_conversation_id)
+                .get(&identity.root_conversation_id)
                 .filter(|root| root.device_id == item.device_id)
             else {
                 continue;
@@ -65,95 +66,44 @@ pub(crate) async fn augment_owner_attention_on<
             item.session_id = parent.conversation_id.clone();
             item.client_conversation_id = parent.client_conversation_id.clone();
             item.workbench =
-                AiAgentAttentionWorkRef::from_session(parent, Some(binding.task_id.clone()));
+                AiAgentAttentionWorkRef::from_session(parent, Some(identity.subagent_id.clone()));
         } else if let Some(parent) = roots.get(&item.session_id) {
             item.workbench = AiAgentAttentionWorkRef::from_session(parent, None);
         }
         routed.push(item);
     }
     *items = routed;
-    let mut event_query = inbox::Entity::find()
-        .filter(inbox::Column::ActorId.eq(actor))
+    let mut unread = subagent_row::Entity::find()
+        .filter(subagent_row::Column::ActorId.eq(actor))
+        .filter(subagent_row::Column::DeletedAtMs.is_null())
         .filter(
-            sea_orm::Condition::any()
-                .add(inbox::Column::OwnerHandoffAtMs.is_not_null())
-                .add(
-                    sea_orm::Condition::all()
-                        .add(inbox::Column::UiReadAtMs.is_null())
-                        .add(inbox::Column::EventKind.is_in(["completed", "failed", "cancelled"])),
-                ),
+            sea_orm::sea_query::Expr::col(subagent_row::Column::EndedSeq).gt(
+                sea_orm::sea_query::Expr::col(subagent_row::Column::OwnerReadSeq),
+            ),
         );
     if let Some(devices) = devices {
-        event_query = event_query.filter(inbox::Column::DeviceId.is_in(devices.iter().cloned()));
+        unread = unread.filter(subagent_row::Column::DeviceId.is_in(devices.iter().cloned()));
     }
-    let events = event_query.all(db).await?;
-    if events.is_empty() {
-        return Ok(());
-    }
-    let tasks = run_row::Entity::find()
-        .filter(run_row::Column::ActorId.eq(actor))
-        .filter(run_row::Column::TaskId.is_in(events.iter().map(|event| event.task_id.clone())))
-        .all(db)
-        .await?
-        .into_iter()
-        .map(|row| (row.task_id.clone(), row))
-        .collect::<HashMap<_, _>>();
-    let now = jiff::Timestamp::now().as_millisecond();
-    for event in events {
+    for row in unread.all(db).await? {
         let Some(parent) = roots
-            .get(&event.root_conversation_id)
-            .filter(|root| root.device_id == event.device_id)
+            .get(&row.root_conversation_id)
+            .filter(|root| root.device_id == row.device_id)
         else {
             continue;
         };
-        let Some(row) = tasks.get(&event.task_id) else {
-            continue;
-        };
-        let run = decode_run(row)?;
-        if row.root_conversation_id != event.root_conversation_id
-            || row.device_id != event.device_id
-            || row.group_id != event.group_id
-            || run.state_revision < u64::try_from(event.state_revision).map_err(|_| invalid())?
-        {
-            continue;
-        }
-        if let Some(handoff) = event.owner_handoff_at_ms {
-            let Some(workbench) =
-                AiAgentAttentionWorkRef::from_session(parent, Some(event.task_id.clone()))
-            else {
-                continue;
-            };
-            if !desk_agent_data_store::worker_report::owner_handoff_is_open(&event, &run, now)? {
-                continue;
-            }
-            items.push(AiAgentAttentionItemDto {
-                attention_id: format!("worker-question:{}", event.event_id),
-                session_id: parent.conversation_id.clone(),
-                client_conversation_id: None,
-                device_id: parent.device_id.clone(),
-                goal_id: None,
-                request_id: Some(event.event_id),
-                reason: AiAgentAttentionReason::WorkerQuestion,
-                state_version: u64::try_from(event.state_revision).map_err(|_| invalid())?,
-                updated_at_unix_ms: u64::try_from(handoff).map_err(|_| invalid())?,
-                deadline_unix_ms: u64::try_from(run.binding.deadline_ms).ok(),
-                workbench: Some(workbench),
-            });
-            continue;
-        }
-        if !run.state.is_terminal() || parent.agent_role.workbench_id().is_some() {
+        if parent.agent_role.workbench_id().is_some() {
             continue;
         }
         items.push(AiAgentAttentionItemDto {
-            attention_id: format!("subagent:{}", event.event_id),
+            attention_id: format!("subagent:{}:{}", row.subagent_id, row.ended_seq),
             session_id: parent.conversation_id.clone(),
             client_conversation_id: parent.client_conversation_id.clone(),
             device_id: parent.device_id.clone(),
-            goal_id: run.binding.source.goal_id().map(str::to_owned),
-            request_id: Some(event.task_id),
+            goal_id: None,
+            request_id: Some(row.subagent_id.clone()),
             reason: AiAgentAttentionReason::SubAgentResult,
-            state_version: u64::try_from(event.state_revision).map_err(|_| invalid())?,
-            updated_at_unix_ms: u64::try_from(event.created_at).map_err(|_| invalid())?,
+            state_version: u64::try_from(row.ended_seq).map_err(|_| invalid())?,
+            updated_at_unix_ms: u64::try_from(row.updated_at).map_err(|_| invalid())?,
             deadline_unix_ms: None,
             workbench: None,
         });

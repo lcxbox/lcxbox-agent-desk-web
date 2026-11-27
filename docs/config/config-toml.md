@@ -223,7 +223,7 @@ OSS saves AI gateways, search and global policies in the same `config.toml` as h
 | `[web_search]` | `schema_version`, `provider` (`duck_duck_go`, `brave`, `tavily`), optional `api_key` |
 | `[agent_bundled_skills]` | `revision`, `disabled`: names of bundled skills turned off for this server, for example `["issue-analysis"]`; default empty. Unknown names reject loading. Editable on **Settings → Platform skills** |
 | `[context_management]` | `schema_version`, `strategy` (`window`, `checkpoint_summary`) |
-| `[subagent_policy.limits]` | `maxUnfinishedPerRoot` limits unfinished tasks per main conversation. `maxTaskDurationMinutes` sets the maximum duration for new tasks and accepts positive whole minutes, default 120 |
+| `[subagent_policy.limits]` | `maxSubagentsPerRoot` is the number of subagents one main conversation can keep, 1 to 32, default 2. `activationModelCalls` and `activationToolCalls` are the model and tool calls a subagent can make after each task or message it receives, default 160 and 200 |
 | `[automation_policy]` | `schemaVersion`, `revision`, `maxAutoTurnsPerChain` (automatic continuations per request, `1–50`, default 20). Editable under **Settings → Automatic continuation limit** |
 | `[web_research_policy]` | `schemaVersion`, `revision`, `maxFetchBytes` (text returned to the agent from one page or document read, 16 KiB–1 MiB, default 128 KiB; longer text is truncated). Editable under **Settings → Web page read limit** |
 | `[goal_budget_policy]` | `schemaVersion`, `deviceUnavailableMaxMs` (milliseconds, cannot be disabled); `[goal_budget_policy.limits]` contains `activeTimeMs`, `deadlineMs` (milliseconds), `modelTokens`, `modelCalls`, `toolCalls`, `slices`, `stalledSlices` |

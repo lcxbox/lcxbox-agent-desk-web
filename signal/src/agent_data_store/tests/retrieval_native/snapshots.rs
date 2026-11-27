@@ -24,7 +24,7 @@ async fn fixture(label: &str) -> (Frame, AgentDataRead<ConversationSearchResult>
     for mut table in [
         schema.entity_table(crate::entity::agent_approval_trace::Entity),
         schema.entity_table(crate::entity::agent_approval_trace_part::Entity),
-        schema.entity_table(crate::entity::agent_subagent_run::Entity),
+        schema.entity_table(crate::entity::agent_subagent::Entity),
         schema.entity_table(crate::entity::agent_schedule::Entity),
     ] {
         frame

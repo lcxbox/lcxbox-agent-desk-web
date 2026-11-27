@@ -1362,7 +1362,7 @@ fn compose_turn(
     resume_conversation_id: Option<PermissionResume>,
     scheduled: Option<scheduled::PreparedResume>,
     goal_resume: Option<desk_diagnose_core::goal::GoalRun>,
-    delegated: Option<desk_diagnose_core::subagent::runtime::RuntimeTurn>,
+    delegated: Option<crate::agent_subagent_store::SubAgentTurn>,
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<Option<LoopOutcome>, AgentError>>>>
 {
     compose_turn_with_queue(
@@ -1396,7 +1396,7 @@ fn compose_turn_with_queue(
     resume_conversation_id: Option<PermissionResume>,
     scheduled: Option<scheduled::PreparedResume>,
     goal_resume: Option<desk_diagnose_core::goal::GoalRun>,
-    delegated: Option<desk_diagnose_core::subagent::runtime::RuntimeTurn>,
+    delegated: Option<crate::agent_subagent_store::SubAgentTurn>,
     owner_queue: Option<Box<OwnerQueueTurn>>,
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<Option<LoopOutcome>, AgentError>>>>
 {
@@ -1457,7 +1457,7 @@ async fn prepare_composed_turn(
     resume_conversation_id: Option<PermissionResume>,
     scheduled: Option<scheduled::PreparedResume>,
     goal_resume: Option<desk_diagnose_core::goal::GoalRun>,
-    delegated: Option<desk_diagnose_core::subagent::runtime::RuntimeTurn>,
+    delegated: Option<crate::agent_subagent_store::SubAgentTurn>,
     owner_queue: Option<Box<OwnerQueueTurn>>,
 ) -> Result<PreparationStep, AgentError> {
     let targetless = target_device_id.is_empty();
@@ -1497,7 +1497,6 @@ async fn prepare_composed_turn(
             || ask.start_goal
             || actor_user_id.to_string() != runtime.session().actor_id
             || target_device_id != runtime.session().device_id
-            || ask.question != runtime.source().owner_requirement.text
             || ask.locale != runtime.session().response_locale
             || !ask.selected_attachment_ids.is_empty())
     {
@@ -1611,16 +1610,6 @@ async fn prepare_composed_turn(
         }
     };
     let actor_id = actor_user_id.to_string();
-    if let Some(runtime) = &delegated
-        && !desk_diagnose_core::model_egress::same_gateway(
-            &destination,
-            &runtime.source().model_destination,
-        )
-    {
-        return Err(model_rejected(
-            "delegated task's frozen model destination changed",
-        ));
-    }
     let client_conversation_id = ask
         .conversation_id
         .as_deref()
@@ -1768,42 +1757,10 @@ async fn prepare_composed_turn(
             Ok(Some(LoopOutcome::TurnBusy))
         }))));
     }
-    let permission_child_context = if resume_conversation_id
-        .as_ref()
-        .is_some_and(PermissionResume::is_decided)
-    {
-        let snapshot = snapshot
-            .as_ref()
-            .ok_or_else(|| transport_error("permission session is unavailable"))?;
-        desk_diagnose_core::future::boxed(|| async {
-            crate::agent_subagent_store::SubAgentStore::new(db.clone())
-                .child_context_for_subject(
-                    &conversation_id,
-                    &actor_id,
-                    &target_device_id,
-                    snapshot.seq,
-                )
-                .await
-        })
-        .await
-        .map_err(|_| transport_error("delegated permission source changed"))?
-    } else {
-        None
-    };
-    if resumed_child && permission_child_context.is_none() {
-        return Err(transport_error("delegated permission source changed"));
+    // A subagent's permission resume continues its stored session.
+    if resumed_child && snapshot.is_none() {
+        return Err(transport_error("permission session is unavailable"));
     }
-    if let Some((creation, _)) = &permission_child_context
-        && !desk_diagnose_core::model_egress::same_gateway(
-            &destination,
-            &creation.source.model_destination,
-        )
-    {
-        return Err(model_rejected(
-            "permission continuation changed the delegated model destination",
-        ));
-    }
-    let permission_child_context = permission_child_context.map(Box::new);
     let snapshot = snapshot.map(Box::new);
     let mut scheduled = scheduled.map(Box::new);
     let goal_resume = goal_resume.map(Box::new);
@@ -1830,8 +1787,26 @@ async fn prepare_composed_turn(
                 client_conversation_id: client_conversation_id.as_deref(),
             };
             let selection = async {
-                let original = if let Some(runtime) = &delegated {
-                    runtime.read_context()
+                let original = if let Some(crate::agent_subagent_store::SubAgentTurn::Child {
+                    read_context,
+                    ..
+                }) = delegated.as_deref()
+                {
+                    read_context.as_deref().cloned()
+                } else if let Some(crate::agent_subagent_store::SubAgentTurn::MainWake {
+                    session,
+                }) = delegated.as_deref()
+                {
+                    // A wake continues the conversation's current input; one
+                    // that is not an owner input has no read selection.
+                    desk_diagnose_core::future::boxed(|| async {
+                        event_store
+                            .original_read_context(subject, session.input_revision)
+                            .await
+                    })
+                    .await
+                    .ok()
+                    .flatten()
                 } else if let Some(resume) = scheduled.as_ref() {
                     resume.original.clone()
                 } else if goal_resume.is_some() {
@@ -1930,17 +1905,14 @@ async fn prepare_composed_turn(
                 || goal_resume.is_some()
                 || delegated.is_some()
             {
-                if let Some((creation, _)) = permission_child_context.as_deref() {
-                    ask.locale = creation.response_locale.clone();
-                }
-                ask.question = permission_child_context
-                    .as_deref()
-                    .map(|(creation, _)| creation.source.owner_requirement.text.clone())
-                    .or_else(|| {
-                        delegated
-                            .as_ref()
-                            .map(|runtime| runtime.source().owner_requirement.text.clone())
+                ask.question = delegated
+                    .as_ref()
+                    .and_then(|runtime| {
+                        desk_diagnose_core::permission_resume::latest_user_requirement(
+                            &runtime.session().conversation,
+                        )
                     })
+                    .map(|message| message.text.clone())
                     .or_else(|| {
                         snapshot
                             .as_ref()
@@ -3098,10 +3070,7 @@ async fn prepare_composed_turn(
                                     if (resume_conversation_id.is_some()
                                         || scheduled.is_some()
                                         || goal_resume.is_some()
-                                        || delegated
-                                            .as_ref()
-                                            .and_then(|runtime| runtime.read_context_binding())
-                                            .is_some())
+                                        || delegated.is_some())
                                         && let Some(original) = original_read_context
                                     {
                                         let result = async {
@@ -3261,20 +3230,15 @@ async fn prepare_composed_turn(
                 sink.turn_started(&turn_id);
                 // Borrow the boxed turn so its run stays outside this phase future.
                 let outcome = match &*runtime {
-                    desk_diagnose_core::subagent::runtime::RuntimeTurn::Child { run, .. } => {
+                    crate::agent_subagent_store::SubAgentTurn::Child { device_ready, .. } => {
                         match desk_diagnose_core::future::boxed(|| {
-                            store.claim_child(
-                                &claim,
-                                &run.binding.task_id,
-                                run.fence(),
-                                &destination,
-                            )
+                            store.claim_mailbox_turn(&claim, *device_ready)
                         })
                         .await
                         .map_err(|error| {
-                            transport_error(format!("claim delegated task: {error}"))
+                            transport_error(format!("claim subagent mailbox: {error}"))
                         })? {
-                            crate::agent_subagent_store::SubAgentClaimOutcome::Claimed(claimed) => {
+                            crate::agent_subagent_store::MailboxClaimOutcome::Claimed(claimed) => {
                                 desk_diagnose_core::future::boxed(|| {
                                     desk_diagnose_core::agent_loop::run_preclaimed_subagent_turn(
                                         &deps,
@@ -3284,32 +3248,31 @@ async fn prepare_composed_turn(
                                 })
                                 .await?
                             }
-                            crate::agent_subagent_store::SubAgentClaimOutcome::Blocked(_) => {
+                            crate::agent_subagent_store::MailboxClaimOutcome::Idle => {
                                 LoopOutcome::TurnBusy
                             }
                         }
                     }
-                    desk_diagnose_core::subagent::runtime::RuntimeTurn::ParentCompletion {
-                        ..
-                    } => {
+                    crate::agent_subagent_store::SubAgentTurn::MainWake { .. } => {
+                        let limit = crate::automation_policy::max_auto_turns_per_chain(&db).await;
                         match desk_diagnose_core::future::boxed(|| {
-                            store.claim_parent_completion(&claim, &destination)
+                            store.claim_main_wake(&claim, limit)
                         })
                         .await
                         .map_err(|error| {
-                            transport_error(format!(
-                                "claim delegated result interpretation: {error}"
-                            ))
+                            transport_error(format!("claim subagent updates: {error}"))
                         })? {
-                            Some(claimed) => desk_diagnose_core::future::boxed(|| {
-                                desk_diagnose_core::agent_loop::run_preclaimed_subagent_completion(
-                                    &deps,
-                                    claimed.session,
-                                    &mut sink,
-                                )
-                            })
-                            .await?,
-                            None => LoopOutcome::TurnBusy,
+                            crate::agent_subagent_store::WakeOutcome::Claimed(claimed) => {
+                                desk_diagnose_core::future::boxed(|| {
+                                    desk_diagnose_core::agent_loop::run_preclaimed_subagent_completion(
+                                        &deps,
+                                        claimed.session,
+                                        &mut sink,
+                                    )
+                                })
+                                .await?
+                            }
+                            crate::agent_subagent_store::WakeOutcome::Idle => LoopOutcome::TurnBusy,
                         }
                     }
                 };
@@ -3475,18 +3438,6 @@ async fn prepare_composed_turn(
                 let policy = model
                     .model_egress_policy()?
                     .ok_or_else(|| transport_error("permission model policy is unavailable"))?;
-                if let Some((creation, child)) = permission_child_context.as_deref() {
-                    let binding = child.agent_role.binding().ok_or_else(|| transport_error("delegated permission role is unavailable"))?;
-                    return if proposal_decision {
-                        desk_diagnose_core::permission_resume::authorized_child_decision_resume_message(
-                            format!("{request_id}-decision"), &policy, creation, binding,
-                        )
-                    } else {
-                        desk_diagnose_core::permission_resume::authorized_child_permission_resume_message(
-                            format!("{request_id}-decision"), &policy, creation, binding,
-                        )
-                    };
-                }
                 let original = snapshot
                     .as_ref()
                     .and_then(|session| {

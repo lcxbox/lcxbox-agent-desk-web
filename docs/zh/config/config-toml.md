@@ -166,7 +166,7 @@ OSS 的 AI 网关、审批网关、搜索和策略配置与主机设置保存在
 | `[web_search]` | `schema_version`、`provider`（`duck_duck_go` / `brave` / `tavily`）、可选 `api_key` |
 | `[agent_bundled_skills]` | `revision`、`disabled`：本服务停用的随产品 Skill 名称，例如 `["issue-analysis"]`，默认为空；名称未知时拒绝加载。可在 **设置 → 平台 Skill** 修改 |
 | `[context_management]` | `schema_version`、`strategy`（`window` / `checkpoint_summary`） |
-| `[subagent_policy.limits]` | `maxUnfinishedPerRoot` 为每个主会话未结束子任务数上限。 `maxTaskDurationMinutes` 为新任务的最长时长，默认 120 分钟，接受正整数 |
+| `[subagent_policy.limits]` | `maxSubagentsPerRoot` 为每个主会话可保留的子智能体数，1 到 32，默认 2。`activationModelCalls` 与 `activationToolCalls` 为子智能体每收到一个任务或一条消息后可用的模型调用与工具调用次数，默认 160 与 200 |
 | `[automation_policy]` | `schemaVersion`、`revision`、`maxAutoTurnsPerChain`（一次请求最多自动继续的次数，`1–50`，默认 20）。可在 **设置 → 自动续跑上限** 修改 |
 | `[web_research_policy]` | `schemaVersion`、`revision`、`maxFetchBytes`（单次读取网页或文档时返回给智能体的文本字节数上限，16 KiB–1 MiB，默认 128 KiB；超过时截断）。可在 **设置 → 网页读取上限** 修改 |
 | `[goal_budget_policy]` | `schemaVersion`、`deviceUnavailableMaxMs`（毫秒，不可禁用）；`[goal_budget_policy.limits]` 包含 `activeTimeMs`、`deadlineMs`（毫秒）、`modelTokens`、`modelCalls`、`toolCalls`、`slices`、`stalledSlices` |

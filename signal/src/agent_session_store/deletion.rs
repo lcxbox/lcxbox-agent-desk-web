@@ -207,8 +207,8 @@ async fn delete_live_session_on(
         {
             return Err(internal("Conversation not accessible"));
         }
-        if crate::entity::agent_subagent_run::Entity::find()
-            .filter(crate::entity::agent_subagent_run::Column::ChildConversationId.eq(id))
+        if crate::entity::agent_subagent::Entity::find()
+            .filter(crate::entity::agent_subagent::Column::ChildConversationId.eq(id))
             .one(txn)
             .await
             .map_err(save_backend)?

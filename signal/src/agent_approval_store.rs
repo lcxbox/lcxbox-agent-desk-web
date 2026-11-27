@@ -120,29 +120,17 @@ pub async fn pending_permission_reviews(
         }
         let owner_id = row.actor_id.clone();
         let mut conversations = vec![row.conversation_id.clone()];
-        // Unfinished children are bounded by the root capacity, independent of
-        // the main turn's active/idle state and the time the switch was enabled.
-        let children = crate::entity::agent_subagent_run::Entity::find()
+        // A conversation's subagents share its approval mode; their number is
+        // bounded by the policy limit.
+        let children = crate::entity::agent_subagent::Entity::find()
             .filter(
-                sea_orm::Condition::any()
-                    .add(
-                        crate::entity::agent_subagent_run::Column::RootConversationId
-                            .eq(&row.conversation_id),
-                    )
-                    .add(
-                        crate::entity::agent_subagent_run::Column::WorkbenchId
-                            .eq(&row.conversation_id),
-                    ),
+                crate::entity::agent_subagent::Column::RootConversationId.eq(&row.conversation_id),
             )
-            .filter(crate::entity::agent_subagent_run::Column::ActorId.eq(&owner_id))
-            .filter(crate::entity::agent_subagent_run::Column::DeviceId.eq(&row.device_id))
-            .filter(crate::entity::agent_subagent_run::Column::State.is_not_in([
-                "completed",
-                "failed",
-                "cancelled",
-            ]))
-            .order_by_asc(crate::entity::agent_subagent_run::Column::Id)
-            .limit(desk_diagnose_core::subagent::SUBAGENT_ROOT_CAPACITY as u64)
+            .filter(crate::entity::agent_subagent::Column::ActorId.eq(&owner_id))
+            .filter(crate::entity::agent_subagent::Column::DeviceId.eq(&row.device_id))
+            .filter(crate::entity::agent_subagent::Column::DeletedAtMs.is_null())
+            .order_by_asc(crate::entity::agent_subagent::Column::Id)
+            .limit(desk_diagnose_core::subagent::policy::MAX_SUBAGENTS_PER_ROOT as u64)
             .all(db)
             .await?;
         conversations.extend(
@@ -150,7 +138,6 @@ pub async fn pending_permission_reviews(
                 .into_iter()
                 .map(|child| child.child_conversation_id),
         );
-        // Requests of one Worker share its session.
         let mut seen = std::collections::BTreeSet::new();
         conversations.retain(|conversation| seen.insert(conversation.clone()));
         for conversation_id in conversations {
@@ -562,13 +549,8 @@ pub async fn claim_permission_review(
         candidate.source,
         desk_diagnose_core::approval_review::ApprovalSource::GoalProposal { .. }
     ) {
-        crate::agent_subagent_store::check_goal_review_funding_on(
-            &txn,
-            &session,
-            reserved_tokens,
-            as_i64(now_unix_ms)?,
-        )
-        .await?;
+        crate::agent_subagent_store::check_goal_review_funding_on(&txn, &session, reserved_tokens)
+            .await?;
     }
     delegation.reserve_tokens(reserved_tokens).map_err(|_| {
         ReviewStartError::Unavailable(

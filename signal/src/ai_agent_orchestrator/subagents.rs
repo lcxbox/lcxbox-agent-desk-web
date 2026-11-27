@@ -1,15 +1,14 @@
 //! Delegated turns reuse the interactive capability, model and tool composition.
 use super::*;
-use desk_diagnose_core::subagent::runtime::RuntimeTurn;
+use crate::agent_subagent_store::SubAgentTurn;
 use desk_signal_facade::model::{auth_context::AuthKind, signal::RemoteDeskTypeEnum};
 
 pub async fn resume_subagent_turn(
     connections: web::Data<SharedConnectionMap>,
     db: DatabaseConnection,
     gate: &crate::ai_agent_gate::AiAgentGate,
-    runtime: RuntimeTurn,
+    runtime: SubAgentTurn,
 ) -> Result<LoopOutcome, AgentError> {
-    runtime.validate()?;
     let session = runtime.session();
     if !gate.is_enabled()
         || session.actor_id.parse::<i32>().ok()
@@ -35,16 +34,15 @@ pub async fn resume_subagent_turn(
             first
         }
     };
-    let target = if session.device_id.is_empty()
-        || matches!(&runtime, RuntimeTurn::ParentCompletion { .. })
-    {
-        target.unwrap_or_default()
-    } else {
-        target.ok_or_else(|| transport_error("delegated device is unavailable or ambiguous"))?
-    };
+    let target =
+        if session.device_id.is_empty() || matches!(&runtime, SubAgentTurn::MainWake { .. }) {
+            target.unwrap_or_default()
+        } else {
+            target.ok_or_else(|| transport_error("delegated device is unavailable or ambiguous"))?
+        };
     let ask = AiAgentAsk {
         temporary_conversation: None,
-        question: runtime.source().owner_requirement.text.clone(),
+        question: String::new(),
         locale: session.response_locale.clone(),
         ..Default::default()
     };

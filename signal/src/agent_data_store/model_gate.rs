@@ -315,14 +315,9 @@ pub(super) async fn task_deadline_on(
     else {
         return Ok(None);
     };
-    // A child request's owner data lives no longer than the request itself.
-    if let Some(binding) = session.agent_role.binding() {
-        if binding.task_id != *task_id {
-            return Err(AgentStoreError::Inaccessible);
-        }
-        return u64::try_from(binding.deadline_ms)
-            .map(Some)
-            .map_err(|_| AgentStoreError::Invalid("invalid child request deadline"));
+    // A subagent's retrieval lives with its conversation.
+    if session.agent_role.subagent().is_some() {
+        return Ok(None);
     }
     if matches!(
         session.trigger_origin,

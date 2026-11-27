@@ -47,9 +47,6 @@ pub(super) async fn issue_on(
     {
         return Err(invalid());
     }
-    if session.is_subagent_result_turn() {
-        return Err(invalid());
-    }
     let authority = desk_diagnose_core::future::boxed(|| async {
         schedule_store::fresh_action_authority_on(txn, session).await
     })

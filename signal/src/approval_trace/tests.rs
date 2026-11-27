@@ -9,7 +9,7 @@ async fn database() -> DatabaseConnection {
     let schema = Schema::new(db.get_database_backend());
     for statement in [
         schema.entity_table(crate::entity::agent_session::Entity),
-        schema.entity_table(crate::entity::agent_subagent_run::Entity),
+        schema.entity_table(crate::entity::agent_subagent::Entity),
         schema.entity_table(crate::entity::agent_run_event::Entity),
         schema.entity_table(crate::entity::agent_approval_review::Entity),
         schema.entity_table(crate::entity::agent_approval_attempt::Entity),

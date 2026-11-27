@@ -56,8 +56,8 @@ pub use main_requests::{
 };
 pub use stop::stop_ai_agent_session;
 pub use subagents::{
-    control_ai_agent_subagent, get_ai_agent_subagent_status, list_ai_agent_subagents,
-    mark_ai_agent_subagent_read, read_ai_agent_subagent_result,
+    cancel_ai_agent_subagent_task, delete_ai_agent_subagent, list_ai_agent_subagent_tasks,
+    mark_ai_agent_subagent_read,
 };
 pub use workbenches::{
     create_ai_agent_workbench, list_ai_agent_workbench_tasks, list_ai_agent_workbenches,
@@ -1148,22 +1148,9 @@ pub(crate) async fn decide_permission_on(
                 DeskSignalError::new_custom_error(DeskErrorCode::SYSTEM_ERROR, &error.message)
             })?
     {
-        let child_context = crate::agent_subagent_store::SubAgentStore::new(db.clone())
-            .child_context_for_subject(&session_id, &actor_id, &target_audience, snapshot.seq)
-            .await
-            .map_err(|_| {
-                DeskSignalError::new_custom_error(
-                    DeskErrorCode::SYSTEM_ERROR,
-                    "delegated permission source changed",
-                )
-            })?;
-        let Some(question) = child_context
-            .as_ref()
-            .map(|(creation, _)| creation.source.owner_requirement.text.clone())
-            .or_else(|| {
-                desk_diagnose_core::permission_resume::latest_user_requirement(&snapshot.messages)
-                    .map(|message| message.text.clone())
-            })
+        let Some(question) =
+            desk_diagnose_core::permission_resume::latest_user_requirement(&snapshot.messages)
+                .map(|message| message.text.clone())
         else {
             return Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(
                 PermissionDecisionResponse {
@@ -1171,9 +1158,6 @@ pub(crate) async fn decide_permission_on(
                 },
             )));
         };
-        let locale = child_context
-            .as_ref()
-            .and_then(|(creation, _)| creation.response_locale.clone());
         let resume_request_id = format!("permission-resume-{}", body.request_id);
         let resume_ask = AiAgentAsk {
             selected_issues: Vec::new(),
@@ -1183,7 +1167,7 @@ pub(crate) async fn decide_permission_on(
             question,
             client_message_id: resume_request_id.clone(),
             conversation_id: snapshot.client_conversation_id,
-            locale,
+            locale: None,
             // The orchestrator reloads the original input selection. Current
             // active context is not authority to expand a permission resume.
             selected_capability_ids: Vec::new(),

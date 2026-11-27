@@ -1,534 +1,26 @@
+//! Store-level subagent behavior on real schemas: tools, scheduled runs,
+//! owner controls and removal.
 use super::*;
-#[cfg(test)]
-use desk_agent_data_store::entity_table::EntityTableExt;
-mod candidates;
-mod commands;
-mod compaction_races;
-mod creation;
-mod funding;
-mod goal_approval;
-mod goal_role_guard;
-mod goal_start;
-mod input_sources;
-mod issue_replies;
-mod lifecycle;
-mod main_stop;
-mod main_tools;
-mod model_input_metrics;
-pub(super) mod native_cancel;
-mod notification;
-mod observation;
-mod parent_wait;
-mod paused_completion;
-mod paused_permission;
-mod policy;
-mod reads;
-mod recovery;
-mod response_restart;
-mod retention;
-mod role_recovery;
-mod schedule_approval;
-pub(super) mod scheduled;
-mod shared_approval;
-mod skill_approval;
-mod ui_read;
-mod validated_session;
-
-async fn active_parent_for_group(db: &DatabaseConnection, group_id: &str) -> PersistedAgentSession {
-    let row = session_row::Entity::find()
-        .filter(session_row::Column::ConversationId.eq("root"))
-        .one(db)
-        .await
-        .unwrap()
-        .unwrap();
-    let mut parent = PersistedAgentSession::decode_json(&row.state_json).unwrap();
-    parent.delegation_group_id = Some(group_id.into());
-    parent
-        .begin_turn("main-turn", None, None, 1, scope(), "1970-01-01T00:00:00Z")
-        .unwrap();
-    parent.version = row.version + 1;
-    let deadline = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(5_000).unwrap();
-    session_row::Entity::update_many()
-        .set(session_row::ActiveModel {
-            conversation_schema_version: Set(Some(i32::from(
-                desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
-            ))),
-            state_json: Set(parent.encode_json_for_storage().unwrap()),
-            version: Set(parent.version),
-            lease_token: Set(parent.lease_token as i64),
-            lease_deadline: Set(Some(deadline)),
-
-            ..Default::default()
-        })
-        .filter(session_row::Column::Id.eq(row.id))
-        .exec(db)
-        .await
-        .unwrap();
-    parent
-}
-
-#[tokio::test]
-async fn unknown_usage_stays_reserved_and_late_settlement_does_not_resume_a_paused_source() {
-    use desk_diagnose_core::subagent::reservation::DelegationCallKind;
-    let db = database().await;
-    seed_parent(&db).await;
-    seed_task(&db, "a", "goal-a").await;
-    let parent = active_parent_for_group(&db, "a").await;
-    let upper = Usage {
-        model_calls: 1,
-        tool_calls: 0,
-        tokens: 200,
-    };
-    let digest = "a".repeat(64);
-    let txn = db.begin().await.unwrap();
-    let reservation = match reserve_budget_on(
-        &txn,
-        &parent,
-        "model-call-1",
-        DelegationCallKind::Model,
-        &digest,
-        upper,
-        100,
-    )
-    .await
-    .unwrap()
-    {
-        BudgetAdmission::Reserved(reservation) => reservation,
-        _ => panic!("new logical call"),
-    };
-    assert!(matches!(
-        reserve_budget_on(
-            &txn,
-            &parent,
-            "model-call-1",
-            DelegationCallKind::Model,
-            &digest,
-            upper,
-            100
-        )
-        .await
-        .unwrap(),
-        BudgetAdmission::AlreadyReserved(_)
-    ));
-    assert!(
-        reserve_budget_on(
-            &txn,
-            &parent,
-            "model-call-1",
-            DelegationCallKind::Model,
-            &"b".repeat(64),
-            upper,
-            100
-        )
-        .await
-        .is_err()
-    );
-    settle_budget_on(&txn, &reservation, None, 150)
-        .await
-        .unwrap();
-    settle_budget_on(&txn, &reservation, None, 200)
-        .await
-        .unwrap();
-    txn.commit().await.unwrap();
-    let row = group_row::Entity::find()
-        .filter(group_row::Column::GroupId.eq("a"))
-        .one(&db)
-        .await
-        .unwrap()
-        .unwrap();
-    let group = decode_group(&row).unwrap();
-    assert_eq!(group.budget.outstanding, upper);
-    assert_eq!(group.budget.charged, Usage::default());
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(
-        &txn,
-        "root",
-        "1",
-        "1",
-        "goal-a",
-        GoalState::Paused(GoalPauseReason::Owner),
-        300,
-    )
-    .await
-    .unwrap();
-    assert!(
-        reserve_budget_on(
-            &txn,
-            &parent,
-            "model-call-2",
-            DelegationCallKind::Model,
-            &digest,
-            upper,
-            400
-        )
-        .await
-        .is_err()
-    );
-    let actual = Usage {
-        model_calls: 1,
-        tool_calls: 0,
-        tokens: 123,
-    };
-    settle_budget_on(&txn, &reservation, Some(actual), 450)
-        .await
-        .unwrap();
-    settle_budget_on(&txn, &reservation, Some(actual), 500)
-        .await
-        .unwrap();
-    assert!(
-        settle_budget_on(&txn, &reservation, Some(upper), 550)
-            .await
-            .is_err()
-    );
-    txn.commit().await.unwrap();
-    let row = group_row::Entity::find()
-        .filter(group_row::Column::GroupId.eq("a"))
-        .one(&db)
-        .await
-        .unwrap()
-        .unwrap();
-    let group = decode_group(&row).unwrap();
-    assert_eq!(group.source_admission, SourceAdmission::Paused);
-    assert_eq!(group.source_epoch, 2);
-    assert_eq!(group.budget.outstanding, Usage::default());
-    assert_eq!(group.budget.charged, actual);
-    assert_eq!(group.budget.child_charged, Usage::default());
-}
-
-#[tokio::test]
-async fn recent_presentation_keeps_an_unfinished_task_that_is_outside_the_page() {
-    let db = source_isolation_database().await;
-    seed_parent(&db).await;
-    let active = seed_task(&db, "first", "goal-first").await;
-    for index in 0..11 {
-        let mut run = seed_task(
-            &db,
-            &format!("ended-{index}"),
-            &format!("goal-ended-{index}"),
-        )
-        .await;
-        let row = run_row::Entity::find()
-            .filter(run_row::Column::TaskId.eq(&run.binding.task_id))
-            .one(&db)
-            .await
-            .unwrap()
-            .unwrap();
-        run.request_cancel(run.fence(), "later").unwrap();
-        run.settle_cancel("later").unwrap();
-        replace_run_on(&db, &row, &run, 100).await.unwrap();
-    }
-    let row = session_row::Entity::find()
-        .filter(session_row::Column::ConversationId.eq("root"))
-        .one(&db)
-        .await
-        .unwrap()
-        .unwrap();
-    let parent = PersistedAgentSession::decode_json(&row.state_json).unwrap();
-    let presentation = presentation_on(&db, &parent).await.unwrap();
-    let page = presentation.tasks.unwrap();
-    assert_eq!(page.total, 12);
-    assert_eq!(page.unfinished, 1);
-    assert_eq!(page.items.len(), 10);
-    assert!(page.has_more);
-    assert!(
-        page.items
-            .iter()
-            .all(|task| task.task_id != active.binding.task_id)
-    );
-    assert_eq!(presentation.active_tasks.len(), 1);
-    assert_eq!(presentation.active_tasks[0].task_id, active.binding.task_id);
-    let next = SubAgentStore::new(db)
-        .list_for_owner("root", "1", "1", page.next_cursor.as_deref(), 10)
-        .await
-        .unwrap();
-    assert_eq!(next.items.len(), 2);
-    assert!(
-        next.items
-            .iter()
-            .any(|task| task.task_id == active.binding.task_id)
-    );
-}
-
-#[tokio::test]
-async fn explicit_child_adjustment_is_idempotent_and_never_resets_source_limits() {
-    use desk_agent_protocol::ai_agent::subagent::{AiAgentSubAgentControl, SubAgentControlAction};
-    let db = database().await;
-    seed_parent(&db).await;
-    let original = seed_task(&db, "a", "goal-a").await;
-    let request = AiAgentSubAgentControl {
-        client_request_id: "adjust-1".into(),
-        task_id: original.binding.task_id.clone(),
-        expected_input_revision: 1,
-        expected_control_revision: 1,
-        action: SubAgentControlAction::Adjust {
-            client_timezone: "UTC".into(),
-            message: "Inspect the second symptom".into(),
-        },
-    };
-    let txn = db.begin().await.unwrap();
-    let parent = parent_on(&txn, "root", "1", "1").await.unwrap();
-    let first = apply_task_control_on(&txn, &parent, &request, 100)
-        .await
-        .unwrap();
-    txn.commit().await.unwrap();
-    assert_eq!(first.task.input_revision, 2);
-    assert_eq!(first.task.control_revision, 2);
-    let adjusted = load(&db, &original.binding.task_id).await;
-    assert_eq!(adjusted.binding.deadline_ms, original.binding.deadline_ms);
-    assert_eq!(adjusted.dependencies, original.dependencies);
-    assert_eq!(
-        adjusted.report_corrections_used,
-        original.report_corrections_used
-    );
-    let txn = db.begin().await.unwrap();
-    let parent = parent_on(&txn, "root", "1", "1").await.unwrap();
-    assert_eq!(
-        apply_task_control_on(&txn, &parent, &request, 200)
-            .await
-            .unwrap(),
-        first
-    );
-    let mut conflicting = request.clone();
-    conflicting.action = SubAgentControlAction::Adjust {
-        client_timezone: "UTC".into(),
-        message: "Different objective".into(),
-    };
-    assert!(
-        apply_task_control_on(&txn, &parent, &conflicting, 200)
-            .await
-            .is_err()
-    );
-    let mut stale = request;
-    stale.client_request_id = "adjust-2".into();
-    assert!(
-        apply_task_control_on(&txn, &parent, &stale, 200)
-            .await
-            .is_err()
-    );
-    txn.rollback().await.unwrap();
-    assert_eq!(load(&db, &original.binding.task_id).await, adjusted);
-}
-
-#[tokio::test]
-async fn terminal_cancellation_cannot_be_reopened_and_controls_do_not_change_siblings() {
-    use desk_agent_protocol::ai_agent::subagent::{AiAgentSubAgentControl, SubAgentControlAction};
-    let db = source_isolation_database().await;
-    seed_parent(&db).await;
-    let first = seed_task(&db, "a", "goal-a").await;
-    let sibling = seed_task(&db, "b", "goal-b").await;
-    let request = AiAgentSubAgentControl {
-        client_request_id: "cancel-1".into(),
-        task_id: first.binding.task_id.clone(),
-        expected_input_revision: 1,
-        expected_control_revision: 1,
-        action: SubAgentControlAction::Cancel,
-    };
-    let txn = db.begin().await.unwrap();
-    let parent = parent_on(&txn, "root", "1", "1").await.unwrap();
-    let result = apply_task_control_on(&txn, &parent, &request, 100)
-        .await
-        .unwrap();
-    assert_eq!(result.task.state, SubAgentState::Cancelled);
-    txn.commit().await.unwrap();
-    assert_eq!(load(&db, &sibling.binding.task_id).await, sibling);
-    let txn = db.begin().await.unwrap();
-    let parent = parent_on(&txn, "root", "1", "1").await.unwrap();
-    let adjust = AiAgentSubAgentControl {
-        client_request_id: "adjust-cancelled".into(),
-        expected_control_revision: result.task.control_revision,
-        action: SubAgentControlAction::Adjust {
-            client_timezone: "UTC".into(),
-            message: "Start again".into(),
-        },
-        ..request
-    };
-    assert!(
-        apply_task_control_on(&txn, &parent, &adjust, 200)
-            .await
-            .is_err()
-    );
-    txn.rollback().await.unwrap();
-    assert_eq!(
-        load(&db, &first.binding.task_id).await.state,
-        SubAgentState::Cancelled
-    );
-}
-
-#[tokio::test]
-async fn source_pause_rotates_child_session_fence_but_preserves_approval_recording() {
-    let db = database().await;
-    seed_parent(&db).await;
-    let run = seed_task(&db, "a", "goal-a").await;
-    let row = session_row::Entity::find()
-        .filter(session_row::Column::ConversationId.eq(&run.child_conversation_id))
-        .one(&db)
-        .await
-        .unwrap()
-        .unwrap();
-    let mut old = PersistedAgentSession::decode_json(&row.state_json).unwrap();
-    old.begin_turn("old-turn", None, None, 1, scope(), "1970-01-01T00:00:00Z")
-        .unwrap();
-    old.version = row.version + 1;
-    session_row::Entity::update_many()
-        .set(session_row::ActiveModel {
-            conversation_schema_version: Set(Some(i32::from(
-                desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
-            ))),
-            state_json: Set(old.encode_json_for_storage().unwrap()),
-            version: Set(old.version),
-            lease_token: Set(old.lease_token as i64),
-            ..Default::default()
-        })
-        .filter(session_row::Column::Id.eq(row.id))
-        .exec(&db)
-        .await
-        .unwrap();
-    let original_fence = desk_diagnose_core::action_turn_fence::AgentTurnFence::from_session(&old)
-        .unwrap()
-        .unwrap();
-    assert!(
-        check_child_action_on(&db, &old, &original_fence, 90)
-            .await
-            .unwrap()
-    );
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(
-        &txn,
-        "root",
-        "1",
-        "1",
-        "goal-a",
-        GoalState::Paused(GoalPauseReason::Owner),
-        100,
-    )
-    .await
-    .unwrap();
-    txn.commit().await.unwrap();
-    let paused_row = session_row::Entity::find()
-        .filter(session_row::Column::ConversationId.eq(&run.child_conversation_id))
-        .one(&db)
-        .await
-        .unwrap()
-        .unwrap();
-    let paused = PersistedAgentSession::decode_json(&paused_row.state_json).unwrap();
-    assert_eq!(
-        paused.turn_state,
-        desk_diagnose_core::session::TurnState::Idle
-    );
-    assert!(paused.lease_token > old.lease_token);
-    assert_eq!(paused.agent_role.binding().unwrap().source_epoch, 2);
-    assert!(check_child_permission_on(&db, &paused, 110).await.unwrap());
-    assert!(
-        !check_child_action_on(&db, &old, &original_fence, 110)
-            .await
-            .unwrap()
-    );
-    let txn = db.begin().await.unwrap();
-    assert!(
-        write_child_session_on(
-            &txn,
-            &old,
-            sea_orm::prelude::DateTimeUtc::from_timestamp_millis(120).unwrap()
-        )
-        .await
-        .is_err()
-    );
-    txn.rollback().await.unwrap();
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(&txn, "root", "1", "1", "goal-a", GoalState::Cancelled, 150)
-        .await
-        .unwrap();
-    txn.commit().await.unwrap();
-    assert!(!check_child_permission_on(&db, &paused, 160).await.unwrap());
-}
-
-#[tokio::test]
-async fn notifications_roll_back_with_source_controls_and_replay_does_not_consume_them() {
-    use crate::entity::agent_subagent_inbox as inbox;
-    let db = database().await;
-    seed_parent(&db).await;
-    let run = seed_task(&db, "a", "goal-a").await;
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(
-        &txn,
-        "root",
-        "1",
-        "1",
-        "goal-a",
-        GoalState::Paused(GoalPauseReason::Owner),
-        100,
-    )
-    .await
-    .unwrap();
-    assert_eq!(inbox::Entity::find().count(&txn).await.unwrap(), 1);
-    txn.rollback().await.unwrap();
-    assert_eq!(inbox::Entity::find().count(&db).await.unwrap(), 0);
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(
-        &txn,
-        "root",
-        "1",
-        "1",
-        "goal-a",
-        GoalState::Paused(GoalPauseReason::Owner),
-        200,
-    )
-    .await
-    .unwrap();
-    txn.commit().await.unwrap();
-    let group_row = group_row::Entity::find()
-        .filter(group_row::Column::GroupId.eq("a"))
-        .one(&db)
-        .await
-        .unwrap()
-        .unwrap();
-    let group = decode_group(&group_row).unwrap();
-    let paused = load(&db, &run.binding.task_id).await;
-    append_state_event_on(&db, &group, &paused, 300)
-        .await
-        .unwrap();
-    let events = inbox::Entity::find().all(&db).await.unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].created_at, 200);
-    assert!(events[0].ui_read_at_ms.is_none());
-    assert!(events[0].model_observed_at_ms.is_none());
-    assert!(events[0].interpreted_at_ms.is_none());
-}
-
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use crate::config::connection::DatabaseConnection;
+use crate::entity::{
+    agent_exec_task as command, agent_subagent as subagent_row,
+    agent_subagent_mailbox as mailbox_row, agent_subagent_task as task_row,
+};
+use crate::schedule_store::{FreshTaskLease, ScheduleStore};
+use desk_agent_data_store::subagent_store;
+use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::DestinationIdentity};
 use desk_diagnose_core::{
-    goal::GoalPauseReason,
+    chat::{ChatMessage, ToolCall, ToolCallRef},
+    model_observability::tool::ToolObservation,
     subagent::{
-        DelegatedTaskBinding, DelegationSource,
-        budget::{Allowance, BudgetLedger, DelegationLimits, Usage},
-        state::TaskDependency,
+        mailbox::{MailboxDirection, TaskActor},
+        tools as core_tools,
     },
 };
-use sea_orm::{ActiveModelTrait, Schema};
+use sea_orm::TransactionTrait;
 
 async fn database() -> DatabaseConnection {
-    database_at("sqlite::memory:").await
-}
-
-// Store isolation tests inject independent Goal sources into one root.
-// Native opening/input tests use database() with the complete startup schema.
-async fn source_isolation_database() -> DatabaseConnection {
     let db = crate::config::test_support::Database::connect("sqlite::memory:")
-        .await
-        .unwrap();
-    let schema = Schema::new(db.get_database_backend());
-    for statement in [
-        schema.entity_table(session_row::Entity),
-        schema.entity_table(crate::entity::model_egress_receipt::Entity),
-    ] {
-        db.execute(&statement).await.unwrap();
-    }
-    crate::db::ensure_lifecycle_tables(&db).await;
-    db
-}
-
-async fn database_at(url: &str) -> DatabaseConnection {
-    let db = crate::config::test_support::Database::connect(url)
         .await
         .unwrap();
     crate::db::initialize_schema(&db).await.unwrap();
@@ -547,496 +39,796 @@ fn scope() -> AgentScope {
     }
 }
 
-async fn insert_session(db: &DatabaseConnection, session: &PersistedAgentSession) {
-    let now = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(1).unwrap();
-    session_row::ActiveModel {
-        conversation_id: Set(session.conversation_id.clone()),
-        actor_id: Set(session.actor_id.clone()),
-        device_id: Set(session.device_id.clone()),
-        conversation_schema_version: Set(Some(i32::from(
-            desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
-        ))),
-        state_json: Set(session.encode_json_for_storage().unwrap()),
-        version: Set(session.version),
-        lease_token: Set(session.lease_token as i64),
-        created_at: Set(now),
-        updated_at: Set(now),
-
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .unwrap();
-}
-
-async fn seed_parent(db: &DatabaseConnection) {
-    let mut session =
-        PersistedAgentSession::new("root", "1", "1", 1, scope(), "1970-01-01T00:00:00Z");
-    session.surface = AgentSessionSurface::AiAgent;
-    session.begin_focus_epoch(1, Vec::new()).unwrap();
-    session.input_revision = 1;
-    session
-        .bind_agent_request_targets(vec![session.device_id.clone()])
-        .unwrap();
-    insert_session(db, &session).await;
-}
-
-async fn seed_task(db: &DatabaseConnection, group_id: &str, goal_id: &str) -> SubAgentRun {
-    use desk_diagnose_core::goal::{GoalLimits, GoalModelBinding, GoalOpening, GoalRun};
-    let goal = GoalRun::new(
-        goal_id.into(),
-        "root".into(),
-        "1".into(),
-        desk_diagnose_core::dynamic_run::AgentInputTarget::fixed("1".into()),
-        "1".into(),
-        "Investigate".into(),
-        format!("owner-{group_id}"),
-        GoalOpening::OwnerRequest,
-        GoalModelBinding {
-            connection_id: "gateway".into(),
-            connection_revision: 1,
-            profile_revision: 1,
-            model_id: "model".into(),
-        },
-        1,
-        1,
-        GoalLimits::default(),
-    )
-    .unwrap();
-    let txn = db.begin().await.unwrap();
-    crate::agent_goal_store::insert_on(&txn, &goal)
-        .await
-        .unwrap();
-    txn.commit().await.unwrap();
-    let task_id = format!("task-{group_id}");
-    let binding = DelegatedTaskBinding {
-        targets: vec![desk_diagnose_core::dynamic_run::AgentInputTarget::fixed(
-            "1".into(),
-        )],
-        root_conversation_id: "root".into(),
-        group_id: group_id.into(),
-        task_id: task_id.clone(),
-        source: DelegationSource::Goal {
-            goal_id: goal_id.into(),
-        },
-        objective: "Investigate".into(),
-        acceptance_criteria: vec!["Cite evidence".into()],
-        input_revision: 1,
-        control_revision: 1,
-        source_epoch: 1,
-        deadline_ms: 10_000,
-    };
-    let destination = desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+fn destination() -> DestinationIdentity {
+    DestinationIdentity::Model {
         connection_id: "gateway".into(),
         connection_revision: 1,
         model_id: "model".into(),
         profile_revision: 1,
+    }
+}
+
+/// A model message that called `name`, labelled from the conversation, in
+/// the session's current turn. The session is saved with it.
+async fn committed_call(
+    db: &DatabaseConnection,
+    session: &mut PersistedAgentSession,
+    id: &str,
+    name: &str,
+    arguments: serde_json::Value,
+) -> ToolCall {
+    let call = ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments_json: arguments.to_string(),
     };
-    let owner = desk_diagnose_core::model_message_labels::model_bound_user_message(
-        format!("owner-{group_id}"),
-        "Investigate".into(),
-        destination.clone(),
+    let mut message = ChatMessage::agent_tool_calls(
+        format!("caller-{id}"),
+        "Use the subagent tool",
+        vec![ToolCallRef {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments_json: call.arguments_json.clone(),
+        }],
     )
-    .unwrap();
-    let source = desk_diagnose_core::subagent::creation::CreationEnvelope {
-        main_request_id: None,
-        targets: vec![desk_diagnose_core::dynamic_run::AgentInputTarget::fixed(
-            "1".into(),
-        )],
-        root_conversation_id: "root".into(),
-        actor_id: "1".into(),
-        device_id: "1".into(),
-        source: binding.source.clone(),
-        parent_input_revision: 1,
-        parent_control_revision: 1,
-        owner_requirement: owner.clone(),
-        scheduled_source: None,
-        original_read_context: None,
-        model_destination: destination.clone(),
-        agent_seed: None,
-    };
-    let inputs = vec![owner.data_envelope.unwrap()];
-    let payload = serde_json::json!({"delegated_task": binding.objective, "acceptance_criteria": binding.acceptance_criteria});
-    let context = desk_diagnose_core::subagent::creation::TaskCreationEnvelope {
-        source: source.clone(),
-        input_envelopes: inputs.clone(),
-        response_locale: Some("zh-CN".into()),
-        instruction: desk_diagnose_core::subagent::projection::runtime_message(
-            &format!("child-{group_id}-instruction"),
-            &payload,
-            &inputs,
+    .with_turn_id(session.current_turn_id.clone().unwrap());
+    let labels = session
+        .conversation
+        .iter()
+        .filter_map(|message| message.data_envelope.clone())
+        .collect::<Vec<_>>();
+    message.data_envelope = Some(
+        desk_diagnose_core::subagent::projection::envelope(
+            &message.message_id,
+            &message.text,
+            "model-output",
+            &labels,
         )
         .unwrap(),
-    };
-    context.validate_task(&binding).unwrap();
-    let group = DelegationGroup {
-        group_id: group_id.into(),
-        root_conversation_id: "root".into(),
-        actor_id: "1".into(),
-        device_id: "1".into(),
-        source: binding.source.clone(),
-        source_epoch: 1,
-        source_admission: SourceAdmission::Open,
-        parent_input_revision: 1,
-        parent_control_revision: 1,
-        parent_active: true,
-        max_task_duration_minutes:
-            desk_diagnose_core::subagent::policy::DEFAULT_TASK_DURATION_MINUTES,
-        limits: DelegationLimits {
-            total: Allowance {
-                model_calls: 10,
-                tool_calls: 20,
-                tokens: Some(1000),
-            },
-            max_context_bytes: 4096,
-            max_result_bytes: 8192,
-            deadline_ms: 10_000,
-        },
-        budget: BudgetLedger::default(),
-        tasks_created: 1,
-        required_task_ids: vec![task_id.clone()],
-        version: 1,
-    };
-    group_row::ActiveModel {
-        group_id: Set(group_id.into()),
-        root_conversation_id: Set("root".into()),
-        actor_id: Set("1".into()),
-        device_id: Set("1".into()),
-        source_goal_id: Set(Some(goal_id.into())),
-        source_schedule_id: Set(None),
-        source_occurrence_id: Set(None),
-        source_admission: Set("open".into()),
-        source_epoch: Set(1),
-        parent_input_revision: Set(1),
-        parent_control_revision: Set(1),
-        parent_active: Set(true),
-        state_json: Set(serde_json::to_string(&group).unwrap()),
-        creation_envelope_json: Set(serde_json::to_string(&source).unwrap()),
-        model_binding_json: Set(serde_json::to_string(&destination).unwrap()),
-        version: Set(1),
-        deadline_ms: Set(10_000),
-        created_at: Set(1),
-        updated_at: Set(1),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .unwrap();
-    let mut run = SubAgentRun {
-        worker_id: format!("worker-{group_id}"),
-        child_conversation_id: format!("child-{group_id}"),
-        actor_id: "1".into(),
-        device_id: "1".into(),
-        name: "Investigate".into(),
-        binding,
-        state: SubAgentState::Queued,
-        state_revision: 1,
-        source_paused: false,
-        dependencies: Vec::new(),
-        pending_question_id: None,
-        partial_report: None,
-        terminal_report: None,
-        failure_reason: None,
-        report_corrections_used: 0,
-        created_at: "1970-01-01T00:00:00Z".into(),
-        updated_at: "1970-01-01T00:00:00Z".into(),
-    };
-    run.set_dependencies(
-        vec![TaskDependency::Work {
-            work_id: "work-1".into(),
-        }],
-        "1970-01-01T00:00:00Z",
-    )
-    .unwrap();
-    run_row::ActiveModel {
-        task_id: Set(task_id.clone()),
-        child_conversation_id: Set(run.child_conversation_id.clone()),
-        worker_id: Set(run.worker_id.clone()),
-        root_conversation_id: Set("root".into()),
-        group_id: Set(group_id.into()),
-        actor_id: Set("1".into()),
-        device_id: Set("1".into()),
-        origin_kind: Set("subagent_creation".into()),
-        origin_ref: Set(format!("creation-{task_id}")),
-        creation_arguments_sha256: Set("arguments".into()),
-        creation_envelope_json: Set(serde_json::to_string(&context).unwrap()),
-        state: Set(run.state.as_str().into()),
-        input_revision: Set(1),
-        control_revision: Set(1),
-        source_epoch: Set(1),
-        state_revision: Set(run.state_revision as i64),
-        state_json: Set(serde_json::to_string(&run).unwrap()),
-        next_attempt_at_ms: Set(None),
-        deadline_ms: Set(10_000),
-        created_at: Set(1),
-        updated_at: Set(1),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .unwrap();
-    let mut session = PersistedAgentSession::new_subagent(
-        &run.child_conversation_id,
-        "1",
-        "1",
+    );
+    session.conversation.push(message);
+    save(db, session).await;
+    call
+}
+
+async fn save(db: &DatabaseConnection, session: &mut PersistedAgentSession) {
+    use desk_diagnose_core::seam::SessionSeam;
+    crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
+        .save(session)
+        .await
+        .unwrap();
+}
+
+async fn execute(
+    db: &DatabaseConnection,
+    session: &mut PersistedAgentSession,
+    id: &str,
+    name: &str,
+    arguments: serde_json::Value,
+) -> Result<serde_json::Value, DbErr> {
+    let call = committed_call(db, session, id, name, arguments).await;
+    let operation = core_tools::parse_observed(session, &call, &ToolObservation::default())
+        .map_err(|_| invalid())?;
+    SubAgentStore::new(db.clone())
+        .execute_tool(
+            session,
+            &call,
+            operation,
+            &format!("result-{id}"),
+            &ToolObservation::default(),
+        )
+        .await
+        .map(|receipt| receipt.payload)
+}
+
+pub(crate) async fn seed_native_stop_test(
+    db: &DatabaseConnection,
+    conversation: &str,
+    generation: &str,
+) -> command::Model {
+    let store = crate::agent_exec_store::SignalAgentExecStore::new(db.clone());
+    store
+        .create(
+            &format!("action-{generation}"),
+            generation,
+            conversation,
+            &format!("call-{generation}"),
+            "original-host",
+            "1",
+            sea_orm::prelude::DateTimeUtc::from_timestamp_millis(20_000).unwrap(),
+        )
+        .await
+        .unwrap();
+    store.mark_running(generation).await.unwrap();
+    command::Entity::find()
+        .filter(command::Column::ExecutionGeneration.eq(generation))
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The stop changed only the stop request of the original action.
+pub(crate) fn assert_stop_only(before: &command::Model, after: &command::Model) {
+    assert!(after.cancel_requested_at.is_some());
+    assert_eq!(after.cancel_requested_by.as_deref(), Some("1"));
+    let mut facts = after.clone();
+    facts.cancel_requested_at = before.cancel_requested_at;
+    facts.cancel_requested_by = before.cancel_requested_by.clone();
+    assert_eq!(&facts, before);
+}
+
+struct AssignedRun {
+    db: DatabaseConnection,
+    schedule: ScheduleStore,
+    root: PersistedAgentSession,
+    subagent: subagent_row::Model,
+    task: task_row::Model,
+}
+
+/// A scheduled run whose main agent created a subagent, assigned it a task
+/// and answered: the run waits for the task.
+async fn assigned_run() -> AssignedRun {
+    let db = database().await;
+    let (schedule, definition) =
+        crate::schedule_store::tests::enabled_fresh_task_on(db.clone(), Some("1"), 1, None).await;
+    let queued = schedule
+        .enqueue_manual(1, &definition.schedule_id, "subagent-run")
+        .await
+        .unwrap();
+    let txn = db.begin().await.unwrap();
+    let work = ScheduleStore::claim_queued_on(&txn, &queued.run_id, "source-node", 90)
+        .await
+        .unwrap();
+    let authority = desk_agent_data_store::schedule::lock_run_authority(
+        &txn,
         1,
-        scope(),
-        run.binding.clone(),
-        "1970-01-01T00:00:00Z",
-    )
-    .unwrap();
-    session
-        .bind_delegated_owner_requirement(&context.source)
-        .unwrap();
-    session.response_locale = context.response_locale.clone();
-    insert_session(db, &session).await;
-    run
-}
-
-async fn load(db: &DatabaseConnection, task_id: &str) -> SubAgentRun {
-    decode_run(
-        &run_row::Entity::find()
-            .filter(run_row::Column::TaskId.eq(task_id))
-            .one(db)
-            .await
-            .unwrap()
-            .unwrap(),
-    )
-    .unwrap()
-}
-
-#[tokio::test]
-async fn goal_pause_and_resume_only_change_the_matching_source_group() {
-    let db = source_isolation_database().await;
-    seed_parent(&db).await;
-    let first = seed_task(&db, "a", "goal-a").await;
-    let second = seed_task(&db, "b", "goal-b").await;
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(
-        &txn,
-        "root",
         "1",
-        "1",
-        "goal-a",
-        GoalState::Paused(GoalPauseReason::Owner),
-        100,
+        &work.run_id,
+        "source-node",
+        work.lease_epoch,
     )
     .await
     .unwrap();
-    txn.commit().await.unwrap();
-    let paused = load(&db, &first.binding.task_id).await;
-    assert_eq!(paused.state, SubAgentState::WaitingSource);
-    assert_eq!(paused.dependencies, first.dependencies);
-    assert_eq!(paused.binding.source_epoch, 2);
-    assert_eq!(load(&db, &second.binding.task_id).await, second);
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(&txn, "root", "1", "1", "goal-a", GoalState::Queued, 200)
+    let initial = ScheduleStore::insert_fresh_session_on(&txn, &authority, 1, scope())
         .await
         .unwrap();
     txn.commit().await.unwrap();
-    let resumed = load(&db, &first.binding.task_id).await;
-    assert_eq!(resumed.state, SubAgentState::WaitingWork);
-    assert_eq!(resumed.binding.source_epoch, 3);
-    assert_eq!(resumed.binding.deadline_ms, first.binding.deadline_ms);
-    assert_eq!(resumed.dependencies, first.dependencies);
-}
-
-#[tokio::test]
-async fn source_controls_roll_back_together_and_cancellation_never_revives() {
-    let db = database().await;
-    seed_parent(&db).await;
-    let first = seed_task(&db, "a", "goal-a").await;
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(
-        &txn,
-        "root",
-        "1",
-        "1",
-        "goal-a",
-        GoalState::Paused(GoalPauseReason::Owner),
-        100,
+    let (root, _) = SubAgentStore::new(db.clone())
+        .initialize_scheduled_source(&initial, "source-node", work.lease_epoch, &destination())
+        .await
+        .unwrap();
+    let mut root = *root;
+    let created = execute(
+        &db,
+        &mut root,
+        "create",
+        core_tools::CREATE,
+        serde_json::json!({"name":"checker","instructions":"Check the disks"}),
     )
     .await
     .unwrap();
-    txn.rollback().await.unwrap();
-    assert_eq!(load(&db, &first.binding.task_id).await, first);
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(&txn, "root", "1", "1", "goal-a", GoalState::Cancelled, 200)
+    // A replay of the same call returns its committed result.
+    let call = ToolCall {
+        id: "create".into(),
+        name: core_tools::CREATE.into(),
+        arguments_json: serde_json::json!({"name":"checker","instructions":"Check the disks"})
+            .to_string(),
+    };
+    let operation = core_tools::parse_observed(&root, &call, &ToolObservation::default()).unwrap();
+    let replay = SubAgentStore::new(db.clone())
+        .execute_tool(
+            &mut root,
+            &call,
+            operation,
+            "result-create",
+            &ToolObservation::default(),
+        )
         .await
         .unwrap();
-    txn.commit().await.unwrap();
-    let cancelled = load(&db, &first.binding.task_id).await;
-    assert_eq!(cancelled.state, SubAgentState::Cancelled);
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(&txn, "root", "1", "1", "goal-a", GoalState::Queued, 300)
-        .await
-        .unwrap();
-    txn.commit().await.unwrap();
-    assert_eq!(load(&db, &first.binding.task_id).await, cancelled);
-}
-
-#[tokio::test]
-async fn expired_paused_child_fails_without_extending_deadline() {
-    let db = database().await;
-    seed_parent(&db).await;
-    let first = seed_task(&db, "a", "goal-a").await;
-    let txn = db.begin().await.unwrap();
-    apply_goal_source_on(
-        &txn,
-        "root",
-        "1",
-        "1",
-        "goal-a",
-        GoalState::Paused(GoalPauseReason::Owner),
-        100,
+    assert_eq!(replay.payload, created);
+    let assigned = execute(
+        &db,
+        &mut root,
+        "assign",
+        core_tools::ASSIGN,
+        serde_json::json!({"subagent_id":created["subagent_id"],"title":"Disk usage",
+            "details":"Check the free space","acceptance_criteria":["Report the free space"]}),
     )
     .await
     .unwrap();
-    apply_goal_source_on(&txn, "root", "1", "1", "goal-a", GoalState::Queued, 10_000)
+    assert_eq!(assigned["state"], "todo");
+    let answer = "Assigned the disk check";
+    let mut message = ChatMessage::text(
+        format!("answer-{}", root.conversation_id),
+        desk_diagnose_core::chat::ChatRole::Assistant,
+        answer,
+    )
+    .with_turn_id(root.current_turn_id.clone().unwrap());
+    let labels = root
+        .conversation
+        .iter()
+        .filter_map(|message| message.data_envelope.clone())
+        .collect::<Vec<_>>();
+    message.data_envelope = Some(
+        desk_diagnose_core::subagent::projection::envelope(
+            &message.message_id,
+            answer,
+            "model-output",
+            &labels,
+        )
+        .unwrap(),
+    );
+    root.conversation.push(message);
+    root.finish_turn(
+        desk_diagnose_core::session::TurnState::Idle,
+        desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+    );
+    root.handled_input_seq = root.latest_input_seq;
+    save(&db, &mut root).await;
+    let waiting = schedule
+        .finish_answered_fresh_task(
+            FreshTaskLease {
+                owner: 1,
+                run_id: &root.conversation_id,
+                node_id: "source-node",
+                run_epoch: work.lease_epoch,
+                session_token: root.lease_token,
+            },
+            answer,
+        )
         .await
         .unwrap();
-    txn.commit().await.unwrap();
-    let failed = load(&db, &first.binding.task_id).await;
-    assert_eq!(failed.state, SubAgentState::Failed);
-    assert_eq!(failed.binding.deadline_ms, first.binding.deadline_ms);
-    assert_eq!(
-        failed.failure_reason.as_deref(),
-        Some("delegation_deadline_reached")
-    );
-}
-
-#[tokio::test]
-async fn bounded_pages_and_results_are_owner_root_scoped() {
-    let db = source_isolation_database().await;
-    seed_parent(&db).await;
-    let first = seed_task(&db, "a", "goal-a").await;
-    seed_task(&db, "b", "goal-b").await;
-    let store = SubAgentStore::new(db);
-    let page = store
-        .list_for_owner("root", "1", "1", None, 1)
-        .await
-        .unwrap();
-    assert_eq!(page.total, 2);
-    assert_eq!(page.unfinished, 2);
-    assert_eq!(page.items.len(), 1);
-    assert!(page.has_more);
-    let second_page = store
-        .list_for_owner("root", "1", "1", page.next_cursor.as_deref(), 1)
-        .await
-        .unwrap();
-    assert_eq!(second_page.items.len(), 1);
-    assert!(!second_page.has_more);
-    assert!(
-        store
-            .result_for_owner("root", "2", "1", &first.binding.task_id, None)
-            .await
-            .is_err()
-    );
-    assert!(
-        store
-            .result_for_owner("root", "1", "other-device", &first.binding.task_id, None)
-            .await
-            .is_err()
-    );
-    assert!(
-        store
-            .list_for_owner(&first.child_conversation_id, "1", "1", None, 1)
-            .await
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn expired_child_review_reports_its_fixed_deadline_instead_of_a_storage_fault() {
-    use desk_diagnose_core::subagent::reservation::CallRejection;
-    let db = database().await;
-    seed_parent(&db).await;
-    let run = seed_task(&db, "expired-review", "goal-expired-review").await;
-    let row = session_row::Entity::find()
-        .filter(session_row::Column::ConversationId.eq(&run.child_conversation_id))
+    assert_eq!(waiting.status, "awaiting_children");
+    let subagent = subagent_row::Entity::find()
         .one(&db)
         .await
         .unwrap()
         .unwrap();
-    let session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
-    let txn = db.begin().await.unwrap();
-    let failure = super::review_budget::explain_closed_review_source_on(
-        &txn,
-        &session,
-        run.binding.deadline_ms,
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        matches!(failure, DbErr::Custom(message) if CallRejection::from_storage(&message) == Some(CallRejection::TaskExpired))
-    );
-    txn.rollback().await.unwrap();
-}
-
-async fn seed_unreadable_session(db: &DatabaseConnection) -> session_row::Model {
-    use sea_orm::IntoActiveModel;
-    let original = session_row::Entity::find()
-        .filter(session_row::Column::ConversationId.eq("root"))
-        .one(db)
+    let task = task_row::Entity::find().one(&db).await.unwrap().unwrap();
+    let root = *SubAgentStore::new(db.clone())
+        .main_session(&root.conversation_id, "1", &root.device_id)
         .await
-        .unwrap()
         .unwrap();
-    let mut json: serde_json::Value = serde_json::from_str(&original.state_json).unwrap();
-    json["agent_data"] = serde_json::json!({"model_history_exclusions": []});
-    let mut row = original.into_active_model();
-    row.id = sea_orm::ActiveValue::NotSet;
-    row.conversation_id = Set("unreadable-session".into());
-    row.state_json = Set(serde_json::to_string(&json).unwrap());
-    let stored = row.insert(db).await.unwrap();
-    assert!(PersistedAgentSession::decode_json(&stored.state_json).is_err());
-    stored
-}
-
-fn creation_origin_row(task: &str, group: &str, kind: &str, origin: &str) -> run_row::ActiveModel {
-    run_row::ActiveModel {
-        task_id: Set(task.into()),
-        child_conversation_id: Set(format!("child-{task}")),
-        worker_id: Set("worker".into()),
-        root_conversation_id: Set("root".into()),
-        group_id: Set(group.into()),
-        actor_id: Set("1".into()),
-        device_id: Set("1".into()),
-        origin_kind: Set(kind.into()),
-        origin_ref: Set(origin.into()),
-        creation_arguments_sha256: Set("arguments".into()),
-        creation_envelope_json: Set("{}".into()),
-        state: Set("queued".into()),
-        input_revision: Set(1),
-        control_revision: Set(1),
-        source_epoch: Set(1),
-        state_revision: Set(1),
-        state_json: Set("{}".into()),
-        deadline_ms: Set(10_000),
-        created_at: Set(1),
-        updated_at: Set(1),
-        ..Default::default()
+    AssignedRun {
+        db,
+        schedule,
+        root,
+        subagent,
+        task,
     }
 }
 
+async fn mailbox(db: &DatabaseConnection, direction: MailboxDirection) -> Vec<mailbox_row::Model> {
+    mailbox_row::Entity::find()
+        .filter(mailbox_row::Column::Direction.eq(direction.as_str()))
+        .order_by_asc(mailbox_row::Column::Id)
+        .all(db)
+        .await
+        .unwrap()
+}
+
+async fn task(db: &DatabaseConnection, id: i64) -> task_row::Model {
+    task_row::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The subagent ends its task as the update_assigned_task tool would.
+async fn finish_task(
+    db: &DatabaseConnection,
+    subagent: &subagent_row::Model,
+    task: &task_row::Model,
+) {
+    let label = subagent_store::creation_label(subagent).unwrap();
+    subagent_store::change_task_on(
+        db,
+        subagent,
+        task,
+        subagent_store::TaskChange {
+            expected_revision: u64::try_from(task.revision).unwrap(),
+            state: desk_agent_protocol::ai_agent::subagent::SubAgentTaskState::Done,
+            result: Some(
+                &desk_agent_protocol::ai_agent::subagent::SubAgentTaskResult {
+                    summary: "120 GB free".into(),
+                    evidence_refs: Vec::new(),
+                },
+            ),
+            by: TaskActor::Subagent,
+        },
+        &label,
+        jiff::Timestamp::now().as_millisecond(),
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
-async fn creation_origin_is_unique_per_root_group_and_kind() {
-    let db = database().await;
-    creation_origin_row("a", "group-1", "subagent_creation", "call-1")
-        .insert(&db)
+async fn a_subagent_activation_stops_at_its_call_quota_and_tells_the_main_agent_once() {
+    use desk_agent_protocol::ai_agent::subagent_policy::{SubAgentLimits, UpdateSubAgentPolicy};
+    use desk_diagnose_core::subagent::{
+        budget::{BudgetDimension, Usage},
+        reservation::{CallRejection, DelegationCallKind},
+    };
+    let AssignedRun { db, subagent, .. } = desk_diagnose_core::future::boxed(assigned_run).await;
+    let policy = crate::subagent_policy::read(&db).await.unwrap();
+    crate::subagent_policy::update(
+        &db,
+        &UpdateSubAgentPolicy {
+            expected_revision: policy.revision,
+            limits: SubAgentLimits {
+                activation_model_calls: 1,
+                ..policy.limits
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let store = SubAgentStore::new(db.clone());
+    let claim = desk_diagnose_core::seam::ClaimTurnParams {
+        conversation_id: subagent.child_conversation_id.clone(),
+        actor_id: "1".into(),
+        device_id: subagent.device_id.clone(),
+        policy_revision: 1,
+        current_pdp_scope: scope(),
+        turn_id: "child-turn".into(),
+        request_id: None,
+        connection_id: None,
+        trigger_origin: desk_diagnose_core::session::TriggerOrigin::SubAgentMailbox,
+        now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+    };
+    let MailboxClaimOutcome::Claimed(claimed) =
+        store.claim_mailbox_turn(&claim, false).await.unwrap()
+    else {
+        panic!("the assigned task starts an activation");
+    };
+    let upper = Usage {
+        model_calls: 1,
+        tool_calls: 0,
+        tokens: 100,
+    };
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+    let txn = db.begin().await.unwrap();
+    assert!(matches!(
+        budget::reserve_budget_on(
+            &txn,
+            &claimed.session,
+            "model-1",
+            DelegationCallKind::Model,
+            &"a".repeat(64),
+            upper,
+            now_ms,
+        )
+        .await
+        .unwrap(),
+        BudgetAdmission::Reserved(_)
+    ));
+    assert!(matches!(
+        budget::reserve_budget_on(
+            &txn,
+            &claimed.session,
+            "model-2",
+            DelegationCallKind::Model,
+            &"b".repeat(64),
+            upper,
+            now_ms,
+        )
+        .await
+        .unwrap(),
+        BudgetAdmission::Rejected(CallRejection::Budget(BudgetDimension::ModelCalls))
+    ));
+    txn.commit().await.unwrap();
+    for _ in 0..2 {
+        store
+            .notice_after_turn(&subagent.child_conversation_id, true)
+            .await
+            .unwrap();
+    }
+    let notices: Vec<_> = mailbox(&db, MailboxDirection::ToMain)
+        .await
+        .into_iter()
+        .filter(|entry| entry.kind == "quota_exhausted")
+        .collect();
+    assert_eq!(notices.len(), 1);
+}
+
+#[test]
+fn only_model_safe_storage_text_reaches_the_model() {
+    let safe = tools::tool_error(DbErr::Custom(format!(
+        "{}The subagent changed; reload it and try again.",
+        tools::MODEL_ERROR_PREFIX
+    )));
+    assert!(safe.safe_for_model);
+    assert!(safe.message.contains("reload it"));
+    let hidden = tools::tool_error(DbErr::Custom("private storage detail".into()));
+    assert!(!hidden.message.contains("private storage detail"));
+}
+
+#[tokio::test]
+async fn a_scheduled_run_waits_for_its_tasks_and_starts_a_new_round_on_an_update() {
+    let AssignedRun {
+        db,
+        root,
+        subagent,
+        task,
+        ..
+    } = desk_diagnose_core::future::boxed(assigned_run).await;
+    assert_eq!(subagent.root_conversation_id, root.conversation_id);
+    assert_eq!(task.group_id, root.delegation_group_id.clone().unwrap());
+    // The task reached the subagent's mailbox; scheduled runs are not woken
+    // like ordinary conversations.
+    assert_eq!(mailbox(&db, MailboxDirection::ToSubAgent).await.len(), 1);
+    let store = SubAgentStore::new(db.clone());
+    assert!(store.wake_candidates(8).await.unwrap().is_empty());
+    let claim = |db: DatabaseConnection, root: PersistedAgentSession| async move {
+        let txn = crate::db::begin_write(&db, session_row::Entity)
+            .await
+            .unwrap();
+        let result = ScheduleStore::claim_fresh_children_on(
+            &txn,
+            crate::schedule_store::FreshTaskClaim {
+                owner: 1,
+                run_id: &root.conversation_id,
+                node_id: "children-node",
+                lease_seconds: 90,
+                policy_revision: root.policy_revision,
+                scope: root.scope_snapshot.clone(),
+            },
+        )
+        .await;
+        txn.commit().await.unwrap();
+        result
+    };
+    // Without an update the run keeps waiting.
+    assert!(claim(db.clone(), root.clone()).await.is_err());
+    finish_task(&db, &subagent, &task).await;
+    let [update]: [_; 1] = mailbox(&db, MailboxDirection::ToMain)
+        .await
+        .try_into()
+        .unwrap();
+    assert_eq!(update.kind, "task_state_changed");
+    let round = claim(db.clone(), root.clone()).await.unwrap();
+    let run_id = root.conversation_id.clone();
+    assert_eq!(
+        round.current_turn_id.as_deref(),
+        Some(format!("{run_id}-turn-2").as_str())
+    );
+    let notice = round.conversation.last().unwrap();
+    assert!(notice.text.contains("subagent_updates"));
+    assert_eq!(notice.turn_id, round.current_turn_id);
+    assert!(
+        mailbox(&db, MailboxDirection::ToMain).await[0]
+            .consumed_at_ms
+            .is_some()
+    );
+    // The scheduled run's subagent stays live while the run is.
+    assert!(
+        check_child_action_on(&db, &tools::child_session_on(&db, &subagent).await.unwrap())
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_waiting_run_survives_the_loss_of_its_executor_and_is_not_settled_while_healthy() {
+    use crate::entity::agent_schedule_run as run;
+    let AssignedRun {
+        db, schedule, root, ..
+    } = desk_diagnose_core::future::boxed(assigned_run).await;
+    let waiting = run::Entity::find()
+        .filter(run::Column::RunId.eq(&root.conversation_id))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    // A healthy wait is neither completed nor expired.
+    assert!(
+        !schedule
+            .settle_fresh_children_wait(&root.conversation_id)
+            .await
+            .unwrap()
+    );
+    run::Entity::update_many()
+        .set(run::ActiveModel {
+            status: Set("running".into()),
+            lease_owner: Set(Some("lost-node".into())),
+            lease_deadline: Set(Some(jiff::Timestamp::now().as_millisecond() - 1)),
+            ..Default::default()
+        })
+        .filter(run::Column::Id.eq(waiting.id))
+        .exec(&db)
         .await
         .unwrap();
     assert!(
-        creation_origin_row("b", "group-1", "subagent_creation", "call-1")
-            .insert(&db)
+        schedule
+            .recover_action_free_fresh_task(&root.conversation_id)
+            .await
+            .unwrap()
+    );
+    let recovered = run::Entity::find_by_id(waiting.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.status, "awaiting_children");
+    assert_eq!(recovered.result_ref, waiting.result_ref);
+    assert!(recovered.lease_owner.is_none() && recovered.lease_deadline.is_none());
+    assert_eq!(
+        schedule
+            .read(1, &waiting.schedule_id)
+            .await
+            .unwrap()
+            .active_run_id
+            .as_deref(),
+        Some(root.conversation_id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn cancelling_a_waiting_run_cancels_its_unfinished_tasks() {
+    let AssignedRun {
+        db,
+        schedule,
+        root,
+        subagent,
+        task: assigned,
+    } = desk_diagnose_core::future::boxed(assigned_run).await;
+    crate::entity::agent_schedule_run::Entity::update_many()
+        .set(crate::entity::agent_schedule_run::ActiveModel {
+            cancel_requested_at: Set(Some(jiff::Timestamp::now().as_millisecond())),
+            ..Default::default()
+        })
+        .filter(crate::entity::agent_schedule_run::Column::RunId.eq(&root.conversation_id))
+        .exec(&db)
+        .await
+        .unwrap();
+    assert!(
+        schedule
+            .settle_fresh_children_wait(&root.conversation_id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(task(&db, assigned.id).await.state, "cancelled");
+    let definition = crate::entity::agent_schedule_run::Entity::find()
+        .filter(crate::entity::agent_schedule_run::Column::RunId.eq(&root.conversation_id))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .schedule_id;
+    assert!(
+        schedule
+            .read(1, &definition)
+            .await
+            .unwrap()
+            .active_run_id
+            .is_none()
+    );
+    // The subagent is told; its main agent is not, the run itself ended.
+    let to_subagent = mailbox(&db, MailboxDirection::ToSubAgent).await;
+    assert_eq!(to_subagent.last().unwrap().kind, "task_cancelled");
+    assert!(
+        mailbox(&db, MailboxDirection::ToMain)
+            .await
+            .iter()
+            .all(|entry| entry.kind == "task_state_changed")
+    );
+    // A subagent of an ended run can no longer act.
+    let child = tools::child_session_on(&db, &subagent).await.unwrap();
+    assert!(!check_child_action_on(&db, &child).await.unwrap());
+}
+
+#[tokio::test]
+async fn the_owner_cancels_a_task_and_both_agents_are_told() {
+    let AssignedRun {
+        db,
+        root,
+        subagent,
+        task: assigned,
+        ..
+    } = desk_diagnose_core::future::boxed(assigned_run).await;
+    let store = SubAgentStore::new(db.clone());
+    // A stale revision is refused with text the owner can act on.
+    let stale = store
+        .cancel_task_for_owner(
+            &root.conversation_id,
+            "1",
+            &root.device_id,
+            &subagent.subagent_id,
+            &assigned.task_id,
+            7,
+        )
+        .await
+        .unwrap_err();
+    assert!(tools::model_error(&stale).is_some());
+    let cancelled = store
+        .cancel_task_for_owner(
+            &root.conversation_id,
+            "1",
+            &root.device_id,
+            &subagent.subagent_id,
+            &assigned.task_id,
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cancelled.state,
+        desk_agent_protocol::ai_agent::subagent::SubAgentTaskState::Cancelled
+    );
+    assert_eq!(
+        mailbox(&db, MailboxDirection::ToSubAgent)
+            .await
+            .last()
+            .unwrap()
+            .kind,
+        "task_cancelled"
+    );
+    assert_eq!(
+        mailbox(&db, MailboxDirection::ToMain).await[0].kind,
+        "task_state_changed"
+    );
+    // Another owner scope cannot read the subagent's tasks.
+    assert!(
+        store
+            .tasks_for_owner(
+                &root.conversation_id,
+                "2",
+                &root.device_id,
+                &subagent.subagent_id,
+                None,
+                None
+            )
             .await
             .is_err()
     );
-    creation_origin_row("c", "group-2", "subagent_creation", "call-1")
-        .insert(&db)
+    let page = store
+        .tasks_for_owner(
+            &root.conversation_id,
+            "1",
+            &root.device_id,
+            &subagent.subagent_id,
+            None,
+            None,
+        )
         .await
         .unwrap();
-    creation_origin_row("d", "group-1", "workbench_first_dispatch", "call-1")
-        .insert(&db)
+    assert_eq!(page.items.len(), 1);
+}
+
+#[tokio::test]
+async fn deleting_a_subagent_stops_its_work_and_tells_the_main_agent() {
+    let AssignedRun {
+        db,
+        root,
+        subagent,
+        task: assigned,
+        ..
+    } = desk_diagnose_core::future::boxed(assigned_run).await;
+    let action = seed_native_stop_test(&db, &subagent.child_conversation_id, "child-action").await;
+    let store = SubAgentStore::new(db.clone());
+    assert!(
+        store
+            .delete_for_owner(
+                &root.conversation_id,
+                "1",
+                &root.device_id,
+                &subagent.subagent_id,
+                9
+            )
+            .await
+            .is_err()
+    );
+    store
+        .delete_for_owner(
+            &root.conversation_id,
+            "1",
+            &root.device_id,
+            &subagent.subagent_id,
+            u64::try_from(subagent.version).unwrap(),
+        )
         .await
         .unwrap();
+    assert_eq!(task(&db, assigned.id).await.state, "cancelled");
+    assert!(
+        mailbox(&db, MailboxDirection::ToSubAgent)
+            .await
+            .iter()
+            .all(|entry| entry.consumed_at_ms.is_some() || entry.voided_at_ms.is_some())
+    );
+    assert_eq!(
+        mailbox(&db, MailboxDirection::ToMain)
+            .await
+            .last()
+            .unwrap()
+            .kind,
+        "deleted"
+    );
+    let after = command::Entity::find_by_id(action.id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_stop_only(&action, &after);
+    let snapshot = snapshot_on(&db, &root).await.unwrap();
+    assert!(snapshot.subagents.is_empty());
+    let child = tools::child_session_on(&db, &subagent).await.unwrap();
+    assert!(!check_child_action_on(&db, &child).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_subagent_has_no_main_agent_tools_and_reports_only_its_own_tasks() {
+    let AssignedRun {
+        db,
+        subagent,
+        task: assigned,
+        ..
+    } = desk_diagnose_core::future::boxed(assigned_run).await;
+    let claim = desk_diagnose_core::seam::ClaimTurnParams {
+        conversation_id: subagent.child_conversation_id.clone(),
+        actor_id: "1".into(),
+        device_id: subagent.device_id.clone(),
+        policy_revision: 1,
+        current_pdp_scope: scope(),
+        turn_id: "child-turn".into(),
+        request_id: None,
+        connection_id: None,
+        trigger_origin: desk_diagnose_core::session::TriggerOrigin::SubAgentMailbox,
+        now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+    };
+    let MailboxClaimOutcome::Claimed(claimed) = SubAgentStore::new(db.clone())
+        .claim_mailbox_turn(&claim, false)
+        .await
+        .unwrap()
+    else {
+        panic!("the assigned task starts the subagent");
+    };
+    let mut child = claimed.session;
+    // The claim gave the subagent its task as input and consumed it.
+    assert!(
+        child
+            .authorization_requirement()
+            .unwrap()
+            .text
+            .contains("Disk usage")
+    );
+    assert!(
+        mailbox(&db, MailboxDirection::ToSubAgent).await[0]
+            .consumed_at_ms
+            .is_some()
+    );
+    assert!(
+        execute(
+            &db,
+            &mut child,
+            "child-create",
+            core_tools::CREATE,
+            serde_json::json!({"name":"nested","instructions":"x"}),
+        )
+        .await
+        .is_err()
+    );
+    let foreign = execute(
+        &db,
+        &mut child,
+        "child-foreign",
+        core_tools::UPDATE_TASK,
+        serde_json::json!({"task_id":"task-unknown","state":"in_progress","expected_revision":1}),
+    )
+    .await
+    .unwrap_err();
+    assert!(tools::model_error(&foreign).is_some());
+    let started = execute(
+        &db,
+        &mut child,
+        "child-start",
+        core_tools::UPDATE_TASK,
+        serde_json::json!({"task_id":assigned.task_id,"state":"in_progress","expected_revision":1}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["state"], "in_progress");
+    assert_eq!(task(&db, assigned.id).await.revision, 2);
 }

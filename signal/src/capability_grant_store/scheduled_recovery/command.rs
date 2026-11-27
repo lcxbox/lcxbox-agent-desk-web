@@ -46,7 +46,7 @@ async fn reconcile_inner_on(
         .one(txn)
         .await?;
     let Some(task) = task else {
-        if session.agent_role.binding().is_some() {
+        if session.agent_role.subagent().is_some() {
             let (call, action) =
                 super::unbound::reconcile_on(txn, session, outbox, work, payload, now_ms).await?;
             return Ok((call, action, true));
@@ -164,7 +164,7 @@ async fn reconcile_inner_on(
         }
         session.execution_state.remove(&action);
         if newly_delivered
-            && session.agent_role.binding().is_some()
+            && session.agent_role.subagent().is_some()
             && origin.turn_fence.input_revision == session.input_revision
         {
             session.add_pending_auto_trigger(desk_diagnose_core::session::PendingAutoTrigger {
@@ -181,7 +181,7 @@ async fn reconcile_inner_on(
         // A child still needs the original tool-free interpreter. Keep its
         // native delivery pending until that interpreter drains the trigger.
         // Scheduled/foreground recovery otherwise owns delivery itself.
-        let pending_child_interpretation = session.agent_role.binding().is_some()
+        let pending_child_interpretation = session.agent_role.subagent().is_some()
             && session.pending_auto_triggers.iter().any(|pending| {
                 pending.kind == WorkKind::AgentExec
                     && pending.chain_id == session.chain_id
@@ -322,7 +322,6 @@ async fn validate_command_origin_on(
         if !session.agent_role.is_main()
             || session.trigger_origin != TriggerOrigin::ScheduledTask
             || session.conversation_id != context.run_id()
-            || fence.delegation.is_some()
             || fence.conversation_id != session.conversation_id
             || fence.actor_id != session.actor_id
             || fence.device_id != session.device_id
@@ -397,8 +396,8 @@ async fn validate_command_origin_on(
     {
         return Err(invalid());
     }
-    if session.agent_role.binding().is_some() {
-        desk_diagnose_core::subagent::facts::validate_origin(session, origin)
+    if session.agent_role.subagent().is_some() {
+        desk_diagnose_core::action_facts::validate_origin(session, origin)
             .map_err(|_| invalid())?;
     } else if history.is_none() {
         let mut expected = ActionResultOrigin::capture(

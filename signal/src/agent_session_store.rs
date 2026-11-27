@@ -450,13 +450,9 @@ impl SignalAgentSessionStore {
             crate::agent_subagent_store::lock_child_source_on(&txn, &session)
                 .await
                 .map_err(|_| internal("delegated permission source is unavailable"))?;
-            if !crate::agent_subagent_store::check_child_permission_on(
-                &txn,
-                &session,
-                jiff::Timestamp::now().as_millisecond(),
-            )
-            .await
-            .map_err(|_| internal("delegated permission source is unavailable"))?
+            if !crate::agent_subagent_store::check_child_action_on(&txn, &session)
+                .await
+                .map_err(|_| internal("delegated permission source is unavailable"))?
             {
                 return Err(internal(
                     "delegated permission request is no longer current",
@@ -901,9 +897,9 @@ impl SignalAgentSessionStore {
             .limit(limit.saturating_mul(4))
             .filter(
                 agent_session::Column::ConversationId.not_in_subquery(
-                    crate::entity::agent_subagent_run::Entity::find()
+                    crate::entity::agent_subagent::Entity::find()
                         .select_only()
-                        .column(crate::entity::agent_subagent_run::Column::ChildConversationId)
+                        .column(crate::entity::agent_subagent::Column::ChildConversationId)
                         .into_query(),
                 ),
             )
@@ -2008,22 +2004,7 @@ impl SignalAgentSessionStore {
             return Ok(Err(internal("subscription work is unavailable")));
         }
         if !session.agent_role.is_main() {
-            let target = permission_device_id(session, request);
-            let now_ms = jiff::Timestamp::now().as_millisecond();
-            let current = if target.is_empty() {
-                // A central web request has no device to fence.
-                crate::agent_subagent_store::check_child_central_on(txn, session, now_ms).await
-            } else {
-                let fence = match desk_diagnose_core::action_turn_fence::AgentTurnFence::for_device(
-                    session, target,
-                ) {
-                    Ok(Some(fence)) => fence,
-                    Ok(None) => return Ok(Err(internal("missing delegated planning fence"))),
-                    Err(error) => return Ok(Err(error)),
-                };
-                crate::agent_subagent_store::check_child_action_on(txn, session, &fence, now_ms)
-                    .await
-            };
+            let current = crate::agent_subagent_store::check_child_action_on(txn, session).await;
             if !current.map_err(|_| internal("delegated planning source is unavailable"))? {
                 return Ok(Err(internal(
                     "delegated planning source is paused or no longer current",
@@ -2138,7 +2119,7 @@ impl SessionSeam for SignalAgentSessionStore {
         &self,
         session: &PersistedAgentSession,
     ) -> Option<&dyn desk_diagnose_core::subagent::seam::SubAgentSeam> {
-        (session.agent_role.binding().is_some() || session.delegation_group_id.is_some())
+        (session.agent_role.subagent().is_some() || session.delegation_group_id.is_some())
             .then_some(self as &dyn desk_diagnose_core::subagent::seam::SubAgentSeam)
     }
 
@@ -2451,14 +2432,12 @@ impl SessionSeam for SignalAgentSessionStore {
                     .await
                     .map_err(|error| internal(format!("save delegated session: {error}")));
             }
-            if session.delegation_group_id.is_some()
-                || !session.accepted_subagent_observations.is_empty()
-            {
+            if session.delegation_group_id.is_some() {
                 return desk_diagnose_core::future::send_phase(|| {
                     crate::agent_subagent_store::save_main_delegation_session(&self.db, session)
                 })
                 .await
-                .map_err(|error| internal(format!("save delegation result: {error}")));
+                .map_err(|error| internal(format!("save delegation source session: {error}")));
             }
             let now = desk_agent_data_store::datetime::utc_now();
             let new_version = session.version + 1;

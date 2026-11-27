@@ -666,9 +666,9 @@ impl SignalAgentExecStore {
         else {
             return Ok(true);
         };
-        let terminal_child = crate::agent_subagent_store::SubAgentStore::new(self.db.clone())
-            .child_is_terminal(&session)
+        let terminal_child = crate::agent_subagent_store::check_child_action_on(&self.db, &session)
             .await
+            .map(|current| !current)
             .map_err(|_| internal("child completion control changed"))?;
         if session.main_stopped || terminal_child {
             return Ok(!matches!(
@@ -712,9 +712,8 @@ impl SignalAgentExecStore {
                 return Ok(false);
             }
         }
-        if session.agent_role.binding().is_some()
-            && !crate::agent_subagent_store::SubAgentStore::new(self.db.clone())
-                .child_resume_available(&session)
+        if session.agent_role.subagent().is_some()
+            && !crate::agent_subagent_store::check_child_action_on(&self.db, &session)
                 .await
                 .map_err(|_| internal("child completion source changed"))?
         {

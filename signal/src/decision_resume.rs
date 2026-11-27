@@ -213,7 +213,6 @@ impl DecisionResumeExecutor {
         question_cursor: &mut Option<(i64, String)>,
     ) -> Result<Option<i64>, DbErr> {
         let now = jiff::Timestamp::now().as_millisecond();
-        crate::agent_subagent_store::expire_owner_questions(&self.db, now, BATCH_SIZE).await?;
         let waits = desk_agent_data_store::owner_question::due_after_on(
             &self.db,
             now,
@@ -310,25 +309,12 @@ impl DecisionResumeExecutor {
             desk_diagnose_core::goal::GoalPermissionWake::Queued
             | desk_diagnose_core::goal::GoalPermissionWake::Held => return Ok(()),
         }
-        let child_creation = crate::agent_subagent_store::SubAgentStore::new(self.db.clone())
-            .child_creation_context(&session)
-            .await
-            .map_err(|_| DbErr::Custom("delegated decision source changed".into()))?;
-        let Some(question) = child_creation
-            .as_ref()
-            .map(|creation| creation.source.owner_requirement.text.clone())
-            .or_else(|| {
-                desk_diagnose_core::permission_resume::latest_user_requirement(
-                    &session.conversation,
-                )
+        let Some(question) =
+            desk_diagnose_core::permission_resume::latest_user_requirement(&session.conversation)
                 .map(|message| message.text.clone())
-            })
         else {
             return self.finish(&record, decision_resume::SUPERSEDED).await;
         };
-        let locale = child_creation
-            .as_ref()
-            .and_then(|creation| creation.response_locale.clone());
         let resume_id = format!("decision-resume:{}", record.id);
         crate::ai_agent_orchestrator::resume_after_decision(
             self.connections.clone(),
@@ -344,7 +330,7 @@ impl DecisionResumeExecutor {
             AiAgentAsk {
                 temporary_conversation: None,
                 question,
-                locale,
+                locale: None,
                 client_message_id: resume_id,
                 conversation_id: session.client_conversation_id.clone(),
                 ..Default::default()

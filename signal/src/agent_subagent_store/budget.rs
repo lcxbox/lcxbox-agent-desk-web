@@ -5,7 +5,7 @@ use crate::entity::agent_delegation_reservation as reservation_row;
 use desk_diagnose_core::subagent::reservation::CallRejection;
 use desk_diagnose_core::subagent::{
     budget::Usage,
-    reservation::{DelegationCallKind, DelegationCallReservation, ReviewCallAuthority},
+    reservation::{CallLedger, DelegationCallKind, DelegationCallReservation, ReviewCallAuthority},
 };
 use sea_orm::ActiveModelTrait;
 
@@ -19,20 +19,37 @@ pub enum BudgetAdmission {
     Settled(DelegationCallReservation, Usage),
 }
 
+/// The ledger's storage columns: its key and its epoch (the source epoch,
+/// or the subagent's activation).
+fn ledger_columns(ledger: &CallLedger) -> (&str, u64) {
+    match ledger {
+        CallLedger::Source {
+            group_id,
+            source_epoch,
+            ..
+        } => (group_id, *source_epoch),
+        CallLedger::SubAgent {
+            subagent_id,
+            activation,
+        } => (subagent_id, *activation),
+    }
+}
+
 pub(super) fn decode_reservation(
     row: &reservation_row::Model,
 ) -> Result<DelegationCallReservation, DbErr> {
     let reservation: DelegationCallReservation =
         serde_json::from_str(&row.reservation_json).map_err(|_| invalid())?;
     reservation.validate().map_err(|_| invalid())?;
+    let (ledger_key, epoch) = ledger_columns(&reservation.ledger);
     if row.reservation_id != reservation.reservation_id
         || row.root_conversation_id != reservation.root_conversation_id
-        || row.group_id != reservation.group_id
+        || row.group_id != ledger_key
         || row.conversation_id != reservation.conversation_id
-        || row.task_id != reservation.task_id
+        || row.task_id.is_some()
         || row.operation_kind != reservation.kind.as_str()
         || row.arguments_sha256 != reservation.arguments_sha256
-        || i64::try_from(reservation.source_epoch).ok() != Some(row.source_epoch)
+        || i64::try_from(epoch).ok() != Some(row.source_epoch)
         || i64::try_from(reservation.input_revision).ok() != Some(row.input_revision)
         || i64::try_from(reservation.control_revision).ok() != Some(row.control_revision)
         || reservation
@@ -150,34 +167,65 @@ pub(super) async fn reserve_budget_for_session_on(
 ) -> Result<BudgetAdmission, DbErr> {
     let txn = call.txn();
     let session = call.session();
-    let group_id = session
-        .delegation_group_id
-        .as_deref()
-        .ok_or_else(|| invalid())?;
-    let root = session
-        .agent_role
-        .binding()
-        .map_or(session.conversation_id.as_str(), |binding| {
-            binding.root_conversation_id.as_str()
-        });
-    let row = desk_diagnose_core::future::boxed(|| async {
-        group_row::Entity::find()
-            .filter(group_row::Column::GroupId.eq(group_id))
-            .filter(group_row::Column::RootConversationId.eq(root))
-            .filter(group_row::Column::ActorId.eq(&session.actor_id))
-            .filter(group_row::Column::DeviceId.eq(&session.device_id))
-            .one(txn)
-            .await
-    })
-    .await?
-    .ok_or_else(|| invalid())?;
-    let mut group = boxed_group(&row)?;
-    let child = session.agent_role.binding();
+    let subagent = session.agent_role.subagent();
+    let root = subagent.map_or(session.conversation_id.as_str(), |identity| {
+        identity.root_conversation_id.as_str()
+    });
+    // A subagent's calls count against its activation quota; the main
+    // conversation's against its current source's budget.
+    let (ledger, group) = match subagent {
+        Some(identity) => {
+            let row =
+                desk_agent_data_store::subagent_store::by_child_on(txn, &session.conversation_id)
+                    .await
+                    .map_err(store_error)?
+                    .filter(|row| {
+                        row.subagent_id == identity.subagent_id
+                            && row.root_conversation_id == root
+                            && row.deleted_at_ms.is_none()
+                    })
+                    .ok_or_else(invalid)?;
+            (
+                CallLedger::SubAgent {
+                    subagent_id: row.subagent_id,
+                    activation: u64::try_from(row.activation).map_err(|_| invalid())?,
+                },
+                None,
+            )
+        }
+        None => {
+            let group_id = session
+                .delegation_group_id
+                .as_deref()
+                .ok_or_else(|| invalid())?;
+            let row = desk_diagnose_core::future::boxed(|| async {
+                group_row::Entity::find()
+                    .filter(group_row::Column::GroupId.eq(group_id))
+                    .filter(group_row::Column::RootConversationId.eq(root))
+                    .filter(group_row::Column::ActorId.eq(&session.actor_id))
+                    .filter(group_row::Column::DeviceId.eq(&session.device_id))
+                    .one(txn)
+                    .await
+            })
+            .await?
+            .ok_or_else(|| invalid())?;
+            let group = current_group_on(txn, &row).await?;
+            (
+                CallLedger::Source {
+                    group_id: group_id.into(),
+                    source_epoch: group.source_epoch,
+                    source_goal_upper: None,
+                },
+                Some((row, group)),
+            )
+        }
+    };
+    let (ledger_key, epoch) = ledger_columns(&ledger);
     let reservation_id = desk_diagnose_core::native_ids::stable(
         desk_diagnose_core::native_ids::Kind::DelegationReservation,
         &(
             root,
-            group_id,
+            ledger_key,
             &session.conversation_id,
             "delegation_budget",
             logical_call_id,
@@ -187,18 +235,15 @@ pub(super) async fn reserve_budget_for_session_on(
         reservation_id: reservation_id.clone(),
         logical_call_id: logical_call_id.into(),
         root_conversation_id: root.into(),
-        group_id: group_id.into(),
         conversation_id: session.conversation_id.clone(),
-        task_id: child.map(|binding| binding.task_id.clone()),
+        ledger: ledger.clone(),
         kind,
         arguments_sha256: arguments_sha256.into(),
-        source_epoch: group.source_epoch,
         input_revision: session.input_revision,
         control_revision: session.control_revision,
         planning_lease_token: review_authority.is_none().then_some(session.lease_token),
         review_authority: review_authority.cloned(),
         upper,
-        source_goal_upper: None,
     };
     reservation.validate().map_err(|_| invalid())?;
     if let Some(old) = desk_diagnose_core::future::boxed(|| async {
@@ -215,8 +260,7 @@ pub(super) async fn reserve_budget_for_session_on(
             || existing.upper != reservation.upper
             || existing.input_revision != reservation.input_revision
             || existing.control_revision != reservation.control_revision
-            || existing.task_id != reservation.task_id
-            || existing.group_id != reservation.group_id
+            || existing.ledger != reservation.ledger
             || existing.root_conversation_id != reservation.root_conversation_id
             || existing.conversation_id != reservation.conversation_id
             || existing.logical_call_id != reservation.logical_call_id
@@ -236,7 +280,9 @@ pub(super) async fn reserve_budget_for_session_on(
     }
     if session.surface != AgentSessionSurface::AiAgent
         || (review_authority.is_none() && !session.turn_state.is_active())
-        || group.source_admission != SourceAdmission::Open
+        || group
+            .as_ref()
+            .is_some_and(|(_, group)| group.source_admission != SourceAdmission::Open)
     {
         return Err(invalid());
     }
@@ -283,53 +329,55 @@ pub(super) async fn reserve_budget_for_session_on(
             return Err(invalid());
         }
     }
-    if let Some(binding) = child {
-        let task_row = desk_diagnose_core::future::boxed(|| async {
-            run_row::Entity::find()
-                .filter(run_row::Column::TaskId.eq(&binding.task_id))
-                .filter(run_row::Column::RootConversationId.eq(root))
-                .filter(run_row::Column::ActorId.eq(&session.actor_id))
-                .filter(run_row::Column::DeviceId.eq(&session.device_id))
-                .one(txn)
-                .await
-        })
-        .await?
-        .ok_or_else(|| invalid())?;
-        let run = decode_run(&task_row)?;
-        run.validate_session(session).map_err(|_| invalid())?;
-        run.require_current(run.fence()).map_err(|_| invalid())?;
-        if binding.source_epoch != group.source_epoch || binding.source != group.source {
-            return Err(invalid());
+    match group {
+        None => {
+            if !root_source_live_on(txn, root, &session.actor_id).await? {
+                return Ok(BudgetAdmission::Rejected(CallRejection::SourceExpired));
+            }
+            let CallLedger::SubAgent {
+                subagent_id,
+                activation,
+            } = &ledger
+            else {
+                return Err(invalid());
+            };
+            if let Err(dimension) = desk_agent_data_store::subagent_store::charge_on(
+                txn,
+                subagent_id,
+                *activation,
+                upper,
+            )
+            .await
+            .map_err(store_error)?
+            {
+                return Ok(BudgetAdmission::Rejected(CallRejection::Budget(dimension)));
+            }
         }
-        if now_ms >= binding.deadline_ms {
-            return Ok(BudgetAdmission::Rejected(CallRejection::TaskExpired));
+        Some((row, mut group)) => {
+            if !group.can_interpret(session.input_revision, session.control_revision) {
+                return Err(invalid());
+            }
+            if let Err(error) = group.budget.reserve(group.limits, upper) {
+                return Ok(BudgetAdmission::Rejected(
+                    CallRejection::from_reserve(error).ok_or_else(|| invalid())?,
+                ));
+            }
+            group.version = group.version.checked_add(1).ok_or_else(|| invalid())?;
+            desk_diagnose_core::future::boxed(|| async {
+                replace_group_on(txn, &row, &group, now_ms).await
+            })
+            .await?;
         }
-    } else if !group.can_interpret(session.input_revision, session.control_revision) {
-        return Err(invalid());
     }
-    group = current_group_on(txn, &row).await?;
-    if let Err(error) = group
-        .budget
-        .reserve(group.limits, upper, child.is_some(), now_ms)
-    {
-        return Ok(BudgetAdmission::Rejected(
-            CallRejection::from_reserve(error).ok_or_else(|| invalid())?,
-        ));
-    }
-    group.version = group.version.checked_add(1).ok_or_else(|| invalid())?;
-    desk_diagnose_core::future::boxed(|| async {
-        replace_group_on(txn, &row, &group, now_ms).await
-    })
-    .await?;
     reservation_row::ActiveModel {
         reservation_id: Set(reservation.reservation_id.clone()),
         root_conversation_id: Set(root.into()),
-        group_id: Set(group_id.into()),
+        group_id: Set(ledger_key.into()),
         conversation_id: Set(session.conversation_id.clone()),
-        task_id: Set(reservation.task_id.clone()),
+        task_id: Set(None),
         operation_kind: Set(kind.as_str().into()),
         arguments_sha256: Set(arguments_sha256.into()),
-        source_epoch: Set(i64::try_from(group.source_epoch).map_err(|_| invalid())?),
+        source_epoch: Set(i64::try_from(epoch).map_err(|_| invalid())?),
         input_revision: Set(i64::try_from(session.input_revision).map_err(|_| invalid())?),
         control_revision: Set(i64::try_from(session.control_revision).map_err(|_| invalid())?),
         planning_lease_token: Set(reservation
@@ -391,19 +439,23 @@ pub(crate) async fn settle_budget_on(
         {
             return Err(invalid());
         }
-        let group_row = group_row::Entity::find()
-            .filter(group_row::Column::GroupId.eq(&reservation.group_id))
-            .filter(group_row::Column::RootConversationId.eq(&reservation.root_conversation_id))
-            .one(txn)
-            .await?
-            .ok_or_else(|| invalid())?;
-        let mut group = decode_group(&group_row)?;
-        group
-            .budget
-            .settle(reservation.upper, actual, reservation.task_id.is_some())
-            .map_err(|_| invalid())?;
-        group.version = group.version.checked_add(1).ok_or_else(|| invalid())?;
-        replace_group_on(txn, &group_row, &group, now_ms).await?;
+        // A subagent's quota counts calls, which its admission already
+        // charged in full.
+        if let CallLedger::Source { group_id, .. } = &reservation.ledger {
+            let group_row = group_row::Entity::find()
+                .filter(group_row::Column::GroupId.eq(group_id))
+                .filter(group_row::Column::RootConversationId.eq(&reservation.root_conversation_id))
+                .one(txn)
+                .await?
+                .ok_or_else(|| invalid())?;
+            let mut group = decode_group(&group_row)?;
+            group
+                .budget
+                .settle(reservation.upper, actual)
+                .map_err(|_| invalid())?;
+            group.version = group.version.checked_add(1).ok_or_else(|| invalid())?;
+            replace_group_on(txn, &group_row, &group, now_ms).await?;
+        }
     }
     let changed = reservation_row::Entity::update_many()
         .set(reservation_row::ActiveModel {
@@ -443,7 +495,6 @@ fn group_projection(group: &DelegationGroup, now_ms: i64) -> Result<group_row::A
             i64::try_from(group.parent_control_revision).map_err(|_| invalid())?
         ),
         parent_active: Set(group.parent_active),
-        deadline_ms: Set(group.limits.deadline_ms),
         state_json: Set(serde_json::to_string(group).map_err(|_| invalid())?),
         version: Set(i64::try_from(group.version).map_err(|_| invalid())?),
         updated_at: Set(now_ms),

@@ -462,7 +462,6 @@ impl SignalScheduleExecutor {
     pub async fn run(self) {
         actix_web::rt::spawn(self.clone().run_subagent_tasks());
         actix_web::rt::spawn(self.clone().run_subagent_waits());
-        actix_web::rt::spawn(self.clone().run_subagent_recovery());
         actix_web::rt::spawn(self.clone().run_approval_reviews());
         let mut cursor = 0;
         loop {

@@ -1965,142 +1965,35 @@ pub(crate) mod tests {
                 trigger_origin: TriggerOrigin::User,
             };
             let mut parent = sessions.claim_turn(turn.clone()).await.unwrap();
-            let call = ToolCall {
-                id: "personal-worker-call".into(), name: tools::SPAWN.into(),
-                arguments_json: serde_json::json!({
-                    "name":"Issue investigation","task":"Compare macOS and Linux",
-                    "acceptance_criteria":["Report per-device observations"],"required_for_completion":true
-                }).to_string(),
-            };
-            let mut caller = ChatMessage::agent_tool_calls(
-                "personal-worker-caller",
-                "Delegate the comparison",
-                vec![ToolCallRef {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    arguments_json: call.arguments_json.clone(),
-                }],
-            )
-            .with_turn_id(turn.turn_id.clone());
-            caller.data_envelope = Some(
-                desk_diagnose_core::subagent::projection::envelope(
-                    &caller.message_id,
-                    &caller.text,
-                    "model-output",
-                    std::slice::from_ref(first.message.data_envelope.as_ref().unwrap()),
-                )
-                .unwrap(),
-            );
-            parent.conversation.push(caller);
-            sessions.save(&mut parent).await.unwrap();
             let workers = crate::agent_subagent_store::SubAgentStore::new(db.clone());
-            let operation = tools::parse(&parent, &call).unwrap();
-            let worker_receipt = workers
-                .execute_main_tool(&mut parent, &call, operation, "personal-worker-receipt")
-                .await
-                .unwrap();
-            let task_id = worker_receipt.payload["task_id"].as_str().unwrap();
-            parent.finish_turn(
-                TurnState::Idle,
-                desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
-            );
-            sessions.save(&mut parent).await.unwrap();
-            let candidate = workers
-                .child_runtime_candidate(task_id)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                workers
-                    .defer_child_candidate(
-                        &candidate,
-                        Some(desk_diagnose_core::subagent::SubAgentWaitReason::ModelCapacity),
-                        None
-                    )
-                    .await
-                    .unwrap()
-            );
-            use crate::entity::agent_subagent_run as worker_run;
-            worker_run::Entity::update_many()
-                .filter(worker_run::Column::TaskId.eq(task_id))
-                .col_expr(
-                    worker_run::Column::NextAttemptAtMs,
-                    sea_orm::sea_query::Expr::value(0_i64),
-                )
-                .exec(&db)
-                .await
-                .unwrap();
-            assert!(
-                workers
-                    .retry_resource_task(
-                        task_id,
-                        None,
-                        desk_diagnose_core::subagent::device_wait::DeviceWaitStatus::Waiting
-                    )
-                    .await
-                    .unwrap()
-            );
-            let candidate = workers
-                .child_runtime_candidate(task_id)
-                .await
-                .unwrap()
-                .unwrap();
-            let desk_diagnose_core::subagent::runtime::RuntimeTurn::Child {
-                run,
-                creation,
-                session,
-            } = candidate
-            else {
-                panic!("expected a Worker request");
-            };
-            let claim = ClaimTurnParams {
-                conversation_id: session.conversation_id,
-                turn_id: "personal-worker-turn".into(),
-                trigger_origin: TriggerOrigin::SubAgentMailbox,
-                now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
-                ..turn
-            };
-            let crate::agent_subagent_store::SubAgentClaimOutcome::Claimed(claimed) = workers
-                .claim_child(
-                    &claim,
-                    task_id,
-                    run.fence(),
-                    &creation.source.model_destination,
-                )
-                .await
-                .unwrap()
-            else {
-                panic!("personal Worker should claim without a bound device");
-            };
-            let mut worker = claimed.session;
-            assert_eq!(worker.agent_request_targets().unwrap().len(), 2);
-            use desk_diagnose_core::subagent::device_wait::DeviceWaitStatus;
-            let child_sessions =
-                crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
-                    .with_client_metadata(None, AgentSessionSurface::AiAgent);
-            let wait_for_mac = async |worker: &mut PersistedAgentSession, receipt_id: &str| {
+            // Commit one model tool call in `session`'s current turn and run it.
+            let run_tool = async |session: &mut PersistedAgentSession,
+                                  id: &str,
+                                  name: &str,
+                                  arguments: serde_json::Value,
+                                  sessions: &crate::agent_session_store::SignalAgentSessionStore| {
                 let call = ToolCall {
-                    id: format!("call-{receipt_id}"),
-                    name: tools::WAIT_DEVICE.into(),
-                    arguments_json: serde_json::json!({"target_ref":"mac"}).to_string(),
+                    id: format!("call-{id}"),
+                    name: name.into(),
+                    arguments_json: arguments.to_string(),
                 };
                 let mut caller = ChatMessage::agent_tool_calls(
-                    format!("proposal-{receipt_id}"),
-                    "Wait for the Mac",
+                    format!("caller-{id}"),
+                    "Use the subagent tool",
                     vec![ToolCallRef {
                         id: call.id.clone(),
                         name: call.name.clone(),
                         arguments_json: call.arguments_json.clone(),
                     }],
                 )
-                .with_turn_id(worker.current_turn_id.clone().unwrap());
+                .with_turn_id(session.current_turn_id.clone().unwrap());
                 caller.data_envelope = Some(
                     desk_diagnose_core::subagent::projection::envelope(
                         &caller.message_id,
                         &caller.text,
                         "model-output",
                         std::slice::from_ref(
-                            worker
+                            session
                                 .authorization_requirement()
                                 .unwrap()
                                 .data_envelope
@@ -2110,45 +2003,113 @@ pub(crate) mod tests {
                     )
                     .unwrap(),
                 );
-                worker.conversation.push(caller);
-                child_sessions.save(worker).await.unwrap();
-                let receipt = workers
-                    .wait_for_device_for_turn(worker, &call, "mac".into(), receipt_id)
+                session.conversation.push(caller);
+                sessions.save(session).await.unwrap();
+                let operation = tools::parse_observed(
+                    session,
+                    &call,
+                    &desk_diagnose_core::model_observability::tool::ToolObservation::default(),
+                )
+                .unwrap();
+                workers
+                    .execute_tool(
+                        session,
+                        &call,
+                        operation,
+                        id,
+                        &desk_diagnose_core::model_observability::tool::ToolObservation::default(),
+                    )
                     .await
-                    .unwrap();
-                assert_eq!(receipt.payload["status"], "waiting");
-                assert_eq!(worker.turn_state, TurnState::Idle);
+                    .unwrap()
+                    .payload
+            };
+            let created = run_tool(
+                &mut parent,
+                "personal-worker",
+                tools::CREATE,
+                serde_json::json!({"name":"Issue investigation","instructions":"Compare devices"}),
+                &sessions,
+            )
+            .await;
+            run_tool(
+                &mut parent,
+                "personal-task",
+                tools::ASSIGN,
+                serde_json::json!({"subagent_id":created["subagent_id"],
+                    "title":"Compare macOS and Linux","details":"Compare both devices",
+                    "acceptance_criteria":["Report per-device observations"]}),
+                &sessions,
+            )
+            .await;
+            parent.finish_turn(
+                TurnState::Idle,
+                desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            );
+            sessions.save(&mut parent).await.unwrap();
+            let (candidates, _) = workers.mailbox_candidates(0, 8).await.unwrap();
+            let [candidate]: [_; 1] = candidates.try_into().unwrap();
+            let claim = ClaimTurnParams {
+                conversation_id: candidate.session.conversation_id.clone(),
+                turn_id: "personal-worker-turn".into(),
+                trigger_origin: TriggerOrigin::SubAgentMailbox,
+                now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                ..turn
+            };
+            let crate::agent_subagent_store::MailboxClaimOutcome::Claimed(claimed) =
+                workers.claim_mailbox_turn(&claim, false).await.unwrap()
+            else {
+                panic!("a personal subagent claims without a bound device");
+            };
+            let mut worker = claimed.session;
+            assert_eq!(worker.agent_request_targets().unwrap().len(), 2);
+            let child_sessions =
+                crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
+                    .with_client_metadata(None, AgentSessionSurface::AiAgent);
+            // The loop ends the turn after the wait is recorded.
+            let wait_for_mac = async |worker: &mut PersistedAgentSession, receipt_id: &str| {
+                let receipt = run_tool(
+                    worker,
+                    receipt_id,
+                    tools::WAIT_DEVICE,
+                    serde_json::json!({"target_ref":"mac"}),
+                    &child_sessions,
+                )
+                .await;
+                assert_eq!(receipt["status"], "waiting");
+                worker.finish_turn(
+                    TurnState::Idle,
+                    desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                );
+                child_sessions.save(worker).await.unwrap();
             };
             wait_for_mac(&mut worker, "wait-for-mac").await;
-            assert!(!workers.reconcile_task(task_id).await.unwrap());
-            assert!(
-                !workers
-                    .retry_resource_task(task_id, Some("linux"), DeviceWaitStatus::Ready)
-                    .await
-                    .unwrap()
-            );
-            assert!(
-                !workers
-                    .retry_resource_task(task_id, Some("mac"), DeviceWaitStatus::Waiting)
-                    .await
-                    .unwrap()
-            );
-            assert!(
+            let (candidates, _) = workers.mailbox_candidates(0, 8).await.unwrap();
+            let [candidate]: [_; 1] = candidates.try_into().unwrap();
+            assert!(!candidate.has_input);
+            assert_eq!(candidate.waiting_device.as_deref(), Some("mac"));
+            let resume = |turn_id: &str| ClaimTurnParams {
+                turn_id: turn_id.into(),
+                now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                ..claim.clone()
+            };
+            // The wait continues until its device is ready.
+            assert!(matches!(
                 workers
-                    .retry_resource_task(task_id, Some("mac"), DeviceWaitStatus::Ready)
+                    .claim_mailbox_turn(&resume("personal-worker-early"), false)
                     .await
-                    .unwrap()
-            );
-            let runtime = workers
-                .child_runtime_candidate(task_id)
+                    .unwrap(),
+                crate::agent_subagent_store::MailboxClaimOutcome::Idle
+            ));
+            let crate::agent_subagent_store::MailboxClaimOutcome::Claimed(claimed) = workers
+                .claim_mailbox_turn(&resume("personal-worker-after-wait"), true)
                 .await
                 .unwrap()
-                .unwrap();
-            let resumed = runtime.session();
+            else {
+                panic!("a ready device resumes the subagent");
+            };
+            let resumed = claimed.session;
             assert_eq!(resumed.input_revision, worker.input_revision);
-            assert_eq!(resumed.control_revision, worker.control_revision);
-            assert_eq!(resumed.chain_id, worker.chain_id);
-            assert_eq!(resumed.automation_turns_used, worker.automation_turns_used);
+            assert_eq!(resumed.latest_input_seq, worker.latest_input_seq);
             let result = resumed
                 .conversation
                 .iter()
@@ -2158,24 +2119,7 @@ pub(crate) mod tests {
                 serde_json::from_str::<serde_json::Value>(&result.text).unwrap()["status"],
                 "ready"
             );
-            let next_claim = ClaimTurnParams {
-                turn_id: "personal-worker-after-wait".into(),
-                now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
-                ..claim
-            };
-            let crate::agent_subagent_store::SubAgentClaimOutcome::Claimed(claimed) = workers
-                .claim_child(
-                    &next_claim,
-                    task_id,
-                    run.fence(),
-                    &creation.source.model_destination,
-                )
-                .await
-                .unwrap()
-            else {
-                panic!("resumed Worker should claim its original request");
-            };
-            worker = claimed.session;
+            worker = resumed;
             wait_for_mac(&mut worker, "wait-for-removed-mac").await;
 
             assert_eq!(current.agent_request_device_generation("mac"), Some(1));
@@ -2208,19 +2152,17 @@ pub(crate) mod tests {
             let db = file_db(&path).await;
             let store = SignalAgentRunEventStore::new(db.clone());
             let workers_after_restart = crate::agent_subagent_store::SubAgentStore::new(db.clone());
-            assert!(
+            // A device removed from the conversation ends the wait.
+            let crate::agent_subagent_store::MailboxClaimOutcome::Claimed(resumed) =
                 workers_after_restart
-                    .retry_resource_task(task_id, Some("mac"), DeviceWaitStatus::Waiting)
+                    .claim_mailbox_turn(&resume("personal-worker-after-removal"), false)
                     .await
                     .unwrap()
-            );
-            let resumed = workers_after_restart
-                .child_runtime_candidate(task_id)
-                .await
-                .unwrap()
-                .unwrap();
+            else {
+                panic!("a removed device ends the wait");
+            };
             let result = resumed
-                .session()
+                .session
                 .conversation
                 .iter()
                 .find(|message| message.message_id == "wait-for-removed-mac")

@@ -36,8 +36,13 @@ pub(super) async fn reserve_on(
         return Err(invalid());
     }
     if !newly_reserved {
+        let desk_diagnose_core::subagent::reservation::CallLedger::Source { group_id, .. } =
+            &reservation.ledger
+        else {
+            return Ok(true);
+        };
         let group = group_row::Entity::find()
-            .filter(group_row::Column::GroupId.eq(&reservation.group_id))
+            .filter(group_row::Column::GroupId.eq(group_id))
             .one(txn)
             .await?
             .ok_or_else(|| invalid())?;
@@ -127,8 +132,14 @@ pub(super) async fn validate_dispatch_on(
     row: &cost::Model,
     reservation: &DelegationCallReservation,
 ) -> Result<(), DbErr> {
+    // A subagent's calls are not charged to a scheduled run's budget.
+    let desk_diagnose_core::subagent::reservation::CallLedger::Source { group_id, .. } =
+        &reservation.ledger
+    else {
+        return Ok(());
+    };
     let group = group_row::Entity::find()
-        .filter(group_row::Column::GroupId.eq(&reservation.group_id))
+        .filter(group_row::Column::GroupId.eq(group_id))
         .filter(group_row::Column::RootConversationId.eq(&reservation.root_conversation_id))
         .one(txn)
         .await?

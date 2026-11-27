@@ -189,8 +189,8 @@ async fn settled_by_removal(txn: &DatabaseTransaction, goal_id: &str) -> Result<
     }
 }
 
-pub async fn load_for_subject(
-    db: &DatabaseConnection,
+pub async fn load_for_subject<C: ConnectionTrait + crate::config::ConfigConnection>(
+    db: &C,
     conversation_id: &str,
     actor_id: &str,
     device_id: &str,
@@ -1251,19 +1251,6 @@ pub async fn wake_for_work_completion(
     expected: &GoalRun,
     now: sea_orm::prelude::DateTimeUtc,
 ) -> Result<Option<GoalRun>, DbErr> {
-    if expected
-        .status_reason
-        .as_deref()
-        .is_some_and(|id| id.starts_with("subagent-wait-"))
-    {
-        let _ = crate::agent_subagent_store::SubAgentStore::new(db.clone())
-            .resolve_parent_wait(
-                &expected.conversation_id,
-                &expected.owner_id,
-                &expected.device_id,
-            )
-            .await?;
-    }
     scheduler_transition(db, expected, SchedulerTransition::WorkWake, now).await
 }
 
@@ -1884,18 +1871,6 @@ pub fn claim_slice<'a>(
                 now_ms as i64,
             )
             .await?;
-            if session.ready_subagent_wait.is_some() {
-                let (_, group, _) = desk_diagnose_core::future::boxed(|| {
-                    crate::agent_subagent_store::ready_wait_source_on(&txn, &session)
-                })
-                .await?
-                .ok_or_else(invalid)?;
-                if group.source.goal_id() != Some(goal.goal_id.as_str()) {
-                    return Err(invalid());
-                }
-                session.ready_subagent_wait = None;
-                session.ready_subagent_notification = None;
-            }
             if let Some(binding) = model_binding {
                 goal.rebind_model(binding).map_err(|_| invalid())?;
             }
@@ -1945,6 +1920,16 @@ pub fn claim_slice<'a>(
                 )
                 .map_err(|_| invalid())?;
             session.adopt_trigger(TriggerOrigin::GoalContinuation, &params.turn_id);
+            // The segment takes the subagents' updates and ends their wait.
+            desk_diagnose_core::future::boxed(|| {
+                crate::agent_subagent_store::deliver_to_goal_slice_on(
+                    &txn,
+                    &mut session,
+                    &params.turn_id,
+                    now_ms as i64,
+                )
+            })
+            .await?;
             session.last_event_seq = session.last_event_seq.checked_add(1).ok_or_else(invalid)?;
             Ok::<(), DbErr>(())
         })
@@ -2254,12 +2239,10 @@ fn control_has_required_fact(session: &PersistedAgentSession, control: &GoalCont
                 .tasks()
                 .iter()
                 .any(|task| task.action_request_id == *reference_id)
-                || session.subagent_wait.as_ref().is_some_and(|wait| {
-                    wait.wait_id == *reference_id
-                        && wait.parent_input_revision == session.input_revision
-                        && wait.parent_control_revision == session.control_revision
-                        && wait.validate().is_ok()
-                })
+                || session
+                    .subagent_wait
+                    .as_ref()
+                    .is_some_and(|wait| wait.wait_id == *reference_id && wait.validate().is_ok())
         }
         GoalControl::WaitForWork { wait, .. } => {
             wait.control_revision == session.control_revision
@@ -2331,7 +2314,7 @@ async fn settle_slice_afterimage(
         return Ok(goal);
     }
     desk_diagnose_core::future::send_phase(|| {
-        validate_slice_session_on(&txn, session, &session_row, &segment, end, now)
+        validate_slice_session_on(&txn, session, &session_row, &segment, now)
     })
     .await?;
     let goal_record = goal_row::Entity::find()
@@ -2496,13 +2479,12 @@ async fn settle_slice_afterimage(
     Ok(goal)
 }
 
-/// Validate the original root snapshot and acknowledge only its accepted observations.
+/// Validate the original root snapshot of a goal segment.
 async fn validate_slice_session_on(
     txn: &DatabaseTransaction,
     session: &mut PersistedAgentSession,
     session_row: &agent_session::Model,
     segment: &desk_diagnose_core::focus_epoch::GoalSegmentIdentity,
-    end: &GoalSegmentEnd,
     now: sea_orm::prelude::DateTimeUtc,
 ) -> Result<Box<PersistedAgentSession>, DbErr> {
     let persisted = Box::new(
@@ -2519,18 +2501,6 @@ async fn validate_slice_session_on(
     if !persisted.turn_state.is_active()
         || persisted.input_revision != session.input_revision
         || persisted.focus_epoch.goal_segment.as_ref() != Some(segment)
-    {
-        return Err(invalid());
-    }
-    crate::agent_subagent_store::acknowledge_results_on(
-        txn,
-        &persisted,
-        session,
-        now.timestamp_millis(),
-    )
-    .await?;
-    if matches!(end, GoalSegmentEnd::Control(GoalControl::Complete { .. }))
-        && !crate::agent_subagent_store::required_children_complete_on(txn, session).await?
     {
         return Err(invalid());
     }

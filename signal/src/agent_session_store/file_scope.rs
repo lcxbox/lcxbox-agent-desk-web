@@ -198,7 +198,7 @@ impl SignalAgentSessionStore {
                 session
             };
             update.validate_session(&session).map_err(|_| failure())?;
-            if session.agent_role.binding().is_some()
+            if session.agent_role.subagent().is_some()
                 && matches!(
                     update.mutation,
                     FileScopeMutation::Decide { approve: true, .. }
@@ -210,31 +210,23 @@ impl SignalAgentSessionStore {
                     .await
                     .map_err(storage)?;
             }
-            if session.agent_role.binding().is_some()
+            if session.agent_role.subagent().is_some()
                 && matches!(
                     update.mutation,
                     FileScopeMutation::Decide { approve: true, .. }
                         | FileScopeMutation::Select { .. }
                         | FileScopeMutation::Propose { .. }
                 )
-                && !crate::agent_subagent_store::check_child_permission_on(
-                    &txn,
-                    &session,
-                    now.timestamp_millis(),
-                )
-                .await
-                .map_err(storage)?
+                && !crate::agent_subagent_store::check_child_action_on(&txn, &session)
+                    .await
+                    .map_err(storage)?
             {
                 return Err(failure());
             }
             if held.is_some()
-                && !crate::agent_subagent_store::child_resume_admitted_on(
-                    &txn,
-                    &session,
-                    now.timestamp_millis(),
-                )
-                .await
-                .map_err(storage)?
+                && !crate::agent_subagent_store::check_child_action_on(&txn, &session)
+                    .await
+                    .map_err(storage)?
             {
                 return Err(failure());
             }
@@ -282,7 +274,7 @@ impl SignalAgentSessionStore {
                 )
                 .await?
                 .is_empty()
-                    || if held.is_some() || session.agent_role.binding().is_some() {
+                    || if held.is_some() || session.agent_role.subagent().is_some() {
                         !desk_agent_data_store::device_roster::permits_current_target(
                             &txn,
                             &session,

@@ -511,6 +511,9 @@ desk_error_codes! {
     /// validation check when the group was saved. Nothing of the group was
     /// saved; the agent publishes the step's first request alone instead.
     PERMISSION_GROUP_MEMBER_REJECTED = 115,
+    /// The subagent was deleted, or never belonged to this conversation. A
+    /// client showing it closes its tab after refreshing the snapshot.
+    AI_AGENT_SUBAGENT_DELETED = 116,
 
     ACTION_NEED_RETRY = 1001,
 

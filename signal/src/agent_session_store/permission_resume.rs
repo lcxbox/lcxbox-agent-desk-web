@@ -451,13 +451,9 @@ impl SignalAgentSessionStore {
             return Ok(None);
         }
         validate_permission_target_on(&txn, &session, request).await?;
-        if !crate::agent_subagent_store::child_resume_admitted_on(
-            &txn,
-            &session,
-            now.timestamp_millis(),
-        )
-        .await
-        .map_err(storage)?
+        if !crate::agent_subagent_store::check_child_action_on(&txn, &session)
+            .await
+            .map_err(storage)?
         {
             return Ok(None);
         }
@@ -562,13 +558,9 @@ impl SignalAgentSessionStore {
         validate_permission_target_on(&txn, &session, request)
             .await
             .map_err(ClaimError::Backend)?;
-        if !crate::agent_subagent_store::child_resume_admitted_on(
-            &txn,
-            &session,
-            now.timestamp_millis(),
-        )
-        .await
-        .map_err(|error| ClaimError::Backend(storage(error)))?
+        if !crate::agent_subagent_store::check_child_action_on(&txn, &session)
+            .await
+            .map_err(|error| ClaimError::Backend(storage(error)))?
         {
             return Err(ClaimError::Busy);
         }
@@ -681,9 +673,6 @@ impl SignalAgentSessionStore {
                 desk_diagnose_core::session::ResumeClaimError::Busy
                 | desk_diagnose_core::session::ResumeClaimError::GroupPending => ClaimError::Busy,
             })?;
-        crate::agent_subagent_store::record_child_resume_on(&txn, &session, now.timestamp_millis())
-            .await
-            .map_err(|error| ClaimError::Backend(storage(error)))?;
         session.version = row
             .version
             .checked_add(1)

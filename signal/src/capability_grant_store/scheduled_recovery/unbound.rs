@@ -10,10 +10,10 @@ pub(super) async fn reconcile_on(
     now_ms: u64,
 ) -> Result<(String, ActionIdentity), DbErr> {
     let delegated_command = if let Some(origin) = &payload.command_origin {
-        if session.agent_role.binding().is_none() {
+        if session.agent_role.subagent().is_none() {
             return Err(invalid());
         }
-        desk_diagnose_core::subagent::facts::validate_origin(session, origin)
+        desk_diagnose_core::action_facts::validate_origin(session, origin)
             .map_err(|_| invalid())?;
         true
     } else {

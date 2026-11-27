@@ -7,9 +7,19 @@ use desk_diagnose_core::{
     goal::{GoalRun, GoalUsage},
     subagent::{
         budget::Usage,
-        reservation::{DelegationCallKind, DelegationCallReservation},
+        reservation::{CallLedger, DelegationCallKind, DelegationCallReservation},
     },
 };
+
+/// The goal allocation a reservation also holds, if any.
+fn goal_upper_of(reservation: &DelegationCallReservation) -> Option<GoalUsage> {
+    match &reservation.ledger {
+        CallLedger::Source {
+            source_goal_upper, ..
+        } => *source_goal_upper,
+        CallLedger::SubAgent { .. } => None,
+    }
+}
 use sea_orm::QuerySelect;
 
 async fn source_goal_on(
@@ -124,6 +134,25 @@ pub(super) async fn reserve_call_for_session_on(
 ) -> Result<BudgetAdmission, DbErr> {
     let txn = call.txn();
     let session = call.session();
+    // A subagent's calls count only against its own quota, apart from the
+    // main conversation's source, goal and scheduled budgets.
+    if session.agent_role.subagent().is_some() {
+        if goal_upper.is_some() {
+            return Err(invalid());
+        }
+        return desk_diagnose_core::future::send_phase(|| {
+            budget::reserve_budget_for_session_on(
+                call,
+                logical_id,
+                kind,
+                arguments_sha256,
+                upper,
+                review_authority,
+                now_ms,
+            )
+        })
+        .await;
+    }
     let group_id = session
         .delegation_group_id
         .as_deref()
@@ -179,7 +208,7 @@ pub(super) async fn reserve_call_for_session_on(
         )));
     }
     let Some(goal_upper) = goal_upper else {
-        if reservation.source_goal_upper.is_some() {
+        if goal_upper_of(&reservation).is_some() {
             return Err(invalid());
         }
         return Ok(admitted);
@@ -188,7 +217,7 @@ pub(super) async fn reserve_call_for_session_on(
         let old = source_goal_on(txn, &group).await?;
         let mut goal = crate::agent_goal_store::decode(&old)?;
         if !matches!(&admitted, BudgetAdmission::Reserved(_)) {
-            if reservation.source_goal_upper != Some(goal_upper) {
+            if goal_upper_of(&reservation) != Some(goal_upper) {
                 return Err(invalid());
             }
             match actual {
@@ -232,7 +261,13 @@ pub(super) async fn reserve_call_for_session_on(
             Err(_) => return Err(invalid()),
         }
         save_source_goal_on(txn, &old, &goal).await?;
-        reservation.source_goal_upper = Some(goal_upper);
+        let CallLedger::Source {
+            source_goal_upper, ..
+        } = &mut reservation.ledger
+        else {
+            return Err(invalid());
+        };
+        *source_goal_upper = Some(goal_upper);
         reservation.validate().map_err(|_| invalid())?;
         let changed = crate::entity::agent_delegation_reservation::Entity::update_many()
             .set(crate::entity::agent_delegation_reservation::ActiveModel {
@@ -276,12 +311,15 @@ pub(crate) async fn settle_call_budget_on(
         .ok_or_else(|| invalid())?;
     if budget::decode_reservation(&old)? != *reservation
         || actual.is_none() && actual_goal.is_some()
-        || actual.is_some() && (reservation.source_goal_upper.is_some() != actual_goal.is_some())
+        || actual.is_some() && (goal_upper_of(reservation).is_some() != actual_goal.is_some())
     {
         return Err(invalid());
     }
+    let CallLedger::Source { group_id, .. } = &reservation.ledger else {
+        return settle_budget_on(txn, reservation, actual, now_ms).await;
+    };
     let source = group_row::Entity::find()
-        .filter(group_row::Column::GroupId.eq(&reservation.group_id))
+        .filter(group_row::Column::GroupId.eq(group_id))
         .filter(group_row::Column::RootConversationId.eq(&reservation.root_conversation_id))
         .one(txn)
         .await?
@@ -297,7 +335,7 @@ pub(crate) async fn settle_call_budget_on(
             return Err(invalid());
         }
         let row = group_row::Entity::find()
-            .filter(group_row::Column::GroupId.eq(&reservation.group_id))
+            .filter(group_row::Column::GroupId.eq(group_id))
             .filter(group_row::Column::RootConversationId.eq(&reservation.root_conversation_id))
             .one(txn)
             .await?

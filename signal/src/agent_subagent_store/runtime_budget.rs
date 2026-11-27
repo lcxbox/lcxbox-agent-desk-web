@@ -18,6 +18,11 @@ impl SubAgentStore {
         upper: GoalUsage,
         now_ms: i64,
     ) -> Result<CallAdmission, DbErr> {
+        if session.agent_role.subagent().is_some() {
+            return self
+                .reserve_subagent_call(session, logical_id, kind, arguments_sha256, upper, now_ms)
+                .await;
+        }
         let Some(group_id) = session.delegation_group_id.as_deref() else {
             return if session.agent_role.is_main()
                 && session.trigger_origin
@@ -36,12 +41,7 @@ impl SubAgentStore {
             tool_calls: u64::from(upper.tool_calls),
             tokens: upper.total_tokens().ok_or_else(|| invalid())?,
         };
-        let root = session
-            .agent_role
-            .binding()
-            .map_or(session.conversation_id.as_str(), |binding| {
-                binding.root_conversation_id.as_str()
-            });
+        let root = session.conversation_id.as_str();
         let txn = crate::db::begin_write(&self.db, session_row::Entity).await?;
 
         let group = group_row::Entity::find()
@@ -89,6 +89,52 @@ impl SubAgentStore {
                 ));
             }
             Err(error) => return Err(error),
+        };
+        txn.commit().await?;
+        Ok(receipt)
+    }
+
+    /// A subagent's call against its activation quota.
+    async fn reserve_subagent_call(
+        &self,
+        session: &PersistedAgentSession,
+        logical_id: &str,
+        kind: DelegationCallKind,
+        arguments_sha256: &str,
+        upper: GoalUsage,
+        now_ms: i64,
+    ) -> Result<CallAdmission, DbErr> {
+        if upper.slices != 0 {
+            return Err(invalid());
+        }
+        let allocation = Usage {
+            model_calls: u64::from(upper.model_calls),
+            tool_calls: u64::from(upper.tool_calls),
+            tokens: upper.total_tokens().ok_or_else(|| invalid())?,
+        };
+        let txn = crate::db::begin_write(&self.db, session_row::Entity).await?;
+        let receipt = match reserve_call_budget_on(
+            &txn,
+            session,
+            logical_id,
+            kind,
+            arguments_sha256,
+            allocation,
+            None,
+            now_ms,
+        )
+        .await?
+        {
+            BudgetAdmission::Reserved(reservation) => CallAdmission::Reserved(reservation),
+            BudgetAdmission::Rejected(reason) => {
+                txn.rollback().await?;
+                return Ok(CallAdmission::Rejected(reason));
+            }
+            BudgetAdmission::AlreadyReserved(_) | BudgetAdmission::Settled(_, _) => {
+                return Err(DbErr::Custom(
+                    "delegation logical call was already admitted".into(),
+                ));
+            }
         };
         txn.commit().await?;
         Ok(receipt)
@@ -150,7 +196,13 @@ impl SubAgentStore {
                 })
             })
             .transpose()?;
-        let actual_goal = reservation.source_goal_upper.and(actual);
+        let actual_goal = match &reservation.ledger {
+            desk_diagnose_core::subagent::reservation::CallLedger::Source {
+                source_goal_upper,
+                ..
+            } => source_goal_upper.and(actual),
+            desk_diagnose_core::subagent::reservation::CallLedger::SubAgent { .. } => None,
+        };
         settle_call_budget_on(&txn, reservation, actual_allocation, actual_goal, now_ms).await?;
         txn.commit().await?;
         Ok(())

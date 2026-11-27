@@ -123,17 +123,18 @@ async fn validate_review_session_on(
         || session.delegation_group_id != authority.group_id
         || !session.allows_delegated_review()
         || u64::try_from(session.policy_revision).ok() != Some(authority.policy_revision)
-        || session.agent_role.binding().map(|binding| &binding.task_id)
-            != authority.task_id.as_ref()
+        || session
+            .agent_role
+            .subagent()
+            .map(|identity| &identity.subagent_id)
+            != authority.subagent_id.as_ref()
     {
         return Err(invalid());
     }
     if !shared_approval_current_on(txn, session, now_ms).await? {
         // Preserve the original authority check while explaining a time rejection.
-        desk_diagnose_core::future::send_phase(|| {
-            explain_closed_review_source_on(txn, session, now_ms)
-        })
-        .await?;
+        desk_diagnose_core::future::send_phase(|| explain_closed_review_source_on(txn, session))
+            .await?;
         return Err(invalid());
     }
     let delegated = crate::entity::agent_approval_delegation::Entity::find()
@@ -158,19 +159,26 @@ async fn validate_review_session_on(
         return Err(invalid());
     }
     validate_review_subject_on(txn, authority, row, session, now_ms).await?;
-    desk_diagnose_core::future::send_phase(|| {
-        validate_review_source_on(read, authority, session, now_ms)
-    })
-    .await
+    desk_diagnose_core::future::send_phase(|| validate_review_source_on(read, authority, session))
+        .await
 }
 
 async fn validate_review_source_on(
     read: SessionRead<'_>,
     authority: &ReviewCallAuthority,
     session: &PersistedAgentSession,
-    now_ms: i64,
 ) -> Result<(), DbErr> {
     let txn = read.txn();
+    if authority.subagent_id.is_some() {
+        // A subagent's review is paid by its quota and stops with its
+        // scheduled run.
+        if !check_child_action_on(txn, session).await? {
+            return Err(DbErr::Custom(
+                CallRejection::SourceExpired.storage_message(),
+            ));
+        }
+        return Ok(());
+    }
     let Some(group_id) = &authority.group_id else {
         return if session.agent_role.is_main() {
             Ok(())
@@ -192,11 +200,6 @@ async fn validate_review_source_on(
     {
         return Err(invalid());
     }
-    if now_ms >= group.limits.deadline_ms {
-        return Err(DbErr::Custom(
-            CallRejection::SourceExpired.storage_message(),
-        ));
-    }
     if let SessionRead::Reuse(proof) = read
         && group.root_conversation_id == proof.session().conversation_id
     {
@@ -210,25 +213,7 @@ async fn validate_review_source_on(
         )
         .await?;
     }
-    if let Some(task_id) = &authority.task_id {
-        let task = run_row::Entity::find()
-            .filter(run_row::Column::TaskId.eq(task_id))
-            .filter(run_row::Column::GroupId.eq(group_id))
-            .filter(run_row::Column::ActorId.eq(&authority.actor_id))
-            .filter(run_row::Column::DeviceId.eq(&authority.device_id))
-            .one(txn)
-            .await?
-            .ok_or_else(|| invalid())?;
-        let run = decode_run(&task)?;
-        run.validate_session(session).map_err(|_| invalid())?;
-        run.require_current(run.fence()).map_err(|_| invalid())?;
-        if run.binding.source_epoch != group.source_epoch || run.binding.source != group.source {
-            return Err(invalid());
-        }
-        if now_ms >= run.binding.deadline_ms {
-            return Err(DbErr::Custom(CallRejection::TaskExpired.storage_message()));
-        }
-    } else if !group.can_interpret(session.input_revision, session.control_revision) {
+    if !group.can_interpret(session.input_revision, session.control_revision) {
         return Err(invalid());
     }
     Ok(())
@@ -240,7 +225,6 @@ pub(crate) async fn check_goal_review_funding_on(
     txn: &DatabaseTransaction,
     session: &PersistedAgentSession,
     reserved_tokens: u64,
-    now_ms: i64,
 ) -> Result<(), crate::agent_approval_store::ReviewStartError> {
     use crate::agent_approval_store::ReviewStartError;
     use desk_diagnose_core::approval_observation::ReviewReason;
@@ -267,8 +251,6 @@ pub(crate) async fn check_goal_review_funding_on(
             tool_calls: 0,
             tokens: reserved_tokens,
         },
-        false,
-        now_ms,
     ) {
         let reason = CallRejection::from_reserve(error).ok_or_else(|| invalid())?;
         return Err(ReviewStartError::Unavailable(reason.review_reason()));
@@ -350,13 +332,15 @@ pub(crate) async fn reserve_review_attempt_on(
     {
         return Err(invalid());
     }
-    let root = session
-        .agent_role
-        .binding()
-        .map_or(session.conversation_id.as_str(), |binding| {
-            binding.root_conversation_id.as_str()
-        });
-    let group = if let Some(group_id) = &session.delegation_group_id {
+    let subagent = session.agent_role.subagent();
+    let root = subagent.map_or(session.conversation_id.as_str(), |identity| {
+        identity.root_conversation_id.as_str()
+    });
+    let group = if let Some(group_id) = session
+        .delegation_group_id
+        .as_ref()
+        .filter(|_| subagent.is_none())
+    {
         let row = desk_diagnose_core::future::boxed(|| async {
             group_row::Entity::find()
                 .filter(group_row::Column::GroupId.eq(group_id))
@@ -410,11 +394,8 @@ pub(crate) async fn reserve_review_attempt_on(
         request_sha256,
         model_destination: destination.clone(),
         root_conversation_id: root.into(),
-        group_id: session.delegation_group_id.clone(),
-        task_id: session
-            .agent_role
-            .binding()
-            .map(|binding| binding.task_id.clone()),
+        group_id: group.as_ref().map(|group| group.group_id.clone()),
+        subagent_id: subagent.map(|identity| identity.subagent_id.clone()),
         conversation_id: session.conversation_id.clone(),
         actor_id: session.actor_id.clone(),
         device_id: session.device_id.clone(),
@@ -668,7 +649,13 @@ pub(crate) async fn settle_review_call_on(
             txn,
             &reservation,
             allocation,
-            reservation.source_goal_upper.and(actual),
+            match &reservation.ledger {
+                desk_diagnose_core::subagent::reservation::CallLedger::Source {
+                    source_goal_upper,
+                    ..
+                } => source_goal_upper.and(actual),
+                desk_diagnose_core::subagent::reservation::CallLedger::SubAgent { .. } => None,
+            },
             now_ms,
         )
         .await?;
@@ -845,27 +832,11 @@ async fn validate_review_subject_on(
 pub(super) async fn explain_closed_review_source_on(
     txn: &DatabaseTransaction,
     session: &PersistedAgentSession,
-    now_ms: i64,
 ) -> Result<(), DbErr> {
-    let Some(binding) = session.agent_role.binding() else {
-        return Ok(());
-    };
-    let source = group_row::Entity::find()
-        .filter(group_row::Column::GroupId.eq(&binding.group_id))
-        .filter(group_row::Column::RootConversationId.eq(&binding.root_conversation_id))
-        .filter(group_row::Column::ActorId.eq(&session.actor_id))
-        .filter(group_row::Column::DeviceId.eq(&session.device_id))
-        .one(txn)
-        .await?
-        .ok_or_else(|| invalid())?;
-    let group = current_group_on(txn, &source).await?;
-    if now_ms >= group.limits.deadline_ms {
+    if session.agent_role.subagent().is_some() && !check_child_action_on(txn, session).await? {
         return Err(DbErr::Custom(
             CallRejection::SourceExpired.storage_message(),
         ));
-    }
-    if now_ms >= binding.deadline_ms {
-        return Err(DbErr::Custom(CallRejection::TaskExpired.storage_message()));
     }
     Ok(())
 }

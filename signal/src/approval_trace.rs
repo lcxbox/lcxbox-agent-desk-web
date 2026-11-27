@@ -2,7 +2,7 @@
 use crate::config::connection::DatabaseConnection;
 use crate::entity::{
     agent_approval_review as review, agent_approval_trace as trace,
-    agent_approval_trace_part as part, agent_session, agent_subagent_run,
+    agent_approval_trace_part as part, agent_session, agent_subagent,
 };
 use async_trait::async_trait;
 use desk_diagnose_core::approval_review::{ApprovalReviewCandidate, ApprovalSource};
@@ -147,12 +147,12 @@ impl Store {
     ) -> Condition {
         let mut scope = Condition::any().add(column.eq(&subject.conversation_id));
         if children {
-            let children = agent_subagent_run::Entity::find()
+            let children = agent_subagent::Entity::find()
                 .select_only()
-                .column(agent_subagent_run::Column::ChildConversationId)
-                .filter(agent_subagent_run::Column::RootConversationId.eq(&subject.conversation_id))
-                .filter(agent_subagent_run::Column::ActorId.eq(owner))
-                .filter(agent_subagent_run::Column::DeviceId.eq(&subject.device_id));
+                .column(agent_subagent::Column::ChildConversationId)
+                .filter(agent_subagent::Column::RootConversationId.eq(&subject.conversation_id))
+                .filter(agent_subagent::Column::ActorId.eq(owner))
+                .filter(agent_subagent::Column::DeviceId.eq(&subject.device_id));
             scope = scope.add(column.in_subquery(children.into_query()));
         }
         scope
@@ -345,37 +345,25 @@ impl Store {
         owner: &str,
     ) -> Result<Option<desk_agent_protocol::ai_agent::subagent::AiAgentSubAgentSummary>, DbErr>
     {
-        let row = agent_subagent_run::Entity::find()
-            .filter(agent_subagent_run::Column::ChildConversationId.eq(session))
-            .filter(agent_subagent_run::Column::ActorId.eq(owner))
-            .order_by_desc(agent_subagent_run::Column::Id)
+        let row = agent_subagent::Entity::find()
+            .filter(agent_subagent::Column::ChildConversationId.eq(session))
+            .filter(agent_subagent::Column::ActorId.eq(owner))
             .one(&self.db)
             .await?;
-        Ok(row
-            .and_then(|r| {
-                serde_json::from_str::<desk_diagnose_core::subagent::state::SubAgentRun>(
-                    &r.state_json,
-                )
-                .ok()
-            })
-            .filter(|r| r.actor_id == owner && r.child_conversation_id == session)
-            .map(|r| r.summary()))
+        match row {
+            Some(row) => crate::agent_subagent_store::summary_on(&self.db, &row)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
     }
     async fn session_label(&self, session: &str, owner: &str) -> Result<Option<String>, DbErr> {
-        let row = agent_subagent_run::Entity::find()
-            .filter(agent_subagent_run::Column::ChildConversationId.eq(session))
-            .filter(agent_subagent_run::Column::ActorId.eq(owner))
-            .order_by_desc(agent_subagent_run::Column::Id)
+        Ok(agent_subagent::Entity::find()
+            .filter(agent_subagent::Column::ChildConversationId.eq(session))
+            .filter(agent_subagent::Column::ActorId.eq(owner))
             .one(&self.db)
-            .await?;
-        Ok(row
-            .and_then(|r| {
-                serde_json::from_str::<desk_diagnose_core::subagent::state::SubAgentRun>(
-                    &r.state_json,
-                )
-                .ok()
-            })
-            .map(|r| r.name))
+            .await?
+            .map(|row| row.name))
     }
     async fn row(&self, owner: &str, session: &str, id: &str) -> Result<review::Model, DbErr> {
         let subject = self.subject(session, owner).await?;

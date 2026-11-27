@@ -21,27 +21,14 @@ pub(super) fn drive<'a>(
                 Err(transport_error("published source was not bound"))
             });
         };
-        if let Some(wait_id) = fresh.children_wait_id.as_deref() {
+        if fresh.updates_round {
             desk_diagnose_core::future::boxed(|| {
-                resume_claimed_fresh_task_children_turn(
+                resume_claimed_fresh_task_updates_turn(
                     deps,
                     *session,
                     &fresh.definition,
                     creation,
                     run_id,
-                    wait_id,
-                    sink,
-                )
-            })
-        } else if let Some(message_id) = fresh.children_notification_id.as_deref() {
-            desk_diagnose_core::future::boxed(|| {
-                resume_claimed_fresh_task_notification_turn(
-                    deps,
-                    *session,
-                    &fresh.definition,
-                    creation,
-                    run_id,
-                    message_id,
                     sink,
                 )
             })

@@ -5,7 +5,8 @@ use super::{AgentStoreError, unsigned};
 use crate::config::ConfigConnection;
 use crate::entity::{
     agent_action_item as work, agent_exec_task as execution, agent_goal_run as goal,
-    agent_schedule as timer, agent_schedule_run as scheduled, agent_subagent_run as child,
+    agent_schedule as timer, agent_schedule_run as scheduled, agent_subagent as child,
+    agent_subagent_task as task,
 };
 use desk_diagnose_core::{
     ai_agent::native_history::{
@@ -22,6 +23,7 @@ use sha2::{Digest, Sha256};
 struct Rows {
     goals: Vec<goal::Model>,
     children: Vec<child::Model>,
+    tasks: Vec<task::Model>,
     work: Vec<work::Model>,
     scheduled: Vec<scheduled::Model>,
     timers: Vec<timer::Model>,
@@ -62,7 +64,13 @@ async fn rows_on<C: ConnectionTrait + ConfigConnection>(
         .filter(child::Column::ActorId.eq(&session.actor_id))
         .filter(child::Column::RootConversationId.eq(&session.conversation_id))
         .filter(child::Column::DeviceId.eq(&session.device_id))
-        .order_by_asc(child::Column::TaskId)
+        .order_by_asc(child::Column::SubagentId)
+        .limit(page)
+        .all(db)
+        .await?;
+    let tasks = task::Entity::find()
+        .filter(task::Column::RootConversationId.eq(&session.conversation_id))
+        .order_by_asc(task::Column::TaskId)
         .limit(page)
         .all(db)
         .await?;
@@ -100,6 +108,7 @@ async fn rows_on<C: ConnectionTrait + ConfigConnection>(
     Ok(Box::new(Rows {
         goals,
         children,
+        tasks,
         work,
         scheduled,
         timers,
@@ -138,13 +147,12 @@ pub(super) async fn prepare_on<C: ConnectionTrait + ConfigConnection>(
             observed_at_unix_ms: unsigned(row.updated_at)?,
         });
     }
-    for row in &rows.children {
-        crate::agent_subagent_store::decode_run(row)?;
+    for row in &rows.tasks {
         items.push(NativeHistoryStatus {
             native_id: row.task_id.clone(),
             kind: NativeHistoryTaskKind::Subagent,
             state: row.state.clone(),
-            revision: Some(unsigned(row.state_revision)?),
+            revision: Some(unsigned(row.revision)?),
             observed_at_unix_ms: unsigned(row.updated_at)?,
         });
     }
