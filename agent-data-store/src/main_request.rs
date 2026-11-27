@@ -267,8 +267,6 @@ pub fn holds_input_slot(session: &PersistedAgentSession) -> bool {
         || session.turn_state.is_active()
         || !session.execution_state.tasks().is_empty()
         || session.subagent_wait.is_some()
-        || session.ready_subagent_wait.is_some()
-        || session.ready_subagent_notification.is_some()
         // A call waiting for approval, or released to run, is still in flight:
         // new owner input queues behind it, as it does behind a proposal or
         // directory request the turn paused on.

@@ -782,18 +782,8 @@ async fn routed_work_uses_the_first_comment_and_header_without_expanding_origina
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].event_id, late.event_id());
 
-    let worker = native_ids::stable(Kind::Worker, &"same-issue-worker");
     let first_source = work.agent_role.issue_source().unwrap();
     let txn = db.begin().await.unwrap();
-    assert!(
-        routing::preferred_worker_on(&txn, &root.actor_id, first_source)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    routing::record_first_worker_on(&txn, &root.actor_id, first_source, &worker)
-        .await
-        .unwrap();
     let pending = routing::pending_on(&txn, &remaining[0])
         .await
         .unwrap()
@@ -847,13 +837,9 @@ async fn routed_work_uses_the_first_comment_and_header_without_expanding_origina
         late.body
     );
     let next_source = next_input.issue_source.as_deref().unwrap();
+    // A later round of the same issue is another work with its own subagents.
     assert_eq!(next_source.work_id, first_source.work_id);
-    assert_eq!(
-        routing::preferred_worker_on(&txn, &root.actor_id, next_source)
-            .await
-            .unwrap(),
-        Some(worker),
-    );
+    assert_ne!(next_source.request_id, first_source.request_id);
     txn.commit().await.unwrap();
 
     let mut stopped = late.clone();
@@ -1095,7 +1081,7 @@ async fn unreadable_issue_authority_of_a_follower_does_not_hold_the_head() {
     );
     let txn = db.begin().await.unwrap();
     assert!(matches!(
-        main_request::coordination::reserve(&txn, &mut root, &head, now, Vec::new(), &[], None)
+        main_request::coordination::reserve(&txn, &mut root, &head, now, &[], None)
             .await
             .unwrap(),
         Reservation::Unbatched

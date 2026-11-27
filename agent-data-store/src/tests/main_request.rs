@@ -130,10 +130,8 @@ async fn queued_issue_access_keeps_its_original_native_target_after_activation()
 }
 
 #[test]
-fn native_subagent_wait_and_ready_resume_retain_the_original_slot() {
-    use desk_diagnose_core::subagent::wait::{
-        ParentWait, ReportCursor, ReportWait, TaskFence, WaitMode,
-    };
+fn a_subagent_wait_retains_the_original_slot() {
+    use desk_diagnose_core::subagent::wait::{SubAgentWait, WaitTarget};
     let mut session = desk_diagnose_core::session::PersistedAgentSession::new(
         "root",
         "owner",
@@ -149,33 +147,16 @@ fn native_subagent_wait_and_ready_resume_retain_the_original_slot() {
     );
     session.input_revision = 1;
     assert!(!queue::holds_input_slot(&session));
-    session.subagent_wait = Some(ParentWait {
+    session.subagent_wait = Some(SubAgentWait {
         wait_id: "wait".into(),
         tool_call_id: "call".into(),
         result_message_id: "result".into(),
-        group_id: "group".into(),
-        source_epoch: 1,
-        retry_after_ms: None,
-        parent_input_revision: 1,
-        parent_control_revision: session.control_revision,
-        report_wait: ReportWait {
-            requests: vec![ReportCursor {
-                request_id: "child".into(),
-                after_seq: 0,
-            }],
-            kinds: vec![desk_diagnose_core::subagent::report::ReportKind::Completed],
-            mode: WaitMode::AllTerminal,
+        target: WaitTarget::Updates {
+            task_ids: vec!["task".into()],
         },
-        tasks: vec![TaskFence {
-            task_id: "child".into(),
-            input_revision: 1,
-            control_revision: 1,
-        }],
     });
     assert!(queue::holds_input_slot(&session));
-    session.ready_subagent_wait = session.subagent_wait.take();
-    assert!(queue::holds_input_slot(&session));
-    session.ready_subagent_wait = None;
+    session.subagent_wait = None;
     assert!(!queue::holds_input_slot(&session));
     // A call waiting for approval, then released to run, keeps input queued.
     session.conversation.push(
@@ -263,12 +244,11 @@ async fn coordination_preserves_native_fences_and_defers_omissions_independently
     let d = queue::enqueue(&txn, "owner", "root", &other, None, 4, now)
         .await
         .unwrap();
-    let (batch, projection) =
-        queue::coordination::reserve(&txn, &mut session, &b, now, Vec::new(), &[], None)
-            .await
-            .unwrap()
-            .batch()
-            .unwrap();
+    let (batch, projection) = queue::coordination::reserve(&txn, &mut session, &b, now, &[], None)
+        .await
+        .unwrap()
+        .batch()
+        .unwrap();
     assert!(batch.is_current(&session, now));
     assert_eq!(session.input_revision, 4);
     assert_eq!(session.focus_epoch.input_revision, 4);
@@ -293,7 +273,7 @@ async fn coordination_preserves_native_fences_and_defers_omissions_independently
         .unwrap();
     assert!(!batch.is_current(&rival, now + 61_000));
     assert!(
-        queue::coordination::reserve(&txn, &mut session, &b, now + 1, Vec::new(), &[], None)
+        queue::coordination::reserve(&txn, &mut session, &b, now + 1, &[], None)
             .await
             .unwrap()
             .batch()
@@ -312,7 +292,7 @@ async fn coordination_preserves_native_fences_and_defers_omissions_independently
         usage: Default::default(),
         provider_meta: Default::default(),
     };
-    queue::coordination::settle(&txn, &batch, Some(&turn), now + 1, &Default::default())
+    queue::coordination::settle(&txn, &batch, Some(&turn), now + 1)
         .await
         .unwrap();
     let b = queue::load(&txn, "owner", "root", &b.request_id)
@@ -435,7 +415,7 @@ async fn coordination_attempts_survive_a_lost_lease() {
     for attempt in 1..=3 {
         let txn = db.begin().await.unwrap();
         let time = now + i64::from(attempt) * 61_000;
-        queue::coordination::reserve(&txn, &mut session, &head, time, Vec::new(), &[], None)
+        queue::coordination::reserve(&txn, &mut session, &head, time, &[], None)
             .await
             .unwrap()
             .batch()
@@ -450,19 +430,11 @@ async fn coordination_attempts_survive_a_lost_lease() {
     assert!(queue::coordination::exhausted(&head));
     let txn = db.begin().await.unwrap();
     assert!(
-        queue::coordination::reserve(
-            &txn,
-            &mut session,
-            &head,
-            now + 244_000,
-            Vec::new(),
-            &[],
-            None
-        )
-        .await
-        .unwrap()
-        .batch()
-        .is_none()
+        queue::coordination::reserve(&txn, &mut session, &head, now + 244_000, &[], None)
+            .await
+            .unwrap()
+            .batch()
+            .is_none()
     );
     queue::fail_unactivated(
         &txn,
@@ -722,12 +694,11 @@ async fn workbench_dispatch_proposals_are_scoped_and_activation_is_atomic() {
     let c = queue::enqueue(&txn, "owner", "root", &input("c", "Work C"), None, 4, ms)
         .await
         .unwrap();
-    let (batch, request) =
-        queue::coordination::reserve(&txn, &mut root, &b, ms, Vec::new(), &[], None)
-            .await
-            .unwrap()
-            .batch()
-            .unwrap();
+    let (batch, request) = queue::coordination::reserve(&txn, &mut root, &b, ms, &[], None)
+        .await
+        .unwrap()
+        .batch()
+        .unwrap();
     assert!(!request.messages[0].text.contains("selected-device"));
     let scope = request
         .messages
@@ -765,7 +736,7 @@ async fn workbench_dispatch_proposals_are_scoped_and_activation_is_atomic() {
             .derive_model_output_envelope(&turn, &accepted.input_envelopes)
             .unwrap(),
     );
-    queue::coordination::settle(&txn, &batch, Some(&turn), ms + 1, &Default::default())
+    queue::coordination::settle(&txn, &batch, Some(&turn), ms + 1)
         .await
         .unwrap();
     txn.commit().await.unwrap();

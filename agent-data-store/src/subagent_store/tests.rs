@@ -1,0 +1,522 @@
+use super::*;
+use crate::entity;
+use desk_diagnose_core::subagent::policy;
+use sea_orm::{Database, DatabaseConnection, Schema};
+
+async fn db() -> DatabaseConnection {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    entity::register_schema(sea_orm::SchemaBuilder::new(Schema::new(
+        db.get_database_backend(),
+    )))
+    .sync(&db)
+    .await
+    .unwrap();
+    db
+}
+
+fn label() -> DataEnvelope {
+    desk_diagnose_core::model_message_labels::model_bound_user_message(
+        "issuing".into(),
+        "Check the disks".into(),
+        desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+            connection_id: "gateway".into(),
+            connection_revision: 1,
+            model_id: "model".into(),
+            profile_revision: 1,
+        },
+    )
+    .unwrap()
+    .data_envelope
+    .unwrap()
+}
+
+async fn create(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<(subagent_row::Model, bool), AgentStoreError> {
+    let label = label();
+    create_on(
+        db,
+        NewSubAgent {
+            subagent_id: id,
+            child_conversation_id: &format!("child-{id}"),
+            root_conversation_id: "root",
+            actor_id: "1",
+            device_id: "",
+            origin_key: &format!("create:{id}"),
+            name: "Disk checker",
+            instructions: "Check disks",
+            devices: None,
+            creation_label: &label,
+            limits: policy::initial().limits,
+            now_ms: 1,
+        },
+    )
+    .await
+}
+
+fn assign(title: &str) -> AssignRequest {
+    AssignRequest {
+        subagent_id: String::new(),
+        title: title.into(),
+        details: String::new(),
+        acceptance_criteria: vec![],
+    }
+}
+
+async fn pending(db: &DatabaseConnection, direction: MailboxDirection, owner: &str) -> Vec<String> {
+    pending_on(db, direction, owner, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.kind)
+        .collect()
+}
+
+#[tokio::test]
+async fn creation_replays_and_is_bounded_per_main_conversation() {
+    let db = db().await;
+    let (first, created) = create(&db, "a").await.unwrap();
+    assert!(created);
+    let (replayed, created) = create(&db, "a").await.unwrap();
+    assert!(!created);
+    assert_eq!(replayed, first);
+    create(&db, "b").await.unwrap();
+    // The default policy keeps two subagents per main conversation.
+    assert!(matches!(
+        create(&db, "c").await,
+        Err(AgentStoreError::Invalid(CAPACITY))
+    ));
+    // Deleting one frees its place.
+    delete_on(&db, &first, 2).await.unwrap();
+    assert!(create(&db, "c").await.unwrap().1);
+    assert_eq!(live_on(&db, "root", "1").await.unwrap().len(), 2);
+    assert!(matches!(
+        find_on(&db, "root", "1", "a").await,
+        Err(AgentStoreError::Invalid(UNKNOWN_SUBAGENT))
+    ));
+}
+
+#[tokio::test]
+async fn tasks_flow_through_the_mailbox_to_each_side() {
+    let db = db().await;
+    let (subagent, _) = create(&db, "a").await.unwrap();
+    let task = assign_on(
+        &db,
+        &subagent,
+        "t1",
+        "group",
+        "assign:1",
+        &assign("Check /var"),
+        &label(),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    // A replay of the same call assigns nothing new.
+    assert_eq!(
+        assign_on(
+            &db,
+            &subagent,
+            "t2",
+            "group",
+            "assign:1",
+            &assign("Check /var"),
+            &label(),
+            None,
+            1
+        )
+        .await
+        .unwrap(),
+        task
+    );
+    assert_eq!(
+        pending(&db, MailboxDirection::ToSubAgent, "a").await,
+        ["task_assigned"]
+    );
+    // The subagent starts and finishes the task; each change reaches main.
+    let (task, subagent) = change_task_on(
+        &db,
+        &subagent,
+        &task,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::InProgress,
+            result: None,
+            by: TaskActor::Subagent,
+        },
+        &label(),
+        2,
+    )
+    .await
+    .unwrap();
+    let result = SubAgentTaskResult {
+        summary: "/var/log uses 80%".into(),
+        evidence_refs: vec![],
+    };
+    // A stale revision is rejected.
+    assert!(matches!(
+        change_task_on(
+            &db,
+            &subagent,
+            &task,
+            TaskChange {
+                expected_revision: 1,
+                state: SubAgentTaskState::Done,
+                result: Some(&result),
+                by: TaskActor::Subagent,
+            },
+            &label(),
+            3,
+        )
+        .await,
+        Err(AgentStoreError::Invalid(REVISION_CONFLICT))
+    ));
+    let (done, subagent) = change_task_on(
+        &db,
+        &subagent,
+        &task,
+        TaskChange {
+            expected_revision: 2,
+            state: SubAgentTaskState::Done,
+            result: Some(&result),
+            by: TaskActor::Subagent,
+        },
+        &label(),
+        3,
+    )
+    .await
+    .unwrap();
+    assert_eq!(done.ended_seq, Some(1));
+    assert_eq!(subagent.ended_seq, 1);
+    assert_eq!(task_view(&done).unwrap().result, Some(result.clone()));
+    assert_eq!(
+        pending(&db, MailboxDirection::ToMain, "root").await,
+        ["task_state_changed", "task_state_changed"]
+    );
+    // An ended task cannot change again, not even by the main agent.
+    assert!(matches!(
+        change_task_on(
+            &db,
+            &subagent,
+            &done,
+            TaskChange {
+                expected_revision: 3,
+                state: SubAgentTaskState::Cancelled,
+                result: None,
+                by: TaskActor::MainAgent,
+            },
+            &label(),
+            4,
+        )
+        .await,
+        Err(AgentStoreError::Invalid(TASK_ENDED))
+    ));
+    // The owner's read position counts ended tasks after it.
+    assert_eq!(unread_count_on(&db, &subagent).await.unwrap(), 1);
+    mark_read_on(&db, &subagent, 9).await.unwrap();
+    let subagent = find_on(&db, "root", "1", "a").await.unwrap();
+    assert_eq!(subagent.owner_read_seq, 1);
+    assert_eq!(unread_count_on(&db, &subagent).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_cancellation_reaches_the_subagent_and_the_main_agent_unless_it_cancelled() {
+    let db = db().await;
+    let (subagent, _) = create(&db, "a").await.unwrap();
+    let by_main = assign_on(
+        &db,
+        &subagent,
+        "t1",
+        "group",
+        "assign:1",
+        &assign("One"),
+        &label(),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    let by_owner = assign_on(
+        &db,
+        &subagent,
+        "t2",
+        "group",
+        "assign:2",
+        &assign("Two"),
+        &label(),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    let (_, subagent) = change_task_on(
+        &db,
+        &subagent,
+        &by_main,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::Cancelled,
+            result: None,
+            by: TaskActor::MainAgent,
+        },
+        &label(),
+        2,
+    )
+    .await
+    .unwrap();
+    assert!(
+        pending(&db, MailboxDirection::ToMain, "root")
+            .await
+            .is_empty()
+    );
+    change_task_on(
+        &db,
+        &subagent,
+        &by_owner,
+        TaskChange {
+            expected_revision: 1,
+            state: SubAgentTaskState::Cancelled,
+            result: None,
+            by: TaskActor::Owner,
+        },
+        &label(),
+        3,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pending(&db, MailboxDirection::ToSubAgent, "a").await,
+        [
+            "task_assigned",
+            "task_assigned",
+            "task_cancelled",
+            "task_cancelled"
+        ]
+    );
+    assert_eq!(
+        pending(&db, MailboxDirection::ToMain, "root").await,
+        ["task_state_changed"]
+    );
+    // A main agent cannot record a subagent's progress.
+    let other = assign_on(
+        &db,
+        &subagent,
+        "t3",
+        "group",
+        "assign:3",
+        &assign("Three"),
+        &label(),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    let subagent = find_on(&db, "root", "1", "a").await.unwrap();
+    assert!(
+        change_task_on(
+            &db,
+            &subagent,
+            &other,
+            TaskChange {
+                expected_revision: 1,
+                state: SubAgentTaskState::Done,
+                result: None,
+                by: TaskActor::MainAgent,
+            },
+            &label(),
+            4,
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_source_end_cancels_only_its_own_group_and_claims_consume_once() {
+    let db = db().await;
+    let (subagent, _) = create(&db, "a").await.unwrap();
+    assign_on(
+        &db,
+        &subagent,
+        "goal-task",
+        "goal-group",
+        "assign:1",
+        &assign("Goal"),
+        &label(),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    assign_on(
+        &db,
+        &subagent,
+        "chat-task",
+        "chat-group",
+        "assign:2",
+        &assign("Chat"),
+        &label(),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    let groups = ["goal-group".to_string()];
+    assert!(
+        group_tasks_unfinished_on(&db, "root", &groups)
+            .await
+            .unwrap()
+    );
+    let affected = subagents_with_group_tasks_on(&db, "root", &groups)
+        .await
+        .unwrap();
+    assert_eq!(affected.len(), 1);
+    let (cancelled, _) =
+        cancel_unfinished_on(&db, &affected[0], Some(&groups), TaskActor::SourceEnded, 2)
+            .await
+            .unwrap();
+    assert_eq!(cancelled, 1);
+    assert!(
+        !group_tasks_unfinished_on(&db, "root", &groups)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        task_on(&db, "a", "chat-task").await.unwrap().state,
+        SubAgentTaskState::Todo.as_str()
+    );
+    // Claiming marks entries consumed exactly once.
+    let rows = pending_on(&db, MailboxDirection::ToSubAgent, "a", 100)
+        .await
+        .unwrap();
+    let entries = claimed_entries_on(&db, &rows).await.unwrap();
+    assert_eq!(entries[0].subagent_name, "Disk checker");
+    consume_on(&db, &rows, "turn-1", 3).await.unwrap();
+    assert!(consume_on(&db, &rows, "turn-2", 4).await.is_err());
+    assert!(
+        pending(&db, MailboxDirection::ToSubAgent, "a")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn an_activation_renews_the_quota_and_a_stale_activation_cannot_charge() {
+    let db = db().await;
+    let (subagent, _) = create(&db, "a").await.unwrap();
+    let mut limits = policy::initial().limits;
+    limits.activation_model_calls = 1;
+    let active = begin_activation_on(&db, &subagent, limits, 2)
+        .await
+        .unwrap();
+    let call = Usage {
+        model_calls: 1,
+        tool_calls: 0,
+        tokens: 100,
+    };
+    assert_eq!(charge_on(&db, "a", 1, call).await.unwrap(), Ok(()));
+    assert_eq!(
+        charge_on(&db, "a", 1, call).await.unwrap(),
+        Err(BudgetDimension::ModelCalls)
+    );
+    let renewed = begin_activation_on(&db, &active, limits, 3).await.unwrap();
+    assert_eq!(renewed.activation, 2);
+    assert!(charge_on(&db, "a", 1, call).await.is_err());
+    assert_eq!(charge_on(&db, "a", 2, call).await.unwrap(), Ok(()));
+}
+
+#[tokio::test]
+async fn deletion_cancels_tasks_voids_input_and_tells_the_main_agent() {
+    let db = db().await;
+    let (subagent, _) = create(&db, "a").await.unwrap();
+    assign_on(
+        &db,
+        &subagent,
+        "t1",
+        "group",
+        "assign:1",
+        &assign("One"),
+        &label(),
+        None,
+        1,
+    )
+    .await
+    .unwrap();
+    let subagent = find_on(&db, "root", "1", "a").await.unwrap();
+    let deleted = delete_on(&db, &subagent, 2).await.unwrap();
+    assert!(deleted.deleted_at_ms.is_some());
+    assert!(
+        pending(&db, MailboxDirection::ToSubAgent, "a")
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        pending(&db, MailboxDirection::ToMain, "root").await,
+        ["task_state_changed", "deleted"]
+    );
+    assert_eq!(
+        task_on(&db, "a", "t1").await.unwrap().state,
+        SubAgentTaskState::Cancelled.as_str()
+    );
+    // Messages and tasks to a deleted subagent are refused.
+    assert!(
+        send_message_on(
+            &db,
+            &deleted,
+            MailboxDirection::ToSubAgent,
+            "message:1",
+            None,
+            "Hello",
+            &label(),
+            None,
+            3
+        )
+        .await
+        .is_err()
+    );
+    purge_on(&db, "a").await.unwrap();
+    assert!(by_child_on(&db, "child-a").await.unwrap().is_none());
+}
+
+#[test]
+fn effective_targets_follow_the_main_conversation_or_a_subset() {
+    use desk_diagnose_core::dynamic_run::AgentInputTarget;
+    let main = [
+        AgentInputTarget::fixed("mac".into()),
+        AgentInputTarget::fixed("linux".into()),
+    ];
+    let mut row = subagent_row::Model {
+        id: 1,
+        subagent_id: "a".into(),
+        actor_id: "1".into(),
+        device_id: String::new(),
+        root_conversation_id: "root".into(),
+        child_conversation_id: "child".into(),
+        origin_key: "origin".into(),
+        name: "n".into(),
+        instructions: "i".into(),
+        creation_label_json: "{}".into(),
+        device_refs_json: None,
+        activation: 0,
+        activation_model_calls: 1,
+        activation_tool_calls: 1,
+        model_calls_used: 0,
+        tool_calls_used: 0,
+        ended_seq: 0,
+        owner_read_seq: 0,
+        deleted_at_ms: None,
+        version: 1,
+        created_at: 0,
+        updated_at: 0,
+    };
+    assert_eq!(effective_targets(&row, &main).unwrap(), main);
+    row.device_refs_json = Some(r#"["linux","gone"]"#.into());
+    assert_eq!(effective_targets(&row, &main).unwrap(), [main[1].clone()]);
+    assert_eq!(
+        resolve_device_refs(&["mac".into()], &main).unwrap(),
+        ["mac"]
+    );
+    assert!(resolve_device_refs(&["gone".into()], &main).is_err());
+}

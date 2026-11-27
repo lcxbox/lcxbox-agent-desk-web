@@ -34,10 +34,9 @@ pub mod skill_package;
 pub mod skill_store;
 pub mod source_lifecycle;
 pub mod source_rows;
+pub mod subagent_store;
 pub mod suppression;
 pub mod workbench;
-pub mod worker_report;
-pub mod worker_request;
 
 use entity::agent_quota as quota;
 use sea_orm::{

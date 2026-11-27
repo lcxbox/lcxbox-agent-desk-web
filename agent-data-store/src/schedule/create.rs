@@ -231,27 +231,18 @@ async fn capture_retrieval_consent_on<C: ConnectionTrait, H: ScheduleHostStores<
         })
         .cloned()
         .ok_or(ScheduleStoreError::Invalid)?;
-    // A child proposes with what its main conversation delegated: the frozen
+    // A subagent proposes with its main conversation's current source: its
     // read selection and owner data, never inputs of its own.
-    let delegated = match session.agent_role.binding() {
-        Some(binding) => {
-            let run = crate::entity::agent_subagent_run::Entity::find()
-                .filter(crate::entity::agent_subagent_run::Column::TaskId.eq(&binding.task_id))
-                .filter(
-                    crate::entity::agent_subagent_run::Column::ChildConversationId
-                        .eq(&session.conversation_id),
-                )
-                .one(db)
-                .await?
-                .ok_or(ScheduleStoreError::NotFound)?;
-            Some(
-                serde_json::from_str::<
-                    desk_diagnose_core::subagent::creation::TaskCreationEnvelope,
-                >(&run.creation_envelope_json)
-                .map_err(|_| ScheduleStoreError::Invalid)?
-                .source,
+    let delegated = match session.agent_role.subagent() {
+        Some(identity) => Some(
+            crate::delegation_group::latest_creation_on(
+                db,
+                &identity.root_conversation_id,
+                &session.actor_id,
             )
-        }
+            .await?
+            .ok_or(ScheduleStoreError::NotFound)?,
+        ),
         None => None,
     };
     let mut owner_input = session.clone();

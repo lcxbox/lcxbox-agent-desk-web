@@ -1,14 +1,11 @@
 //! Delegation group rows: decoded only when the stored columns agree with the
-//! group state, with all of a group's child runs read in bounded pages.
-use crate::entity::{agent_delegation_group as group_row, agent_subagent_run as run_row};
+//! group state.
+use crate::entity::agent_delegation_group as group_row;
 use desk_diagnose_core::subagent::{
-    creation::{CreationEnvelope, TaskCreationEnvelope},
+    creation::CreationEnvelope,
     group::{DelegationGroup, SourceAdmission},
-    state::SubAgentRun,
 };
-use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-};
+use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter};
 
 fn invalid() -> DbErr {
     DbErr::Custom("delegated task is unavailable or its control state changed".into())
@@ -39,7 +36,6 @@ pub fn decode_group(row: &group_row::Model) -> Result<DelegationGroup, DbErr> {
         || i64::try_from(group.parent_input_revision).ok() != Some(row.parent_input_revision)
         || i64::try_from(group.parent_control_revision).ok() != Some(row.parent_control_revision)
         || group.parent_active != row.parent_active
-        || group.limits.deadline_ms != row.deadline_ms
         || admission_label(group.source_admission) != row.source_admission
     {
         return Err(invalid());
@@ -53,26 +49,6 @@ pub fn admission_label(admission: SourceAdmission) -> &'static str {
         SourceAdmission::Paused => "paused",
         SourceAdmission::Closed => "closed",
     }
-}
-
-/// Every child run of a group, read in bounded pages without a cumulative limit.
-pub async fn group_children_on<C: ConnectionTrait>(
-    txn: &C,
-    group: &DelegationGroup,
-) -> Result<Vec<run_row::Model>, DbErr> {
-    group.validate().map_err(|_| invalid())?;
-    let mut pages = run_row::Entity::find()
-        .filter(run_row::Column::GroupId.eq(&group.group_id))
-        .filter(run_row::Column::RootConversationId.eq(&group.root_conversation_id))
-        .filter(run_row::Column::ActorId.eq(&group.actor_id))
-        .filter(run_row::Column::DeviceId.eq(&group.device_id))
-        .order_by_asc(run_row::Column::ChildConversationId)
-        .paginate(txn, 128);
-    let mut children = Vec::new();
-    while let Some(page) = pages.fetch_and_next().await? {
-        children.extend(page);
-    }
-    Ok(children)
 }
 
 #[inline(never)]
@@ -103,30 +79,38 @@ fn creation_for_group(
     Ok(creation)
 }
 
-/// Recheck the task's group and immutable creation source on the caller's transaction.
-pub async fn child_candidate_creation_on<C: ConnectionTrait>(
+/// The source evidence of the main conversation's latest delegation group:
+/// what a subagent's own proposals use as their owner source.
+pub async fn latest_creation_on<C: ConnectionTrait>(
     txn: &C,
-    row: &run_row::Model,
-    run: &SubAgentRun,
-) -> Result<Option<TaskCreationEnvelope>, DbErr> {
-    let group_row = group_row::Entity::find()
-        .filter(group_row::Column::GroupId.eq(&run.binding.group_id))
-        .filter(group_row::Column::RootConversationId.eq(&run.binding.root_conversation_id))
-        .filter(group_row::Column::ActorId.eq(&run.actor_id))
-        .filter(group_row::Column::DeviceId.eq(&run.device_id))
+    root: &str,
+    actor: &str,
+) -> Result<Option<CreationEnvelope>, DbErr> {
+    use sea_orm::QueryOrder;
+    group_row::Entity::find()
+        .filter(group_row::Column::RootConversationId.eq(root))
+        .filter(group_row::Column::ActorId.eq(actor))
+        .order_by_desc(group_row::Column::Id)
         .one(txn)
         .await?
-        .ok_or_else(invalid)?;
-    let group = decode_group(&group_row)?;
-    if group.source_admission != SourceAdmission::Open
-        || group.source_epoch != run.binding.source_epoch
-    {
-        return Ok(None);
-    }
-    let creation: TaskCreationEnvelope =
-        serde_json::from_str(&row.creation_envelope_json).map_err(|_| invalid())?;
-    if creation.source != creation_for_group(&group_row, &group)? {
-        return Err(invalid());
-    }
-    Ok(Some(creation))
+        .as_ref()
+        .map(decode_creation)
+        .transpose()
+}
+
+/// The groups of one goal in this main conversation.
+pub async fn goal_groups_on<C: ConnectionTrait>(
+    txn: &C,
+    root: &str,
+    goal_id: &str,
+) -> Result<Vec<String>, DbErr> {
+    use sea_orm::QuerySelect;
+    group_row::Entity::find()
+        .select_only()
+        .column(group_row::Column::GroupId)
+        .filter(group_row::Column::RootConversationId.eq(root))
+        .filter(group_row::Column::SourceGoalId.eq(goal_id))
+        .into_tuple::<String>()
+        .all(txn)
+        .await
 }
