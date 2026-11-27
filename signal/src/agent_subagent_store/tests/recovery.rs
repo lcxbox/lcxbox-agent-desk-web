@@ -186,7 +186,7 @@ async fn lapsed_child_lease_recovers_only_the_finite_task_and_keeps_its_budget_a
         .unwrap();
     let session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
     assert_eq!(session.turn_state, TurnState::Idle);
-    assert_eq!(session.trigger_origin, TriggerOrigin::DelegatedTask);
+    assert_eq!(session.trigger_origin, TriggerOrigin::SubAgentMailbox);
     assert_eq!(session.agent_role, claimed.session.agent_role);
     assert_eq!(session.lease_token, claimed.session.lease_token + 1);
     assert!(row.lease_deadline.is_none());

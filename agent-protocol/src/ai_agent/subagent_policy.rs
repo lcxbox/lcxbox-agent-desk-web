@@ -1,14 +1,16 @@
-//! Central settings for one-level task creation; not a permission grant.
+//! Central settings for subagents; not a permission grant.
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubAgentLimits {
-    /// Includes approval and native-work waits, across all groups in a root chat.
-    pub max_unfinished_per_root: u32,
-    /// Maximum elapsed time for a new task, including time spent waiting.
-    pub max_task_duration_minutes: u32,
+    /// Subagents one main conversation may keep at a time.
+    pub max_subagents_per_root: u32,
+    /// Model calls a subagent may make after each message or task it receives.
+    pub activation_model_calls: u32,
+    /// Tool calls a subagent may make after each message or task it receives.
+    pub activation_tool_calls: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

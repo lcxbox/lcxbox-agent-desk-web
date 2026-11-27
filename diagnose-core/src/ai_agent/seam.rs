@@ -307,24 +307,27 @@ impl AgentModelDataManifest {
         {
             return Err("agent model manifest does not match its source session");
         }
-        // A main agent can share the delegation ledger, and a child always
-        // spends its own request's. Bind that budget to this exact planner; the
+        // A main agent spends its source's ledger, and a subagent its current
+        // activation's quota. Bind that budget to this exact planner; the
         // host still validates its durable grant.
         if let Some(call) = &request.delegation_call {
             call.validate()?;
-            let planner = match session.agent_role.binding() {
-                None => {
-                    call.task_id.is_none() && call.root_conversation_id == session.conversation_id
+            let planner = match (session.agent_role.subagent(), &call.ledger) {
+                (None, crate::subagent::reservation::CallLedger::Source { group_id, .. }) => {
+                    call.root_conversation_id == session.conversation_id
+                        && session.delegation_group_id.as_ref() == Some(group_id)
                 }
-                Some(binding) => {
-                    call.task_id.as_deref() == Some(binding.task_id.as_str())
-                        && call.root_conversation_id == binding.root_conversation_id
-                        && call.group_id == binding.group_id
+                (
+                    Some(identity),
+                    crate::subagent::reservation::CallLedger::SubAgent { subagent_id, .. },
+                ) => {
+                    *subagent_id == identity.subagent_id
+                        && call.root_conversation_id == identity.root_conversation_id
                 }
+                _ => false,
             };
             if !planner
                 || call.conversation_id != session.conversation_id
-                || session.delegation_group_id.as_ref() != Some(&call.group_id)
                 || call.input_revision != session.input_revision
                 || call.control_revision != session.control_revision
                 || call.planning_lease_token != Some(session.lease_token)

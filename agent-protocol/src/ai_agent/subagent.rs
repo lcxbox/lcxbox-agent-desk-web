@@ -1,148 +1,92 @@
-//! Owner-visible delegation state. These values never carry execution authority.
+//! Owner-visible subagent state. These values never carry execution authority.
+//!
+//! A subagent is a persistent agent with its own conversation. The main agent
+//! assigns it tasks; the subagent decides how to complete them and records
+//! each task's state. Both sides can also send ordinary messages.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wincode::{SchemaRead, SchemaWrite};
 
-pub const MAX_SUBAGENT_PAGE_SIZE: u32 = 20;
-pub const MAX_SUBAGENT_REPORT_BYTES: usize = 32 * 1024;
-pub const MAX_SUBAGENT_REPORT_ITEMS: usize = 32;
-pub const MAX_SUBAGENT_REPORT_ITEM_BYTES: usize = 2 * 1024;
-pub const MAX_SUBAGENT_REPORT_REFERENCES: usize = 200;
+pub const MAX_SUBAGENT_TASK_PAGE_SIZE: u32 = 50;
+pub const MAX_SUBAGENT_TASK_SUMMARY_BYTES: usize = 32 * 1024;
+pub const MAX_SUBAGENT_EVIDENCE_REFS: usize = 200;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum SubAgentState {
-    Queued,
-    Running,
-    WaitingApproval,
-    WaitingWork,
-    WaitingResource,
-    WaitingSource,
-    Cancelling,
-    Completed,
-    Failed,
+pub enum SubAgentTaskState {
+    Todo,
+    InProgress,
+    Blocked,
+    Done,
+    Unable,
     Cancelled,
-    WaitingInput,
 }
 
-impl SubAgentState {
+impl SubAgentTaskState {
+    pub const ALL: [Self; 6] = [
+        Self::Todo,
+        Self::InProgress,
+        Self::Blocked,
+        Self::Done,
+        Self::Unable,
+        Self::Cancelled,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Queued => "queued",
-            Self::Running => "running",
-            Self::WaitingApproval => "waiting_approval",
-            Self::WaitingInput => "waiting_input",
-            Self::WaitingWork => "waiting_work",
-            Self::WaitingResource => "waiting_resource",
-            Self::WaitingSource => "waiting_source",
-            Self::Cancelling => "cancelling",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+            Self::Unable => "unable",
             Self::Cancelled => "cancelled",
         }
     }
 
-    pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == value)
+    }
+
+    /// An ended task can no longer change. The subagent itself never ends.
+    pub const fn is_ended(self) -> bool {
+        matches!(self, Self::Done | Self::Unable | Self::Cancelled)
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SubAgentWaitReason {
-    OwnerApproval,
-    BackgroundWork,
-    ModelCapacity,
-    WriterCapacity,
-    SourcePaused,
-    DeviceUnavailable,
-    MainAgentReply,
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskAssessment {
-    Complete,
-    Unable,
-    Pending,
-}
-
-/// Runtime-generated result metadata. Complete means the run ended, not business success.
-/// Authority-controlled identifiers, revisions and status are deliberately absent.
+/// What the subagent reported for a task. The host records it without
+/// verifying completion; the main agent judges it.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
 )]
 #[serde(deny_unknown_fields)]
-pub struct TaskFinalReport {
-    pub assessment: TaskAssessment,
+pub struct SubAgentTaskResult {
     pub summary: String,
-    pub findings: Vec<String>,
-    pub delivered: Vec<String>,
-    pub remaining: Vec<String>,
+    /// Result ids in the subagent's conversation that support the summary.
     pub evidence_refs: Vec<String>,
-    pub receipt_refs: Vec<String>,
-    pub reason: Option<String>,
 }
 
-impl TaskFinalReport {
+impl SubAgentTaskResult {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.summary.trim().is_empty() || self.summary.len() > MAX_SUBAGENT_REPORT_BYTES {
-            return Err("invalid task report summary");
+        if self.summary.trim().is_empty() || self.summary.len() > MAX_SUBAGENT_TASK_SUMMARY_BYTES {
+            return Err("invalid task result summary");
         }
-        for values in [&self.findings, &self.delivered, &self.remaining] {
-            if values.len() > MAX_SUBAGENT_REPORT_ITEMS
-                || values.iter().any(|value| {
-                    value.trim().is_empty() || value.len() > MAX_SUBAGENT_REPORT_ITEM_BYTES
-                })
-            {
-                return Err("invalid task report items");
-            }
-        }
-        for refs in [&self.evidence_refs, &self.receipt_refs] {
-            if refs.len() > MAX_SUBAGENT_REPORT_REFERENCES
-                || refs.iter().any(|value| {
-                    value.is_empty()
-                        || value.len() > 256
-                        || !value.bytes().all(|byte| {
-                            byte.is_ascii_alphanumeric()
-                                || matches!(byte, b'-' | b'_' | b':' | b'.')
-                        })
-                })
-            {
-                return Err("invalid task report references");
-            }
-            let unique: std::collections::BTreeSet<_> = refs.iter().collect();
-            if unique.len() != refs.len() {
-                return Err("duplicate task report references");
-            }
-        }
-        if self.reason.as_ref().is_some_and(|reason| {
-            reason.trim().is_empty() || reason.len() > MAX_SUBAGENT_REPORT_ITEM_BYTES
-        }) {
-            return Err("invalid task report reason");
-        }
-        match self.assessment {
-            TaskAssessment::Complete if !self.remaining.is_empty() => {
-                return Err("completed assessment contains remaining work");
-            }
-            TaskAssessment::Unable | TaskAssessment::Pending if self.reason.is_none() => {
-                return Err("unfinished assessment requires a reason");
-            }
-            _ => {}
-        }
-        if serde_json::to_vec(self)
-            .map_err(|_| "invalid task report encoding")?
-            .len()
-            > MAX_SUBAGENT_REPORT_BYTES
+        if self.evidence_refs.len() > MAX_SUBAGENT_EVIDENCE_REFS
+            || self.evidence_refs.iter().any(|value| {
+                value.is_empty()
+                    || value.len() > 256
+                    || !value.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.')
+                    })
+            })
         {
-            return Err("task report exceeds the result limit");
+            return Err("invalid task result references");
+        }
+        let unique: std::collections::BTreeSet<_> = self.evidence_refs.iter().collect();
+        if unique.len() != self.evidence_refs.len() {
+            return Err("duplicate task result references");
         }
         Ok(())
     }
@@ -151,126 +95,53 @@ impl TaskFinalReport {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
 )]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum SubAgentSource {
-    UserInput {
-        input_revision: u64,
-    },
-    Goal {
-        goal_id: String,
-    },
-    ScheduledOccurrence {
-        schedule_id: String,
-        occurrence_id: String,
-    },
-    IssueSubscription {
-        subscription_id: String,
-        work_id: String,
-        request_id: String,
-    },
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
 #[serde(deny_unknown_fields)]
-pub struct AiAgentSubAgentSummary {
+pub struct AiAgentSubAgentTask {
     pub task_id: String,
-    pub worker_id: String,
-    /// Recovery selector for this child; every read and decision rechecks ownership.
-    pub child_session_id: String,
-    pub group_id: String,
-    pub name: String,
-    pub state: SubAgentState,
-    pub wait_reason: Option<SubAgentWaitReason>,
-    pub input_revision: u64,
-    pub control_revision: u64,
-    pub state_revision: u64,
-    pub source_goal_id: Option<String>,
-    pub source: SubAgentSource,
+    pub subagent_id: String,
+    pub title: String,
+    pub details: String,
+    pub acceptance_criteria: Vec<String>,
+    pub state: SubAgentTaskState,
+    pub result: Option<SubAgentTaskResult>,
+    pub revision: u64,
+    /// Position among this subagent's ended tasks, for the owner's read state.
+    pub ended_seq: Option<u64>,
     pub created_at: String,
     pub updated_at: String,
 }
 
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct AiAgentSubAgentResult {
-    pub task: AiAgentSubAgentSummary,
-    pub objective: String,
-    pub acceptance_criteria: Vec<String>,
-    pub report: Option<TaskFinalReport>,
-    pub failure_reason: Option<String>,
-    pub reports: AiAgentSubAgentReports,
-    pub open_question: Option<AiAgentSubAgentQuestion>,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SubAgentReportKind {
-    Progress,
-    NeedsInput,
-    Completed,
-    Failed,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
-pub struct AiAgentSubAgentReport {
-    pub report_id: String,
-    pub seq: u64,
-    pub kind: SubAgentReportKind,
-    pub summary: String,
-    pub question: Option<String>,
-    pub evidence_refs: Vec<String>,
-    pub receipt_refs: Vec<String>,
-}
-
-#[derive(
     Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
 )]
-pub struct AiAgentSubAgentReports {
-    pub items: Vec<AiAgentSubAgentReport>,
-    pub next_before_seq: Option<u64>,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
-pub struct AiAgentSubAgentQuestion {
-    pub question_id: String,
-    pub text: String,
-    pub deadline_unix_ms: Option<i64>,
-}
-
-/// Durable attention/progress notification. Reading it in the UI does not mark
-/// a result as observed or interpreted by the main model.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
 #[serde(deny_unknown_fields)]
-pub struct AiAgentSubAgentEvent {
-    pub event_id: String,
-    pub task: AiAgentSubAgentSummary,
-    pub parent_input_revision: u64,
-    pub parent_control_revision: u64,
-    pub created_at: String,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct AiAgentSubAgentPage {
-    pub items: Vec<AiAgentSubAgentSummary>,
-    pub total: u64,
-    pub unfinished: u64,
+pub struct AiAgentSubAgentTaskPage {
+    pub items: Vec<AiAgentSubAgentTask>,
     pub next_cursor: Option<String>,
-    pub has_more: bool,
+}
+
+/// One subagent as shown in the main conversation's tab bar.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct AiAgentSubAgentSummary {
+    pub subagent_id: String,
+    /// The child conversation; clients read it, its questions and its
+    /// approvals through the ordinary session APIs.
+    pub child_session_id: String,
+    pub name: String,
+    /// Absent when the subagent follows all of the main conversation's devices.
+    pub device_refs: Option<Vec<String>>,
+    pub version: u64,
+    pub unfinished_tasks: u32,
+    pub pending_question: bool,
+    pub pending_approval: bool,
+    /// Tasks that ended after the owner's read position.
+    pub unread_tasks: u32,
+    pub read_through_seq: u64,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(
@@ -278,50 +149,15 @@ pub struct AiAgentSubAgentPage {
 )]
 #[serde(deny_unknown_fields)]
 pub struct AiAgentDelegationSnapshot {
+    /// Set on a child session: its main conversation and its own subagent id.
     pub parent_session_id: Option<String>,
-    pub task: Option<AiAgentSubAgentSummary>,
-    pub tasks: Option<AiAgentSubAgentPage>,
-    /// Include every unfinished child, even when it is outside the recent page.
-    pub active_tasks: Vec<AiAgentSubAgentSummary>,
-    /// Bounded oldest unread tasks needing owner attention, including old groups.
-    pub attention_tasks: Vec<AiAgentSubAgentSummary>,
-    pub attention_count: u64,
-}
-
-/// Owner controls use input/control fencing; progress revisions are observational.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct AiAgentSubAgentControl {
-    pub client_request_id: String,
-    pub task_id: String,
-    pub expected_input_revision: u64,
-    pub expected_control_revision: u64,
-    pub action: SubAgentControlAction,
+    pub subagent_id: Option<String>,
+    /// Set on a main conversation: its subagents, bounded by the policy limit.
+    pub subagents: Vec<AiAgentSubAgentSummary>,
 }
 
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
-)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum SubAgentControlAction {
-    Cancel,
-    Adjust {
-        message: String,
-        client_timezone: String,
-    },
-    Reply {
-        question_id: String,
-        message: String,
-    },
-    BeginAnswer {
-        question_id: String,
-    },
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SubAgentStopChoice {
@@ -329,7 +165,8 @@ pub enum SubAgentStopChoice {
     MainOnly,
 }
 
-/// Absence of a choice is valid only if the transaction finds no unfinished child.
+/// Absence of a choice is valid only if the transaction finds no subagent with
+/// unfinished work.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
 )]
@@ -348,5 +185,52 @@ pub struct AiAgentStopControl {
 pub struct AiAgentStopResult {
     pub input_revision: u64,
     pub control_revision: u64,
-    pub stopped_subagents: Vec<AiAgentSubAgentSummary>,
+    /// Subagents whose current work was stopped.
+    pub stopped_subagents: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_states_round_trip_and_only_three_end_a_task() {
+        for state in SubAgentTaskState::ALL {
+            assert_eq!(SubAgentTaskState::parse(state.as_str()), Some(state));
+            assert_eq!(
+                serde_json::to_value(state).unwrap(),
+                serde_json::json!(state.as_str())
+            );
+        }
+        assert_eq!(SubAgentTaskState::parse("finished"), None);
+        let ended: Vec<_> = SubAgentTaskState::ALL
+            .into_iter()
+            .filter(|state| state.is_ended())
+            .collect();
+        assert_eq!(
+            ended,
+            [
+                SubAgentTaskState::Done,
+                SubAgentTaskState::Unable,
+                SubAgentTaskState::Cancelled
+            ]
+        );
+    }
+
+    #[test]
+    fn a_task_result_needs_a_summary_and_unique_short_references() {
+        let result = |summary: &str, refs: &[&str]| SubAgentTaskResult {
+            summary: summary.into(),
+            evidence_refs: refs.iter().map(|value| value.to_string()).collect(),
+        };
+        assert!(result("Disk is 91% full", &["r1", "r2"]).validate().is_ok());
+        assert!(result(" ", &[]).validate().is_err());
+        assert!(result("ok", &["r1", "r1"]).validate().is_err());
+        assert!(result("ok", &["has space"]).validate().is_err());
+        assert!(
+            result(&"x".repeat(MAX_SUBAGENT_TASK_SUMMARY_BYTES + 1), &[])
+                .validate()
+                .is_err()
+        );
+    }
 }

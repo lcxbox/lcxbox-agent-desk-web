@@ -1234,7 +1234,7 @@ mod tests {
             "load_conversation_history",
             "read_conversation_attachment",
             "request_directory",
-            "send_subagent_request",
+            "create_subagent",
         ] {
             let message = load(name);
             assert!(

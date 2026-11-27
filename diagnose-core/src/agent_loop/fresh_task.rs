@@ -177,24 +177,22 @@ pub async fn resume_claimed_fresh_task_permission_turn(
     drive_claimed(deps, session, turn_id, Some(bridge), sink).await
 }
 
-/// Continue the same published occurrence after a durable child wait resolved.
-/// This adds no user input, resets no counters and creates no task authorization.
-pub async fn resume_claimed_fresh_task_children_turn(
+/// Continue the same published occurrence with a new planning round after
+/// updates for its tasks arrived: the claim appended them and assigned the
+/// round its own turn id. This adds no user input, resets no counters and
+/// creates no task authorization.
+pub async fn resume_claimed_fresh_task_updates_turn(
     deps: &LoopDeps<'_>,
     session: PersistedAgentSession,
     definition: &ScheduledTaskDefinition,
     source: &CreationEnvelope,
     run_id: &str,
-    wait_id: &str,
     sink: &mut dyn TurnSink,
 ) -> Result<LoopOutcome, AgentError> {
-    let denied = || {
-        crate::subagent::invalid("published child dependency requires its original paired claim")
-    };
+    let denied =
+        || crate::subagent::invalid("published task updates require their original paired claim");
     let policy = deps.model.model_egress_policy()?.ok_or_else(denied)?;
     validate_source_context(&session, definition, source, &policy.destination)?;
-    let wait = session.ready_subagent_wait.as_ref().ok_or_else(denied)?;
-    wait.validate().map_err(crate::subagent::invalid)?;
     if deps.heartbeat.is_none()
         || deps.session_seam.subagents(&session).is_none()
         || !session.agent_role.is_main()
@@ -207,69 +205,8 @@ pub async fn resume_claimed_fresh_task_children_turn(
         || session.conversation_id != run_id
         || session.input_revision != 1
         || session.current_request_id.as_deref() != Some(run_id)
-        || session.current_turn_id.as_deref() != Some(format!("{run_id}-turn").as_str())
-        || wait.wait_id != wait_id
-        || wait.parent_input_revision != session.input_revision
-        || wait.parent_control_revision != session.control_revision
-        || session.delegation_group_id.as_deref() != Some(wait.group_id.as_str())
+        || session.current_turn_id.as_deref() == Some(format!("{run_id}-turn").as_str())
         || session.subagent_wait.is_some()
-        || session.terminal_error.is_some()
-        || session.terminal_permission_request_id.is_some()
-        || !session.unclosed_tool_call_ids().is_empty()
-        || !session.execution_state.states().is_empty()
-        || session
-            .permission_requests
-            .iter()
-            .any(|request| !request.state.is_terminal())
-    {
-        return Err(denied());
-    }
-    let turn_id = session.current_turn_id.clone().ok_or_else(denied)?;
-    drive_claimed(deps, session, turn_id, None, sink).await
-}
-
-/// Interpret a genuine child status event using the original published source.
-/// The notification restricts the tool catalog and final dispatch to existing
-/// dependency facts; no user input, clock, counter or task quota is restarted.
-pub async fn resume_claimed_fresh_task_notification_turn(
-    deps: &LoopDeps<'_>,
-    session: PersistedAgentSession,
-    definition: &ScheduledTaskDefinition,
-    source: &CreationEnvelope,
-    run_id: &str,
-    message_id: &str,
-    sink: &mut dyn TurnSink,
-) -> Result<LoopOutcome, AgentError> {
-    let denied = || {
-        crate::subagent::invalid("published child notification requires its original paired claim")
-    };
-    let policy = deps.model.model_egress_policy()?.ok_or_else(denied)?;
-    validate_source_context(&session, definition, source, &policy.destination)?;
-    let notice = session
-        .ready_subagent_notification
-        .as_ref()
-        .ok_or_else(denied)?;
-    notice.validate().map_err(crate::subagent::invalid)?;
-    if deps.heartbeat.is_none()
-        || deps.session_seam.subagents(&session).is_none()
-        || session.surface != AgentSessionSurface::AiAgent
-        || !session.is_subagent_result_turn()
-        || session.trigger_origin != TriggerOrigin::ScheduledTask
-        || session.turn_state != TurnState::Running
-        || session.main_stopped
-        || session.lease_token <= 1
-        || session.version <= 2
-        || session.conversation_id != run_id
-        || session.input_revision != 1
-        || session.current_request_id.as_deref() != Some(run_id)
-        || session.current_turn_id.as_deref() != Some(format!("{run_id}-turn").as_str())
-        || notice.message_id != message_id
-        || notice.parent_input_revision != session.input_revision
-        || notice.parent_control_revision != session.control_revision
-        || notice.accepted_response_message_id.is_some()
-        || session.delegation_group_id.as_deref() != Some(notice.group_id.as_str())
-        || session.subagent_wait.is_some()
-        || session.ready_subagent_wait.is_some()
         || session.terminal_error.is_some()
         || session.terminal_permission_request_id.is_some()
         || !session.unclosed_tool_call_ids().is_empty()

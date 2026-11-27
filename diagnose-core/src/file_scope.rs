@@ -624,7 +624,7 @@ impl PersistedAgentSession {
             .map_or(device_id, |id| transaction::storage_device_id(&subject, id));
         if self.device_id != storage_device
             && !(self.device_id.is_empty()
-                && self.agent_role.binding().is_some()
+                && self.agent_role.subagent().is_some()
                 && self.admits_agent_device(device_id))
         {
             return Err(FileScopeError::WrongSubject);
@@ -633,15 +633,15 @@ impl PersistedAgentSession {
         Ok(subject)
     }
 
-    /// Children have no user conversation intent. Their original session is an
-    /// owner control selector, never a new user input or a grant from the parent.
+    /// A subagent has no client conversation intent; its own conversation is
+    /// the owner's control selector, never a grant from its main conversation.
     pub fn file_scope_selector(&self) -> Option<&str> {
         if self.surface != AgentSessionSurface::AiAgent {
             return None;
         }
-        if let Some(binding) = self.agent_role.binding() {
+        if let Some(identity) = self.agent_role.subagent() {
             if self.client_conversation_id.is_some()
-                || binding.validate(&self.conversation_id).is_err()
+                || identity.validate(&self.conversation_id).is_err()
             {
                 return None;
             }

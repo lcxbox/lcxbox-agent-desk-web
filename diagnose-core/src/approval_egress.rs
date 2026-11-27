@@ -904,30 +904,12 @@ mod tests {
     }
 
     #[test]
-    fn child_reviews_use_the_root_switch_and_frozen_owner_evidence() {
-        use crate::subagent::{AgentRole, DelegatedTaskBinding, DelegationSource};
+    fn subagent_reviews_use_the_main_agents_latest_assignment() {
         let mut session = source_review_session();
-        let owner = session.conversation.remove(0);
+        let assignment = session.conversation[0].clone();
         session.conversation_id = "child".into();
-        session.trigger_origin = crate::session::TriggerOrigin::DelegatedTask;
-        session.delegated_owner_requirement = Some(Box::new(owner.clone()));
-        session.agent_role = AgentRole::SubAgent {
-            binding: Box::new(DelegatedTaskBinding {
-                targets: vec![crate::dynamic_run::AgentInputTarget::fixed(
-                    session.device_id.clone(),
-                )],
-                root_conversation_id: "conversation".into(),
-                group_id: "group".into(),
-                task_id: "task".into(),
-                source: DelegationSource::UserInput { input_revision: 1 },
-                objective: "Model task is not owner authority".into(),
-                acceptance_criteria: vec!["Report actual output".into()],
-                input_revision: 1,
-                control_revision: 1,
-                source_epoch: 1,
-                deadline_ms: 60_000,
-            }),
-        };
+        session.trigger_origin = crate::session::TriggerOrigin::SubAgentMailbox;
+        session.agent_role = crate::subagent::AgentRole::subagent_for_test("conversation");
         for source in [
             ApprovalSource::ManagerCommand {
                 work_id: "12".into(),
@@ -938,7 +920,7 @@ mod tests {
             },
         ] {
             let authorized = authorize_projected_source(&session, source).unwrap();
-            assert!(authorized.prompt.contains(&owner.text));
+            assert!(authorized.prompt.contains(&assignment.text));
             // The prompt is generated once per candidate and carries no digest.
             assert!(matches!(&authorized.prompt_envelope.content,
                 ContentRef::Projection { projection, size_bytes, .. }
@@ -948,33 +930,13 @@ mod tests {
                 authorized
                     .source_audit
                     .envelope_ids
-                    .contains(&exported_id(&authorized, &owner))
+                    .contains(&exported_id(&authorized, &assignment))
             );
         }
-        for invalid in 0..3 {
-            let mut altered = session.clone();
-            match invalid {
-                0 => {
-                    let AgentRole::SubAgent { binding } = &mut altered.agent_role else {
-                        unreachable!()
-                    };
-                    binding.root_conversation_id = "other".into();
-                }
-                1 => altered.actor_id = "other-owner".into(),
-                2 => altered.device_id = "other-device".into(),
-                _ => unreachable!(),
-            }
-            assert!(
-                authorize_projected_source(
-                    &altered,
-                    ApprovalSource::ManagerCommand {
-                        work_id: "12".into()
-                    }
-                )
-                .is_err()
-            );
-        }
-        session.delegated_owner_requirement = None;
+        // Without an assignment the action has no basis.
+        session
+            .conversation
+            .retain(|message| message.role != ChatRole::User);
         assert!(
             authorize_projected_source(
                 &session,

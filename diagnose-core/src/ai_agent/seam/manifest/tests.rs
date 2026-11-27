@@ -184,12 +184,14 @@ fn main_agent_budget_reservations_do_not_turn_its_data_request_into_a_child_requ
         reservation_id: "budget".into(),
         logical_call_id: "model-call".into(),
         root_conversation_id: session.conversation_id.clone(),
-        group_id: "group".into(),
         conversation_id: session.conversation_id.clone(),
-        task_id: None,
+        ledger: crate::subagent::reservation::CallLedger::Source {
+            group_id: "group".into(),
+            source_epoch: 1,
+            source_goal_upper: None,
+        },
         kind: DelegationCallKind::Model,
         arguments_sha256: "a".repeat(64),
-        source_epoch: 1,
         input_revision: session.input_revision,
         control_revision: session.control_revision,
         planning_lease_token: Some(session.lease_token),
@@ -199,7 +201,6 @@ fn main_agent_budget_reservations_do_not_turn_its_data_request_into_a_child_requ
             tool_calls: 0,
             tokens: 100,
         },
-        source_goal_upper: None,
     };
     reservation.validate().unwrap();
     request.delegation_call = Some(reservation.clone());
@@ -213,7 +214,13 @@ fn main_agent_budget_reservations_do_not_turn_its_data_request_into_a_child_requ
         let mut changed = request.clone();
         let call = changed.delegation_call.as_mut().unwrap();
         match case {
-            0 => call.group_id = "another-group".into(),
+            0 => {
+                call.ledger = crate::subagent::reservation::CallLedger::Source {
+                    group_id: "another-group".into(),
+                    source_epoch: 1,
+                    source_goal_upper: None,
+                }
+            }
             1 => {
                 call.root_conversation_id = "another-root".into();
                 call.conversation_id = "another-root".into();

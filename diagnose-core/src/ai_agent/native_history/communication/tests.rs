@@ -135,7 +135,6 @@ fn fixture(tool: &str, outcome: SendOutcome) -> Fixture {
             input_revision: 1,
             lease_token: 1,
             control_revision: 1,
-            delegation: None,
         },
         tool_call_id: "send-tool-call".into(),
         provider_id: provider.into(),

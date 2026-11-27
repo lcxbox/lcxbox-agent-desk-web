@@ -48,7 +48,7 @@ pub fn parse(
         && !session.agent_role.is_main()
         && matches!(
             session.trigger_origin,
-            TriggerOrigin::DelegatedTask
+            TriggerOrigin::SubAgentMailbox
                 | TriggerOrigin::PermissionDecision
                 | TriggerOrigin::ProposalDecision
         );

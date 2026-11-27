@@ -509,21 +509,7 @@ async fn a_worker_cannot_generate_without_its_durable_original_budget() {
     session.input_revision = 1;
     session.current_turn_id = Some("worker-turn".into());
     session.turn_state = TurnState::Running;
-    session.agent_role = crate::subagent::AgentRole::SubAgent {
-        binding: Box::new(crate::subagent::DelegatedTaskBinding {
-            root_conversation_id: "root".into(),
-            group_id: "group".into(),
-            task_id: "task".into(),
-            source: crate::subagent::DelegationSource::UserInput { input_revision: 1 },
-            targets: vec![],
-            objective: "Investigate issue".into(),
-            acceptance_criteria: vec!["Report findings".into()],
-            input_revision: 1,
-            control_revision: 0,
-            source_epoch: 1,
-            deadline_ms: i64::MAX,
-        }),
-    };
+    session.agent_role = crate::subagent::AgentRole::subagent_for_test("root");
     let call = ToolCall {
         id: "publish-1".into(),
         name: PREPARE_TOOL_NAME.into(),
@@ -534,7 +520,7 @@ async fn a_worker_cannot_generate_without_its_durable_original_budget() {
         .unwrap_err();
     assert_eq!(
         error.message,
-        "durable child call accounting is unavailable"
+        "durable subagent call accounting is unavailable"
     );
     assert!(model.inner.requests.borrow().is_empty());
     assert_eq!(*tools.frozen.borrow(), 0);

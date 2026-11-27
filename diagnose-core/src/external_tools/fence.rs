@@ -8,7 +8,6 @@ pub fn validate_held_input(
     current: &PersistedAgentSession,
     destination: &DestinationIdentity,
     call_id: Option<&str>,
-    now_ms: i64,
 ) -> Result<(), AgentError> {
     if current.surface != AgentSessionSurface::AiAgent
         || held.conversation_id != current.conversation_id
@@ -24,10 +23,6 @@ pub fn validate_held_input(
         || !current.turn_state.is_active()
         || current.input_revision == 0
         || current.main_stopped
-        || current
-            .agent_role
-            .binding()
-            .is_some_and(|binding| binding.deadline_ms <= now_ms)
         || current
             .authorization_requirement()
             .and_then(|message| message.data_envelope.as_ref())
@@ -81,8 +76,8 @@ mod tests {
             )
             .unwrap(),
         );
-        assert!(validate_held_input(&held, &held, &destination, None, 1).is_ok());
-        assert!(validate_held_input(&held, &held, &destination, Some("read-1"), 1).is_err());
+        assert!(validate_held_input(&held, &held, &destination, None).is_ok());
+        assert!(validate_held_input(&held, &held, &destination, Some("read-1")).is_err());
         held.conversation.push(ChatMessage::agent_tool_calls(
             "model",
             "",
@@ -92,7 +87,7 @@ mod tests {
                 arguments_json: "{}".into(),
             }],
         ));
-        assert!(validate_held_input(&held, &held, &destination, Some("read-1"), 1).is_ok());
+        assert!(validate_held_input(&held, &held, &destination, Some("read-1")).is_ok());
         for change in 0..5 {
             let mut current = held.clone();
             match change {
@@ -102,12 +97,12 @@ mod tests {
                 3 => current.control_revision += 1,
                 _ => current.main_stopped = true,
             }
-            assert!(validate_held_input(&held, &current, &destination, Some("read-1"), 1).is_err());
+            assert!(validate_held_input(&held, &current, &destination, Some("read-1")).is_err());
         }
         let mut changed = destination;
         if let DestinationIdentity::Model { model_id, .. } = &mut changed {
             *model_id = "another".into();
         }
-        assert!(validate_held_input(&held, &held, &changed, None, 1).is_err());
+        assert!(validate_held_input(&held, &held, &changed, None).is_err());
     }
 }

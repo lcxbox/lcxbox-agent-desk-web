@@ -261,7 +261,7 @@ async fn temporary_non_agent_and_delegated_contexts_cannot_borrow_a_personal_hos
         match variant {
             0 => changed.agent_data.as_mut().unwrap().temporary = true,
             1 => changed.surface = AgentSessionSurface::TerminalAiAgent,
-            _ => changed.trigger_origin = TriggerOrigin::DelegatedTask,
+            _ => changed.trigger_origin = TriggerOrigin::SubAgentMailbox,
         }
         let context = AgentDataCall {
             session: &changed,
@@ -394,7 +394,7 @@ async fn memory_mutation_host_and_context_gates_reject_without_durable_side_effe
         match variant {
             0 => changed.agent_data.as_mut().unwrap().temporary = true,
             1 => changed.surface = AgentSessionSurface::TerminalAiAgent,
-            _ => changed.trigger_origin = TriggerOrigin::DelegatedTask,
+            _ => changed.trigger_origin = TriggerOrigin::SubAgentMailbox,
         }
         assert!(
             port.manage_memory(

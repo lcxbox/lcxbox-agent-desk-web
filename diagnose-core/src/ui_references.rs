@@ -213,15 +213,11 @@ fn visit_result_selectors(value: &mut Value, visitor: &mut impl FnMut(&mut Value
 
 /// Server-issued selectors the model copies by field name, with the alias
 /// prefixes each field accepts. A field holds one id or an array of ids.
-const SELECTOR_FIELDS: [(&str, &[&str]); 9] = [
-    ("worker_id", &["wk"]),
-    ("request_id", &["task"]),
+const SELECTOR_FIELDS: [(&str, &[&str]); 5] = [
+    ("subagent_id", &["ag"]),
     ("task_id", &["task", "j"]),
+    ("task_ids", &["task"]),
     ("background_task_id", &["j"]),
-    ("question_id", &["q"]),
-    ("report_id", &["q"]),
-    ("report_ids", &["q"]),
-    ("acknowledged_report_ids", &["q"]),
     ("preview_id", &["v"]),
 ];
 
@@ -245,9 +241,8 @@ fn selector_ids_mut(value: &mut Value) -> Vec<&mut Value> {
 fn selector_prefix(native: &str) -> Option<&'static str> {
     use crate::native_ids::{Kind, is};
     [
-        (Kind::Worker, "wk"),
+        (Kind::SubAgent, "ag"),
         (Kind::Task, "task"),
-        (Kind::WorkerReport, "q"),
         (Kind::BackgroundAction, "j"),
         (Kind::ExecRequest, "j"),
         (Kind::InteractiveExecRequest, "j"),
@@ -350,7 +345,7 @@ fn visit_record_ids(value: &mut Value, visitor: &mut impl FnMut(&str, &str) -> O
 }
 
 fn selector_alias_shape(id: &str) -> bool {
-    ["wk", "task", "q", "j", "v"].into_iter().any(|prefix| {
+    ["ag", "task", "j", "v"].into_iter().any(|prefix| {
         id.strip_prefix(prefix)
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     })
@@ -543,8 +538,8 @@ impl UiReferenceState {
         Ok(*self != before)
     }
 
-    /// Worker, request, question, background task and preview ids issued in
-    /// results or persisted delegation state receive short aliases.
+    /// Subagent, task, background task and preview ids issued in results
+    /// receive short aliases.
     fn observe_selectors(&mut self, history: &[ChatMessage]) -> Result<(), AgentError> {
         for message in history {
             // Runtime delegation state exists only in a request projection; it

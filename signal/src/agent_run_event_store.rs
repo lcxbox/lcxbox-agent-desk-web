@@ -2056,7 +2056,7 @@ pub(crate) mod tests {
             let claim = ClaimTurnParams {
                 conversation_id: session.conversation_id,
                 turn_id: "personal-worker-turn".into(),
-                trigger_origin: TriggerOrigin::DelegatedTask,
+                trigger_origin: TriggerOrigin::SubAgentMailbox,
                 now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
                 ..turn
             };

@@ -40,8 +40,9 @@ pub mod agent_skill_scope;
 pub mod agent_skill_version;
 pub mod agent_source_suppression;
 pub mod agent_source_use;
-pub mod agent_subagent_inbox;
-pub mod agent_subagent_run;
+pub mod agent_subagent;
+pub mod agent_subagent_mailbox;
+pub mod agent_subagent_task;
 pub mod agent_task_budget_reservation;
 
 /// Add agent tables to the host schema transaction.
@@ -78,9 +79,10 @@ pub fn register_schema(schema: sea_orm::SchemaBuilder) -> sea_orm::SchemaBuilder
         .register(agent_memory_source::Entity)
         .register(agent_memory_tombstone::Entity)
         .register(agent_memory_use::Entity)
-        .register(agent_subagent_inbox::Entity)
         .register(agent_delegation_group::Entity)
-        .register(agent_subagent_run::Entity)
+        .register(agent_subagent::Entity)
+        .register(agent_subagent_task::Entity)
+        .register(agent_subagent_mailbox::Entity)
         .register(agent_schedule::Entity)
         .register(agent_schedule_run::Entity)
         .register(agent_task_budget_reservation::Entity)

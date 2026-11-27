@@ -1,12 +1,12 @@
-//! Server-owned role and immutable source binding, outside compressed history.
+//! Server-owned role and source, outside compressed history.
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    MAX_ACCEPTANCE_CRITERIA, MAX_ACCEPTANCE_CRITERION_CHARS, MAX_DELEGATED_TASK_CHARS, valid_id,
-};
+use super::valid_id;
 use crate::registry::ToolEffect;
 
+/// What started the main conversation's current work: the context of its
+/// delegation group, used to close the tasks it assigned when that source ends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DelegationSource {
@@ -57,36 +57,7 @@ impl DelegationSource {
         }
     }
 
-    /// Delegated work of an owner conversation or work uses that owner's
-    /// current devices. Published, scheduled and goal sources keep their
-    /// frozen execution targets.
-    /// The owner delegated this work directly, from a conversation or the workbench.
-    pub fn is_owner_direct(&self) -> bool {
-        matches!(self, Self::UserInput { .. } | Self::WorkbenchOwner { .. })
-    }
-
-    pub fn follows_owner_devices(&self) -> bool {
-        matches!(
-            self,
-            Self::UserInput { .. } | Self::WorkbenchOwner { .. } | Self::IssueWork { .. }
-        )
-    }
-
-    pub fn uses_request_targets(&self) -> bool {
-        self.request_input_revision().is_some() || self.goal_id().is_some()
-    }
-
-    pub fn allows_delegated_review(&self) -> bool {
-        match self {
-            Self::IssueWork { source } => {
-                source.work_kind == crate::issue_authority::IssueWorkKind::DeviceInvestigation
-            }
-            // A scheduled run reviews each action like its main session.
-            Self::ScheduledOccurrence { .. } => true,
-            _ => self.request_input_revision().is_some() || self.goal_id().is_some(),
-        }
-    }
-
+    /// The source of the main conversation's current owner input.
     pub fn request_input(session: &crate::session::PersistedAgentSession) -> Self {
         if let Some(source) = session.agent_role.issue_source() {
             return Self::IssueWork {
@@ -103,6 +74,7 @@ impl DelegationSource {
         }
     }
 
+    /// The owner input revision of an input-started source.
     pub fn request_input_revision(&self) -> Option<u64> {
         match self {
             Self::UserInput { input_revision }
@@ -111,6 +83,12 @@ impl DelegationSource {
             Self::IssueWork { .. } => Some(1),
             _ => None,
         }
+    }
+
+    /// Whether the source's devices are the input's selected targets rather
+    /// than one fixed device.
+    pub fn uses_request_targets(&self) -> bool {
+        self.request_input_revision().is_some() || self.goal_id().is_some()
     }
 
     pub fn workbench_id(&self) -> Option<&str> {
@@ -129,55 +107,71 @@ impl DelegationSource {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DelegatedTaskBinding {
-    pub root_conversation_id: String,
-    pub group_id: String,
-    pub task_id: String,
-    pub source: DelegationSource,
-    pub targets: Vec<crate::dynamic_run::AgentInputTarget>,
-    pub objective: String,
-    pub acceptance_criteria: Vec<String>,
-    pub input_revision: u64,
-    pub control_revision: u64,
-    pub source_epoch: u64,
-    pub deadline_ms: i64,
-}
-
-impl DelegatedTaskBinding {
-    pub fn validate(&self, child_conversation_id: &str) -> Result<(), &'static str> {
-        if !valid_id(&self.root_conversation_id)
-            || !valid_id(&self.group_id)
-            || !valid_id(&self.task_id)
-            || self.root_conversation_id == child_conversation_id
-            || self.input_revision == 0
-            || self.control_revision == 0
-            || self.source_epoch == 0
-            || self.deadline_ms <= 0
-        {
-            return Err("invalid delegated task binding");
-        }
-        validate_task(&self.objective, &self.acceptance_criteria)?;
-        self.source.validate()?;
-        crate::dynamic_run::AgentInputTarget::validate_all(&self.targets)
+pub fn validate_task(title: &str, details: &str, criteria: &[String]) -> Result<(), &'static str> {
+    if title.trim().is_empty()
+        || title.chars().count() > super::MAX_TASK_TITLE_CHARS
+        || title.chars().any(char::is_control)
+    {
+        return Err("invalid task title");
     }
-}
-
-pub fn validate_task(objective: &str, criteria: &[String]) -> Result<(), &'static str> {
-    if objective.trim().is_empty() || objective.chars().count() > MAX_DELEGATED_TASK_CHARS {
-        return Err("invalid delegated objective");
+    if details.chars().count() > super::MAX_TASK_DETAILS_CHARS {
+        return Err("invalid task details");
     }
-    if criteria.is_empty()
-        || criteria.len() > MAX_ACCEPTANCE_CRITERIA
+    if criteria.len() > super::MAX_ACCEPTANCE_CRITERIA
         || criteria.iter().any(|criterion| {
             criterion.trim().is_empty()
-                || criterion.chars().count() > MAX_ACCEPTANCE_CRITERION_CHARS
+                || criterion.chars().count() > super::MAX_ACCEPTANCE_CRITERION_CHARS
         })
     {
-        return Err("invalid delegated acceptance criteria");
+        return Err("invalid task acceptance criteria");
     }
     Ok(())
+}
+
+/// The main conversation a subagent belongs to, fixed when it is created. A
+/// workbench work's source never changes, so its subagent keeps a copy of
+/// the work's workbench and issue source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubAgentIdentity {
+    pub subagent_id: String,
+    pub root_conversation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_source: Option<Box<crate::issue_authority::IssueWorkSource>>,
+}
+
+impl SubAgentIdentity {
+    /// The identity of a subagent created by `root`.
+    pub fn of_root(
+        subagent_id: &str,
+        root: &crate::session::PersistedAgentSession,
+    ) -> Result<Self, &'static str> {
+        if !root.agent_role.can_create_subagents() || !valid_id(subagent_id) {
+            return Err("only a main conversation creates subagents");
+        }
+        Ok(Self {
+            subagent_id: subagent_id.into(),
+            root_conversation_id: root.conversation_id.clone(),
+            workbench_id: root.agent_role.workbench_id().map(str::to_owned),
+            issue_source: root.agent_role.issue_source().cloned().map(Box::new),
+        })
+    }
+
+    pub fn validate(&self, child_conversation_id: &str) -> Result<(), &'static str> {
+        if !valid_id(&self.subagent_id)
+            || !valid_id(&self.root_conversation_id)
+            || self.root_conversation_id == child_conversation_id
+            || self.workbench_id.as_ref().is_some_and(|id| !valid_id(id))
+        {
+            return Err("invalid subagent identity");
+        }
+        if let Some(source) = &self.issue_source {
+            source.validate()?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -192,29 +186,49 @@ pub enum AgentRole {
         issue_source: Option<Box<crate::issue_authority::IssueWorkSource>>,
     },
     SubAgent {
-        binding: Box<DelegatedTaskBinding>,
+        identity: Box<SubAgentIdentity>,
     },
 }
 
 impl AgentRole {
+    /// A subagent of `root_conversation_id`, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn subagent_for_test(root_conversation_id: &str) -> Self {
+        Self::SubAgent {
+            identity: Box::new(SubAgentIdentity {
+                subagent_id: "subagent".into(),
+                root_conversation_id: root_conversation_id.into(),
+                workbench_id: None,
+                issue_source: None,
+            }),
+        }
+    }
+
+    /// The issue subscription this conversation works for, also for a
+    /// subagent of an issue work.
     pub fn issue_source(&self) -> Option<&crate::issue_authority::IssueWorkSource> {
         match self {
             Self::Coordinator { issue_source, .. } => issue_source.as_deref(),
-            Self::SubAgent { binding } => match &binding.source {
-                DelegationSource::IssueWork { source } => Some(source),
-                _ => None,
-            },
+            Self::SubAgent { identity } => identity.issue_source.as_deref(),
             Self::Main => None,
         }
     }
+
     pub fn is_main(&self) -> bool {
-        self.binding().is_none()
+        self.subagent().is_none()
     }
 
+    /// Only a main conversation or a workbench work creates subagents.
+    pub fn can_create_subagents(&self) -> bool {
+        self.is_main()
+    }
+
+    /// The workbench of a coordinator or of a subagent of one of its works.
     pub fn workbench_id(&self) -> Option<&str> {
         match self {
             Self::Coordinator { workbench_id, .. } => Some(workbench_id),
-            _ => None,
+            Self::SubAgent { identity } => identity.workbench_id.as_deref(),
+            Self::Main => None,
         }
     }
 
@@ -225,19 +239,19 @@ impl AgentRole {
         }
     }
 
-    pub fn binding(&self) -> Option<&DelegatedTaskBinding> {
+    pub fn subagent(&self) -> Option<&SubAgentIdentity> {
         match self {
+            Self::SubAgent { identity } => Some(identity),
             Self::Main | Self::Coordinator { .. } => None,
-            Self::SubAgent { binding } => Some(binding),
         }
     }
 
     pub fn allows_effect(&self, effect: ToolEffect) -> bool {
         if effect == ToolEffect::SubAgentReport {
-            return self.binding().is_some();
+            return self.subagent().is_some();
         }
         if matches!(effect, ToolEffect::Mutating | ToolEffect::ExternalWrite)
-            && self.workbench_id().is_some()
+            && matches!(self, Self::Coordinator { .. })
         {
             return false;
         }
@@ -251,5 +265,73 @@ impl AgentRole {
                     | ToolEffect::SubAgentQuery
                     | ToolEffect::SubAgentWait
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subagent() -> AgentRole {
+        AgentRole::SubAgent {
+            identity: Box::new(SubAgentIdentity {
+                subagent_id: "subagent".into(),
+                root_conversation_id: "root".into(),
+                workbench_id: None,
+                issue_source: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_subagent_differs_from_its_main_agent_only_in_delegation_and_goals() {
+        let child = subagent();
+        let main = AgentRole::Main;
+        for effect in [
+            ToolEffect::GoalOpenPlanning,
+            ToolEffect::GoalControl,
+            ToolEffect::SubAgentPlanning,
+            ToolEffect::SubAgentControl,
+            ToolEffect::SubAgentQuery,
+            ToolEffect::SubAgentWait,
+        ] {
+            assert!(main.allows_effect(effect), "{effect:?}");
+            assert!(!child.allows_effect(effect), "{effect:?}");
+        }
+        assert!(child.allows_effect(ToolEffect::SubAgentReport));
+        assert!(!main.allows_effect(ToolEffect::SubAgentReport));
+        for effect in [
+            ToolEffect::OwnerQuestion,
+            ToolEffect::Mutating,
+            ToolEffect::ExternalWrite,
+        ] {
+            assert!(child.allows_effect(effect), "{effect:?}");
+        }
+        assert!(!child.can_create_subagents());
+        assert!(main.can_create_subagents());
+    }
+
+    #[test]
+    fn task_text_is_bounded() {
+        assert!(validate_task("Check disks", "", &[]).is_ok());
+        assert!(validate_task(" ", "", &[]).is_err());
+        assert!(validate_task("Check\ndisks", "", &[]).is_err());
+        assert!(
+            validate_task(
+                "Check",
+                &"x".repeat(super::super::MAX_TASK_DETAILS_CHARS + 1),
+                &[]
+            )
+            .is_err()
+        );
+        assert!(validate_task("Check", "", &[" ".into()]).is_err());
+        assert!(
+            validate_task(
+                "Check",
+                "",
+                &vec!["ok".to_string(); super::super::MAX_ACCEPTANCE_CRITERIA + 1]
+            )
+            .is_err()
+        );
     }
 }

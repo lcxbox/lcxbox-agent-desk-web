@@ -424,7 +424,7 @@ pub fn resume_decision_authorized(
     };
     session.has_admitted_personal_input()
         && (session.agent_role.is_main()
-            || (session.agent_role.binding().is_some() && reviewed_request.is_some()))
+            || (session.agent_role.subagent().is_some() && reviewed_request.is_some()))
         && session.input_revision == decision.request_input_revision
         && authorized_decision
 }
@@ -472,7 +472,7 @@ pub fn validate_child_work_claim(
     require_current_policy(params.policy_revision)?;
     require_current_policy(session.policy_revision)?;
     if session.has_admitted_personal_input()
-        && session.agent_role.binding().is_some()
+        && session.agent_role.subagent().is_some()
         && matches!(
             params.trigger_origin,
             TriggerOrigin::ExecCompletion
@@ -682,31 +682,18 @@ mod tests {
     #[test]
     fn a_targetless_child_continues_only_its_own_command_result() {
         use crate::native_ids::{Kind, stable};
-        use crate::subagent::{DelegatedTaskBinding, DelegationSource};
         let device = crate::dynamic_run::AgentInputTarget::fixed("mac".into());
         let child = |device_id: &str| {
-            PersistedAgentSession::new_subagent(
-                stable(Kind::ChildConversation, &"child"),
+            let mut child = PersistedAgentSession::subagent_for_test(
+                &stable(Kind::ChildConversation, &"child"),
                 "owner",
                 device_id,
-                PERSONAL_AGENT_POLICY_REVISION,
-                targetless_scope(),
-                DelegatedTaskBinding {
-                    root_conversation_id: "root".into(),
-                    group_id: "group".into(),
-                    task_id: stable(Kind::Task, &"task"),
-                    source: DelegationSource::UserInput { input_revision: 1 },
-                    targets: vec![device.clone()],
-                    objective: "Run the command".into(),
-                    acceptance_criteria: vec!["Report the result".into()],
-                    input_revision: 1,
-                    control_revision: 1,
-                    source_epoch: 1,
-                    deadline_ms: 1_799_999_999_999,
-                },
-                "2026-11-11T00:00:00Z",
-            )
-            .unwrap()
+                "root",
+                std::slice::from_ref(&device),
+            );
+            child.policy_revision = PERSONAL_AGENT_POLICY_REVISION;
+            child.scope_snapshot = targetless_scope();
+            child
         };
         let session = child("");
         let mut claim = ClaimTurnParams {
@@ -884,21 +871,7 @@ mod tests {
         .unwrap();
         // A child conversation requests central web reads like its main one.
         let mut child = session.clone();
-        child.agent_role = crate::subagent::AgentRole::SubAgent {
-            binding: Box::new(crate::subagent::DelegatedTaskBinding {
-                targets: vec![],
-                root_conversation_id: "root".into(),
-                group_id: "group".into(),
-                task_id: "task".into(),
-                source: crate::subagent::DelegationSource::UserInput { input_revision: 1 },
-                objective: "Read".into(),
-                acceptance_criteria: vec!["Report".into()],
-                input_revision: 1,
-                control_revision: 1,
-                source_epoch: 1,
-                deadline_ms: 1,
-            }),
-        };
+        child.agent_role = crate::subagent::AgentRole::subagent_for_test("root");
         assert!(is_targetless_permission(&child, &request));
         assert!(permits_permission_request(&child, &request));
         validate_permission_resume_claim(&child, &params, &reviewed).unwrap();

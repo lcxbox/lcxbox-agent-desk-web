@@ -10,7 +10,6 @@ pub(super) fn original(output: &ToolRunOutput, ephemeral: bool) -> DataEnvelope 
         turn_fence: AgentTurnFence {
             schema_version: 1,
             control_revision: 1,
-            delegation: None,
             conversation_id: "conv".into(),
             turn_id: "original-turn".into(),
             actor_id: "actor".into(),

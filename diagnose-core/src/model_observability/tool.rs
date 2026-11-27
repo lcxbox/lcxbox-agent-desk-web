@@ -819,20 +819,20 @@ mod tests {
         let mut session = active_session();
         let mut call = ToolCall {
             id: "call-id".into(),
-            name: crate::subagent::tools::STATUS.into(),
-            arguments_json: r#"{"task_id":"private-task"}"#.into(),
+            name: crate::subagent::tools::LIST_TASKS.into(),
+            arguments_json: r#"{"subagent_id":"private-subagent"}"#.into(),
         };
         let (recorder, batch) = observed(&call);
         assert!(matches!(
             crate::subagent::tools::parse_observed(&session, &call, &batch.input(0)),
-            Ok(crate::subagent::tools::Operation::Status { .. })
+            Ok(crate::subagent::tools::Operation::ListTasks { .. })
         ));
         assert_eq!(last_tool(&recorder).conclusion, InputConclusion::Unknown);
         assert_eq!(
             last_tool(&recorder).stages[&Stage::Preflight],
             StageOutcome::Attempted
         );
-        call.arguments_json = r#"{"task_id":""}"#.into();
+        call.arguments_json = r#"{"subagent_id":""}"#.into();
         let (recorder, batch) = observed(&call);
         assert!(crate::subagent::tools::parse_observed(&session, &call, &batch.input(0)).is_err());
         assert_eq!(last_tool(&recorder).conclusion, InputConclusion::Rejected);

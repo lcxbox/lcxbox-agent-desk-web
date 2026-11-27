@@ -36,7 +36,6 @@ macro_rules! server_result_sources {
 server_result_sources! {
     // Agent loop notices for one tool call.
     ApprovedInputMismatch => "approved_input_mismatch",
-    DelegationSourcePaused => "delegation_source_paused",
     DirectoryPauseToolCall => "directory_pause_tool_call",
     DirectoryProposalFailed => "directory_proposal_failed",
     DirectoryProposalPending => "directory_proposal_pending",
@@ -180,8 +179,10 @@ pub const INTERACTIVE_USER_HOME: &str = "interactive-user-home";
 pub const CURRENT_MEMORIES: &str = "current_memories";
 /// A subagent delegation projection.
 pub const DELEGATION_STATE: &str = "delegation_state";
-/// A subagent report notification.
+/// Subagent updates delivered to the main conversation.
 pub const SUBAGENT_NOTIFICATION: &str = "subagent_notification";
+/// Tasks and messages the main agent sent a subagent, as the subagent's input.
+pub const MAIN_AGENT_ASSIGNMENT: &str = "main_agent_assignment";
 /// Runtime continuation messages.
 pub const SCHEDULED_CONTINUATION: &str = "scheduled-continuation";
 pub const PERMISSION_DECISION_RESUME: &str = "permission-decision-resume";

@@ -59,7 +59,6 @@ impl SignalAgentRunEventStore {
             &current,
             destination,
             call_id,
-            now.timestamp_millis(),
         )?;
         let original = input_context::original_on(txn, &current)
             .await?

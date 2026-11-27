@@ -84,21 +84,6 @@ pub(super) async fn run<M: FnMut() -> String>(
         if continuation && !continuation_pending(session, &call.id) {
             continue;
         }
-        if child_source_paused(deps, session).await? {
-            for skipped in &calls[call_index..] {
-                append_internal_tool_result(
-                    session,
-                    parent_envelope,
-                    (state.mint)(),
-                    &skipped.id,
-                    &crate::model_content::ModelContent::constant(
-                        "not executed: the delegated task source is paused",
-                    ),
-                    ServerResultSource::DelegationSourcePaused,
-                )?;
-            }
-            return Ok(Some(LoopOutcome::DelegationSourcePaused));
-        }
         if let Some(note) = &halted {
             append_internal_tool_result(
                 session,
@@ -705,7 +690,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 None,
                             );
                             Err(crate::subagent::invalid(
-                                "delegation waits, questions and terminal reports must be called alone",
+                                "subagent waits must be the turn's only call",
                             ))
                         }
                         Err(error) => Err(error),
@@ -735,11 +720,6 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 ));
                             }
                             finish_tool(session, &call.id, true, sink);
-                            if tool.effect == ToolEffect::SubAgentReport
-                                && session.turn_state.is_settled()
-                            {
-                                return Ok(Some(LoopOutcome::SubAgentYielded));
-                            }
                             if let Some(wait) = &session.subagent_wait {
                                 return Ok(Some(LoopOutcome::SubAgentsWaiting {
                                     wait_id: wait.wait_id.clone(),
@@ -885,28 +865,6 @@ pub(super) async fn run<M: FnMut() -> String>(
                             finish_tool(session, &call.id, false, sink);
                             return Ok(None);
                         }
-                        if proposal.decision == crate::goal_tools::GoalDecision::Complete
-                            && let Some(seam) = deps.session_seam.subagents(session)
-                            && !seam.required_children_complete(session).await?
-                        {
-                            tool_observation.reject(
-                                crate::model_observability::Stage::Preflight,
-                                crate::model_observability::InputIssue::Precondition,
-                            );
-                            append_internal_tool_result(
-                                session,
-                                parent_envelope,
-                                (state.mint)(),
-                                &call.id,
-                                &crate::model_content::ModelContent::constant(
-                                    "required_subagents_incomplete: read_subagent_reports for each required request, page through to its current terminal report and assess it against the goal. Finished means the child returned, not that the goal was achieved. Use wait_subagent_reports for unfinished dependencies. A failed or cancelled required dependency cannot be claimed as complete.",
-                                ),
-                                ServerResultSource::ControlGoal,
-                            )?;
-                            deps.session_seam.save(session).await?;
-                            finish_tool(session, &call.id, false, sink);
-                            return Ok(None);
-                        }
                         let claimed_goal = deps.session_seam.load_claimed_goal(session).await?;
                         let sources =
                             if proposal.decision == crate::goal_tools::GoalDecision::Complete {
@@ -999,18 +957,6 @@ pub(super) async fn run<M: FnMut() -> String>(
                         )?
                         .with_turn_id(session.current_turn_id.clone().unwrap_or_default());
                         session.conversation.push(message);
-                        if matches!(
-                            control,
-                            crate::goal::GoalControl::Complete { .. }
-                                | crate::goal::GoalControl::Blocked { .. }
-                        ) {
-                            stage_subagent_observations(
-                                session,
-                                request_message_ids,
-                                response_message_id,
-                                true,
-                            )?;
-                        }
                         return Ok(Some(LoopOutcome::GoalControlled {
                             control,
                             call_id: call.id.clone(),

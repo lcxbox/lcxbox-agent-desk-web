@@ -80,72 +80,7 @@ impl FrozenModelControls {
                 continue;
             };
             let source = label.provenance.source_tool_name.as_str();
-            if message.role == ChatRole::SystemEvent {
-                let reports = match source {
-                    crate::model_message_labels::sources::DELEGATION_STATE => {
-                        value.pointer("/runtime_delegation_state/pending_reports")
-                    }
-                    crate::model_message_labels::sources::SUBAGENT_NOTIFICATION
-                        if session.has_workbench_report_notification()
-                            && session
-                                .ready_subagent_notification
-                                .as_ref()
-                                .is_some_and(|notice| notice.message_id == message.message_id) =>
-                    {
-                        value.get("reports")
-                    }
-                    _ => None,
-                };
-                for report in reports.and_then(Value::as_array).into_iter().flatten() {
-                    if let Some(id) = report["report_id"].as_str() {
-                        result.observations.push(ControlObservation {
-                            id: id.into(),
-                            input_revision: session.input_revision,
-                            control_revision: session.control_revision,
-                            schedule_revision: 0,
-                            envelope_id: label.envelope_id.clone(),
-                            provider: label.provenance.source_provider_id.clone(),
-                            tool: source.into(),
-                            priority: 1,
-                            message_id: message.message_id.clone(),
-                            terminal: false,
-                            kind: ObservationKind::Report,
-                        });
-                    }
-                }
-            }
             let (tasks, priority, schedule) = match source {
-                crate::model_message_labels::sources::DELEGATION_STATE
-                    if message.role == ChatRole::SystemEvent =>
-                {
-                    (
-                        value
-                            .pointer("/runtime_delegation_state/tasks")
-                            .and_then(Value::as_array)
-                            .map(|items| {
-                                items
-                                    .iter()
-                                    .map(|item| item.get("task").unwrap_or(item))
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default(),
-                        2,
-                        false,
-                    )
-                }
-                crate::subagent::tools::SPAWN | crate::subagent::tools::STATUS
-                    if message.role == ChatRole::Tool =>
-                {
-                    (vec![&value], 1, false)
-                }
-                crate::subagent::tools::LIST if message.role == ChatRole::Tool => (
-                    value["items"]
-                        .as_array()
-                        .map(|items| items.iter().collect())
-                        .unwrap_or_default(),
-                    1,
-                    false,
-                ),
                 source
                     if source
                         == crate::model_message_labels::ServerResultSource::ScheduleQuery
@@ -155,7 +90,7 @@ impl FrozenModelControls {
                     (
                         value["tasks"]
                             .as_array()
-                            .map(|items| items.iter().collect())
+                            .map(|items| items.iter().collect::<Vec<&Value>>())
                             .unwrap_or_default(),
                         1,
                         true,
@@ -313,13 +248,6 @@ fn control_targets(
     {
         return Vec::new();
     }
-    if call.name == crate::subagent::tools::ACK_REPORTS {
-        return value["report_ids"].as_array().map_or_else(Vec::new, |ids| {
-            ids.iter()
-                .filter_map(|id| Some((id.as_str()?.to_owned(), ObservationKind::Report)))
-                .collect()
-        });
-    }
     let (key, kind) = if call.name == crate::schedule::management_tools::CANCEL {
         ("schedule_id", ObservationKind::Schedule)
     } else {
@@ -333,13 +261,7 @@ fn control_targets(
 }
 
 pub fn is_control(name: &str) -> bool {
-    matches!(
-        name,
-        crate::subagent::tools::CANCEL
-            | crate::subagent::tools::ADJUST
-            | crate::subagent::tools::ACK_REPORTS
-            | crate::schedule::management_tools::CANCEL
-    )
+    name == crate::schedule::management_tools::CANCEL
 }
 
 pub fn caller<'a>(
@@ -417,47 +339,7 @@ pub(crate) fn project_message(message: &mut ChatMessage) {
     let Ok(mut value) = serde_json::from_str::<Value>(&message.text) else {
         return;
     };
-    fn task(value: &mut Value) {
-        if let Some(object) = value.as_object_mut() {
-            for key in ["input_revision", "control_revision", "state_revision"] {
-                object.remove(key);
-            }
-        }
-    }
     match label.provenance.source_tool_name.as_str() {
-        crate::model_message_labels::sources::DELEGATION_STATE => {
-            if let Some(items) = value
-                .pointer_mut("/runtime_delegation_state/tasks")
-                .and_then(Value::as_array_mut)
-            {
-                for item in items {
-                    if item.get("task").is_some() {
-                        task(&mut item["task"]);
-                    } else {
-                        task(item);
-                    }
-                }
-            }
-        }
-        crate::subagent::tools::SPAWN
-        | crate::subagent::tools::STATUS
-        | crate::subagent::tools::CANCEL
-        | crate::subagent::tools::ADJUST
-        | crate::subagent::tools::REPLY => task(&mut value),
-        crate::subagent::tools::LIST => {
-            if let Some(items) = value["items"].as_array_mut() {
-                for item in items {
-                    task(item)
-                }
-            }
-        }
-        crate::subagent::tools::WAIT_REPORTS => {
-            if let Some(items) = value.get_mut("tasks").and_then(Value::as_array_mut) {
-                for item in items {
-                    task(item)
-                }
-            }
-        }
         name if name == crate::model_message_labels::ServerResultSource::ScheduleQuery.as_str() => {
             if let Some(items) = value["tasks"].as_array_mut() {
                 for item in items {
@@ -475,8 +357,8 @@ pub(crate) fn project_message(message: &mut ChatMessage) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::subagent::tools;
     use desk_agent_protocol::{AgentScope, ExecutionMode};
+
     fn session() -> PersistedAgentSession {
         let scope = AgentScope {
             granted: vec![],
@@ -499,13 +381,11 @@ mod tests {
             .unwrap();
         session
     }
-    fn input(revision: u64) -> ChatMessage {
-        task_input("task", revision)
-    }
-    fn task_input(task_id: &str, revision: u64) -> ChatMessage {
+
+    fn schedule_list(message_id: &str, schedule_id: &str, revision: i64) -> ChatMessage {
         let owner = crate::model_message_labels::model_bound_user_message(
             "owner".into(),
-            "Adjust this task".into(),
+            "Cancel my disk check".into(),
             desk_agent_protocol::data_lineage::DestinationIdentity::Model {
                 connection_id: "gateway".into(),
                 connection_revision: 1,
@@ -514,186 +394,77 @@ mod tests {
             },
         )
         .unwrap();
-        crate::subagent::projection::runtime_message(&format!("observation-{revision}"), &serde_json::json!({"tasks":[{"task":{"task_id":task_id,"input_revision":revision,"control_revision":2,"state_revision":9,"state":"running"}}]}), &[owner.data_envelope.unwrap()]).unwrap()
+        let text = serde_json::json!({"tasks":[{"schedule_id":schedule_id,"revision":revision,"state":"active"}]}).to_string();
+        let mut message = ChatMessage::tool_result(message_id, "list", &text);
+        message.set_label(Some(
+            crate::subagent::projection::envelope(
+                message_id,
+                &text,
+                crate::model_message_labels::ServerResultSource::ScheduleQuery.as_str(),
+                &[owner.data_envelope.unwrap()],
+            )
+            .unwrap(),
+        ));
+        message
     }
+
+    fn cancel(schedule_id: &str) -> ToolCall {
+        ToolCall {
+            id: "cancel".into(),
+            name: crate::schedule::management_tools::CANCEL.into(),
+            arguments_json: serde_json::json!({"schedule_id":schedule_id}).to_string(),
+        }
+    }
+
     fn commit(session: &mut PersistedAgentSession, input: &[ChatMessage], call: &ToolCall) {
         let mut caller =
             ChatMessage::agent_tool_calls("reply", "", vec![call.to_ref()]).with_turn_id("turn");
         caller.model_controls = Some(Box::new(FrozenModelControls::capture(session, input)));
         session.conversation.push(caller);
     }
-    #[test]
-    fn aliased_delegation_controls_keep_their_observation_and_caller() {
-        let native = crate::native_ids::stable(crate::native_ids::Kind::Task, &"aliased-control");
-        let mut session = session();
-        let observed = vec![
-            ChatMessage::agent_tool_calls(
-                "proposal",
-                "",
-                vec![crate::chat::ToolCallRef {
-                    id: "spawn".into(),
-                    name: tools::SPAWN.into(),
-                    arguments_json: "{}".into(),
-                }],
-            ),
-            ChatMessage::tool_result(
-                "spawned",
-                "spawn",
-                serde_json::json!({"task_id":native,"state":"running"}).to_string(),
-            ),
-        ];
-        session.ui_references.observe(&observed).unwrap();
-        session.conversation.extend(observed);
-        let input = task_input(&native, 3);
-        let raw = ToolCall {
-            id: "cancel".into(),
-            name: tools::CANCEL.into(),
-            arguments_json: r#"{"request_id":"task1"}"#.into(),
-        };
-        let (resolved, _) = session.ui_references.expand_call(&raw).unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&resolved.arguments_json).unwrap()["request_id"],
-            native.as_str()
-        );
-        commit(&mut session, std::slice::from_ref(&input), &raw);
-
-        let mut controls = FrozenModelControls::capture(&session, std::slice::from_ref(&input));
-        controls.retain_called_targets(&session.ui_references, std::slice::from_ref(&raw));
-        assert!(controls.selected(&native, ObservationKind::Task).is_ok());
-        let label = input.data_envelope.clone().unwrap();
-        let lineage = ModelInputLineage {
-            envelope_id: label.envelope_id,
-            size_bytes: 1,
-            source_provider_id: label.provenance.source_provider_id,
-            source_tool_name: label.provenance.source_tool_name,
-            source_envelope_ids: vec![],
-            public_system_prompt: false,
-        };
-        controls
-            .validate_audit(&session.ui_references, &raw, std::slice::from_ref(&lineage))
-            .unwrap();
-        assert!(caller(&session, &resolved).is_ok());
-        assert!(caller(&session, &raw).is_ok());
-    }
 
     #[test]
-    fn controls_restore_only_this_request_and_reject_model_versions_and_conflicts() {
-        let mut session = session();
-        let call = ToolCall {
-            id: "cancel".into(),
-            name: tools::CANCEL.into(),
-            arguments_json: r#"{"request_id":"task"}"#.into(),
-        };
-        assert!(tools::parse(&session, &call).is_err());
-        let input = input(3);
-        commit(&mut session, std::slice::from_ref(&input), &call);
+    fn a_cancellation_uses_the_schedule_revision_its_request_observed() {
+        let id = crate::native_ids::stable(crate::native_ids::Kind::Schedule, &"disk-check");
+        let call = cancel(&id);
+        assert!(is_control(&call.name));
+        let mut observed = session();
+        commit(&mut observed, &[schedule_list("list-1", &id, 3)], &call);
         assert_eq!(
-            tools::parse(&session, &call).unwrap(),
-            tools::Operation::Cancel {
-                task_id: "task".into(),
-                input_revision: 3,
-                control_revision: 2
-            }
-        );
-        let raw = session.conversation[0].tool_calls[0].arguments_json.clone();
-        for legacy in ["cancel_subagent", "send_subagent_message"] {
-            assert!(tools::effect(legacy).is_none());
-        }
-        assert!(
-            tools::parse(
-                &session,
-                &ToolCall {
-                    arguments_json: r#"{"task_id":"task"}"#.into(),
-                    ..call.clone()
-                }
-            )
-            .is_err()
-        );
-        let supplied = ToolCall {
-            arguments_json:
-                r#"{"request_id":"task","expected_input_revision":99,"expected_control_revision":2}"#
-                    .into(),
-            ..call.clone()
-        };
-        assert!(tools::parse(&session, &supplied).is_err());
-        session.control_revision += 1;
-        assert!(tools::parse(&session, &call).is_err());
-        assert_eq!(session.conversation[0].tool_calls[0].arguments_json, raw);
-        let conflict = FrozenModelControls::capture(&session, &[input, self::input(4)]);
-        assert!(conflict.selected("task", ObservationKind::Task).is_err());
-    }
-    #[test]
-    fn direct_audited_input_required_and_summary_ancestor_is_not_an_observation() {
-        let session = session();
-        let input = input(3);
-        let binding = FrozenModelControls::capture(&session, std::slice::from_ref(&input));
-        let call = ToolCall {
-            id: "cancel".into(),
-            name: tools::CANCEL.into(),
-            arguments_json: r#"{"request_id":"task"}"#.into(),
-        };
-        let label = input.data_envelope.unwrap();
-        let mut node = ModelInputLineage {
-            envelope_id: label.envelope_id.clone(),
-            size_bytes: 1,
-            source_provider_id: label.provenance.source_provider_id,
-            source_tool_name: label.provenance.source_tool_name,
-            source_envelope_ids: vec![],
-            public_system_prompt: false,
-        };
-        binding
-            .validate_audit(&session.ui_references, &call, std::slice::from_ref(&node))
-            .unwrap();
-        assert!(
-            binding
-                .validate_audit(&session.ui_references, &call, &[])
-                .is_err()
-        );
-        node.envelope_id = "export".into();
-        node.source_envelope_ids = vec![label.envelope_id];
-        binding
-            .validate_audit(&session.ui_references, &call, std::slice::from_ref(&node))
-            .unwrap();
-        node.source_tool_name = "summary".into();
-        assert!(
-            binding
-                .validate_audit(&session.ui_references, &call, &[node])
-                .is_err()
-        );
-        let spoof = ChatMessage::context_summary("summary", input.text);
-        assert!(
-            FrozenModelControls::capture(&session, &[spoof])
-                .observations
-                .is_empty()
-        );
-    }
-    #[test]
-    fn current_runtime_wins_over_old_list_and_output_versions_are_model_only() {
-        let session = session();
-        let runtime = input(3);
-        let mut prior = input(1);
-        prior.role = ChatRole::Tool;
-        prior.text = serde_json::json!({"task_id":"task","input_revision":1,"control_revision":1,"state":"running"}).to_string();
-        prior.data_envelope = Some(
-            crate::subagent::projection::envelope(
-                "prior",
-                &prior.text,
-                tools::STATUS,
-                &[runtime.data_envelope.clone().unwrap()],
-            )
-            .unwrap(),
-        );
-        let binding = FrozenModelControls::capture(&session, &[runtime.clone(), prior]);
-        assert_eq!(
-            binding
-                .selected("task", ObservationKind::Task)
+            observation(&observed, &call, &id, true)
                 .unwrap()
-                .input_revision,
+                .schedule_revision,
             3
         );
-        let mut model = runtime.clone();
-        project_message(&mut model);
-        assert!(!model.text.contains("input_revision"));
-        assert!(runtime.text.contains("input_revision"));
+        // Another schedule was not observed by this request.
+        let other = crate::native_ids::stable(crate::native_ids::Kind::Schedule, &"other");
+        assert!(observation(&observed, &cancel(&other), &other, true).is_err());
+        // Without a listing in the request there is nothing to control.
+        let mut blind = session();
+        commit(&mut blind, &[], &call);
+        assert!(observation(&blind, &call, &id, true).is_err());
+        // Conflicting observations of the same schedule are ambiguous.
+        let mut conflicting = session();
+        commit(
+            &mut conflicting,
+            &[
+                schedule_list("list-1", &id, 3),
+                schedule_list("list-2", &id, 4),
+            ],
+            &call,
+        );
+        assert!(observation(&conflicting, &call, &id, true).is_err());
+        // A later turn cannot reuse the earlier request's binding.
+        observed.current_turn_id = Some("next".into());
+        assert!(observation(&observed, &call, &id, true).is_err());
+    }
+
+    #[test]
+    fn only_the_revision_is_hidden_from_the_model() {
+        let mut message = schedule_list("list", "schedule", 3);
+        project_message(&mut message);
+        let value: serde_json::Value = serde_json::from_str(&message.text).unwrap();
+        assert!(value["tasks"][0].get("revision").is_none());
+        assert_eq!(value["tasks"][0]["state"], "active");
     }
 }

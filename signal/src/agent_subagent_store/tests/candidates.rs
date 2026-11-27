@@ -69,7 +69,7 @@ async fn scanning_prepares_no_lease_and_stale_resource_deferral_cannot_override_
     let db = database().await;
     let (_, runtime) = candidate(&db).await;
     runtime.validate().unwrap();
-    assert_eq!(runtime.origin(), TriggerOrigin::DelegatedTask);
+    assert_eq!(runtime.origin(), TriggerOrigin::SubAgentMailbox);
     assert_eq!(runtime.session().lease_token, 0);
     let RuntimeTurn::Child { run, .. } = &runtime else {
         panic!("one child");

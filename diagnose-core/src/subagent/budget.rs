@@ -1,4 +1,5 @@
-//! Root/group limits with charged reservations and a parent synthesis reserve.
+//! Call accounting: the main conversation's per-source ledger and the
+//! per-activation quota of a subagent.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,10 +27,6 @@ impl Usage {
                 .checked_add(other.tokens)
                 .ok_or("token counter exhausted")?,
         })
-    }
-
-    pub fn fits_allowance(self, ceiling: Allowance) -> bool {
-        ceiling.permits(self)
     }
 
     pub fn fits(self, ceiling: Self) -> bool {
@@ -60,13 +57,12 @@ impl Allowance {
     }
 }
 
+/// The main conversation's budget under one source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DelegationLimits {
     pub total: Allowance,
     pub max_context_bytes: u64,
-    pub max_result_bytes: u64,
-    pub deadline_ms: i64,
 }
 
 impl DelegationLimits {
@@ -76,25 +72,10 @@ impl DelegationLimits {
             || self.total.tokens == Some(0)
             || self.max_context_bytes < crate::MIN_MODEL_CONTEXT_BYTES as u64
             || self.max_context_bytes > crate::MAX_MODEL_CONTEXT_BYTES as u64
-            || self.max_result_bytes == 0
-            || self.max_result_bytes
-                > desk_agent_protocol::ai_agent::subagent::MAX_SUBAGENT_REPORT_BYTES as u64
-            || self.deadline_ms <= 0
         {
             return Err("invalid delegation limits");
         }
         Ok(())
-    }
-
-    pub fn child_ceiling(self) -> Allowance {
-        fn reserve(value: u64) -> u64 {
-            value / 5 + u64::from(!value.is_multiple_of(5))
-        }
-        Allowance {
-            model_calls: self.total.model_calls - reserve(self.total.model_calls),
-            tool_calls: self.total.tool_calls,
-            tokens: self.total.tokens.map(|limit| limit - reserve(limit)),
-        }
     }
 }
 
@@ -105,65 +86,10 @@ impl DelegationLimits {
 pub struct BudgetLedger {
     pub charged: Usage,
     pub outstanding: Usage,
-    pub child_charged: Usage,
-    pub child_outstanding: Usage,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BudgetDimension {
-    ModelCalls,
-    ToolCalls,
-    ModelTokens,
-    ActiveTime,
-    Slices,
-    LedgerCapacity,
-    ParentSynthesis,
-    Scheduled,
-}
-
-impl BudgetDimension {
-    pub const ALL: [Self; 8] = [
-        Self::ModelCalls,
-        Self::ToolCalls,
-        Self::ModelTokens,
-        Self::ActiveTime,
-        Self::Slices,
-        Self::LedgerCapacity,
-        Self::ParentSynthesis,
-        Self::Scheduled,
-    ];
-    pub fn reason(self) -> &'static str {
-        match self {
-            Self::ModelCalls => "budget_model_calls",
-            Self::ToolCalls => "budget_tool_calls",
-            Self::ModelTokens => "budget_model_tokens",
-            Self::ActiveTime => "budget_active_time",
-            Self::Slices => "budget_slices",
-            Self::LedgerCapacity => "budget_ledger_capacity",
-            Self::ParentSynthesis => "budget_parent_synthesis",
-            Self::Scheduled => "budget_scheduled",
-        }
-    }
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::ModelCalls => "The task's model-call budget is exhausted.",
-            Self::ToolCalls => "The task's tool-call budget is exhausted.",
-            Self::ModelTokens => "The task's model-token budget is exhausted.",
-            Self::ActiveTime => "The task's cumulative active-time budget is exhausted.",
-            Self::Slices => "The task's planning-segment budget is exhausted.",
-            Self::LedgerCapacity => "The task's budget ledger has reached its capacity.",
-            Self::ParentSynthesis => {
-                "The child allocation is exhausted; remaining capacity is reserved for the main agent's synthesis."
-            }
-            Self::Scheduled => "The scheduled execution's call budget is exhausted.",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReserveError {
-    DeadlineReached,
     Budget(BudgetDimension),
     InvalidLimits,
     ArithmeticOverflow,
@@ -180,197 +106,209 @@ fn exceeded_dimension(usage: Usage, limit: Allowance) -> BudgetDimension {
 }
 
 impl BudgetLedger {
-    pub fn reserve(
-        &mut self,
-        limits: DelegationLimits,
-        amount: Usage,
-        child: bool,
-        now_ms: i64,
-    ) -> Result<(), ReserveError> {
+    pub fn reserve(&mut self, limits: DelegationLimits, amount: Usage) -> Result<(), ReserveError> {
         limits.validate().map_err(|_| ReserveError::InvalidLimits)?;
-        if now_ms >= limits.deadline_ms {
-            return Err(ReserveError::DeadlineReached);
-        }
         let outstanding = self
             .outstanding
             .checked_add(amount)
             .map_err(|_| ReserveError::ArithmeticOverflow)?;
-        if !limits.total.permits(
-            self.charged
-                .checked_add(outstanding)
-                .map_err(|_| ReserveError::ArithmeticOverflow)?,
-        ) {
+        let total = self
+            .charged
+            .checked_add(outstanding)
+            .map_err(|_| ReserveError::ArithmeticOverflow)?;
+        if !limits.total.permits(total) {
             return Err(ReserveError::Budget(exceeded_dimension(
-                self.charged
-                    .checked_add(outstanding)
-                    .map_err(|_| ReserveError::ArithmeticOverflow)?,
+                total,
                 limits.total,
             )));
         }
-        let child_outstanding = if child {
-            self.child_outstanding
-                .checked_add(amount)
-                .map_err(|_| ReserveError::ArithmeticOverflow)?
-        } else {
-            self.child_outstanding
-        };
-        if !limits.child_ceiling().permits(
-            self.child_charged
-                .checked_add(child_outstanding)
-                .map_err(|_| ReserveError::ArithmeticOverflow)?,
-        ) {
-            return Err(ReserveError::Budget(BudgetDimension::ParentSynthesis));
-        }
         self.outstanding = outstanding;
-        self.child_outstanding = child_outstanding;
         Ok(())
     }
 
     /// The store locks the reservation and ledger together and settles each call once.
-    pub fn settle(
-        &mut self,
-        reserved: Usage,
-        actual: Usage,
-        child: bool,
-    ) -> Result<(), &'static str> {
-        fn subtract(left: Usage, right: Usage) -> Result<Usage, &'static str> {
-            Ok(Usage {
-                model_calls: left
-                    .model_calls
-                    .checked_sub(right.model_calls)
-                    .ok_or("missing model reservation")?,
-                tool_calls: left
-                    .tool_calls
-                    .checked_sub(right.tool_calls)
-                    .ok_or("missing tool reservation")?,
-                tokens: left
-                    .tokens
-                    .checked_sub(right.tokens)
-                    .ok_or("missing token reservation")?,
-            })
-        }
-        let outstanding = subtract(self.outstanding, reserved)?;
-        let charged = self.charged.checked_add(actual)?;
-        let (child_outstanding, child_charged) = if child {
-            (
-                subtract(self.child_outstanding, reserved)?,
-                self.child_charged.checked_add(actual)?,
-            )
-        } else {
-            (self.child_outstanding, self.child_charged)
+    pub fn settle(&mut self, reserved: Usage, actual: Usage) -> Result<(), &'static str> {
+        let outstanding = Usage {
+            model_calls: self
+                .outstanding
+                .model_calls
+                .checked_sub(reserved.model_calls)
+                .ok_or("missing model reservation")?,
+            tool_calls: self
+                .outstanding
+                .tool_calls
+                .checked_sub(reserved.tool_calls)
+                .ok_or("missing tool reservation")?,
+            tokens: self
+                .outstanding
+                .tokens
+                .checked_sub(reserved.tokens)
+                .ok_or("missing token reservation")?,
         };
+        self.charged = self.charged.checked_add(actual)?;
         self.outstanding = outstanding;
-        self.charged = charged;
-        self.child_outstanding = child_outstanding;
-        self.child_charged = child_charged;
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetDimension {
+    ModelCalls,
+    ToolCalls,
+    ModelTokens,
+    ActiveTime,
+    Slices,
+    LedgerCapacity,
+    Scheduled,
+}
+
+impl BudgetDimension {
+    pub const ALL: [Self; 7] = [
+        Self::ModelCalls,
+        Self::ToolCalls,
+        Self::ModelTokens,
+        Self::ActiveTime,
+        Self::Slices,
+        Self::LedgerCapacity,
+        Self::Scheduled,
+    ];
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::ModelCalls => "budget_model_calls",
+            Self::ToolCalls => "budget_tool_calls",
+            Self::ModelTokens => "budget_model_tokens",
+            Self::ActiveTime => "budget_active_time",
+            Self::Slices => "budget_slices",
+            Self::LedgerCapacity => "budget_ledger_capacity",
+            Self::Scheduled => "budget_scheduled",
+        }
+    }
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::ModelCalls => "The task's model-call budget is exhausted.",
+            Self::ToolCalls => "The task's tool-call budget is exhausted.",
+            Self::ModelTokens => "The task's model-token budget is exhausted.",
+            Self::ActiveTime => "The task's cumulative active-time budget is exhausted.",
+            Self::Slices => "The task's planning-segment budget is exhausted.",
+            Self::LedgerCapacity => "The task's budget ledger has reached its capacity.",
+            Self::Scheduled => "The scheduled execution's call budget is exhausted.",
+        }
+    }
+}
+
+/// The calls one subagent activation may still make. Each mailbox entry
+/// that starts a new activation renews it; resumes and retries of the same
+/// activation do not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivationQuota {
+    pub model_calls: u64,
+    pub tool_calls: u64,
+    pub model_calls_used: u64,
+    pub tool_calls_used: u64,
+}
+
+impl ActivationQuota {
+    /// Count one more call of `upper`, or report the exhausted dimension.
+    pub fn admit(&mut self, upper: Usage) -> Result<(), BudgetDimension> {
+        let model = self.model_calls_used.saturating_add(upper.model_calls);
+        let tool = self.tool_calls_used.saturating_add(upper.tool_calls);
+        if model > self.model_calls {
+            return Err(BudgetDimension::ModelCalls);
+        }
+        if tool > self.tool_calls {
+            return Err(BudgetDimension::ToolCalls);
+        }
+        self.model_calls_used = model;
+        self.tool_calls_used = tool;
+        Ok(())
+    }
+
+    pub fn exhausted(self) -> bool {
+        self.model_calls_used >= self.model_calls
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn limits(tokens: Option<u64>, calls: u64) -> DelegationLimits {
-        DelegationLimits {
+
+    #[test]
+    fn the_source_ledger_counts_outstanding_and_charged_usage() {
+        let limits = DelegationLimits {
             total: Allowance {
-                model_calls: calls,
+                model_calls: 2,
                 tool_calls: 20,
-                tokens,
+                tokens: Some(100),
             },
-            max_context_bytes: 4096,
-            max_result_bytes: 8192,
-            deadline_ms: 10_000,
-        }
-    }
-    #[test]
-    fn unlimited_tokens_keep_counts_deadlines_and_checked_usage() {
-        let mut ledger = BudgetLedger::default();
-        let limits = limits(None, 10);
-        assert_eq!(limits.child_ceiling().tokens, None);
-        let upper = Usage {
-            model_calls: 1,
-            tokens: 2_000_000,
-            ..Default::default()
+            max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES as u64,
         };
-        ledger.reserve(limits, upper, true, 1).unwrap();
-        ledger.settle(upper, upper, true).unwrap();
-        ledger.reserve(limits, upper, true, 2).unwrap();
-        assert!(ledger.reserve(limits, upper, true, 10_000).is_err());
-        assert!(!limits.total.has_model_capacity(Usage {
-            model_calls: 10,
-            ..Default::default()
-        }));
-        assert!(
-            !Usage {
-                tokens: 2,
-                ..Default::default()
-            }
-            .fits(Usage {
-                tokens: 1,
-                ..Default::default()
-            })
-        );
-        assert!(
-            Usage {
-                tokens: u64::MAX,
-                ..Default::default()
-            }
-            .checked_add(upper)
-            .is_err()
-        );
-    }
-    #[test]
-    fn finite_derived_zero_is_exhausted_and_parent_reserve_is_preserved() {
-        let tiny = limits(Some(1), 1);
-        assert_eq!(tiny.child_ceiling().tokens, Some(0));
-        assert_eq!(tiny.child_ceiling().model_calls, 0);
-        assert!(!tiny.child_ceiling().has_model_capacity(Usage::default()));
-        assert!(limits(Some(0), 10).validate().is_err());
-        let bounded = limits(Some(100), 10);
-        let mut ledger = BudgetLedger::default();
-        let child = Usage {
+        let call = Usage {
             model_calls: 1,
-            tokens: 80,
-            ..Default::default()
+            tool_calls: 0,
+            tokens: 60,
         };
-        ledger.reserve(bounded, child, true, 1).unwrap();
+        let mut ledger = BudgetLedger::default();
+        ledger.reserve(limits, call).unwrap();
+        assert_eq!(
+            ledger.reserve(limits, call),
+            Err(ReserveError::Budget(BudgetDimension::ModelTokens))
+        );
+        ledger.settle(call, Usage { tokens: 10, ..call }).unwrap();
+        ledger.reserve(limits, call).unwrap();
+        assert_eq!(
+            ledger.reserve(limits, call),
+            Err(ReserveError::Budget(BudgetDimension::ModelCalls))
+        );
         assert!(
             ledger
-                .reserve(
-                    bounded,
+                .settle(
                     Usage {
-                        tokens: 1,
-                        ..Default::default()
+                        tokens: 1000,
+                        ..call
                     },
-                    true,
-                    1
+                    call
                 )
                 .is_err()
         );
-        ledger
-            .reserve(
-                bounded,
-                Usage {
-                    model_calls: 1,
-                    tokens: 20,
-                    ..Default::default()
-                },
-                false,
-                1,
-            )
-            .unwrap();
         assert!(
             ledger
                 .reserve(
-                    bounded,
-                    Usage {
-                        tokens: 1,
-                        ..Default::default()
+                    DelegationLimits {
+                        max_context_bytes: 0,
+                        ..limits
                     },
-                    false,
-                    1
+                    call
                 )
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_activation_admits_calls_until_one_dimension_runs_out() {
+        let mut quota = ActivationQuota {
+            model_calls: 2,
+            tool_calls: 1,
+            model_calls_used: 0,
+            tool_calls_used: 0,
+        };
+        let model = Usage {
+            model_calls: 1,
+            tool_calls: 0,
+            tokens: 1000,
+        };
+        let tool = Usage {
+            model_calls: 0,
+            tool_calls: 1,
+            tokens: 0,
+        };
+        quota.admit(model).unwrap();
+        quota.admit(tool).unwrap();
+        assert_eq!(quota.admit(tool), Err(BudgetDimension::ToolCalls));
+        quota.admit(model).unwrap();
+        assert!(quota.exhausted());
+        assert_eq!(quota.admit(model), Err(BudgetDimension::ModelCalls));
+        assert_eq!(quota.model_calls_used, 2);
     }
 }

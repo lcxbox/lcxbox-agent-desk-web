@@ -36,7 +36,7 @@ impl SubAgentStore {
         expected: PlanningFence,
         model_destination: &DestinationIdentity,
     ) -> Result<SubAgentClaimOutcome, DbErr> {
-        if params.trigger_origin != TriggerOrigin::DelegatedTask
+        if params.trigger_origin != TriggerOrigin::SubAgentMailbox
             || !desk_diagnose_core::subagent::valid_id(&params.turn_id)
             || !desk_diagnose_core::subagent::valid_id(task_id)
         {
@@ -297,7 +297,7 @@ impl SubAgentStore {
                     &params.now,
                 )
                 .map_err(|_| invalid())?;
-            session.adopt_trigger(TriggerOrigin::DelegatedTask, &params.turn_id);
+            session.adopt_trigger(TriggerOrigin::SubAgentMailbox, &params.turn_id);
             run.claim_planning(expected, now.timestamp_millis(), &params.now)
                 .map_err(|_| invalid())?;
             desk_diagnose_core::future::boxed(|| async {

@@ -402,25 +402,7 @@ fn check_ai_permission_grant(child: bool) {
     let root_conversation_id = session.conversation_id.clone();
     if child {
         session.conversation_id = "child".into();
-        session.agent_role = crate::subagent::AgentRole::SubAgent {
-            binding: Box::new(crate::subagent::DelegatedTaskBinding {
-                targets: vec![crate::dynamic_run::AgentInputTarget::fixed(
-                    session.device_id.clone(),
-                )],
-                root_conversation_id: root_conversation_id.clone(),
-                group_id: "group".into(),
-                task_id: "task".into(),
-                source: crate::subagent::DelegationSource::UserInput {
-                    input_revision: session.input_revision,
-                },
-                objective: "Read the original device".into(),
-                acceptance_criteria: vec!["Report facts".into()],
-                input_revision: session.input_revision,
-                control_revision: session.control_revision,
-                source_epoch: 1,
-                deadline_ms: 60_000,
-            }),
-        };
+        session.agent_role = crate::subagent::AgentRole::subagent_for_test(&root_conversation_id);
     }
 
     let registry = crate::ai_agent::ai_agent_provider_registry();

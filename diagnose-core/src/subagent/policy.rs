@@ -1,25 +1,30 @@
-//! Admission limits count unfinished children across a main conversation.
+//! Limits on how many subagents a main conversation keeps and how much one
+//! subagent may do after each message or task it receives.
 use desk_agent_protocol::ai_agent::subagent_policy::{SubAgentLimits, SubAgentPolicy};
 
-pub const DEFAULT_UNFINISHED_PER_ROOT: u32 = 2;
-pub const MAX_UNFINISHED_PER_ROOT: u32 = 32;
-pub const DEFAULT_TASK_DURATION_MINUTES: u32 = 120;
-const SCHEMA_VERSION: u16 = 2;
+pub const DEFAULT_SUBAGENTS_PER_ROOT: u32 = 2;
+pub const MAX_SUBAGENTS_PER_ROOT: u32 = 32;
+pub const DEFAULT_ACTIVATION_MODEL_CALLS: u32 = 160;
+pub const DEFAULT_ACTIVATION_TOOL_CALLS: u32 = 200;
+pub const MAX_ACTIVATION_CALLS: u32 = 10_000;
+const SCHEMA_VERSION: u16 = 3;
 
 pub fn initial() -> SubAgentPolicy {
     SubAgentPolicy {
         schema_version: SCHEMA_VERSION,
         revision: 0,
         limits: SubAgentLimits {
-            max_unfinished_per_root: DEFAULT_UNFINISHED_PER_ROOT,
-            max_task_duration_minutes: DEFAULT_TASK_DURATION_MINUTES,
+            max_subagents_per_root: DEFAULT_SUBAGENTS_PER_ROOT,
+            activation_model_calls: DEFAULT_ACTIVATION_MODEL_CALLS,
+            activation_tool_calls: DEFAULT_ACTIVATION_TOOL_CALLS,
         },
     }
 }
 
 pub fn validate_limits(limits: SubAgentLimits) -> Result<(), &'static str> {
-    if !(1..=MAX_UNFINISHED_PER_ROOT).contains(&limits.max_unfinished_per_root)
-        || limits.max_task_duration_minutes == 0
+    if !(1..=MAX_SUBAGENTS_PER_ROOT).contains(&limits.max_subagents_per_root)
+        || !(1..=MAX_ACTIVATION_CALLS).contains(&limits.activation_model_calls)
+        || !(1..=MAX_ACTIVATION_CALLS).contains(&limits.activation_tool_calls)
     {
         return Err("invalid subagent limits");
     }
@@ -52,40 +57,35 @@ pub fn candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn both_limits_require_positive_integers() {
+    fn limits_are_bounded_positive_integers() {
         let current = initial();
-        assert_eq!(current.limits.max_unfinished_per_root, 2);
         assert_eq!(
             serde_json::to_value(current.limits).unwrap(),
-            serde_json::json!({"maxUnfinishedPerRoot": 2, "maxTaskDurationMinutes": 120})
+            serde_json::json!({
+                "maxSubagentsPerRoot": 2,
+                "activationModelCalls": 160,
+                "activationToolCalls": 200
+            })
         );
-        for limit in [1, 32] {
-            assert_eq!(
-                candidate(
-                    &current,
-                    SubAgentLimits {
-                        max_unfinished_per_root: limit,
-                        ..current.limits
-                    }
-                )
-                .unwrap()
-                .revision,
-                1
-            );
+        let with = |change: fn(&mut SubAgentLimits, u32), value| {
+            let mut limits = current.limits;
+            change(&mut limits, value);
+            candidate(&current, limits)
+        };
+        let changes: [fn(&mut SubAgentLimits, u32); 3] = [
+            |limits, value| limits.max_subagents_per_root = value,
+            |limits, value| limits.activation_model_calls = value,
+            |limits, value| limits.activation_tool_calls = value,
+        ];
+        for change in changes {
+            assert_eq!(with(change, 1).unwrap().revision, 1);
+            assert!(with(change, 0).is_err());
         }
-        for limit in [0, 33] {
-            assert!(
-                candidate(
-                    &current,
-                    SubAgentLimits {
-                        max_unfinished_per_root: limit,
-                        ..current.limits
-                    }
-                )
-                .is_err()
-            );
-        }
+        assert!(with(changes[0], MAX_SUBAGENTS_PER_ROOT).is_ok());
+        assert!(with(changes[0], MAX_SUBAGENTS_PER_ROOT + 1).is_err());
+        assert!(with(changes[1], MAX_ACTIVATION_CALLS + 1).is_err());
         assert!(
             candidate(
                 &SubAgentPolicy {
@@ -97,18 +97,8 @@ mod tests {
             .is_err()
         );
         assert!(
-            candidate(
-                &current,
-                SubAgentLimits {
-                    max_task_duration_minutes: 0,
-                    ..current.limits
-                }
-            )
-            .is_err()
-        );
-        assert!(
             validate(&SubAgentPolicy {
-                schema_version: 1,
+                schema_version: 2,
                 ..current
             })
             .is_err()

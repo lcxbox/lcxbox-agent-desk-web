@@ -220,30 +220,8 @@ impl PendingEnds {
         }
     }
 
-    /// Use a task state already accepted by its original control transaction.
-    /// Pausing or changing a lease does not end a permission request. A failed
-    /// task has no approval verdict. Expiry is supplied only by the business
-    /// branch that actually settled a deadline, never by a later observation clock.
-    pub fn task_control(
-        session: &crate::session::PersistedAgentSession,
-        run: &crate::subagent::state::SubAgentRun,
-        deadline_reached: bool,
-    ) -> Self {
-        use crate::subagent::SubAgentState;
-        let outcome = match run.state {
-            SubAgentState::Cancelled | SubAgentState::Cancelling => PermissionOutcome::Cancelled,
-            SubAgentState::Failed if deadline_reached => PermissionOutcome::Expired,
-            SubAgentState::Failed => PermissionOutcome::Unavailable,
-            _ if session.bound_input_revision() != Some(run.binding.input_revision) => {
-                PermissionOutcome::Revoked
-            }
-            _ => return Self::default(),
-        };
-        Self::waiting(session, outcome)
-    }
-
     pub fn extend(&mut self, other: Self) {
-        let limit = (crate::subagent::SUBAGENT_ROOT_CAPACITY + 1)
+        let limit = (crate::subagent::policy::MAX_SUBAGENTS_PER_ROOT as usize + 1)
             * crate::dynamic_run::MAX_PERMISSION_REQUESTS;
         let remaining = limit.saturating_sub(self.updates.len());
         self.updates
@@ -894,7 +872,7 @@ mod tests {
             .map(|index| request(&format!("request-{index}")))
             .collect();
         let mut prepared = PendingEnds::default();
-        for index in 0..(crate::subagent::SUBAGENT_ROOT_CAPACITY + 5) {
+        for index in 0..(crate::subagent::policy::MAX_SUBAGENTS_PER_ROOT as usize + 5) {
             session.conversation_id = format!("server-run-{index}");
             prepared.extend(PendingEnds::waiting(&session, PermissionOutcome::Cancelled));
         }
@@ -902,7 +880,7 @@ mod tests {
         prepared.submit(1, |event| events.push(event));
         assert_eq!(
             events.len(),
-            (crate::subagent::SUBAGENT_ROOT_CAPACITY + 1)
+            (crate::subagent::policy::MAX_SUBAGENTS_PER_ROOT as usize + 1)
                 * crate::dynamic_run::MAX_PERMISSION_REQUESTS
         );
         assert!(events.iter().all(ObservationEvent::is_bounded));

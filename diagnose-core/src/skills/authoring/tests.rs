@@ -1,7 +1,6 @@
 use super::*;
 use crate::chat::{ChatMessage, ToolCallRef};
 use crate::session::{TriggerOrigin, TurnState};
-use crate::subagent::{DelegatedTaskBinding, DelegationSource};
 use desk_agent_protocol::{AgentScope, ExecutionMode};
 
 const NOW: u64 = 1792049770485;
@@ -23,34 +22,24 @@ fn main_session(origin: TriggerOrigin) -> PersistedAgentSession {
     session
 }
 
-fn child_session(source: DelegationSource) -> PersistedAgentSession {
-    let mut child = PersistedAgentSession::new_subagent(
+fn child_session(
+    issue_source: Option<crate::issue_authority::IssueWorkSource>,
+) -> PersistedAgentSession {
+    let mut child = PersistedAgentSession::subagent_for_test(
         "child",
         "owner",
         "device",
-        1,
-        scope(),
-        DelegatedTaskBinding {
-            targets: vec![crate::dynamic_run::AgentInputTarget::fixed("device".into())],
-            root_conversation_id: "root".into(),
-            group_id: "group".into(),
-            task_id: "task".into(),
-            source,
-            objective: "Investigate".into(),
-            acceptance_criteria: vec!["Evidence".into()],
-            input_revision: 1,
-            control_revision: 1,
-            source_epoch: 1,
-            deadline_ms: 10_000,
-        },
-        "2026-09-30T00:00:00Z",
-    )
-    .unwrap();
-    child.surface = crate::session::AgentSessionSurface::AiAgent;
+        "root",
+        &[crate::dynamic_run::AgentInputTarget::fixed("device".into())],
+    );
+    if let crate::subagent::AgentRole::SubAgent { identity } = &mut child.agent_role {
+        identity.issue_source = issue_source.map(Box::new);
+    }
     child
         .begin_turn("turn", None, None, 1, scope(), "2026-09-30T00:00:00Z")
         .unwrap();
-    child.adopt_trigger(TriggerOrigin::DelegatedTask, "turn");
+    child.turn_state = TurnState::Running;
+    child.adopt_trigger(TriggerOrigin::SubAgentMailbox, "turn");
     child
 }
 
@@ -78,26 +67,13 @@ fn only_owner_directed_turns_can_propose_a_skill() {
             "{origin:?}"
         );
     }
-    for source in [
-        DelegationSource::UserInput { input_revision: 1 },
-        DelegationSource::WorkbenchOwner {
-            workbench_id: "bench".into(),
-            input_revision: 1,
-        },
-    ] {
-        assert!(exposed(&child_session(source.clone())), "{source:?}");
-    }
-    for source in [
-        DelegationSource::Goal {
-            goal_id: "goal".into(),
-        },
-        DelegationSource::ScheduledOccurrence {
-            schedule_id: "schedule".into(),
-            occurrence_id: "occurrence".into(),
-        },
-    ] {
-        assert!(!exposed(&child_session(source.clone())), "{source:?}");
-    }
+    // A subagent proposes for the owner's work, never for an issue work.
+    assert!(exposed(&child_session(None)));
+    assert!(!exposed(&child_session(Some(
+        crate::issue_authority::IssueWorkSource::for_test(
+            crate::issue_authority::IssueWorkKind::DeviceInvestigation
+        )
+    ))));
 }
 
 fn call(arguments: serde_json::Value) -> ToolCall {

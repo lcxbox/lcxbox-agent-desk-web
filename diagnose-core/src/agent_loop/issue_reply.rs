@@ -61,9 +61,7 @@ pub(super) async fn run(
     let turn = result?;
     session.record_auxiliary_usage(turn.usage);
     ensure_lease_healthy(deps).await?;
-    if input_revision_advanced(deps, session).await?.is_some()
-        || child_source_paused(deps, session).await?
-    {
+    if input_revision_advanced(deps, session).await?.is_some() {
         return Err(crate::subagent::invalid(
             "Original publication work is no longer active",
         ));

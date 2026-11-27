@@ -95,7 +95,7 @@ fn fixture_with_tokens(
 }
 
 #[test]
-fn occurrence_source_freezes_task_limits_and_original_deadline() {
+fn occurrence_source_freezes_task_limits() {
     let (source, session, now) = fixture();
     let creation =
         CreationEnvelope::capture_scheduled(&session, source.clone(), destination()).unwrap();
@@ -113,24 +113,18 @@ fn occurrence_source_freezes_task_limits_and_original_deadline() {
             .source_provider_id,
         crate::schedule::published_input::PUBLISHED_INPUT_PROVIDER
     );
-    let original = creation.new_group(now, None, 1).unwrap();
+    let original = creation.new_group(None).unwrap();
     assert_eq!(original.limits.total.tool_calls, 9);
     assert_eq!(original.limits.total.tokens, Some(500));
-    assert_eq!(original.limits.child_ceiling().tokens, Some(400));
-    assert_eq!(original.limits.deadline_ms, now + 60_000);
-    let later = creation.new_group(now + 20_000, None, 1).unwrap();
-    assert_eq!(later.group_id, original.group_id);
-    assert_eq!(later.limits.deadline_ms, original.limits.deadline_ms);
-    assert!(creation.new_group(now + 60_000, None, 1).is_err());
+    // The same occurrence always opens the same group.
+    assert_eq!(
+        creation.new_group(None).unwrap().group_id,
+        original.group_id
+    );
+    let _ = now;
     let stored = serde_json::to_string(&creation).unwrap();
     let restored: CreationEnvelope = serde_json::from_str(&stored).unwrap();
     assert_eq!(restored, creation);
-    let projection = restored.child_source_message("child-test").unwrap();
-    assert_eq!(projection.role, ChatRole::SystemEvent);
-    assert_eq!(
-        projection.data_envelope.unwrap().allowed_destinations,
-        vec![destination()]
-    );
 }
 
 #[test]
@@ -206,26 +200,7 @@ fn initial_capture_does_not_replace_an_existing_label_or_claim() {
             2 => changed.current_request_id = Some("schedule-run-other".into()),
             3 => changed.trigger_origin = crate::session::TriggerOrigin::User,
             4 => changed.active_control_connection_id = Some("browser-controller".into()),
-            5 => {
-                changed.agent_role = crate::subagent::AgentRole::SubAgent {
-                    binding: Box::new(crate::subagent::DelegatedTaskBinding {
-                        targets: Vec::new(),
-                        root_conversation_id: "parent".into(),
-                        group_id: "group".into(),
-                        task_id: "child".into(),
-                        source: DelegationSource::ScheduledOccurrence {
-                            schedule_id: source.provenance.schedule_id.clone(),
-                            occurrence_id: RUN.into(),
-                        },
-                        objective: "Inspect the report".into(),
-                        acceptance_criteria: vec!["Cite observations".into()],
-                        input_revision: 1,
-                        control_revision: 1,
-                        source_epoch: 1,
-                        deadline_ms: source.deadline_ms().unwrap(),
-                    }),
-                }
-            }
+            5 => changed.agent_role = crate::subagent::AgentRole::subagent_for_test("parent"),
             _ => unreachable!(),
         }
         assert!(
@@ -298,7 +273,7 @@ fn invalid_definition_and_deadline_are_rejected_before_allocation() {
 fn scheduled_source_keeps_large_pinned_token_limits() {
     let (source, session, now) = fixture_with_tokens(2_000_000);
     let creation = CreationEnvelope::capture_scheduled(&session, source, destination()).unwrap();
-    let group = creation.new_group(now, None, 1).unwrap();
+    let group = creation.new_group(None).unwrap();
     assert_eq!(group.limits.total.tokens, Some(2_000_000));
-    assert_eq!(group.limits.child_ceiling().tokens, Some(1_600_000));
+    let _ = now;
 }

@@ -107,27 +107,10 @@ pub fn owner_history_scope(
     Ok(Some(Box::new(scope)))
 }
 
-/// Explicit dependency waits continue the original owner's frozen retrieval scope.
-/// Command callbacks retain their separate, narrow native context.
+/// A main conversation or a subagent reads the owner's data under its own
+/// retrieval scope. Command callbacks retain their separate, narrow context.
 pub fn eligible_origin(session: &PersistedAgentSession) -> bool {
-    // A child uses only the owner data frozen for its current request.
-    if let Some(binding) = session.agent_role.binding() {
-        return session.surface == AgentSessionSurface::AiAgent
-            && matches!(
-                session.trigger_origin,
-                TriggerOrigin::DelegatedTask
-                    | TriggerOrigin::PermissionDecision
-                    | TriggerOrigin::ProposalDecision
-                    | TriggerOrigin::WorkContinuation
-            )
-            && session.agent_data.as_ref().is_some_and(|data| {
-                !data.temporary
-                    && data.validate().is_ok()
-                    && data.retrieval_task_id.as_deref() == Some(binding.task_id.as_str())
-            });
-    }
     session.surface == AgentSessionSurface::AiAgent
-        && session.agent_role.is_main()
         && matches!(
             session.trigger_origin,
             TriggerOrigin::User
@@ -138,6 +121,7 @@ pub fn eligible_origin(session: &PersistedAgentSession) -> bool {
                 | TriggerOrigin::ScheduledTask
                 | TriggerOrigin::ScheduledContinuation
                 | TriggerOrigin::SubAgentCompletion
+                | TriggerOrigin::SubAgentMailbox
         )
         && session.agent_data.as_ref().is_some_and(|data| {
             !data.temporary

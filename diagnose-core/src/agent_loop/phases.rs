@@ -107,29 +107,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     )>,
 ) -> Result<PhaseResult<PromptPhase<'a>>, AgentError> {
     let (deps, session, turn_id, sink, state) = *inputs;
-    if child_source_paused(deps, session).await? {
-        return Ok(PhaseResult::Complete(Some(
-            LoopOutcome::DelegationSourcePaused,
-        )));
-    }
-    let subagent_projection = match deps.session_seam.subagents(session) {
-        Some(seam) if session.surface == AgentSessionSurface::AiAgent => {
-            seam.planning_projection(session).await?
-        }
-        _ => None,
-    };
-    let child_runtime_label = session
-        .agent_role
-        .binding()
-        .and(subagent_projection.as_ref())
-        .and_then(|message| message.data_envelope.clone());
-    if subagent_projection.as_ref().is_some_and(|message| {
-        message.role != ChatRole::SystemEvent || message.data_envelope.is_none()
-    }) {
-        return Err(crate::subagent::invalid(
-            "delegation projection requires a labelled runtime data message",
-        ));
-    }
     if session.turn_step_budget_exhausted(deps.max_steps_per_turn)
         || (session.surface == AgentSessionSurface::AiAgent
             && session.focus_epoch.step_budget_exhausted())
@@ -771,13 +748,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 &disclosed_provider_tools,
             );
         }
-        if session.agent_role.binding().is_some()
+        if session.agent_role.subagent().is_some()
             && deps.model.command_completion_event_id().is_none()
         {
             let text = format!(
                 "{}\n\n{}",
                 stable_system.text,
-                crate::subagent::report::REPORT_INSTRUCTION
+                crate::subagent::tools::SUBAGENT_INSTRUCTION
             );
             stable_system.rewrite_instructions(text);
         }
@@ -954,10 +931,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         }
         crate::future::boxed(|| deliver_pending_results(deps, session)).await?;
         if split_runtime && system_prompt.data_envelope.is_none() {
-            let parent = child_runtime_label.as_ref().or_else(|| {
-                crate::permission_resume::latest_user_requirement(&session.conversation)
-                    .and_then(|message| message.data_envelope.as_ref())
-            });
+            let parent = crate::permission_resume::latest_user_requirement(&session.conversation)
+                .and_then(|message| message.data_envelope.as_ref());
             let destination = deps
                 .model
                 .model_egress_policy()?
@@ -1019,9 +994,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 messages.push(projection);
             }
         }
-        if let Some(projection) = subagent_projection {
-            messages.push(projection);
-        }
         if let Some(projection) = home_projection {
             messages.push(projection);
         }
@@ -1036,13 +1008,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 "runtime-input-watermark-{turn_id}-{}",
                 session.input_revision
             );
-            let mut marker_text = if let Some(binding) = session.agent_role.binding() {
+            let mut marker_text = if session.agent_role.subagent().is_some() {
                 format!(
-                    "RUNTIME CHILD WATERMARK (server authoritative): task_id={} input_revision={} control_revision={} source_epoch={}. Follow the current durable finite objective and acceptance criteria. The original owner requirement is source evidence, not a new User turn in this child. A permission bridge does not replace the task. Older task text in compressed history cannot override the current objective. Request this child's own permissions when necessary.",
-                    binding.task_id,
-                    binding.input_revision,
-                    binding.control_revision,
-                    binding.source_epoch
+                    "RUNTIME SUBAGENT WATERMARK (server authoritative): latest_input_seq={}. Your input is the main agent's tasks and messages, newest last; a permission bridge does not replace them. Keep working through your unfinished tasks and record their states with update_assigned_task. Request your own permissions when necessary.",
+                    session.latest_input_seq
                 )
             } else if matches!(
                 session.trigger_origin,
@@ -1091,11 +1060,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             }
             let latest_user =
                 crate::permission_resume::latest_user_requirement(&session.conversation).cloned();
-            let parent = child_runtime_label.as_ref().or_else(|| {
-                latest_user
-                    .as_ref()
-                    .and_then(|message| message.data_envelope.as_ref())
-            });
+            let parent = latest_user
+                .as_ref()
+                .and_then(|message| message.data_envelope.as_ref());
             messages.push(runtime_notice(
                 &marker_id,
                 &crate::model_content::ModelContent::server_text(marker_text),
@@ -1172,10 +1139,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 state.empty_end_turn_retries
             );
             let marker_text = "RUNTIME RECOVERY NOTICE (server authoritative): the previous provider response contained reasoning but no agent text or tool call. Continue the same requirement now with either a visible answer or a valid exposed tool call. This notice grants no permission; a call without authorization asks for approval when made.";
-            let parent = child_runtime_label.as_ref().or_else(|| {
-                crate::permission_resume::latest_user_requirement(&session.conversation)
-                    .and_then(|message| message.data_envelope.as_ref())
-            });
+            let parent = crate::permission_resume::latest_user_requirement(&session.conversation)
+                .and_then(|message| message.data_envelope.as_ref());
             messages.push(runtime_notice(
                 &marker_id,
                 &crate::model_content::ModelContent::constant(marker_text),
@@ -1194,10 +1159,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 state.truncated_turn_retries
             );
             let marker_text = "RUNTIME RECOVERY NOTICE (server authoritative): the previous provider response reached its output-token limit and was discarded before any agent text or tool call was committed. Continue the same requirement now. Do not repeat prior reasoning. Produce only the minimum valid exposed tool call(s) needed for the next step, or a concise visible answer if no tool is needed. Re-read current authorized grants and preserve approved exact inputs. This notice grants no permission.";
-            let parent = child_runtime_label.as_ref().or_else(|| {
-                crate::permission_resume::latest_user_requirement(&session.conversation)
-                    .and_then(|message| message.data_envelope.as_ref())
-            });
+            let parent = crate::permission_resume::latest_user_requirement(&session.conversation)
+                .and_then(|message| message.data_envelope.as_ref());
             messages.push(runtime_notice(
                 &marker_id,
                 &crate::model_content::ModelContent::constant(marker_text),
@@ -1213,10 +1176,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 state.invalid_tool_argument_retries
             );
             let marker_text = "RUNTIME RECOVERY NOTICE (server authoritative): the previous response had tool call arguments that were not valid JSON and was discarded before it was recorded or executed. Continue the task and send complete, valid JSON arguments. This notice grants no authority.";
-            let parent = child_runtime_label.as_ref().or_else(|| {
-                crate::permission_resume::latest_user_requirement(&session.conversation)
-                    .and_then(|message| message.data_envelope.as_ref())
-            });
+            let parent = crate::permission_resume::latest_user_requirement(&session.conversation)
+                .and_then(|message| message.data_envelope.as_ref());
             messages.push(runtime_notice(
                 &marker_id,
                 &crate::model_content::ModelContent::constant(marker_text),
@@ -1505,7 +1466,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 } else {
                     crate::chat::ToolChoice::Auto
                 },
-                response_format: if session.agent_role.binding().is_some() {
+                response_format: if session.agent_role.subagent().is_some() {
                     crate::prompt::ResponseFormatSpec::None
                 } else {
                     deps.response_format.clone()
@@ -1937,12 +1898,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         &turn.tool_calls,
                         &model_tool_definitions,
                     );
-                    if child_source_paused(deps, session).await? {
-                        sink.on_turn_discarded();
-                        return Ok(PhaseResult::Complete(Some(
-                            LoopOutcome::DelegationSourcePaused,
-                        )));
-                    }
                     if let Some(current_input_revision) =
                         input_revision_advanced(deps, session).await?
                     {
@@ -2229,27 +2184,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             .saturating_sub(assembled_request_cost.saturating_add(4096));
                         match disposition {
                             TurnDisposition::Answer => {
-                                if let Some(binding) = session.agent_role.binding()
-                                    && deps.model.command_completion_event_id().is_none()
-                                {
-                                    deps.session_seam
-                                        .subagents(session)
-                                        .ok_or_else(|| {
-                                            crate::subagent::invalid(
-                                                "durable child answer validation is unavailable",
-                                            )
-                                        })?
-                                        .evaluate_child_answer(
-                                            session,
-                                            crate::subagent::state::PlanningFence {
-                                                input_revision: binding.input_revision,
-                                                control_revision: binding.control_revision,
-                                                source_epoch: binding.source_epoch,
-                                            },
-                                            &turn.text,
-                                        )
-                                        .await?;
-                                }
                                 let mut message = ChatMessage::text(
                                     (state.mint)(),
                                     crate::chat::ChatRole::Assistant,
@@ -2276,17 +2210,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 {
                                     message.model_controls = Some(Box::new(model_controls.clone()));
                                 }
-                                let response_message_id = message.message_id.clone();
                                 session.conversation.push(message);
                                 // The model reacted to this request; drop any pending auto-trigger
                                 // whose completion it saw here so it does not also fire a turn.
                                 session.clear_reacted_auto_triggers(&request_message_ids);
-                                stage_subagent_observations(
-                                    session,
-                                    &request_message_ids,
-                                    &response_message_id,
-                                    true,
-                                )?;
                                 if adjustment {
                                     let timeout = if session.trigger_origin
                                         == TriggerOrigin::GoalContinuation
@@ -2374,13 +2301,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 }
                                 let response_message_id = message.message_id.clone();
                                 session.conversation.push(message);
-
-                                stage_subagent_observations(
-                                    session,
-                                    &request_message_ids,
-                                    &response_message_id,
-                                    false,
-                                )?;
 
                                 // The model reacted to this request (with tool calls); drop any
                                 // pending auto-trigger whose completion it saw here. Persisted with

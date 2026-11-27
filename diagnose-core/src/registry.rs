@@ -260,7 +260,7 @@ pub fn exposure_block_reason(
                 | TriggerOrigin::ScheduledTask
                 | TriggerOrigin::ScheduledContinuation
                 | TriggerOrigin::SubAgentCompletion
-                | TriggerOrigin::DelegatedTask
+                | TriggerOrigin::SubAgentMailbox
         ))
         .then_some("trigger_origin_has_no_agent_data_scope");
     }
@@ -268,14 +268,14 @@ pub fn exposure_block_reason(
         tool.effect,
         ToolEffect::SchedulePlanning | ToolEffect::SkillAuthoring
     ) {
-        return (!matches!(origin, TriggerOrigin::User | TriggerOrigin::DelegatedTask))
+        return (!matches!(origin, TriggerOrigin::User | TriggerOrigin::SubAgentMailbox))
             .then_some("trigger_origin_disallows_planning");
     }
     if tool.effect == ToolEffect::ScheduleQuery {
         return (!matches!(
             origin,
             TriggerOrigin::User
-                | TriggerOrigin::DelegatedTask
+                | TriggerOrigin::SubAgentMailbox
                 | TriggerOrigin::PermissionDecision
                 | TriggerOrigin::ProposalDecision
                 | TriggerOrigin::SubAgentCompletion
@@ -390,14 +390,6 @@ fn available_to_session(
         && (tool.effect != ToolEffect::OwnerQuestion || crate::owner_question::available(session))
         && crate::ai_agent::data_tools::session_allows(tool, session)
         && crate::subagent::tools::available_for_session(tool.name(), session)
-        && (!session.is_subagent_result_turn()
-            || matches!(
-                tool.effect,
-                ToolEffect::SubAgentQuery
-                    | ToolEffect::SubAgentWait
-                    | ToolEffect::RunProjection
-                    | ToolEffect::ConversationHistory
-            ))
         && (!matches!(
             tool.effect,
             ToolEffect::SchedulePlanning | ToolEffect::SkillAuthoring
