@@ -5,6 +5,8 @@ use desk_diagnose_core::session::PersistedAgentSession;
 use sea_orm::{ColumnTrait, QueryFilter};
 use serde_json::{Value, json};
 
+mod project_model;
+
 /// A tool call of the synthetic model.
 fn tool_call(id: &str, name: &str, arguments: Value) -> Value {
     json!({"index":0,"id":id,"type":"function","function":{
@@ -573,5 +575,172 @@ async fn personal_worker_web_request_scenario() {
         stored.permission_requests.last().unwrap().state,
         PermissionRequestState::Pending
     );
+    db.close().await.unwrap();
+}
+
+type Reply = Box<dyn FnOnce(&[u8]) -> String + Send>;
+
+/// Serve the synthetic model until aborted: title requests get a title and
+/// every other request takes the next scripted reply.
+fn serve_model(
+    listener: std::sync::Arc<TcpListener>,
+    script: Vec<Reply>,
+) -> tokio::task::JoinHandle<()> {
+    let script = std::sync::Arc::new(std::sync::Mutex::new(
+        script
+            .into_iter()
+            .collect::<std::collections::VecDeque<_>>(),
+    ));
+    actix_web::rt::spawn(async move {
+        loop {
+            let script = script.clone();
+            capture_one_openai_request_with_reply(listener.as_ref(), move |body| {
+                if String::from_utf8_lossy(body).contains("Create a short conversation title") {
+                    return original_input::memory_sse(
+                        json!({"content":r#"{"title":"Synthetic conversation"}"#}),
+                        "stop",
+                    );
+                }
+                let next = script.lock().unwrap().pop_front();
+                next.expect("an unscripted model request")(body)
+            })
+            .await;
+        }
+    })
+}
+
+fn calls(
+    id: &str,
+    name: &'static str,
+    arguments: impl FnOnce(&[u8]) -> Value + Send + 'static,
+) -> Reply {
+    let id = id.to_owned();
+    Box::new(move |body| {
+        original_input::memory_sse(
+            json!({"tool_calls":[tool_call(&id, name, arguments(body))]}),
+            "tool_calls",
+        )
+    })
+}
+
+fn answer(text: &'static str) -> Reply {
+    Box::new(move |_| original_input::memory_sse(json!({"content":text}), "stop"))
+}
+
+/// A main agent that waits for updates ends its turn with a durable wait;
+/// its subagent's report resolves the wait and continues the main turn.
+#[actix_web::test]
+async fn a_main_agent_waits_for_its_subagent_to_report() {
+    desk_diagnose_core::future::boxed(main_wait_round_trip).await;
+}
+
+async fn main_wait_round_trip() {
+    use crate::agent_subagent_store::{SubAgentStore, SubAgentTurn};
+    let listener = std::sync::Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+    let db = database(listener.local_addr().unwrap()).await;
+    let connections = web::Data::new(SharedConnectionMap::new());
+    let task_id = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let assigned = task_id.clone();
+    let server = serve_model(
+        listener.clone(),
+        vec![
+            calls(
+                "create-0",
+                "create_subagent",
+                |_| json!({"name":"checker","instructions":"Check the supplied values"}),
+            ),
+            calls("assign-0", "assign_subagent_task", |body| {
+                json!({"subagent_id":last_tool_result(body)["subagent_id"],"title":"Report the value",
+                    "details":"The supplied value is 42.","acceptance_criteria":["Report it"]})
+            }),
+            calls("wait-0", "wait_subagent_updates", |_| json!({})),
+            calls("finish-0", "update_assigned_task", move |_| {
+                json!({"task_id":*assigned.lock().unwrap(),"state":"done",
+                    "expected_revision":1,"summary":"The value is 42."})
+            }),
+            answer("subagent-done"),
+            answer("main-reviewed"),
+        ],
+    );
+    run_turn_inner(
+        connections.clone(),
+        db.clone(),
+        "waiting-turn".into(),
+        "controller".into(),
+        String::new(),
+        1,
+        String::new(),
+        AiAgentAsk {
+            client_timezone: "UTC".into(),
+            question: "Delegate and wait".into(),
+            client_message_id: "waiting-message".into(),
+            conversation_id: Some("waiting".into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .await;
+    let store = SubAgentStore::new(db.clone());
+    let [subagent]: [_; 1] = crate::entity::agent_subagent::Entity::find()
+        .all(&db)
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let root = subagent.root_conversation_id.clone();
+    // The waiting main conversation is stored idle with its wait.
+    let main = store.main_session(&root, "1", "").await.unwrap();
+    assert!(main.subagent_wait.is_some());
+    assert!(!main.turn_state.is_active());
+    assert!(store.wake_candidates(8).await.unwrap().is_empty());
+    let [task]: [_; 1] = crate::entity::agent_subagent_task::Entity::find()
+        .all(&db)
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    *task_id.lock().unwrap() = task.task_id;
+    let gate = crate::ai_agent_gate::global_ai_agent_gate();
+    let (candidates, _) = store.mailbox_candidates(0, 8).await.unwrap();
+    let [candidate]: [_; 1] = candidates.try_into().unwrap();
+    let outcome = resume_subagent_turn(
+        connections.clone(),
+        db.clone(),
+        &gate,
+        SubAgentTurn::Child {
+            session: candidate.session,
+            device_ready: false,
+            read_context: candidate.read_context,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, LoopOutcome::Answered("subagent-done".into()));
+    // The finished task wakes the waiting main conversation, which reads
+    // the update in place of the pending wait result.
+    let [wake]: [_; 1] = store.wake_candidates(8).await.unwrap().try_into().unwrap();
+    let session = store
+        .main_session(&wake.root_conversation_id, &wake.actor_id, &wake.device_id)
+        .await
+        .unwrap();
+    let outcome = resume_subagent_turn(
+        connections,
+        db.clone(),
+        &gate,
+        SubAgentTurn::MainWake { session },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, LoopOutcome::Answered("main-reviewed".into()));
+    let main = store.main_session(&root, "1", "").await.unwrap();
+    assert!(main.subagent_wait.is_none());
+    let receipt = main
+        .conversation
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("wait-0"))
+        .unwrap();
+    assert!(receipt.text.contains("\"ready\""), "{}", receipt.text);
+    assert!(store.wake_candidates(8).await.unwrap().is_empty());
+    server.abort();
     db.close().await.unwrap();
 }
