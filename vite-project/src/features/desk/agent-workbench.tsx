@@ -46,7 +46,7 @@ export default function AgentWorkbench({ issueConnectionsPath = '/system/issue-c
         const next = new URLSearchParams(previous);
         next.set('workbench', id);
         next.delete('task');
-        next.delete('worker');
+        next.delete('subagent');
         next.delete('permission');
         return next;
     });
@@ -113,7 +113,7 @@ function WorkbenchTabs({ workbench, issueConnectionsPath }: { workbench: AiAgent
         next.set('tab', tab);
         if (task) next.set('task', task);
         else next.delete('task');
-        next.delete('worker');
+        next.delete('subagent');
         next.delete('permission');
         return next;
     });
@@ -156,7 +156,7 @@ function WorkbenchTabs({ workbench, issueConnectionsPath }: { workbench: AiAgent
         <TabsContent value="tasks" forceMount className="space-y-3 data-[state=inactive]:hidden">
             <WorkbenchComposer workbench={workbench} targetRefs={roster.data?.targetRefs} />
             <WorkbenchTasks key={request ?? 'list'} workbench={workbench.workbenchId} request={request}
-                worker={params.get('worker') ?? undefined} permission={params.get('permission') ?? undefined} active={tab === 'tasks'} subscriptionMode={subscriptionMode}
+                subagent={params.get('subagent') ?? undefined} permission={params.get('permission') ?? undefined} active={tab === 'tasks'} subscriptionMode={subscriptionMode}
                 onOpen={id => changeView('tasks', id)} onClose={() => changeView('tasks')} />
         </TabsContent>
         <TabsContent value="subscriptions">

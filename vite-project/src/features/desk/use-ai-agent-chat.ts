@@ -552,7 +552,7 @@ export function useAiAgentChat({
     const [permissionRequests, setPermissionRequests] = useState<PermissionRequestDto[]>([]);
     const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskDto[]>([]);
     const [commandTasks, setCommandTasks] = useState<CommandTaskDto[]>([]);
-    const [subagents, setSubagents] = useState<AiAgentDelegationSnapshot>({ active_tasks: [], task: null, tasks: null, parent_session_id: null, attention_tasks: [], attention_count: 0 });
+    const [subagents, setSubagents] = useState<AiAgentDelegationSnapshot>({ subagents: [], parent_session_id: null, subagent_id: null });
     const [mainStopped, setMainStopped] = useState(false);
     const [taskCancelling, setTaskCancelling] = useState<string | null>(null);
     const [capabilityGrants, setCapabilityGrants] = useState<CapabilityGrantDto[]>([]);
@@ -845,10 +845,8 @@ export function useAiAgentChat({
                 || snapshot.seq < 0
                 || !Number.isSafeInteger(snapshot.controlRevision) || snapshot.controlRevision < 1
                 || typeof snapshot.mainStopped !== 'boolean'
-                || !snapshot.subagents || !Array.isArray(snapshot.subagents.active_tasks)
-                || !Array.isArray(snapshot.subagents.attention_tasks) || !Number.isSafeInteger(snapshot.subagents.attention_count)
-                || snapshot.subagents.attention_count < 0
-                || snapshot.subagents.task !== null || snapshot.subagents.parent_session_id !== null
+                || !snapshot.subagents || !Array.isArray(snapshot.subagents.subagents)
+                || snapshot.subagents.subagent_id != null || snapshot.subagents.parent_session_id != null
                 || (requireApprovalState && typeof snapshot.approvalModelReadiness?.available !== 'boolean')
             ) return failed();
             const watermark = snapshotWatermark.current;
@@ -1198,7 +1196,7 @@ export function useAiAgentChat({
         setPermissionRequests([]);
         setBackgroundTasks([]);
         setCommandTasks([]);
-        setSubagents({ active_tasks: [], task: null, tasks: null, parent_session_id: null, attention_tasks: [], attention_count: 0 });
+        setSubagents({ subagents: [], parent_session_id: null, subagent_id: null });
         setMainStopped(false);
         setStopConfirmation(null);
         setCapabilityGrants([]);
@@ -1253,7 +1251,7 @@ export function useAiAgentChat({
             setPermissionRequests([]);
             setBackgroundTasks([]);
             setCommandTasks([]);
-            setSubagents({ active_tasks: [], task: null, tasks: null, parent_session_id: null, attention_tasks: [], attention_count: 0 });
+            setSubagents({ subagents: [], parent_session_id: null, subagent_id: null });
             setMainStopped(false);
             setStopConfirmation(null);
             setCapabilityGrants([]);
@@ -2174,7 +2172,8 @@ export function useAiAgentChat({
             || !Number.isSafeInteger(watermark.inputRevision) || !Number.isSafeInteger(watermark.controlRevision)) return;
         const selection = { session: watermark.sessionId, conversation: selected,
             inputRevision: watermark.inputRevision!, controlRevision: watermark.controlRevision };
-        if ((subagents.tasks?.unfinished ?? 0) > 0 || subagents.active_tasks.length > 0) {
+        // Stopping asks whether the subagents stop too.
+        if (subagents.subagents.length > 0) {
             setStopConfirmation(selection);
         } else {
             void submitStop(selection, null);
@@ -2240,7 +2239,7 @@ export function useAiAgentChat({
         setPermissionRequests([]);
         setBackgroundTasks([]);
         setCommandTasks([]);
-        setSubagents({ active_tasks: [], task: null, tasks: null, parent_session_id: null, attention_tasks: [], attention_count: 0 });
+        setSubagents({ subagents: [], parent_session_id: null, subagent_id: null });
         setMainStopped(false);
         setStopConfirmation(null);
         setCapabilityGrants([]);
@@ -2423,7 +2422,7 @@ export function useAiAgentChat({
         dismissStopConfirmation: () => { if (!stopPending.current) setStopConfirmation(null); },
         confirmStop,
         canStop: !hydrating && !!snapshotWatermark.current && (!!decisionPause?.ownerQuestion || remoteActive || !!(activeRequest.current ?? snapshotActiveRequest.current)
-            || (subagents.tasks?.unfinished ?? 0) > 0 || subagents.active_tasks.length > 0
+            || subagents.subagents.some(subagent => subagent.unfinished_tasks > 0)
             || commandTasks.some(task => task.state === 'running')
             || backgroundTasks.some(task => task.state === 'running')
             || (!mainStopped && !!goal && ['queued', 'running', 'waiting_approval', 'waiting_work', 'waiting_device', 'waiting_model'].includes(goal.state))),

@@ -12,7 +12,7 @@ import { AiAgentHubLayout } from './ai-agent-hub-layout';
 
 type AttentionReason =
     | 'goal_open_approval' | 'permission_approval' | 'decision_approval' | 'owner_question' | 'goal_needs_input'
-    | 'goal_budget' | 'goal_stalled' | 'goal_blocked' | 'goal_deadline_soon' | 'subagent_result' | 'worker_question' | 'issue_reply_needs_attention';
+    | 'goal_budget' | 'goal_stalled' | 'goal_blocked' | 'goal_deadline_soon' | 'subagent_result' | 'issue_reply_needs_attention';
 
 type AttentionItem = {
     attentionId: string;
@@ -21,7 +21,7 @@ type AttentionItem = {
     deviceId: string;
     reason: AttentionReason;
     requestId?: string | null;
-    workbench?: { workbenchId: string; requestId: string; workerTaskId?: string | null } | null;
+    workbench?: { workbenchId: string; requestId: string; subagentId?: string | null } | null;
     updatedAtUnixMs: number;
     deadlineUnixMs: number | null;
 };
@@ -30,9 +30,9 @@ type AttentionPage = { items: AttentionItem[]; hasMore: boolean };
 
 export function agentAttentionPath(item: AttentionItem, connected: boolean): string | undefined {
     if (item.workbench) {
-        const { workbenchId, requestId, workerTaskId } = item.workbench;
+        const { workbenchId, requestId, subagentId } = item.workbench;
         const params = new URLSearchParams({ workbench: workbenchId, task: requestId });
-        if (workerTaskId) params.set('worker', workerTaskId);
+        if (subagentId) params.set('subagent', subagentId);
         if (item.reason === 'permission_approval' && item.requestId) params.set('permission', item.requestId);
         return `/ai-agent/workbench?${params}`;
     }

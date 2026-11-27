@@ -15,11 +15,11 @@ describe('workbench links', () => {
     it('opens the original work and approval even when a device is offline', () => {
         const item = { attentionId: 'approval', sessionId: 'execution-session', clientConversationId: null,
             deviceId: '', reason: 'permission_approval' as const, requestId: 'permission-1', updatedAtUnixMs: 1,
-            deadlineUnixMs: null, workbench: { workbenchId: 'root', requestId: 'request-a', workerTaskId: 'worker-a' } };
+            deadlineUnixMs: null, workbench: { workbenchId: 'root', requestId: 'request-a', subagentId: 'agent-a' } };
         expect(agentAttentionPath(item, false))
-            .toBe('/ai-agent/workbench?workbench=root&task=request-a&worker=worker-a&permission=permission-1');
-        expect(agentAttentionPath({ ...item, reason: 'worker_question', requestId: 'question-1' }, false))
-            .toBe('/ai-agent/workbench?workbench=root&task=request-a&worker=worker-a');
+            .toBe('/ai-agent/workbench?workbench=root&task=request-a&subagent=agent-a&permission=permission-1');
+        expect(agentAttentionPath({ ...item, reason: 'owner_question', requestId: 'question-1' }, false))
+            .toBe('/ai-agent/workbench?workbench=root&task=request-a&subagent=agent-a');
         expect(agentAttentionPath({ ...item, workbench: null, deviceId: 'offline' }, false)).toBeUndefined();
     });
 

@@ -1172,7 +1172,6 @@ export const aiAgentAttentionReasonEnum = {
     goal_blocked: "goal_blocked",
     goal_deadline_soon: "goal_deadline_soon",
     sub_agent_result: "sub_agent_result",
-    worker_question: "worker_question",
     issue_reply_needs_attention: "issue_reply_needs_attention"
 } as const;
 
@@ -1189,13 +1188,14 @@ export type AiAgentAttentionWorkRef = {
     */
     requestId: string;
     /**
+     * @description The work\'s subagent the item is about, if any.
+     * @type string,null
+    */
+    subagentId?: string | null;
+    /**
      * @type string
     */
     workbenchId: string;
-    /**
-     * @type string,null
-    */
-    workerTaskId?: string | null;
 };
 
 export type AiAgentAttentionItemDto = {
@@ -1403,217 +1403,82 @@ export type AiAgentContextSummaryDto = {
     summary?: (null | ContextSummaryContentDto);
 };
 
-export const subAgentSourceKindEnum = {
-    user_input: "user_input"
-} as const;
-
-export type SubAgentSourceKindEnumKey = (typeof subAgentSourceKindEnum)[keyof typeof subAgentSourceKindEnum];
-
-export const subAgentSourceKindEnum2 = {
-    goal: "goal"
-} as const;
-
-export type SubAgentSourceKindEnum2Key = (typeof subAgentSourceKindEnum2)[keyof typeof subAgentSourceKindEnum2];
-
-export const subAgentSourceKindEnum3 = {
-    scheduled_occurrence: "scheduled_occurrence"
-} as const;
-
-export type SubAgentSourceKindEnum3Key = (typeof subAgentSourceKindEnum3)[keyof typeof subAgentSourceKindEnum3];
-
-export const subAgentSourceKindEnum4 = {
-    issue_subscription: "issue_subscription"
-} as const;
-
-export type SubAgentSourceKindEnum4Key = (typeof subAgentSourceKindEnum4)[keyof typeof subAgentSourceKindEnum4];
-
-export type SubAgentSource = ({
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    input_revision: number;
-    /**
-     * @type string
-    */
-    kind: SubAgentSourceKindEnumKey;
-} | {
-    /**
-     * @type string
-    */
-    goal_id: string;
-    /**
-     * @type string
-    */
-    kind: SubAgentSourceKindEnum2Key;
-} | {
-    /**
-     * @type string
-    */
-    kind: SubAgentSourceKindEnum3Key;
-    /**
-     * @type string
-    */
-    occurrence_id: string;
-    /**
-     * @type string
-    */
-    schedule_id: string;
-} | {
-    /**
-     * @type string
-    */
-    kind: SubAgentSourceKindEnum4Key;
-    /**
-     * @type string
-    */
-    request_id: string;
-    /**
-     * @type string
-    */
-    subscription_id: string;
-    /**
-     * @type string
-    */
-    work_id: string;
-});
-
-export const subAgentStateEnum = {
-    queued: "queued",
-    running: "running",
-    waiting_approval: "waiting_approval",
-    waiting_work: "waiting_work",
-    waiting_resource: "waiting_resource",
-    waiting_source: "waiting_source",
-    cancelling: "cancelling",
-    completed: "completed",
-    failed: "failed",
-    cancelled: "cancelled",
-    waiting_input: "waiting_input"
-} as const;
-
-export type SubAgentStateEnumKey = (typeof subAgentStateEnum)[keyof typeof subAgentStateEnum];
-
-export type SubAgentState = SubAgentStateEnumKey;
-
-export const subAgentWaitReasonEnum = {
-    owner_approval: "owner_approval",
-    background_work: "background_work",
-    model_capacity: "model_capacity",
-    writer_capacity: "writer_capacity",
-    source_paused: "source_paused",
-    device_unavailable: "device_unavailable",
-    main_agent_reply: "main_agent_reply"
-} as const;
-
-export type SubAgentWaitReasonEnumKey = (typeof subAgentWaitReasonEnum)[keyof typeof subAgentWaitReasonEnum];
-
-export type SubAgentWaitReason = SubAgentWaitReasonEnumKey;
-
+/**
+ * @description One subagent as shown in the main conversation\'s tab bar.
+*/
 export type AiAgentSubAgentSummary = {
     /**
-     * @description Recovery selector for this child; every read and decision rechecks ownership.
+     * @description The child conversation; clients read it, its questions and its\napprovals through the ordinary session APIs.
      * @type string
     */
     child_session_id: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    control_revision: number;
     /**
      * @type string
     */
     created_at: string;
     /**
-     * @type string
+     * @description Absent when the subagent follows all of the main conversation\'s devices.
+     * @type array,null
     */
-    group_id: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    input_revision: number;
+    device_refs?: string[] | null;
     /**
      * @type string
     */
     name: string;
-    source: SubAgentSource;
     /**
-     * @type string,null
+     * @type boolean
     */
-    source_goal_id?: string | null;
+    pending_approval: boolean;
     /**
-     * @type string
+     * @type boolean
     */
-    state: SubAgentState;
+    pending_question: boolean;
     /**
      * @minLength 0
      * @type integer, int64
     */
-    state_revision: number;
+    read_through_seq: number;
     /**
      * @type string
     */
-    task_id: string;
+    subagent_id: string;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    unfinished_tasks: number;
+    /**
+     * @description Tasks that ended after the owner\'s read position.
+     * @minLength 0
+     * @type integer, int32
+    */
+    unread_tasks: number;
     /**
      * @type string
     */
     updated_at: string;
-    wait_reason?: (null | SubAgentWaitReason);
-    /**
-     * @type string
-    */
-    worker_id: string;
-};
-
-export type AiAgentSubAgentPage = {
-    /**
-     * @type boolean
-    */
-    has_more: boolean;
-    /**
-     * @type array
-    */
-    items: AiAgentSubAgentSummary[];
-    /**
-     * @type string,null
-    */
-    next_cursor?: string | null;
     /**
      * @minLength 0
      * @type integer, int64
     */
-    total: number;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    unfinished: number;
+    version: number;
 };
 
 export type AiAgentDelegationSnapshot = {
     /**
-     * @description Include every unfinished child, even when it is outside the recent page.
-     * @type array
-    */
-    active_tasks: AiAgentSubAgentSummary[];
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    attention_count: number;
-    /**
-     * @description Bounded oldest unread tasks needing owner attention, including old groups.
-     * @type array
-    */
-    attention_tasks: AiAgentSubAgentSummary[];
-    /**
+     * @description Set on a child session: its main conversation and its own subagent id.
      * @type string,null
     */
     parent_session_id?: string | null;
-    task?: (null | AiAgentSubAgentSummary);
-    tasks?: (null | AiAgentSubAgentPage);
+    /**
+     * @type string,null
+    */
+    subagent_id?: string | null;
+    /**
+     * @description Set on a main conversation: its subagents, bounded by the policy limit.
+     * @type array
+    */
+    subagents: AiAgentSubAgentSummary[];
 };
 
 export type AiAgentDeviceRosterBody = {
@@ -4824,7 +4689,7 @@ export type SubAgentStopChoiceEnumKey = (typeof subAgentStopChoiceEnum)[keyof ty
 export type SubAgentStopChoice = SubAgentStopChoiceEnumKey;
 
 /**
- * @description Absence of a choice is valid only if the transaction finds no unfinished child.
+ * @description Absence of a choice is valid only if the transaction finds no subagent with\nunfinished work.
 */
 export type AiAgentStopControl = {
     /**
@@ -4851,7 +4716,7 @@ export type AiAgentStopBody = {
     */
     connection?: string | null;
     /**
-     * @description Absence of a choice is valid only if the transaction finds no unfinished child.
+     * @description Absence of a choice is valid only if the transaction finds no subagent with\nunfinished work.
      * @type object
     */
     control: AiAgentStopControl;
@@ -4877,137 +4742,42 @@ export type AiAgentStopResult = {
     */
     input_revision: number;
     /**
+     * @description Subagents whose current work was stopped.
      * @type array
     */
-    stopped_subagents: AiAgentSubAgentSummary[];
+    stopped_subagents: string[];
 };
-
-export const subAgentControlActionKindEnum = {
-    cancel: "cancel"
-} as const;
-
-export type SubAgentControlActionKindEnumKey = (typeof subAgentControlActionKindEnum)[keyof typeof subAgentControlActionKindEnum];
-
-export const subAgentControlActionKindEnum2 = {
-    adjust: "adjust"
-} as const;
-
-export type SubAgentControlActionKindEnum2Key = (typeof subAgentControlActionKindEnum2)[keyof typeof subAgentControlActionKindEnum2];
-
-export const subAgentControlActionKindEnum3 = {
-    reply: "reply"
-} as const;
-
-export type SubAgentControlActionKindEnum3Key = (typeof subAgentControlActionKindEnum3)[keyof typeof subAgentControlActionKindEnum3];
-
-export const subAgentControlActionKindEnum4 = {
-    begin_answer: "begin_answer"
-} as const;
-
-export type SubAgentControlActionKindEnum4Key = (typeof subAgentControlActionKindEnum4)[keyof typeof subAgentControlActionKindEnum4];
-
-export type SubAgentControlAction = ({
-    /**
-     * @type string
-    */
-    kind: SubAgentControlActionKindEnumKey;
-} | {
-    /**
-     * @type string
-    */
-    client_timezone: string;
-    /**
-     * @type string
-    */
-    kind: SubAgentControlActionKindEnum2Key;
-    /**
-     * @type string
-    */
-    message: string;
-} | {
-    /**
-     * @type string
-    */
-    kind: SubAgentControlActionKindEnum3Key;
-    /**
-     * @type string
-    */
-    message: string;
-    /**
-     * @type string
-    */
-    question_id: string;
-} | {
-    /**
-     * @type string
-    */
-    kind: SubAgentControlActionKindEnum4Key;
-    /**
-     * @type string
-    */
-    question_id: string;
-});
 
 /**
- * @description Owner controls use input/control fencing; progress revisions are observational.
+ * @description The owner deletes a subagent: its unfinished tasks are cancelled and its\ncurrent work stops.
 */
-export type AiAgentSubAgentControl = {
-    action: SubAgentControlAction;
-    /**
-     * @type string
-    */
-    client_request_id: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    expected_control_revision: number;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    expected_input_revision: number;
-    /**
-     * @type string
-    */
-    task_id: string;
-};
-
-export type AiAgentSubAgentControlBody = {
+export type AiAgentSubAgentDeleteBody = {
     /**
      * @type string
     */
     connection: string;
     /**
-     * @description Owner controls use input/control fencing; progress revisions are observational.
-     * @type object
-    */
-    control: AiAgentSubAgentControl;
-    /**
      * @type string,null
     */
     conversation?: string | null;
     /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    expected_version: number;
+    /**
      * @type string,null
     */
     session?: string | null;
-};
-
-export type AiAgentSubAgentQuestion = {
-    /**
-     * @type integer,null, int64
-    */
-    deadline_unix_ms?: number | null;
     /**
      * @type string
     */
-    question_id: string;
-    /**
-     * @type string
-    */
-    text: string;
+    subagent_id: string;
 };
 
+/**
+ * @description Advance the owner\'s read position of one subagent to what was displayed.
+*/
 export type AiAgentSubAgentReadBody = {
     /**
      * @type string
@@ -5024,141 +4794,130 @@ export type AiAgentSubAgentReadBody = {
     /**
      * @type string
     */
-    task_id: string;
+    subagent_id: string;
     /**
-     * @description Marks only UI notifications at or before the revision displayed by the owner.
+     * @description The last ended task the owner saw; the position never moves back.
      * @minLength 0
      * @type integer, int64
     */
-    through_state_revision: number;
+    through_seq: number;
 };
-
-export const subAgentReportKindEnum = {
-    progress: "progress",
-    needs_input: "needs_input",
-    completed: "completed",
-    failed: "failed"
-} as const;
-
-export type SubAgentReportKindEnumKey = (typeof subAgentReportKindEnum)[keyof typeof subAgentReportKindEnum];
-
-export type SubAgentReportKind = SubAgentReportKindEnumKey;
-
-export type AiAgentSubAgentReport = {
-    /**
-     * @type array
-    */
-    evidence_refs: string[];
-    /**
-     * @type string
-    */
-    kind: SubAgentReportKind;
-    /**
-     * @type string,null
-    */
-    question?: string | null;
-    /**
-     * @type array
-    */
-    receipt_refs: string[];
-    /**
-     * @type string
-    */
-    report_id: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    seq: number;
-    /**
-     * @type string
-    */
-    summary: string;
-};
-
-export type AiAgentSubAgentReports = {
-    /**
-     * @type array
-    */
-    items: AiAgentSubAgentReport[];
-    /**
-     * @minLength 0
-     * @type integer,null, int64
-    */
-    next_before_seq?: number | null;
-};
-
-export const taskAssessmentEnum = {
-    complete: "complete",
-    unable: "unable",
-    pending: "pending"
-} as const;
-
-export type TaskAssessmentEnumKey = (typeof taskAssessmentEnum)[keyof typeof taskAssessmentEnum];
-
-export type TaskAssessment = TaskAssessmentEnumKey;
 
 /**
- * @description Runtime-generated result metadata. Complete means the run ended, not business success.\nAuthority-controlled identifiers, revisions and status are deliberately absent.
+ * @description What the subagent reported for a task. The host records it without\nverifying completion; the main agent judges it.
 */
-export type TaskFinalReport = {
+export type SubAgentTaskResult = {
     /**
-     * @type string
-    */
-    assessment: TaskAssessment;
-    /**
-     * @type array
-    */
-    delivered: string[];
-    /**
+     * @description Result ids in the subagent\'s conversation that support the summary.
      * @type array
     */
     evidence_refs: string[];
-    /**
-     * @type array
-    */
-    findings: string[];
-    /**
-     * @type string,null
-    */
-    reason?: string | null;
-    /**
-     * @type array
-    */
-    receipt_refs: string[];
-    /**
-     * @type array
-    */
-    remaining: string[];
     /**
      * @type string
     */
     summary: string;
 };
 
-export type AiAgentSubAgentResult = {
+export const subAgentTaskStateEnum = {
+    todo: "todo",
+    in_progress: "in_progress",
+    blocked: "blocked",
+    done: "done",
+    unable: "unable",
+    cancelled: "cancelled"
+} as const;
+
+export type SubAgentTaskStateEnumKey = (typeof subAgentTaskStateEnum)[keyof typeof subAgentTaskStateEnum];
+
+export type SubAgentTaskState = SubAgentTaskStateEnumKey;
+
+export type AiAgentSubAgentTask = {
     /**
      * @type array
     */
     acceptance_criteria: string[];
     /**
-     * @type string,null
+     * @type string
     */
-    failure_reason?: string | null;
+    created_at: string;
     /**
      * @type string
     */
-    objective: string;
-    open_question?: (null | AiAgentSubAgentQuestion);
-    report?: (null | TaskFinalReport);
+    details: string;
     /**
-     * @type object
+     * @description Position among this subagent\'s ended tasks, for the owner\'s read state.
+     * @minLength 0
+     * @type integer,null, int64
     */
-    reports: AiAgentSubAgentReports;
+    ended_seq?: number | null;
+    result?: (null | SubAgentTaskResult);
     /**
-     * @type object
+     * @minLength 0
+     * @type integer, int64
     */
-    task: AiAgentSubAgentSummary;
+    revision: number;
+    /**
+     * @type string
+    */
+    state: SubAgentTaskState;
+    /**
+     * @type string
+    */
+    subagent_id: string;
+    /**
+     * @type string
+    */
+    task_id: string;
+    /**
+     * @type string
+    */
+    title: string;
+    /**
+     * @type string
+    */
+    updated_at: string;
+};
+
+/**
+ * @description The owner cancels one task; the subagent and the main agent are told.
+*/
+export type AiAgentSubAgentTaskCancelBody = {
+    /**
+     * @type string
+    */
+    connection: string;
+    /**
+     * @type string,null
+    */
+    conversation?: string | null;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    expected_revision: number;
+    /**
+     * @type string,null
+    */
+    session?: string | null;
+    /**
+     * @type string
+    */
+    subagent_id: string;
+    /**
+     * @type string
+    */
+    task_id: string;
+};
+
+export type AiAgentSubAgentTaskPage = {
+    /**
+     * @type array
+    */
+    items: AiAgentSubAgentTask[];
+    /**
+     * @type string,null
+    */
+    next_cursor?: string | null;
 };
 
 export type AiAgentWorkbenchDelivery = {
@@ -5219,13 +4978,14 @@ export type AiAgentWorkbenchTask = {
     */
     receipt: MainRequestReceipt;
     /**
+     * @description The distinct states of the work\'s subagent tasks.
+     * @type array
+    */
+    taskStates: string[];
+    /**
      * @type integer, int64
     */
     updatedAtMs: number;
-    /**
-     * @type array
-    */
-    workerStates: string[];
 };
 
 export type AiAgentWorkbenchTasks = {
@@ -7490,6 +7250,7 @@ export const deskErrorCodeEnum = {
     TARGET_CONNECTION_CHANGED: 113,
     SERVICE_RESTARTING: 114,
     PERMISSION_GROUP_MEMBER_REJECTED: 115,
+    AI_AGENT_SUBAGENT_DELETED: 116,
     ACTION_NEED_RETRY: 1001,
     REMOTE_DESK_OFFLINE: 10003,
     TIMEOUT: 10004,
@@ -13150,93 +12911,10 @@ export type RestResponseAiAgentStopResult = {
         */
         input_revision: number;
         /**
+         * @description Subagents whose current work was stopped.
          * @type array
         */
-        stopped_subagents: AiAgentSubAgentSummary[];
-    };
-    /**
-     * @type string,null
-    */
-    message?: string | null;
-    /**
-     * @type boolean
-    */
-    success: boolean;
-};
-
-export type RestResponseAiAgentSubAgentPage = {
-    /**
-     * @type integer, int32
-    */
-    code: number;
-    /**
-     * @type object | undefined
-    */
-    data?: {
-        /**
-         * @type boolean
-        */
-        has_more: boolean;
-        /**
-         * @type array
-        */
-        items: AiAgentSubAgentSummary[];
-        /**
-         * @type string,null
-        */
-        next_cursor?: string | null;
-        /**
-         * @minLength 0
-         * @type integer, int64
-        */
-        total: number;
-        /**
-         * @minLength 0
-         * @type integer, int64
-        */
-        unfinished: number;
-    };
-    /**
-     * @type string,null
-    */
-    message?: string | null;
-    /**
-     * @type boolean
-    */
-    success: boolean;
-};
-
-export type RestResponseAiAgentSubAgentResult = {
-    /**
-     * @type integer, int32
-    */
-    code: number;
-    /**
-     * @type object | undefined
-    */
-    data?: {
-        /**
-         * @type array
-        */
-        acceptance_criteria: string[];
-        /**
-         * @type string,null
-        */
-        failure_reason?: string | null;
-        /**
-         * @type string
-        */
-        objective: string;
-        open_question?: (null | AiAgentSubAgentQuestion);
-        report?: (null | TaskFinalReport);
-        /**
-         * @type object
-        */
-        reports: AiAgentSubAgentReports;
-        /**
-         * @type object
-        */
-        task: AiAgentSubAgentSummary;
+        stopped_subagents: string[];
     };
     /**
      * @type string,null
@@ -13254,19 +12932,89 @@ export type RestResponseAiAgentSubAgentSummary = {
     */
     code: number;
     /**
+     * @description One subagent as shown in the main conversation\'s tab bar.
      * @type object | undefined
     */
     data?: {
         /**
-         * @description Recovery selector for this child; every read and decision rechecks ownership.
+         * @description The child conversation; clients read it, its questions and its\napprovals through the ordinary session APIs.
          * @type string
         */
         child_session_id: string;
         /**
+         * @type string
+        */
+        created_at: string;
+        /**
+         * @description Absent when the subagent follows all of the main conversation\'s devices.
+         * @type array,null
+        */
+        device_refs?: string[] | null;
+        /**
+         * @type string
+        */
+        name: string;
+        /**
+         * @type boolean
+        */
+        pending_approval: boolean;
+        /**
+         * @type boolean
+        */
+        pending_question: boolean;
+        /**
          * @minLength 0
          * @type integer, int64
         */
-        control_revision: number;
+        read_through_seq: number;
+        /**
+         * @type string
+        */
+        subagent_id: string;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        unfinished_tasks: number;
+        /**
+         * @description Tasks that ended after the owner\'s read position.
+         * @minLength 0
+         * @type integer, int32
+        */
+        unread_tasks: number;
+        /**
+         * @type string
+        */
+        updated_at: string;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        version: number;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseAiAgentSubAgentTask = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type array
+        */
+        acceptance_criteria: string[];
         /**
          * @type string
         */
@@ -13274,30 +13022,27 @@ export type RestResponseAiAgentSubAgentSummary = {
         /**
          * @type string
         */
-        group_id: string;
+        details: string;
+        /**
+         * @description Position among this subagent\'s ended tasks, for the owner\'s read state.
+         * @minLength 0
+         * @type integer,null, int64
+        */
+        ended_seq?: number | null;
+        result?: (null | SubAgentTaskResult);
         /**
          * @minLength 0
          * @type integer, int64
         */
-        input_revision: number;
+        revision: number;
         /**
          * @type string
         */
-        name: string;
-        source: SubAgentSource;
-        /**
-         * @type string,null
-        */
-        source_goal_id?: string | null;
+        state: SubAgentTaskState;
         /**
          * @type string
         */
-        state: SubAgentState;
-        /**
-         * @minLength 0
-         * @type integer, int64
-        */
-        state_revision: number;
+        subagent_id: string;
         /**
          * @type string
         */
@@ -13305,12 +13050,39 @@ export type RestResponseAiAgentSubAgentSummary = {
         /**
          * @type string
         */
-        updated_at: string;
-        wait_reason?: (null | SubAgentWaitReason);
+        title: string;
         /**
          * @type string
         */
-        worker_id: string;
+        updated_at: string;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseAiAgentSubAgentTaskPage = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type array
+        */
+        items: AiAgentSubAgentTask[];
+        /**
+         * @type string,null
+        */
+        next_cursor?: string | null;
     };
     /**
      * @type string,null
@@ -17209,17 +16981,23 @@ export type RestResponseString = {
 
 export type SubAgentLimits = {
     /**
-     * @description Maximum elapsed time for a new task, including time spent waiting.
+     * @description Model calls a subagent may make after each message or task it receives.
      * @minLength 0
      * @type integer, int32
     */
-    maxTaskDurationMinutes: number;
+    activationModelCalls: number;
     /**
-     * @description Includes approval and native-work waits, across all groups in a root chat.
+     * @description Tool calls a subagent may make after each message or task it receives.
      * @minLength 0
      * @type integer, int32
     */
-    maxUnfinishedPerRoot: number;
+    activationToolCalls: number;
+    /**
+     * @description Subagents one main conversation may keep at a time.
+     * @minLength 0
+     * @type integer, int32
+    */
+    maxSubagentsPerRoot: number;
 };
 
 export type RestResponseSubAgentPolicy = {
@@ -24427,7 +24205,31 @@ export type GetMySubagentPolicyQuery = {
     Errors: any;
 };
 
-export type ListAiAgentSubagentsQueryParams = {
+export type DeleteAiAgentSubagent200 = RestResponseBool;
+
+export type DeleteAiAgentSubagentMutationRequest = AiAgentSubAgentDeleteBody;
+
+export type DeleteAiAgentSubagentMutationResponse = DeleteAiAgentSubagent200;
+
+export type DeleteAiAgentSubagentMutation = {
+    Response: DeleteAiAgentSubagent200;
+    Request: DeleteAiAgentSubagentMutationRequest;
+    Errors: any;
+};
+
+export type MarkAiAgentSubagentRead200 = RestResponseAiAgentSubAgentSummary;
+
+export type MarkAiAgentSubagentReadMutationRequest = AiAgentSubAgentReadBody;
+
+export type MarkAiAgentSubagentReadMutationResponse = MarkAiAgentSubagentRead200;
+
+export type MarkAiAgentSubagentReadMutation = {
+    Response: MarkAiAgentSubagentRead200;
+    Request: MarkAiAgentSubagentReadMutationRequest;
+    Errors: any;
+};
+
+export type ListAiAgentSubagentTasksQueryParams = {
     /**
      * @description Original target connection
      * @type string
@@ -24444,112 +24246,41 @@ export type ListAiAgentSubagentsQueryParams = {
     */
     session?: string;
     /**
+     * @type string
+    */
+    subagent_id: string;
+    /**
      * @description Exclusive opaque page cursor
      * @type string | undefined
     */
     cursor?: string;
     /**
-     * @description Page size, 1 through 20
+     * @description Page size, 1 through 50
      * @minLength 0
      * @type integer | undefined, int32
     */
     limit?: number;
 };
 
-export type ListAiAgentSubagents200 = RestResponseAiAgentSubAgentPage;
+export type ListAiAgentSubagentTasks200 = RestResponseAiAgentSubAgentTaskPage;
 
-export type ListAiAgentSubagentsQueryResponse = ListAiAgentSubagents200;
+export type ListAiAgentSubagentTasksQueryResponse = ListAiAgentSubagentTasks200;
 
-export type ListAiAgentSubagentsQuery = {
-    Response: ListAiAgentSubagents200;
-    QueryParams: ListAiAgentSubagentsQueryParams;
+export type ListAiAgentSubagentTasksQuery = {
+    Response: ListAiAgentSubagentTasks200;
+    QueryParams: ListAiAgentSubagentTasksQueryParams;
     Errors: any;
 };
 
-export type ControlAiAgentSubagent200 = RestResponseAiAgentSubAgentSummary;
+export type CancelAiAgentSubagentTask200 = RestResponseAiAgentSubAgentTask;
 
-export type ControlAiAgentSubagentMutationRequest = AiAgentSubAgentControlBody;
+export type CancelAiAgentSubagentTaskMutationRequest = AiAgentSubAgentTaskCancelBody;
 
-export type ControlAiAgentSubagentMutationResponse = ControlAiAgentSubagent200;
+export type CancelAiAgentSubagentTaskMutationResponse = CancelAiAgentSubagentTask200;
 
-export type ControlAiAgentSubagentMutation = {
-    Response: ControlAiAgentSubagent200;
-    Request: ControlAiAgentSubagentMutationRequest;
-    Errors: any;
-};
-
-export type MarkAiAgentSubagentRead200 = RestResponseBool;
-
-export type MarkAiAgentSubagentReadMutationRequest = AiAgentSubAgentReadBody;
-
-export type MarkAiAgentSubagentReadMutationResponse = MarkAiAgentSubagentRead200;
-
-export type MarkAiAgentSubagentReadMutation = {
-    Response: MarkAiAgentSubagentRead200;
-    Request: MarkAiAgentSubagentReadMutationRequest;
-    Errors: any;
-};
-
-export type ReadAiAgentSubagentResultQueryParams = {
-    /**
-     * @type string
-    */
-    connection: string;
-    /**
-     * @type string | undefined
-    */
-    conversation?: string;
-    /**
-     * @type string | undefined
-    */
-    session?: string;
-    /**
-     * @type string
-    */
-    task_id: string;
-    /**
-     * @minLength 0
-     * @type integer | undefined, int64
-    */
-    before_report_seq?: number;
-};
-
-export type ReadAiAgentSubagentResult200 = RestResponseAiAgentSubAgentResult;
-
-export type ReadAiAgentSubagentResultQueryResponse = ReadAiAgentSubagentResult200;
-
-export type ReadAiAgentSubagentResultQuery = {
-    Response: ReadAiAgentSubagentResult200;
-    QueryParams: ReadAiAgentSubagentResultQueryParams;
-    Errors: any;
-};
-
-export type GetAiAgentSubagentStatusQueryParams = {
-    /**
-     * @type string
-    */
-    connection: string;
-    /**
-     * @type string | undefined
-    */
-    conversation?: string;
-    /**
-     * @type string | undefined
-    */
-    session?: string;
-    /**
-     * @type string
-    */
-    task_id: string;
-};
-
-export type GetAiAgentSubagentStatus200 = RestResponseAiAgentSubAgentSummary;
-
-export type GetAiAgentSubagentStatusQueryResponse = GetAiAgentSubagentStatus200;
-
-export type GetAiAgentSubagentStatusQuery = {
-    Response: GetAiAgentSubagentStatus200;
-    QueryParams: GetAiAgentSubagentStatusQueryParams;
+export type CancelAiAgentSubagentTaskMutation = {
+    Response: CancelAiAgentSubagentTask200;
+    Request: CancelAiAgentSubagentTaskMutationRequest;
     Errors: any;
 };
 

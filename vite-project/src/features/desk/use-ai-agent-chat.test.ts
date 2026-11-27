@@ -27,7 +27,7 @@ const toastHarness = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: toastHarness.toast }) }));
 
 const snapshotFields = { controlRevision: 1, inputRevision: 1, mainStopped: false,
-    subagents: { active_tasks: [], task: null, tasks: null, parent_session_id: null, attention_tasks: [], attention_count: 0 } };
+    subagents: { subagents: [], parent_session_id: null, subagent_id: null } };
 
 function stubSnapshotFetch<Args extends unknown[]>(fetchSnapshot: (...args: Args) => unknown) {
     vi.stubGlobal('fetch', (...args: Args) => String(args[0]).includes('/ai-agent-session/requests?')
