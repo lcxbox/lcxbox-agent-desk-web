@@ -1223,11 +1223,12 @@ impl PersistedAgentSession {
             wait.validate()
                 .map_err(|error| SessionDecodeError::InvalidDynamicRun(error.into()))?;
             // The main agent waits for updates; a subagent waits for devices.
+            // The wait tool commits the wait while its turn is still running.
             let device = matches!(
                 wait.target,
                 crate::subagent::wait::WaitTarget::Device { .. }
             );
-            if device != session.agent_role.subagent().is_some() || session.turn_state.is_active() {
+            if device != session.agent_role.subagent().is_some() {
                 return Err(SessionDecodeError::InvalidDynamicRun(
                     "invalid subagent wait".into(),
                 ));
@@ -1300,7 +1301,11 @@ impl PersistedAgentSession {
                 "handled_input_seq exceeds latest_input_seq".into(),
             ));
         }
-        if session.input_revision < session.latest_input_seq {
+        // A subagent keeps its first input revision; each activation
+        // advances latest_input_seq instead.
+        if session.agent_role.subagent().is_none()
+            && session.input_revision < session.latest_input_seq
+        {
             return Err(SessionDecodeError::InvalidDynamicRun(
                 "input_revision is behind latest_input_seq".into(),
             ));

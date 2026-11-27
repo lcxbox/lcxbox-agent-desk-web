@@ -228,6 +228,13 @@ mod tests {
         DelegatedAgentSeed::bind(None, &mut next).unwrap();
         assert!(next.agent_data.is_none());
         assert!(!super::super::data_access::eligible_origin(&next));
+        // Later activations keep the first input revision and read back.
+        for _ in 0..2 {
+            next.begin_subagent_activation().unwrap();
+            assert_eq!(next.input_revision, 1);
+            let stored = next.encode_json_for_storage().unwrap();
+            assert_eq!(PersistedAgentSession::decode_json(&stored).unwrap(), next);
+        }
     }
 
     #[test]
