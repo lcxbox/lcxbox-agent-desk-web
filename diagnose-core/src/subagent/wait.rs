@@ -177,4 +177,31 @@ mod tests {
             .is_err()
         );
     }
+
+    /// The wait tool commits the wait inside its running turn; that stored
+    /// state reads back, and a main conversation cannot wait for a device.
+    #[test]
+    fn a_running_main_turn_stores_its_update_wait() {
+        let scope = desk_agent_protocol::AgentScope {
+            granted: Vec::new(),
+            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
+            expires_at: None,
+            policy_name: None,
+        };
+        let mut session =
+            PersistedAgentSession::new("root", "1", "", 1, scope.clone(), "2026-11-27T00:00:00Z");
+        session
+            .begin_turn("turn", None, None, 1, scope, "2026-11-27T00:00:01Z")
+            .unwrap();
+        session.subagent_wait = Some(wait(WaitTarget::Updates { task_ids: vec![] }));
+        let stored = session.encode_json_for_storage().unwrap();
+        let restored = PersistedAgentSession::decode_json(&stored).unwrap();
+        assert!(restored.turn_state.is_active());
+        assert_eq!(restored.subagent_wait, session.subagent_wait);
+        session.subagent_wait = Some(wait(WaitTarget::Device {
+            target_ref: "d".into(),
+        }));
+        let stored = session.encode_json_for_storage().unwrap();
+        assert!(PersistedAgentSession::decode_json(&stored).is_err());
+    }
 }
