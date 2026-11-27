@@ -47,6 +47,7 @@ impl SubAgentSessions {
             "child-turn",
             &[ClaimedEntry {
                 id: 1,
+                direction: crate::subagent::mailbox::MailboxDirection::ToSubAgent,
                 subagent_id: "subagent".into(),
                 subagent_name: "Disk checker".into(),
                 payload: MailboxPayload {

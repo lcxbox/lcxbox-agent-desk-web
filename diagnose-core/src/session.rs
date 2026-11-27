@@ -19,6 +19,7 @@
 mod envelope_probe;
 mod executions;
 pub mod management;
+pub mod stop;
 pub use executions::{BackgroundExecution, UnknownExecution};
 
 use std::collections::HashSet;

@@ -272,9 +272,11 @@ async fn lock_authority_for<C: ConnectionTrait>(
                     || work.lease_deadline.is_some()
             }
 
+            // Any planning round of the run qualifies; each round names its
+            // own turn on the occurrence.
             AuthorityPurpose::Delegation(source) => {
                 work.conversation_id != work.run_id
-                    || work.turn_id != format!("{}-turn", work.run_id)
+                    || !work.turn_id.starts_with(&format!("{}-turn", work.run_id))
                     || source.provenance.scheduled_run_id != work.run_id
             }
         }

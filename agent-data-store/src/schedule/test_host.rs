@@ -54,7 +54,6 @@ pub(crate) struct Recorder {
     /// Manager `org_id IS NULL` of the recorded session row.
     pub(crate) personal: bool,
     /// Native delegated effects reported for any group.
-    pub(crate) native: super::session::NativeDisposition,
     /// Classes of the conversation's action rows, in id order.
     pub(crate) actions: Vec<super::session::ActionClass>,
     /// The output proof a skill proposal receives.
@@ -105,7 +104,6 @@ impl Recorder {
             lease_token: 0,
             lease_deadline_ms: None,
             personal: true,
-            native: super::session::NativeDisposition::Settled,
             actions: Vec::new(),
             data_eligible: true,
             skill_source: None,
@@ -369,20 +367,6 @@ impl ScheduleHostStores<DatabaseConnection> for Recorder {
     ) -> Result<(), DbErr> {
         unreachable!()
     }
-    async fn scheduled_native(
-        &self,
-        _: &DatabaseConnection,
-        _: &crate::entity::agent_delegation_group::Model,
-    ) -> Result<crate::schedule::session::NativeDisposition, DbErr> {
-        Ok(self.native)
-    }
-    async fn required_children_complete(
-        &self,
-        _: &DatabaseConnection,
-        _: &PersistedAgentSession,
-    ) -> Result<bool, DbErr> {
-        unreachable!()
-    }
     async fn verify_fresh_wait_request(
         &self,
         _: &DatabaseConnection,
@@ -395,61 +379,6 @@ impl ScheduleHostStores<DatabaseConnection> for Recorder {
         &self,
         _: &crate::entity::agent_delegation_group::Model,
     ) -> Result<desk_diagnose_core::subagent::creation::CreationEnvelope, DbErr> {
-        unreachable!()
-    }
-    async fn prepare_notification(
-        &self,
-        _: &DatabaseConnection,
-        _: &mut PersistedAgentSession,
-    ) -> Result<bool, DbErr> {
-        unreachable!()
-    }
-    async fn ready_notification_source(
-        &self,
-        _: &DatabaseConnection,
-        _: &PersistedAgentSession,
-    ) -> Result<
-        Option<(
-            desk_diagnose_core::subagent::group::DelegationGroup,
-            desk_diagnose_core::subagent::creation::CreationEnvelope,
-        )>,
-        DbErr,
-    > {
-        unreachable!()
-    }
-    async fn ready_wait_source(
-        &self,
-        _: &DatabaseConnection,
-        _: &PersistedAgentSession,
-    ) -> Result<
-        Option<(
-            desk_diagnose_core::subagent::wait::ParentWait,
-            desk_diagnose_core::subagent::group::DelegationGroup,
-            desk_diagnose_core::subagent::creation::CreationEnvelope,
-        )>,
-        DbErr,
-    > {
-        unreachable!()
-    }
-    async fn mark_notification_attempt(
-        &self,
-        _: &DatabaseConnection,
-        _: &PersistedAgentSession,
-    ) -> Result<(), DbErr> {
-        unreachable!()
-    }
-    async fn close_scheduled_group(
-        &self,
-        _: &DatabaseConnection,
-        _: &crate::entity::agent_delegation_group::Model,
-        _: i64,
-    ) -> Result<
-        (
-            usize,
-            desk_diagnose_core::model_observability::permission::PendingEnds,
-        ),
-        DbErr,
-    > {
         unreachable!()
     }
     async fn directory_receipt(
@@ -805,44 +734,6 @@ pub(crate) async fn fresh_rows(db: &DatabaseConnection, lease_deadline: i64) {
         failure_accounted: Set(false),
         missed_count: Set(0),
         started_at: Set(Some(1)),
-        created_at: Set(0),
-        updated_at: Set(0),
-        ..Default::default()
-    }
-    .insert(db)
-    .await
-    .unwrap();
-}
-
-/// The fresh occurrence's delegation group `group` with no child runs.
-pub(crate) async fn fresh_group(db: &DatabaseConnection) {
-    use crate::entity::{agent_delegation_group as group, agent_subagent_run as child};
-    use crate::entity_table::EntityTableExt;
-    use sea_orm::{ActiveModelTrait, ConnectionTrait, Schema, Set};
-    let schema = Schema::new(db.get_database_backend());
-    for statement in [
-        schema.entity_table(group::Entity),
-        schema.entity_table(child::Entity),
-    ] {
-        db.execute(&statement).await.unwrap();
-    }
-    group::ActiveModel {
-        group_id: Set("group".into()),
-        root_conversation_id: Set("run".into()),
-        actor_id: Set("1".into()),
-        device_id: Set("device".into()),
-        source_schedule_id: Set(Some("task".into())),
-        source_occurrence_id: Set(Some("run".into())),
-        source_admission: Set("open".into()),
-        source_epoch: Set(1),
-        parent_input_revision: Set(1),
-        parent_control_revision: Set(1),
-        parent_active: Set(true),
-        state_json: Set("{}".into()),
-        creation_envelope_json: Set("{}".into()),
-        model_binding_json: Set("{}".into()),
-        version: Set(1),
-        deadline_ms: Set(i64::MAX),
         created_at: Set(0),
         updated_at: Set(0),
         ..Default::default()

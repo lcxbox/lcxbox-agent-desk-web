@@ -36,14 +36,6 @@ impl<R> SessionRow<R> {
     }
 }
 
-/// Native delegated effects of a scheduled sub-agent group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeDisposition {
-    Settled,
-    Pending,
-    Unknown,
-}
-
 /// How a lookup or guard treats organization sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrgMode {
@@ -280,7 +272,7 @@ pub trait ScheduleHostStores<C: ConnectionTrait>: SessionRows<C> + ScheduleLocks
         device: &str,
         run_id: &str,
     ) -> Result<(), ScheduleStoreError>;
-    /// Manager lock of the root's child runs; no-op on OSS.
+    /// Manager lock of the root's subagents; no-op on OSS.
     async fn lock_root_children(
         &self,
         txn: &C,
@@ -288,18 +280,6 @@ pub trait ScheduleHostStores<C: ConnectionTrait>: SessionRows<C> + ScheduleLocks
         actor: &str,
         device: &str,
     ) -> Result<(), DbErr>;
-    /// Native delegated effects of a scheduled sub-agent group.
-    async fn scheduled_native(
-        &self,
-        txn: &C,
-        group: &crate::entity::agent_delegation_group::Model,
-    ) -> Result<NativeDisposition, DbErr>;
-    /// Whether every required child of the session's group finished.
-    async fn required_children_complete(
-        &self,
-        txn: &C,
-        session: &PersistedAgentSession,
-    ) -> Result<bool, DbErr>;
     /// Confirms the fresh occurrence's pending owner permission request.
     async fn verify_fresh_wait_request(
         &self,
@@ -312,56 +292,6 @@ pub trait ScheduleHostStores<C: ConnectionTrait>: SessionRows<C> + ScheduleLocks
         &self,
         row: &crate::entity::agent_delegation_group::Model,
     ) -> Result<desk_diagnose_core::subagent::creation::CreationEnvelope, DbErr>;
-    /// Prepares the root's ready child notification in its session.
-    async fn prepare_notification(
-        &self,
-        txn: &C,
-        session: &mut PersistedAgentSession,
-    ) -> Result<bool, DbErr>;
-    /// The group and source of the root's ready child notification.
-    async fn ready_notification_source(
-        &self,
-        txn: &C,
-        session: &PersistedAgentSession,
-    ) -> Result<
-        Option<(
-            desk_diagnose_core::subagent::group::DelegationGroup,
-            desk_diagnose_core::subagent::creation::CreationEnvelope,
-        )>,
-        DbErr,
-    >;
-    /// The resolved wait, group and source of the root's child wait.
-    async fn ready_wait_source(
-        &self,
-        txn: &C,
-        session: &PersistedAgentSession,
-    ) -> Result<
-        Option<(
-            desk_diagnose_core::subagent::wait::ParentWait,
-            desk_diagnose_core::subagent::group::DelegationGroup,
-            desk_diagnose_core::subagent::creation::CreationEnvelope,
-        )>,
-        DbErr,
-    >;
-    /// Records the root's notification delivery attempt.
-    async fn mark_notification_attempt(
-        &self,
-        txn: &C,
-        session: &PersistedAgentSession,
-    ) -> Result<(), DbErr>;
-    /// Closes a scheduled group's planning and native stop intents.
-    async fn close_scheduled_group(
-        &self,
-        txn: &C,
-        row: &crate::entity::agent_delegation_group::Model,
-        now_ms: i64,
-    ) -> Result<
-        (
-            usize,
-            desk_diagnose_core::model_observability::permission::PendingEnds,
-        ),
-        DbErr,
-    >;
     /// Reads the directory receipt from the host run-event table and compares
     /// every column that table has. Missing row: NotFound; undecodable:
     /// Invalid; mismatch: Conflict.

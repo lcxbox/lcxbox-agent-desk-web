@@ -345,9 +345,9 @@ pub async fn authorized_session_on(
         .ok_or(AgentStoreError::Inaccessible)?;
     let native_root = session
         .agent_role
-        .binding()
-        .map_or(session.conversation_id.as_str(), |binding| {
-            binding.root_conversation_id.as_str()
+        .subagent()
+        .map_or(session.conversation_id.as_str(), |identity| {
+            identity.root_conversation_id.as_str()
         });
     if snapshot.execution_root_id != native_root
         || IssueWorkSource::from_admission(&snapshot).map_err(AgentStoreError::Invalid)? != *source
@@ -402,9 +402,9 @@ pub async fn resolve_input(
     };
     let root = held
         .agent_role
-        .binding()
-        .map_or(held.conversation_id.as_str(), |binding| {
-            binding.root_conversation_id.as_str()
+        .subagent()
+        .map_or(held.conversation_id.as_str(), |identity| {
+            identity.root_conversation_id.as_str()
         });
     Ok(
         (original.external_issues.contains(issue) && snapshot.execution_root_id == root)

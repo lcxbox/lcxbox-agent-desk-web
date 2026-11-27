@@ -1,26 +1,25 @@
-//! A proposal selects a Worker. The native work owns its objective and devices.
+//! The coordinator may give a work its own subagent. The work's original
+//! request becomes the subagent's first task, verbatim; the work keeps its
+//! objective and devices.
 
 use super::*;
-use desk_diagnose_core::subagent::{self, tools::SpawnRequest};
+use desk_diagnose_core::subagent::{self, tools::AssignRequest};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FirstDispatch {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker_id: Option<String>,
-}
+pub struct FirstDispatch {}
 
 impl FirstDispatch {
     pub(super) fn validate(&self) -> bool {
-        self.worker_id
-            .as_ref()
-            .is_none_or(|id| native_ids::is(Kind::Worker, id))
+        true
     }
 
+    /// The subagent's name and first task, when the coordinator dispatched
+    /// this work.
     pub fn request_from(
         row: &request::Model,
         session: &PersistedAgentSession,
-    ) -> Result<Option<SpawnRequest>, AgentStoreError> {
+    ) -> Result<Option<(String, AssignRequest)>, AgentStoreError> {
         let Some(proposal) = row.first_dispatch_json.as_deref() else {
             return Ok(None);
         };
@@ -39,27 +38,34 @@ impl FirstDispatch {
         if !proposal.validate() {
             return Err(AgentStoreError::Inaccessible);
         }
-        let task = input.ask.question;
-        let acceptance_criteria = vec![
-            "Address the original request and report the outcome or what remains unresolved."
-                .into(),
-        ];
-        subagent::role::validate_task(&task, &acceptance_criteria)
-            .map_err(AgentStoreError::Invalid)?;
-        let name = task
+        let details = input.ask.question;
+        let title: String = details
             .trim()
             .lines()
             .next()
             .unwrap_or_default()
             .chars()
+            .filter(|c| !c.is_control())
+            .take(subagent::MAX_TASK_TITLE_CHARS)
+            .collect();
+        let acceptance_criteria = vec![
+            "Address the original request and report the outcome or what remains unresolved."
+                .into(),
+        ];
+        subagent::role::validate_task(&title, &details, &acceptance_criteria)
+            .map_err(AgentStoreError::Invalid)?;
+        let name = title
+            .chars()
             .take(subagent::MAX_SUBAGENT_NAME_CHARS)
             .collect();
-        Ok(Some(SpawnRequest {
-            worker_id: proposal.worker_id,
+        Ok(Some((
             name,
-            task,
-            acceptance_criteria,
-            required_for_completion: true,
-        }))
+            AssignRequest {
+                subagent_id: String::new(),
+                title,
+                details,
+                acceptance_criteria,
+            },
+        )))
     }
 }

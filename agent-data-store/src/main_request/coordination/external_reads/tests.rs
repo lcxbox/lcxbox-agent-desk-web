@@ -96,9 +96,8 @@ async fn batch_skill_load_projects_first_party_text_and_rechecks_its_original_le
                             "Original lease revoked",
                         ));
                     }
-                    Ok(BTreeMap::new())
+                    Ok(())
                 },
-                async |_, _, _, _| Ok(None),
                 RequestReadPorts {
                     devices: async |_: &request::Model, _: &FrozenRequestInput| Ok(None),
                     issues: &reader,
@@ -357,7 +356,6 @@ async fn setup_with_subscription(
         &mut session,
         &first.unwrap(),
         now.timestamp_millis(),
-        vec![],
         &[],
         None,
     )

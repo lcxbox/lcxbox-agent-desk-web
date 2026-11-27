@@ -35,7 +35,8 @@ pub struct AiAgentWorkbenchTask {
     pub execution_session_id: Option<String>,
     pub updated_at_ms: i64,
     pub issue_number: Option<i64>,
-    pub worker_states: Vec<String>,
+    /// The distinct states of the work's subagent tasks.
+    pub task_states: Vec<String>,
     pub deliveries: Vec<AiAgentWorkbenchDelivery>,
 }
 

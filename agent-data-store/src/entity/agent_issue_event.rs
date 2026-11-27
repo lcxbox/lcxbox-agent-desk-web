@@ -34,7 +34,6 @@ pub struct Model {
     pub issue_header_json: Option<String>,
     #[sea_orm(indexed)]
     pub work_id: Option<String>,
-    pub first_worker_id: Option<String>,
     #[sea_orm(indexed)]
     pub state: String,
     pub reason: String,

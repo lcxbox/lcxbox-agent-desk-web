@@ -139,52 +139,7 @@ async fn schema_reopen_preserves_committed_agent_rows_and_metadata_charge() {
 }
 
 #[tokio::test]
-async fn reports_stay_selectable_after_the_owner_changes_connection() {
-    use crate::entity::agent_subagent_inbox as inbox;
-    use sea_orm::{ActiveModelTrait, Set};
-    let store = setup().await;
-    let row = |event: &str, stored: Option<String>| inbox::ActiveModel {
-        event_id: Set(event.into()),
-        root_conversation_id: Set("root".into()),
-        group_id: Set("group".into()),
-        task_id: Set("task".into()),
-        workbench_id: Set(Some("bench".into())),
-        actor_id: Set("1".into()),
-        device_id: Set(String::new()),
-        state_revision: Set(1),
-        report_seq: Set(Some(1)),
-        report_model_destination: Set(stored),
-        event_kind: Set("report_completed".into()),
-        event_json: Set("{}".into()),
-        parent_input_revision: Set(1),
-        parent_control_revision: Set(1),
-        coordination_attempts: Set(Some(0)),
-        created_at: Set(1),
-        ..Default::default()
-    };
-    // Written while the owner used the old connection; the stored gateway is
-    // kept for audit only.
-    let old = worker_report::report_gateway(&destination("old-model")).unwrap();
-    row("projectable", Some(old))
-        .insert(&store.db)
-        .await
-        .unwrap();
-    // A report without a gateway can never be projected.
-    row("protected", None).insert(&store.db).await.unwrap();
-    let candidates = worker_report::batch_candidates_on(&store.db, "bench", "1", 1)
-        .await
-        .unwrap();
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|row| row.event_id.as_str())
-            .collect::<Vec<_>>(),
-        ["projectable"]
-    );
-}
-
-#[tokio::test]
-async fn a_delegated_child_follows_its_owner_conversation_devices() {
+async fn a_subagent_uses_its_devices_among_the_main_conversations_current_ones() {
     use desk_diagnose_core::dynamic_run::AgentInputTarget;
     use desk_diagnose_core::native_ids::{Kind, stable};
     use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession};
@@ -249,28 +204,42 @@ async fn a_delegated_child_follows_its_owner_conversation_devices() {
         }
     };
     save_owner(owner_state(&[device("mac"), device("linux")], 1)).await;
-    let child = PersistedAgentSession::new_subagent(
-        stable(Kind::ChildConversation, &"child"),
+    let child_id = stable(Kind::ChildConversation, &"child");
+    let child = PersistedAgentSession::subagent_for_test(
+        &child_id,
         "owner",
         "",
-        1,
-        scope.clone(),
-        desk_diagnose_core::subagent::DelegatedTaskBinding {
-            root_conversation_id: "root".into(),
-            group_id: "group".into(),
-            task_id: stable(Kind::Task, &"task"),
-            source: desk_diagnose_core::subagent::DelegationSource::UserInput { input_revision: 1 },
-            targets: vec![device("mac"), device("linux")],
-            objective: "Compare".into(),
-            acceptance_criteria: vec!["Report".into()],
-            input_revision: 1,
-            control_revision: 1,
-            source_epoch: 1,
-            deadline_ms: 1_799_999_999_999,
-        },
-        "now",
+        "root",
+        &[device("mac"), device("linux")],
+    );
+    let label = desk_diagnose_core::model_message_labels::model_bound_user_message(
+        "creation".into(),
+        "Compare the devices".into(),
+        destination("model"),
     )
+    .unwrap()
+    .data_envelope
     .unwrap();
+    let (subagent, created) = crate::subagent_store::create_on(
+        &store.db,
+        crate::subagent_store::NewSubAgent {
+            subagent_id: "subagent",
+            child_conversation_id: &child_id,
+            root_conversation_id: "root",
+            actor_id: "owner",
+            device_id: "",
+            origin_key: "creation",
+            name: "Comparer",
+            instructions: "Compare",
+            devices: None,
+            creation_label: &label,
+            limits: desk_diagnose_core::subagent::policy::initial().limits,
+            now_ms: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(created);
     assert!(
         device_roster::permits_current_target(&store.db, &child, "linux")
             .await
@@ -300,143 +269,30 @@ async fn a_delegated_child_follows_its_owner_conversation_devices() {
             .unwrap(),
         ["mac"]
     );
-}
-
-#[tokio::test]
-async fn a_worker_keeps_one_session_across_works_until_no_request_refers_to_it() {
-    use crate::{entity::agent_subagent_run as run, worker_request};
-    use desk_diagnose_core::subagent::{
-        SubAgentState,
-        role::{DelegatedTaskBinding, DelegationSource},
-        state::SubAgentRun,
-    };
-    use sea_orm::{
-        ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect, QueryTrait, Set,
-    };
-    let store = setup().await;
-    let source = DelegationSource::WorkbenchOwner {
-        workbench_id: "workbench".into(),
-        input_revision: 1,
-    };
-    let insert = |task: &str, root: &str, child: &str, source: DelegationSource| {
-        let state = SubAgentRun {
-            worker_id: "worker".into(),
-            child_conversation_id: child.into(),
-            actor_id: "1".into(),
-            device_id: String::new(),
-            name: "Investigate".into(),
-            binding: DelegatedTaskBinding {
-                root_conversation_id: root.into(),
-                group_id: format!("group-{task}"),
-                task_id: task.into(),
-                source,
-                targets: Vec::new(),
-                objective: "Check the reported behavior".into(),
-                acceptance_criteria: vec!["Summarize the findings".into()],
-                input_revision: 1,
-                control_revision: 1,
-                source_epoch: 1,
-                deadline_ms: 123,
-            },
-            state: SubAgentState::Queued,
-            state_revision: 1,
-            source_paused: false,
-            dependencies: Vec::new(),
-            pending_question_id: None,
-            partial_report: None,
-            terminal_report: None,
-            failure_reason: None,
-            report_corrections_used: 0,
-            created_at: "now".into(),
-            updated_at: "now".into(),
-        };
-        run::ActiveModel {
-            task_id: Set(task.into()),
-            child_conversation_id: Set(child.into()),
-            worker_id: Set("worker".into()),
-            workbench_id: Set(state.binding.source.workbench_id().map(str::to_owned)),
-            root_conversation_id: Set(root.into()),
-            group_id: Set(state.binding.group_id.clone()),
-            actor_id: Set("1".into()),
-            device_id: Set(String::new()),
-            origin_kind: Set("subagent_creation".into()),
-            origin_ref: Set(task.into()),
-            creation_arguments_sha256: Set(String::new()),
-            creation_envelope_json: Set(String::new()),
-            state: Set(state.state.as_str().into()),
-            input_revision: Set(1),
-            control_revision: Set(1),
-            source_epoch: Set(1),
-            state_revision: Set(1),
-            state_json: Set(serde_json::to_string(&state).unwrap()),
-            deadline_ms: Set(123),
-            created_at: Set(1),
-            updated_at: Set(1),
-            ..Default::default()
-        }
-    };
-    // A removed work no longer keeps the session.
-    let removed = |ids: &[&str]| {
-        run::Entity::find()
-            .select_only()
-            .column(run::Column::RootConversationId)
-            .filter(run::Column::RootConversationId.is_in(ids.iter().copied()))
-            .into_query()
-    };
-    insert("first", "work-a", "worker-session", source.clone())
-        .insert(&store.db)
-        .await
-        .unwrap();
-    let scope = || worker_request::in_scope("1", "", "", Some("workbench"));
-    assert_eq!(
-        worker_request::worker_session_on(&store.db, scope(), "worker", &source)
+    // A fixed subset narrows the main conversation's devices further.
+    save_owner(owner_state(&[device("mac"), device("linux")], 3)).await;
+    let subset = ["linux".to_string()];
+    crate::subagent_store::update_on(
+        &store.db,
+        &subagent,
+        crate::subagent_store::SubAgentChange {
+            expected_version: 1,
+            name: None,
+            instructions: None,
+            devices: Some(Some(&subset)),
+        },
+        2,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !device_roster::permits_current_target(&store.db, &child, "mac")
             .await
             .unwrap()
-            .as_deref(),
-        Some("worker-session")
     );
-    // Goal and scheduled requests keep a session of their own.
-    let goal = DelegationSource::Goal {
-        goal_id: "goal".into(),
-    };
     assert!(
-        worker_request::worker_session_on(&store.db, scope(), "worker", &goal)
+        device_roster::permits_current_target(&store.db, &child, "linux")
             .await
             .unwrap()
-            .is_none()
-    );
-    assert!(
-        !worker_request::shared_with_other_root_on(
-            &store.db,
-            "worker-session",
-            "work-a",
-            removed(&[])
-        )
-        .await
-        .unwrap()
-    );
-    insert("second", "work-b", "worker-session", source.clone())
-        .insert(&store.db)
-        .await
-        .unwrap();
-    assert!(
-        worker_request::shared_with_other_root_on(
-            &store.db,
-            "worker-session",
-            "work-a",
-            removed(&[])
-        )
-        .await
-        .unwrap()
-    );
-    assert!(
-        !worker_request::shared_with_other_root_on(
-            &store.db,
-            "worker-session",
-            "work-a",
-            removed(&["work-b"]),
-        )
-        .await
-        .unwrap()
     );
 }

@@ -415,95 +415,23 @@ pub async fn has_open_work_on(
     if row.pending_input_json.is_some() && matches!(row.state.as_str(), "queued" | "activated") {
         return Ok(true);
     }
-    use crate::entity::agent_subagent_run as child;
-    use desk_agent_protocol::ai_agent::subagent::SubAgentState;
+    use crate::entity::agent_subagent_task as task;
+    use desk_agent_protocol::ai_agent::subagent::SubAgentTaskState;
+    // A work stays open while its subagents have unfinished tasks.
     let conversation = native_ids::workbench_work_conversation(actor, workbench, request);
-    Ok(child::Entity::find()
+    Ok(task::Entity::find()
         .select_only()
-        .column(child::Column::Id)
-        .filter(child::Column::ActorId.eq(actor))
-        .filter(child::Column::RootConversationId.eq(conversation))
-        .filter(child::Column::State.is_not_in([
-            SubAgentState::Completed.as_str(),
-            SubAgentState::Failed.as_str(),
-            SubAgentState::Cancelled.as_str(),
+        .column(task::Column::Id)
+        .filter(task::Column::RootConversationId.eq(conversation))
+        .filter(task::Column::State.is_in([
+            SubAgentTaskState::Todo.as_str(),
+            SubAgentTaskState::InProgress.as_str(),
+            SubAgentTaskState::Blocked.as_str(),
         ]))
         .into_tuple::<i64>()
         .one(db)
         .await?
         .is_some())
-}
-
-/// The first selected Worker remains the work's Worker in later rounds. Its
-/// native child request and execution context are created afresh each round.
-pub async fn preferred_worker_on(
-    db: &impl ConnectionTrait,
-    actor: &str,
-    source: &IssueWorkSource,
-) -> Result<Option<String>, AgentStoreError> {
-    let row = routed_work(actor, source)
-        .filter(event::Column::RequestId.eq(&source.request_id))
-        .one(db)
-        .await?
-        .ok_or(AgentStoreError::Inaccessible)?;
-    if row.first_worker_id.is_some() {
-        return Ok(None);
-    }
-    let id = routed_work(actor, source)
-        .select_only()
-        .column(event::Column::FirstWorkerId)
-        .filter(event::Column::RequestId.ne(&source.request_id))
-        .filter(event::Column::FirstWorkerId.is_not_null())
-        .order_by_desc(event::Column::ConsumedAtMs)
-        .order_by_desc(event::Column::Id)
-        .into_tuple::<Option<String>>()
-        .one(db)
-        .await?
-        .flatten();
-    if id
-        .as_ref()
-        .is_some_and(|id| !native_ids::is(native_ids::Kind::Worker, id))
-    {
-        return Err(invalid());
-    }
-    Ok(id)
-}
-
-pub async fn record_first_worker_on(
-    db: &impl ConnectionTrait,
-    actor: &str,
-    source: &IssueWorkSource,
-    worker: &str,
-) -> Result<(), AgentStoreError> {
-    if !native_ids::is(native_ids::Kind::Worker, worker) {
-        return Err(invalid());
-    }
-    event::Entity::update_many()
-        .filter(event::Column::ActorId.eq(actor))
-        .filter(event::Column::ConversationId.eq(&source.workbench_id))
-        .filter(event::Column::SubscriptionId.eq(&source.subscription_id))
-        .filter(event::Column::WorkId.eq(&source.work_id))
-        .filter(event::Column::RequestId.eq(&source.request_id))
-        .filter(event::Column::State.eq("routed"))
-        .filter(event::Column::RetiredAtMs.is_null())
-        .filter(event::Column::FirstWorkerId.is_null())
-        .set(event::ActiveModel {
-            first_worker_id: Set(Some(worker.into())),
-            ..Default::default()
-        })
-        .exec(db)
-        .await?;
-    Ok(())
-}
-
-fn routed_work(actor: &str, source: &IssueWorkSource) -> sea_orm::Select<event::Entity> {
-    event::Entity::find()
-        .filter(event::Column::ActorId.eq(actor))
-        .filter(event::Column::ConversationId.eq(&source.workbench_id))
-        .filter(event::Column::SubscriptionId.eq(&source.subscription_id))
-        .filter(event::Column::WorkId.eq(&source.work_id))
-        .filter(event::Column::State.eq("routed"))
-        .filter(event::Column::RetiredAtMs.is_null())
 }
 
 async fn history_on(

@@ -1,38 +1,24 @@
-//! Recover a persisted child pause or owner stop without another model request.
+//! Recover a run's wait for its subagent tasks, or an owner stop, without
+//! another model request.
 use super::super::{
     ScheduleStoreError,
     session::{Finish, ScheduleHostStores, SessionGuard, SessionPatch, SessionRow},
 };
-use crate::entity::{
-    agent_delegation_group as group_row, agent_schedule_run as run, agent_subagent_run as child_row,
-};
+use crate::entity::{agent_delegation_group as group_row, agent_schedule_run as run};
 use desk_diagnose_core::session::{ExecutionState, PersistedAgentSession, TurnState};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
 
-/// A saved provider answer can retain an occurrence while optional children
-/// finish. This identifies historical evidence and grants no planning authority.
+/// A saved provider answer keeps an occurrence waiting while its tasks are
+/// unfinished. This identifies historical evidence and grants no planning
+/// authority.
 pub(in crate::schedule) fn answer_wait_reference(
-    work: &run::Model,
     session: &PersistedAgentSession,
-    unfinished_child: bool,
+    unfinished_task: bool,
 ) -> Option<String> {
-    if !session.agent_role.is_main()
-        || session.main_stopped
-        || session.subagent_wait.is_some()
-        || session.ready_subagent_wait.is_some()
-    {
+    if !session.agent_role.is_main() || session.main_stopped || session.subagent_wait.is_some() {
         return None;
     }
-    if let Some(notice) = &session.ready_subagent_notification
-        && notice.accepted_response_message_id.is_none()
-    {
-        return work
-            .result_ref
-            .as_ref()
-            .filter(|value| value.starts_with("answer-children:"))
-            .cloned();
-    }
-    if !unfinished_child || session.terminal_error.is_some() {
+    if !unfinished_task || session.terminal_error.is_some() {
         return None;
     }
     let answer = session.conversation.iter().rev().find(|message| {
@@ -79,16 +65,6 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
                 || session.terminal_error.as_ref().is_some_and(|error| {
                     error.kind != desk_agent_protocol::AgentErrorKind::ModelUnavailable
                         || !error.retryable
-                        || !(session.is_subagent_result_turn()
-                            && (session.ready_subagent_notification.as_ref().is_some_and(
-                                |notice| {
-                                    notice.accepted_response_message_id.is_none()
-                                        && notice.retry_after_ms.is_some()
-                                },
-                            ) || session
-                                .ready_subagent_wait
-                                .as_ref()
-                                .is_some_and(|wait| wait.retry_after_ms.is_some())))
                 })))
     {
         return Ok(Finish::Rollback(false));
@@ -107,28 +83,15 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
         .one(txn)
         .await?
         .ok_or(ScheduleStoreError::Conflict)?;
-    let group = crate::delegation_group::decode_group(&row_group)?;
-    let unfinished = child_row::Entity::find()
-        .filter(child_row::Column::GroupId.eq(group_id))
-        .filter(child_row::Column::RootConversationId.eq(&work.run_id))
-        .filter(child_row::Column::ActorId.eq(&session.actor_id))
-        .filter(child_row::Column::DeviceId.eq(&session.device_id))
-        .filter(child_row::Column::State.is_not_in(["completed", "failed", "cancelled"]))
-        .one(txn)
-        .await?
-        .is_some();
-    let answer_wait = answer_wait_reference(&work, &session, unfinished);
+    crate::delegation_group::decode_group(&row_group)?;
+    let unfinished =
+        crate::subagent_store::group_tasks_unfinished_on(txn, &work.run_id, &[group_id.to_owned()])
+            .await
+            .map_err(|_| ScheduleStoreError::Conflict)?;
+    let answer_wait = answer_wait_reference(&session, unfinished);
     let reference = if session.main_stopped {
-        if session.turn_state != TurnState::Cancelled {
+        if session.turn_state != TurnState::Cancelled || !unfinished {
             return Ok(Finish::Rollback(false));
-        }
-        let tasks = crate::delegation_group::group_children_on(txn, &group).await?;
-        if tasks.is_empty() {
-            return Ok(Finish::Rollback(false));
-        }
-
-        for task in tasks {
-            crate::worker_request::decode_run(&task)?;
         }
         // Explicitly distinguish owner stop from a model-visible wait tool.
         format!("stopped-children:{group_id}")
@@ -139,13 +102,6 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
         ) {
             return Ok(Finish::Rollback(false));
         }
-        if session
-            .ready_subagent_notification
-            .as_ref()
-            .is_some_and(|notice| notice.accepted_response_message_id.is_some())
-        {
-            session.ready_subagent_notification = None;
-        }
         reference
     } else {
         if !matches!(session.turn_state, TurnState::Idle | TurnState::Running) {
@@ -154,18 +110,8 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
         let wait = session
             .subagent_wait
             .as_ref()
-            .or(session.ready_subagent_wait.as_ref())
             .ok_or(ScheduleStoreError::Conflict)?;
         wait.validate().map_err(|_| ScheduleStoreError::Invalid)?;
-        if wait.group_id != group.group_id
-            || wait.parent_input_revision != session.input_revision
-            || wait.parent_control_revision != session.control_revision
-            || group.parent_input_revision != session.input_revision
-            || group.parent_control_revision != session.control_revision
-            || wait.source_epoch > group.source_epoch
-        {
-            return Err(ScheduleStoreError::Conflict);
-        }
         format!("children:{}", wait.wait_id)
     };
     if reference.len() > 512 {

@@ -26,6 +26,7 @@ yaml-rust2 = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
+desk-diagnose-core = { workspace = true, features = ["test-support"] }
 sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite", "runtime-tokio-rustls", "schema-sync"] }
 tokio = { workspace = true }
 tempfile = { workspace = true }

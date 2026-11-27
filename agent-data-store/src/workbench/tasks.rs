@@ -16,7 +16,7 @@ use crate::{
     AgentStoreError,
     entity::{
         agent_issue_event as event, agent_issue_reply as reply, agent_main_request as request,
-        agent_subagent_run as run,
+        agent_subagent_task as task,
     },
     issue_authority, issue_reply,
     main_request::decode_receipt,
@@ -123,11 +123,11 @@ pub async fn list_on(
             execution_session_id,
             updated_at_ms: updated,
             issue_number,
-            worker_states: vec![],
+            task_states: vec![],
             deliveries: vec![],
         });
     }
-    project_worker_states_on(db, actor, workbench, &mut items).await?;
+    project_task_states_on(db, &mut items).await?;
     if request_id.is_some()
         && let Some(item) = items.first_mut()
     {
@@ -160,13 +160,13 @@ async fn issue_numbers_on(
         .collect())
 }
 
-async fn project_worker_states_on(
+/// The execution sessions come from this actor's own works of the workbench,
+/// so their subagent tasks are read by execution session alone.
+async fn project_task_states_on(
     db: &impl ConnectionTrait,
-    actor: &str,
-    workbench: &str,
     items: &mut [AiAgentWorkbenchTask],
 ) -> Result<(), AgentStoreError> {
-    use run::Column;
+    use task::Column;
     let roots = items
         .iter()
         .filter_map(|item| item.execution_session_id.as_deref())
@@ -174,15 +174,13 @@ async fn project_worker_states_on(
     if roots.is_empty() {
         return Ok(());
     }
-    let rows = run::Entity::find()
+    let rows = task::Entity::find()
         .select_only()
         .columns([Column::RootConversationId, Column::State])
         .column_as(
             Expr::from(Func::max(Expr::col(Column::UpdatedAt))),
             "latest_updated_at",
         )
-        .filter(Column::ActorId.eq(actor))
-        .filter(Column::WorkbenchId.eq(workbench))
         .filter(Column::RootConversationId.is_in(roots))
         .group_by(Column::RootConversationId)
         .group_by(Column::State)
@@ -200,7 +198,7 @@ async fn project_worker_states_on(
             && let Some((states, latest)) = by_root.remove(root)
         {
             item.updated_at_ms = item.updated_at_ms.max(latest);
-            item.worker_states = states.into_iter().collect();
+            item.task_states = states.into_iter().collect();
         }
     }
     Ok(())

@@ -94,14 +94,18 @@ pub enum MailboxContent {
 }
 
 impl MailboxContent {
-    pub fn direction(&self) -> MailboxDirection {
+    /// Whether this content may travel in `direction`: a message goes either
+    /// way, everything else one way.
+    pub fn allows(&self, direction: MailboxDirection) -> bool {
         match self {
-            Self::TaskAssigned { .. } | Self::TaskCancelled { .. } => MailboxDirection::ToSubAgent,
-            Self::Message { .. } => MailboxDirection::ToSubAgent,
+            Self::TaskAssigned { .. } | Self::TaskCancelled { .. } => {
+                direction == MailboxDirection::ToSubAgent
+            }
+            Self::Message { .. } => true,
             Self::TaskStateChanged { .. }
             | Self::Stalled { .. }
             | Self::QuotaExhausted { .. }
-            | Self::Deleted { .. } => MailboxDirection::ToMain,
+            | Self::Deleted { .. } => direction == MailboxDirection::ToMain,
         }
     }
 
@@ -184,6 +188,7 @@ impl MailboxPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedEntry {
     pub id: i64,
+    pub direction: MailboxDirection,
     pub subagent_id: String,
     pub subagent_name: String,
     pub payload: MailboxPayload,
@@ -210,7 +215,8 @@ pub fn subagent_input(
         .ok_or_else(|| invalid("no mailbox entries"))?;
     if !valid_id(message_id)
         || entries.iter().any(|entry| {
-            entry.payload.content.direction() != MailboxDirection::ToSubAgent
+            entry.direction != MailboxDirection::ToSubAgent
+                || !entry.payload.content.allows(entry.direction)
                 || entry.subagent_id != first.subagent_id
         })
     {
@@ -244,9 +250,10 @@ pub fn main_notification(
 ) -> Result<ChatMessage, AgentError> {
     if entries.is_empty()
         || !valid_id(message_id)
-        || entries
-            .iter()
-            .any(|entry| entry.payload.content.direction() != MailboxDirection::ToMain)
+        || entries.iter().any(|entry| {
+            entry.direction != MailboxDirection::ToMain
+                || !entry.payload.content.allows(entry.direction)
+        })
     {
         return Err(invalid("invalid main mailbox claim"));
     }
@@ -336,8 +343,14 @@ mod tests {
     }
 
     fn entry(id: i64, content: MailboxContent) -> ClaimedEntry {
+        let direction = if content.allows(MailboxDirection::ToSubAgent) {
+            MailboxDirection::ToSubAgent
+        } else {
+            MailboxDirection::ToMain
+        };
         ClaimedEntry {
             id,
+            direction,
             subagent_id: "subagent".into(),
             subagent_name: "Disk checker".into(),
             payload: MailboxPayload {

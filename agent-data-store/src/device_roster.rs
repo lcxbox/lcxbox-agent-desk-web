@@ -90,29 +90,32 @@ impl DeviceRoster {
     }
 }
 
-/// A delegated child of an ordinary owner conversation follows that
-/// conversation's current request devices. Both hosts store conversations in
-/// `agent_session` with the same subject columns; only the device field of
-/// the owner's state is read.
+/// A subagent may use, now, only its devices among its main conversation's
+/// current devices. Both hosts store conversations in `agent_session` with
+/// the same subject columns; only the device field of the main
+/// conversation's state is read.
 async fn owner_current_devices(
     db: &impl ConnectionTrait,
     session: &PersistedAgentSession,
 ) -> Result<Option<Vec<String>>, AgentStoreError> {
     use sea_orm::sea_query::{Alias, ExprTrait, Query};
-    let Some(binding) = session.agent_role.binding() else {
+    let Some(identity) = session.agent_role.subagent() else {
         return Ok(None);
     };
-    if !session.device_id.is_empty()
-        || !binding.source.follows_owner_devices()
-        || binding.source.workbench_id().is_some()
-    {
+    if !session.device_id.is_empty() {
         return Ok(None);
     }
+    let subagent = crate::subagent_store::by_child_on(db, &session.conversation_id)
+        .await?
+        .filter(|row| row.subagent_id == identity.subagent_id && row.deleted_at_ms.is_none());
+    let Some(subagent) = subagent else {
+        return Ok(Some(Vec::new()));
+    };
     let query = Query::select()
         .column(Alias::new("state_json"))
         .from(Alias::new("agent_session"))
         .and_where(
-            Expr::col(Alias::new("conversation_id")).eq(binding.root_conversation_id.clone()),
+            Expr::col(Alias::new("conversation_id")).eq(identity.root_conversation_id.clone()),
         )
         .and_where(Expr::col(Alias::new("actor_id")).eq(session.actor_id.clone()))
         .and_where(Expr::col(Alias::new("device_id")).eq(""))
@@ -125,9 +128,15 @@ async fn owner_current_devices(
     let state: String = row
         .try_get("", "state_json")
         .map_err(AgentStoreError::Backend)?;
-    desk_diagnose_core::session::stored_request_device_ids(&state)
-        .map(Some)
-        .map_err(|_| AgentStoreError::Inaccessible)
+    let main = desk_diagnose_core::session::stored_request_device_ids(&state)
+        .map_err(|_| AgentStoreError::Inaccessible)?;
+    Ok(Some(match crate::subagent_store::devices(&subagent)? {
+        None => main,
+        Some(subset) => main
+            .into_iter()
+            .filter(|device| subset.contains(device))
+            .collect(),
+    }))
 }
 
 pub async fn permits_current_target(

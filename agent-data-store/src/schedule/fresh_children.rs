@@ -1,4 +1,7 @@
-//! Reclaim the original occurrence only after its durable child dependency resolves.
+//! Start the next planning round of a scheduled run that waits for its
+//! subagent tasks, once updates for them arrived. Each round has its own turn
+//! id, written to the occurrence and the session together; the occurrence,
+//! its budget and its deadline stay the original ones.
 use super::{
     CurrentDelegationSourceAuthority, FreshTaskClaim, ScheduleStoreError,
     authority::authority_now,
@@ -9,7 +12,10 @@ use crate::entity::agent_schedule_run as run;
 use desk_diagnose_core::{
     future::boxed,
     session::{PersistedAgentSession, TriggerOrigin, TurnState},
-    subagent::{creation::CreationEnvelope, group::DelegationGroup},
+    subagent::{
+        creation::CreationEnvelope,
+        mailbox::{self, MailboxDirection},
+    },
 };
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
 
@@ -20,16 +26,14 @@ struct ChildrenClaim<R> {
     session: Box<PersistedAgentSession>,
 }
 
-// The resolved dependency source and its locked current authority.
+// The source and its locked current authority.
 struct ChildrenSource {
-    answered: bool,
-    group: Box<DelegationGroup>,
     source: Box<CreationEnvelope>,
     authority: CurrentDelegationSourceAuthority,
 }
 
-/// Caller holds current owner/device and root control. Neither the dependency
-/// result nor this claim mints an operation grant or a new occurrence quota.
+/// Caller holds current owner/device and root control. The updates grant no
+/// operation and no new occurrence quota.
 pub async fn claim_fresh_children_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
@@ -39,8 +43,8 @@ pub async fn claim_fresh_children_on<C: ConnectionTrait, H: ScheduleHostStores<C
         return Err(ScheduleStoreError::Invalid);
     }
     // Each phase runs on the heap in the original transaction and lock order.
-    let mut claim = boxed(|| load_children_claim(host, txn, &input)).await?;
-    let source = boxed(|| resolve_children_source(host, txn, &input, &mut claim)).await?;
+    let claim = boxed(|| load_children_claim(host, txn, &input)).await?;
+    let source = boxed(|| resolve_children_source(host, txn, &input, &claim)).await?;
     boxed(|| persist_children_claim(host, txn, &input, claim, source)).await
 }
 
@@ -85,31 +89,13 @@ async fn load_children_claim<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         || row.version != session.version
         || row.lease_token != session.lease_token as i64
         || row.lease_deadline_ms.is_some()
-        || !(session.turn_state == TurnState::Idle
-            || (session.turn_state == TurnState::Failed
-                && (session
-                    .ready_subagent_notification
-                    .as_ref()
-                    .is_some_and(|notice| {
-                        notice.accepted_response_message_id.is_none()
-                            && notice.retry_after_ms.is_some()
-                    })
-                    || (session.subagent_result_only
-                        && session
-                            .ready_subagent_wait
-                            .as_ref()
-                            .is_some_and(|wait| wait.retry_after_ms.is_some())))))
+        || session.turn_state != TurnState::Idle
         || !session.agent_role.is_main()
         || session.trigger_origin != TriggerOrigin::ScheduledTask
         || session.policy_revision != input.policy_revision
         || session.main_stopped
         || session.input_revision != 1
-        || session.subagent_wait.is_some()
-        || session.terminal_error.as_ref().is_some_and(|error| {
-            error.kind != desk_agent_protocol::AgentErrorKind::ModelUnavailable
-                || !error.retryable
-                || (!session.subagent_result_only && session.ready_subagent_notification.is_none())
-        })
+        || session.terminal_error.is_some()
         || session.terminal_permission_request_id.is_some()
         || !session.unclosed_tool_call_ids().is_empty()
         || !session.execution_state.states().is_empty()
@@ -118,7 +104,7 @@ async fn load_children_claim<C: ConnectionTrait, H: ScheduleHostStores<C>>(
             .iter()
             .any(|request| !request.state.is_terminal())
         || session.current_request_id.as_deref() != Some(input.run_id)
-        || session.current_turn_id.as_deref() != Some(format!("{}-turn", input.run_id).as_str())
+        || session.current_turn_id.as_deref() != Some(work.turn_id.as_str())
     {
         return Err(ScheduleStoreError::Conflict);
     }
@@ -133,67 +119,27 @@ async fn resolve_children_source<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
     input: &FreshTaskClaim<'_>,
-    claim: &mut ChildrenClaim<H::Row>,
+    claim: &ChildrenClaim<H::Row>,
 ) -> Result<ChildrenSource, ScheduleStoreError> {
     let ChildrenClaim { work, row, session } = claim;
-    let answer_reference = work
-        .result_ref
+    let group_id = session
+        .delegation_group_id
         .as_deref()
-        .and_then(|value| value.strip_prefix("answer-children:"));
-    let (group, source) = if let Some(answer_id) = answer_reference {
-        if !session.conversation.iter().any(|message| {
-            message.message_id == answer_id
-                && message.role == desk_diagnose_core::chat::ChatRole::Assistant
-                && message.turn_id == session.current_turn_id
-                && message.tool_calls.is_empty()
-        }) {
-            return Err(ScheduleStoreError::Conflict);
-        }
-        let source_row = crate::entity::agent_delegation_group::Entity::find()
-            .filter(
-                crate::entity::agent_delegation_group::Column::GroupId.eq(session
-                    .delegation_group_id
-                    .as_deref()
-                    .ok_or(ScheduleStoreError::Conflict)?),
-            )
-            .one(txn)
-            .await?
-            .ok_or(ScheduleStoreError::Conflict)?;
-        let source = host.decode_creation(&source_row)?;
-        let frozen = source
-            .scheduled_source
-            .as_ref()
-            .ok_or(ScheduleStoreError::Invalid)?;
-        lock_delegation_source_authority(txn, input.owner, &session.device_id, frozen).await?;
-        host.prepare_notification(txn, session).await?;
-        **row = host
-            .find_session(txn, SessionKey::Id(row.id), OrgMode::Any, false)
-            .await?
-            .ok_or(ScheduleStoreError::NotFound)?;
-        if row.version != session.version {
-            return Err(ScheduleStoreError::Conflict);
-        }
-        host.ready_notification_source(txn, session)
-            .await
-            .map_err(|_| ScheduleStoreError::Conflict)?
-            .ok_or(ScheduleStoreError::Conflict)?
-    } else {
-        let (wait, group, source) = host
-            .ready_wait_source(txn, session)
-            .await
-            .map_err(|_| ScheduleStoreError::Conflict)?
-            .ok_or(ScheduleStoreError::Conflict)?;
-        if work.result_ref.as_deref() != Some(format!("children:{}", wait.wait_id).as_str()) {
-            return Err(ScheduleStoreError::Conflict);
-        }
-        (group, source)
-    };
+        .ok_or(ScheduleStoreError::Conflict)?;
+    let source_row = crate::entity::agent_delegation_group::Entity::find()
+        .filter(crate::entity::agent_delegation_group::Column::GroupId.eq(group_id))
+        .filter(crate::entity::agent_delegation_group::Column::RootConversationId.eq(input.run_id))
+        .one(txn)
+        .await?
+        .ok_or(ScheduleStoreError::Conflict)?;
+    let group = crate::delegation_group::decode_group(&source_row)?;
     if !matches!(&group.source, desk_diagnose_core::subagent::DelegationSource::ScheduledOccurrence {
             schedule_id, occurrence_id,
         } if schedule_id == &work.schedule_id && occurrence_id == input.run_id)
     {
         return Err(ScheduleStoreError::Conflict);
     }
+    let source = host.decode_creation(&source_row)?;
     let frozen = source
         .scheduled_source
         .as_ref()
@@ -209,8 +155,6 @@ async fn resolve_children_source<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         return Err(ScheduleStoreError::Conflict);
     }
     Ok(ChildrenSource {
-        answered: answer_reference.is_some(),
-        group: Box::new(group),
         source: Box::new(source),
         authority,
     })
@@ -228,22 +172,44 @@ async fn persist_children_claim<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         row,
         mut session,
     } = *claim;
-    let ChildrenSource {
-        answered,
-        group,
-        source,
-        authority,
-    } = resolved;
+    let ChildrenSource { source, authority } = resolved;
     let frozen = source
         .scheduled_source
         .as_ref()
         .ok_or(ScheduleStoreError::Invalid)?;
+    let pending = crate::subagent_store::pending_on(
+        txn,
+        MailboxDirection::ToMain,
+        input.run_id,
+        desk_diagnose_core::subagent::MAX_CLAIMED_ENTRIES as u64,
+    )
+    .await
+    .map_err(|_| ScheduleStoreError::Conflict)?;
+    let entries = crate::subagent_store::claimed_entries_on(txn, &pending)
+        .await
+        .map_err(|_| ScheduleStoreError::Conflict)?;
+    let entries = mailbox::page(&entries);
+    // An explicit wait ends only on a matching update.
+    if entries.is_empty()
+        || session.subagent_wait.as_ref().is_some_and(|wait| {
+            !entries
+                .iter()
+                .any(|entry| wait.matches_update(entry.payload.content.task_id()))
+        })
+    {
+        return Err(ScheduleStoreError::Conflict);
+    }
+    let rows = &pending[..entries.len()];
     let now = authority_now(txn).await?;
     let until = now
         .checked_add(i64::from(input.lease_seconds) * 1_000)
         .ok_or(ScheduleStoreError::Invalid)?
         .min(authority.deadline_ms())
-        .min(group.limits.deadline_ms);
+        .min(
+            frozen
+                .deadline_ms()
+                .map_err(|_| ScheduleStoreError::Invalid)?,
+        );
     if now < authority.verified_at() || until <= now {
         return Err(ScheduleStoreError::Conflict);
     }
@@ -253,26 +219,45 @@ async fn persist_children_claim<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         .lease_epoch
         .checked_add(1)
         .ok_or(ScheduleStoreError::Invalid)?;
+    // A new planning round has its own turn id, so its model and tool budget
+    // keys are new while the occurrence's budget stays the same.
+    let turn_id = format!("{}-turn-{epoch}", input.run_id);
+    if session.subagent_wait.is_some() {
+        desk_diagnose_core::subagent::wait::resolve(
+            &mut session,
+            desk_diagnose_core::subagent::wait::WaitStatus::Ready,
+        )
+        .map_err(|_| ScheduleStoreError::Conflict)?;
+    }
+    session
+        .begin_turn(
+            &turn_id,
+            Some(input.run_id.into()),
+            None,
+            input.policy_revision,
+            input.scope.clone(),
+            timestamp.to_rfc3339(),
+        )
+        .map_err(|_| ScheduleStoreError::Conflict)?;
+    session.adopt_trigger(TriggerOrigin::ScheduledTask, &turn_id);
+    let first = entries.first().ok_or(ScheduleStoreError::Conflict)?;
+    session.conversation.push(
+        mailbox::main_notification(&mailbox::claim_message_id(input.run_id, first.id), entries)
+            .map_err(|_| ScheduleStoreError::Invalid)?
+            .with_turn_id(&turn_id),
+    );
+    crate::subagent_store::consume_on(txn, rows, &turn_id, now)
+        .await
+        .map_err(|_| ScheduleStoreError::Conflict)?;
     session.version = row
         .version
         .checked_add(1)
         .ok_or(ScheduleStoreError::Invalid)?;
-    session.lease_token = session
-        .lease_token
-        .checked_add(1)
-        .filter(|token| *token <= i64::MAX as u64)
-        .ok_or(ScheduleStoreError::Invalid)?;
-    if answered {
-        session.subagent_result_only = true;
-    }
-    session.turn_state = TurnState::Running;
-    session.terminal_error = None;
-    session.scope_snapshot =
-        desk_diagnose_core::session::narrow_scope(&session.turn_start_scope, &input.scope);
     session.updated_at = timestamp.to_rfc3339();
     let changed = run::Entity::update_many()
         .set(run::ActiveModel {
             status: Set("running".into()),
+            turn_id: Set(turn_id),
             lease_owner: Set(Some(input.node_id.into())),
             lease_epoch: Set(epoch),
             lease_deadline: Set(Some(until)),
@@ -316,7 +301,6 @@ async fn persist_children_claim<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     if changed != 1 {
         return Err(ScheduleStoreError::Conflict);
     }
-    host.mark_notification_attempt(txn, &session).await?;
     let after = lock_run_authority(
         txn,
         input.owner,

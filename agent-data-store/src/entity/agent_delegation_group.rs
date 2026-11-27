@@ -34,8 +34,6 @@ pub struct Model {
     /// Content expiry is separate from budget/native reconciliation retention.
     pub content_redacted_at_ms: Option<i64>,
     pub version: i64,
-    #[sea_orm(indexed)]
-    pub deadline_ms: i64,
     pub created_at: i64,
     pub updated_at: i64,
 }
