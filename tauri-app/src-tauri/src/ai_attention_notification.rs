@@ -30,7 +30,6 @@ fn label(reason: AiAgentAttentionReason, locale: &str) -> String {
         AiAgentAttentionReason::GoalBlocked => "ai_attention.blocked",
         AiAgentAttentionReason::GoalDeadlineSoon => "ai_attention.deadline",
         AiAgentAttentionReason::SubAgentResult => "ai_attention.subagent_result",
-        AiAgentAttentionReason::WorkerQuestion => "ai_attention.worker_question",
         AiAgentAttentionReason::IssueReplyNeedsAttention => {
             "ai_attention.issue_reply_needs_attention"
         }
@@ -94,13 +93,11 @@ pub fn start(app: AppHandle, attention_url: String) {
                         sent.retain(|_, last| {
                             now.saturating_sub(*last) < 30 * REMINDER_INTERVAL_MS
                         });
-                        if let Some(directory) = path.parent() {
-                            if let Err(error) = std::fs::create_dir_all(directory) {
-                                log::warn!(
-                                    "AI Agent reminder state directory unavailable: {error}"
-                                );
-                                continue;
-                            }
+                        if let Some(directory) = path.parent()
+                            && let Err(error) = std::fs::create_dir_all(directory)
+                        {
+                            log::warn!("AI Agent reminder state directory unavailable: {error}");
+                            continue;
                         }
                         if let Ok(bytes) = serde_json::to_vec(&sent)
                             && let Err(error) = std::fs::write(&path, bytes)
@@ -150,11 +147,6 @@ mod tests {
                 AiAgentAttentionReason::OwnerQuestion,
                 "The AI agent has a question for you",
                 "AI 智能体有问题想问你",
-            ),
-            (
-                AiAgentAttentionReason::WorkerQuestion,
-                "Worker needs your answer",
-                "Worker 等待你的答复",
             ),
             (
                 AiAgentAttentionReason::IssueReplyNeedsAttention,
