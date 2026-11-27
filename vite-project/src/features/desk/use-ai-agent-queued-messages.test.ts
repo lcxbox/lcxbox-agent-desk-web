@@ -17,7 +17,7 @@ type Receipt = {
 };
 type Snapshot = Record<string, unknown> & { seq: number; messages: unknown[]; mainRequests: Receipt[] };
 
-const subagents = { active_tasks: [], task: null, tasks: null, parent_session_id: null, attention_tasks: [], attention_count: 0 };
+const subagents = { subagents: [], parent_session_id: null, subagent_id: null };
 
 /** A server whose snapshot and queue list reads can be held to model in-flight responses. */
 async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boolean } = {}) {

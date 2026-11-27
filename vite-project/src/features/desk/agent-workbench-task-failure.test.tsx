@@ -9,7 +9,7 @@ vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(module => m
 const task = (requestId: string, errorCode?: number): AiAgentWorkbenchTask => ({
     receipt: { requestId, clientMessageId: `${requestId}-input`, state: 'failed', failure: 'activation_failed',
         acceptedAtMs: 1, errorCode },
-    updatedAtMs: 2, workerStates: [], deliveries: [],
+    updatedAtMs: 2, taskStates: [], deliveries: [],
 });
 vi.mock('@/services/clients', async importOriginal => ({
     ...await importOriginal<typeof import('@/services/clients')>(),

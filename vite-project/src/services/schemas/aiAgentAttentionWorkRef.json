@@ -1,1 +1,1 @@
-{"type":"object","required":["workbenchId","requestId"],"properties":{"requestId":{"type":"string"},"workbenchId":{"type":"string"},"workerTaskId":{"type":["string","null"]}},"x-readme-ref-name":"AiAgentAttentionWorkRef"}
+{"type":"object","required":["workbenchId","requestId"],"properties":{"requestId":{"type":"string"},"subagentId":{"type":["string","null"],"description":"The work's subagent the item is about, if any."},"workbenchId":{"type":"string"}},"x-readme-ref-name":"AiAgentAttentionWorkRef"}

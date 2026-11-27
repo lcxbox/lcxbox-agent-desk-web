@@ -26,7 +26,7 @@ export function markAiAgentSubagentReadMutationOptions<TContext = unknown>(confi
 }
 
 /**
- * @summary Mark displayed subagent notifications as read in the owner UI
+ * @summary Mark a subagent's ended tasks read up to what was displayed
  * {@link /api/my/ai-agent-session/subagents/read}
  */
 export function useMarkAiAgentSubagentRead<TContext>(options: 

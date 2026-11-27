@@ -350,23 +350,19 @@ export function AiAgentWorkspace({
     const [pendingScheduleCount, setPendingScheduleCount] = useState(0);
     const [deviceSettingsOpen, setDeviceSettingsOpen] = useState(false);
     const [panel, setPanel] = useState<AgentPanelId | null>(null);
-    const [childPanel, setChildPanel] = useState<{ taskId: string; panel: AgentSubagentPanel | null } | null>(null);
+    const [childPanel, setChildPanel] = useState<{ subagentId: string; panel: AgentSubagentPanel | null } | null>(null);
     const setSelectedChildPanel = (panel: AgentSubagentPanel | null) => {
-        if (subagents.selected) setChildPanel({ taskId: subagents.selected.task_id, panel });
+        if (subagents.selected) setChildPanel({ subagentId: subagents.selected.subagent_id, panel });
     };
     useEffect(() => {
         setChildPanel(null); setPanel(null); setAttachmentsOpen(false); setTaskPanelSession(null);
         setPermissionHistorySession(null); setDirectorySession(null);
         setApprovalSettingsOpen(false); setDeviceSettingsOpen(false); setGoalDetailsOpen(false); setSchedulesOpen(false);
-    }, [subagents.selected?.task_id]);
+    }, [subagents.selected?.subagent_id]);
     const approvalAccess = useOwnApprovalAccess();
     const [permissionHistorySession, setPermissionHistorySession] = useState<string | null>(null);
     const [directorySession, setDirectorySession] = useState<string | null>(null);
     const permissionHistoryKey = `${deskId}:${chat.conversationId}`;
-    const [childDrafts, setChildDrafts] = useState<Record<string, { revision: number; text: string }>>({});
-    useEffect(() => { setChildDrafts({}); }, [permissionHistoryKey]);
-    const selectedChildTask = subagents.detail?.result.task ?? subagents.selected;
-    const selectedChildDraft = selectedChildTask && childDrafts[selectedChildTask.task_id];
     const { scrollRef, contentRef, onScroll, showJumpToLatest, jumpToLatest } = useFollowLatest(!subagents.selected, permissionHistoryKey);
     const approvalSettingsAvailable = target?.orgId == null && !!(hasDevice || personalScope) && featureProfile.approval_delegation;
     const approvalMode = useAgentApprovalMode(chat.sessionId, approvalSettingsAvailable);
@@ -922,7 +918,7 @@ export function AiAgentWorkspace({
                     {chat.temporaryConversation && <p role="status" className="shrink-0 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
                         <strong>{t('pages.aiAgent.temporary.title')}</strong> {t('pages.aiAgent.temporary.description')}
                     </p>}
-                    {chat.goal && <AgentGoalPanel key={`${permissionHistoryKey}:${chat.goal.goalId}:${subagents.selected?.task_id ?? 'main'}`} goal={chat.goal} connected={isConnected}
+                    {chat.goal && <AgentGoalPanel key={`${permissionHistoryKey}:${chat.goal.goalId}:${subagents.selected?.subagent_id ?? 'main'}`} goal={chat.goal} connected={isConnected}
                         main={!subagents.selected} enabled={agentEnabled && isConnected && !chat.pendingGoalOpenRequest}
                         busy={chat.goalUpdating || chat.turnRunning || !!chat.deliveryState}
                         onDetails={() => setGoalDetailsOpen(true)} onAction={action => void chat.controlGoal(action)}
@@ -1048,10 +1044,10 @@ export function AiAgentWorkspace({
                     <div data-agent-pending={pendingPermissionCount > 0 ? '' : undefined} tabIndex={-1}>
                     <AgentPermissionRecords approvalRecords={featureProfile.approval_delegation ? <ApprovalReviews onLocate={record => {
                             if (record.task) {
-                                subagents.openDetail(record.task);
-                                if (record.source_kind === 'directory_proposal') setChildPanel({ taskId: record.task.task_id, panel: 'directories' });
+                                subagents.open(record.task);
+                                if (record.source_kind === 'directory_proposal') setChildPanel({ subagentId: record.task.subagent_id, panel: 'directories' });
                             } else {
-                                subagents.closeDetail();
+                                subagents.close();
                                 if (record.source_kind === 'directory_proposal') setDirectorySession(permissionHistoryKey);
                             }
                             setPermissionHistorySession(null);
@@ -1164,7 +1160,7 @@ export function AiAgentWorkspace({
                             className="min-h-16 max-h-40 w-full resize-y rounded-md border-0 bg-background px-3 py-2 shadow-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                         />
                         <div className="flex min-w-0 items-center gap-1">
-                            <AgentComposerMenu key={`${permissionHistoryKey}:${subagents.selected?.task_id ?? 'main'}`} sections={menuSections} onContext={hasDevice || issueSources ? () => setPanel('context') : undefined}
+                            <AgentComposerMenu key={`${permissionHistoryKey}:${subagents.selected?.subagent_id ?? 'main'}`} sections={menuSections} onContext={hasDevice || issueSources ? () => setPanel('context') : undefined}
                                 goal={(hasDevice || personalScope) ? {
                                     checked: startGoal, disabled: !agentEnabled || chat.turnRunning || !!chat.deliveryState,
                                     onCheckedChange: checked => { setStartGoal(checked); setPreviousCompletedGoalId(null); },
@@ -1202,13 +1198,10 @@ export function AiAgentWorkspace({
                         </div>
                     </form>
                     </div>
-                    <div role="tabpanel" id="agent-child-panel" hidden={!subagents.selected} aria-labelledby={subagents.selected ? `agent-tab-${subagents.selected.task_id}` : undefined}
+                    <div role="tabpanel" id="agent-child-panel" hidden={!subagents.selected} aria-labelledby={subagents.selected ? `agent-tab-${subagents.selected.subagent_id}` : undefined}
                         className={subagents.selected ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-                    <AgentSubagents key={subagents.selected?.task_id} agents={subagents} connected={isConnected}
-                        adjustment={selectedChildDraft && selectedChildDraft.revision === selectedChildTask?.input_revision ? selectedChildDraft.text : ''}
-                        onAdjustmentChange={text => { if (selectedChildTask) setChildDrafts(previous => ({ ...previous,
-                            [selectedChildTask.task_id]: { revision: selectedChildTask.input_revision, text } })); }}
-                        panel={childPanel?.taskId === subagents.selected?.task_id ? childPanel?.panel ?? null : null}
+                    <AgentSubagents key={subagents.selected?.subagent_id} agents={subagents} connected={isConnected}
+                        panel={childPanel?.subagentId === subagents.selected?.subagent_id ? childPanel?.panel ?? null : null}
                         onPanelChange={setSelectedChildPanel} deskId={deskId}
                         onDeviceSettings={() => setDeviceSettingsOpen(true)}
                         onApprovalSettings={featureProfile.approval_delegation ? () => setApprovalSettingsOpen(true) : undefined}
@@ -1216,12 +1209,11 @@ export function AiAgentWorkspace({
                         capabilityList={<AgentCapabilityList entries={capabilities.snapshot?.entries ?? []}
                             loading={capabilities.loading} error={Boolean(capabilities.error)}
                             refreshDisabled={!agentEnabled || !isConnected} onRefresh={capabilities.refresh} />}
-                        mainStopped={chat.mainStopped}
                         exportBackup={exportSessionBackup}
                         canDecide={agentEnabled && featureProfile.permission_decision}
                         interactive={featureProfile.exec_pty ? { browserConnectionId: chat.browserConnectionId, deviceId: stableDeviceId } : undefined} />
                     </div>
-                    <AgentConversationTabs agents={subagents} attentionTasks={chat.subagents.attention_tasks}
+                    <AgentConversationTabs agents={subagents}
                         mainNeedsApproval={pendingCount > 0 || Object.values(exec.entries).some(entry => entry.phase === 'awaiting')} />
                     <AgentStopConfirmation open={chat.stopConfirmation !== null} busy={chat.stopping}
                         onDismiss={chat.dismissStopConfirmation} onConfirm={chat.confirmStop} />

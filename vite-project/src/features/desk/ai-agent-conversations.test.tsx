@@ -92,7 +92,7 @@ it('restores the server selection in the same conversation on another client', a
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
         success: true, data: {
             sessionId: 'session', seq: 0, inputRevision: 0, controlRevision: 1, mainStopped: false, messages: [],
-            subagents: { active_tasks: [], task: null, parent_session_id: null, attention_tasks: [], attention_count: 0 },
+            subagents: { subagents: [], parent_session_id: null, subagent_id: null },
         },
     }) }));
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -155,7 +155,7 @@ it('keeps every owner question and its send button in the scrollable conversatio
             approvalModelReadiness: { available: true },
             decisionPause: { kind: 'owner_question', awaitingOwner: true, requestId: 'wait', toolCallId: 'call',
                 ownerQuestion: { waitId: 'wait', prompt: { kind: 'questions', questions } } },
-            subagents: { active_tasks: [], task: null, parent_session_id: null, attention_tasks: [], attention_count: 0 },
+            subagents: { subagents: [], parent_session_id: null, subagent_id: null },
         },
     }) }));
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));

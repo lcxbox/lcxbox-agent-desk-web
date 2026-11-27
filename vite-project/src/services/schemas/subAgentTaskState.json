@@ -1,0 +1,1 @@
+{"type":"string","enum":["todo","in_progress","blocked","done","unable","cancelled"],"x-readme-ref-name":"SubAgentTaskState"}

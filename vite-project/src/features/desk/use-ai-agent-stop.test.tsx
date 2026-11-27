@@ -8,15 +8,13 @@ import { SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED, SIGNALING_TYPE_CODE_ASK_
 import type { SignalingSubscriber } from './use-desk-signaling';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
-const child: AiAgentSubAgentSummary = { task_id: 'task-1', worker_id: "worker-1", child_session_id: 'child-session', group_id: 'group-1',
-    name: 'Research', state: 'running', input_revision: 1, control_revision: 1, state_revision: 2,
-    source_goal_id: null, source: { kind: 'user_input', input_revision: 1 }, wait_reason: null,
-    created_at: '2026-09-30T00:00:00Z', updated_at: '2026-09-30T00:00:01Z' };
+const child: AiAgentSubAgentSummary = { subagent_id: 'agent-1', child_session_id: 'child-session', name: 'Research',
+    device_refs: null, version: 1, unfinished_tasks: 1, pending_question: false, pending_approval: false,
+    unread_tasks: 0, read_through_seq: 0, created_at: '2026-09-30T00:00:00Z', updated_at: '2026-09-30T00:00:01Z' };
 const root = (children: AiAgentSubAgentSummary[] = []) => ({ sessionId: 'main-session', seq: 10,
     inputRevision: 1, controlRevision: 1, mainStopped: false, active: true, requestId: 'main-request',
     messages: [{ id: 'owner-input', role: 'user', text: 'Keep this request' }],
-    subagents: { parent_session_id: null, task: null, active_tasks: children, attention_tasks: [], attention_count: 0,
-        tasks: { items: children, total: children.length, unfinished: children.length, has_more: false, next_cursor: null } } });
+    subagents: { parent_session_id: null, subagent_id: null, subagents: children } });
 const ok = (data: unknown) => ({ ok: true, json: async () => ({ success: true, code: deskErrorCodeEnum.SUCCESS, data }) });
 function mount(connected = true) {
     localStorage.setItem('ai-agent-conversation:stop-device', 'owner-conversation');
@@ -146,13 +144,13 @@ describe('durable owner stop', () => {
     it('opens confirmation without changing child state; dismiss is a no-op', async () => {
         const fetch = vi.fn().mockResolvedValue(ok(root([child]))); vi.stubGlobal('fetch', fetch);
         const { result, unmount } = mount();
-        await waitFor(() => expect(result.current.subagents.active_tasks).toHaveLength(1));
+        await waitFor(() => expect(result.current.subagents.subagents).toHaveLength(1));
         act(() => result.current.stop());
         expect(result.current.stopConfirmation).not.toBeNull();
         expect(fetch.mock.calls.some(([url]) => String(url).endsWith('/stop'))).toBe(false);
         act(() => result.current.dismissStopConfirmation());
         expect(result.current.stopConfirmation).toBeNull();
-        expect(result.current.subagents.active_tasks[0].state).toBe('running');
+        expect(result.current.subagents.subagents[0].unfinished_tasks).toBe(1);
         unmount();
     });
 
@@ -171,7 +169,7 @@ describe('durable owner stop', () => {
         act(() => result.current.stop());
         await act(async () => { expect(await result.current.confirmStop(false)).toBe(true); });
         expect(result.current.mainStopped).toBe(true);
-        expect(result.current.subagents.active_tasks[0].state).toBe('running');
+        expect(result.current.subagents.subagents[0].unfinished_tasks).toBe(1);
         expect(result.current.canStop).toBe(true);
         expect(result.current.turnRunning).toBe(false);
         unmount();
@@ -204,7 +202,7 @@ describe('durable owner stop', () => {
         act(() => result.current.stop());
         act(() => { result.current.start('A new request'); });
         expect(result.current.stopConfirmation).toBeNull();
-        expect(result.current.subagents.active_tasks[0]).toEqual(child);
+        expect(result.current.subagents.subagents[0]).toEqual(child);
         expect(sendMessage).toHaveBeenCalledTimes(1);
         unmount();
     });

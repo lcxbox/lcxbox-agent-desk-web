@@ -25,7 +25,7 @@ const renderWithMode = (ui: ReactElement) => render(<QueryClientProvider client=
 })}>{ui}</QueryClientProvider>);
 const persisted = () => ({ sessionId: 'stored-session', seq: 1, inputRevision: 0, controlRevision: 1,
     mainStopped: false, active: false, messages: [],
-    subagents: { active_tasks: [], attention_tasks: [], attention_count: 0, task: null, parent_session_id: null },
+    subagents: { subagents: [], parent_session_id: null, subagent_id: null },
     approvalModelReadiness: { available: true }, approvalDelegation: null });
 beforeEach(() => {
     localStorage.clear();

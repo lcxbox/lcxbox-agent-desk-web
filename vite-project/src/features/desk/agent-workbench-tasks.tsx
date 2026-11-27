@@ -16,11 +16,11 @@ import { queueFailureReason } from './agent-failed-requests';
 import { projectPersistedSnapshot, type PersistedSnapshot } from './use-ai-agent-chat';
 import { useAiAgentSubagents } from './use-ai-agent-subagents';
 
-export function WorkbenchTasks({ workbench, request, worker, permission, active, subscriptionMode, onOpen, onClose }: {
+export function WorkbenchTasks({ workbench, request, subagent, permission, active, subscriptionMode, onOpen, onClose }: {
     workbench: string;
     subscriptionMode?: 'manual' | 'ai_review';
     request?: string;
-    worker?: string;
+    subagent?: string;
     permission?: string;
     active: boolean;
     onOpen(request: string): void;
@@ -60,11 +60,11 @@ export function WorkbenchTasks({ workbench, request, worker, permission, active,
             </CardHeader>
             <CardContent className="space-y-3">
                 <div className="flex flex-wrap gap-2">
-                    {task.workerStates.length === 0 && <Badge variant="outline">
+                    {task.taskStates.length === 0 && <Badge variant="outline">
                         {t(`pages.aiAgent.workbench.queue.${task.receipt.state}`)}
                     </Badge>}
-                    {task.workerStates.map(state => <Badge key={state} variant="outline">
-                        {t(state === 'waiting_source' ? 'pages.aiAgent.workbench.waitingSource' : `pages.aiAgent.subagents.states.${state}`)}
+                    {task.taskStates.map(state => <Badge key={state} variant="outline">
+                        {t(`pages.aiAgent.subagents.taskStates.${state}`)}
                     </Badge>)}
                 </div>
                 {task.receipt.state === 'failed' && <p className="text-sm text-muted-foreground">
@@ -78,7 +78,7 @@ export function WorkbenchTasks({ workbench, request, worker, permission, active,
                         </p>}
                         {task.deliveries.map(delivery => <WorkbenchDelivery key={delivery.artifactId} delivery={delivery} />)}
                     </section>}
-                    <WorkbenchExecution workbench={workbench} task={task} worker={worker} permission={permission} refresh={refresh} active={active} />
+                    <WorkbenchExecution workbench={workbench} task={task} subagent={subagent} permission={permission} refresh={refresh} active={active} />
                 </>}
             </CardContent>
         </Card>)}
@@ -133,14 +133,12 @@ function WorkbenchDelivery({ delivery }: { delivery: AiAgentWorkbenchDelivery })
     </div>;
 }
 
-const emptyDelegation: PersistedSnapshot['subagents'] = {
-    task: null, tasks: null, parent_session_id: null, active_tasks: [], attention_tasks: [], attention_count: 0,
-};
+const emptyDelegation: PersistedSnapshot['subagents'] = { subagents: [], parent_session_id: null, subagent_id: null };
 
-function WorkbenchExecution({ workbench, task, worker, permission, active, refresh }: {
+function WorkbenchExecution({ workbench, task, subagent, permission, active, refresh }: {
     workbench: string;
     task: AiAgentWorkbenchTask;
-    worker?: string;
+    subagent?: string;
     permission?: string;
     active: boolean;
     refresh(): void;
@@ -166,10 +164,12 @@ function WorkbenchExecution({ workbench, task, worker, permission, active, refre
         snapshot: snapshot.data?.subagents ?? emptyDelegation, connected: active, onChanged: refreshExecution });
     const openFromLink = useRef<string | undefined>(undefined);
     useEffect(() => {
-        if (!active || !agents.ready || !worker || worker === openFromLink.current) return;
-        openFromLink.current = worker;
-        void agents.openDetailById(worker);
-    }, [active, agents.ready, worker, agents.openDetailById]);
+        // The linked subagent opens once the work's snapshot lists it.
+        if (!active || !agents.ready || !subagent || subagent === openFromLink.current
+            || !agents.subagents.some(item => item.subagent_id === subagent)) return;
+        openFromLink.current = subagent;
+        agents.openById(subagent);
+    }, [active, agents.ready, agents.subagents, subagent, agents.openById]);
 
     const stop = useMutation({
         mutationFn: async () => {
@@ -197,7 +197,8 @@ function WorkbenchExecution({ workbench, task, worker, permission, active, refre
     const native = snapshot.data;
     const projection = native && projectPersistedSnapshot(native);
     const canStop = task.receipt.state === 'queued'
-        || (!!native && !native.mainStopped && (native.active || native.decisionPause?.ownerQuestion || agents.unfinished > 0
+        || (!!native && !native.mainStopped && (native.active || native.decisionPause?.ownerQuestion
+            || agents.subagents.some(subagent => subagent.unfinished_tasks > 0)
             || task.deliveries.some(item => ['ready', 'claimed'].includes(item.state))));
     return <section className="space-y-3">
         {canStop && <Button size="sm" variant="outline" onClick={() => { stop.reset(); setConfirming(true); }}>
@@ -221,10 +222,10 @@ function WorkbenchExecution({ workbench, task, worker, permission, active, refre
         {session && snapshot.isError && <p className="text-sm text-muted-foreground">{t('pages.aiAgent.workbench.taskUnavailable')}</p>}
         {session && native?.decisionPause?.ownerQuestion && <AgentOwnerQuestion key={native.decisionPause.ownerQuestion.waitId} session={session} wait={native.decisionPause.ownerQuestion} refresh={refreshExecution} />}
         <AgentSubagentApprovalNotice agents={agents} />
-        <AgentConversationTabs agents={agents} attentionTasks={native?.subagents.attention_tasks} />
+        <AgentConversationTabs agents={agents} />
         {agents.selected ? <div className="flex min-h-[32rem] max-h-[75vh] flex-col overflow-hidden rounded-md border p-3">
-            <AgentSubagents agents={agents} connected={active} canDecide mainStopped={native?.mainStopped ?? false}
-                focusPermissionId={agents.selected.task_id === worker ? permission : undefined} />
+            <AgentSubagents agents={agents} connected={active} canDecide
+                focusPermissionId={agents.selected.subagent_id === subagent ? permission : undefined} />
         </div> : native && projection && <AgentTranscript sessionId={session} messages={projection.messages}
             tools={projection.tools} running={native.active} evidence={native.visualEvidence ?? []}
             notices={native.contextNotices ?? []} />}

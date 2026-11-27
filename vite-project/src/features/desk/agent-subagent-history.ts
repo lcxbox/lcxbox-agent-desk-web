@@ -1,5 +1,4 @@
 import { mergeAgentMessages } from './agent-message-history';
-import type { AiAgentSubAgentSummary } from '@/services/types';
 import type { PersistedSnapshot } from './use-ai-agent-chat';
 
 type Message = PersistedSnapshot['messages'][number];
@@ -8,15 +7,6 @@ export type SubagentHistory = {
     nextBefore: string | null;
     hasMore: boolean;
 };
-
-export function sameSubagentRequest(a: AiAgentSubAgentSummary, b: AiAgentSubAgentSummary) {
-    return a.task_id === b.task_id && a.child_session_id === b.child_session_id && a.group_id === b.group_id
-        && a.input_revision === b.input_revision && a.control_revision === b.control_revision;
-}
-
-export function sameSubagentHistoryScope(a: AiAgentSubAgentSummary, b: AiAgentSubAgentSummary) {
-    return sameSubagentRequest(a, b) && a.state_revision === b.state_revision && a.state === b.state;
-}
 
 /** Latest polling updates content without resetting an older or exhausted cursor. */
 export function refreshSubagentHistory(prior: SubagentHistory | null, snapshot: PersistedSnapshot): SubagentHistory {

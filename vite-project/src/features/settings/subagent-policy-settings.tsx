@@ -7,8 +7,9 @@ import type { SubAgentLimits, SubAgentPolicy } from '@/services/types';
 
 const path = '/api/admin/system/subagent-policy';
 const fields = [
-    { key: 'maxUnfinishedPerRoot', label: 'subagentPolicyUnfinished', maximum: 32 },
-    { key: 'maxTaskDurationMinutes', label: 'subagentPolicyTaskDuration', maximum: 0xffff_ffff },
+    { key: 'maxSubagentsPerRoot', label: 'subagentPolicySubagents', maximum: 32 },
+    { key: 'activationModelCalls', label: 'subagentPolicyModelCalls', maximum: 10_000 },
+    { key: 'activationToolCalls', label: 'subagentPolicyToolCalls', maximum: 10_000 },
 ] as const;
 
 function validLimits(limits: SubAgentLimits | undefined): boolean {
@@ -17,7 +18,7 @@ function validLimits(limits: SubAgentLimits | undefined): boolean {
 }
 
 function validPolicy(value: SubAgentPolicy | undefined): value is SubAgentPolicy {
-    return !!value && value.schemaVersion === 2 && Number.isSafeInteger(value.revision)
+    return !!value && value.schemaVersion === 3 && Number.isSafeInteger(value.revision)
         && value.revision >= 0 && validLimits(value.limits);
 }
 
@@ -31,8 +32,9 @@ export default function SubAgentPolicySettings() {
     const adopt = (policy: SubAgentPolicy) => {
         setCurrent(policy);
         setInput({
-            maxUnfinishedPerRoot: String(policy.limits.maxUnfinishedPerRoot),
-            maxTaskDurationMinutes: String(policy.limits.maxTaskDurationMinutes),
+            maxSubagentsPerRoot: String(policy.limits.maxSubagentsPerRoot),
+            activationModelCalls: String(policy.limits.activationModelCalls),
+            activationToolCalls: String(policy.limits.activationToolCalls),
         });
     };
     const reload = async () => {
@@ -49,8 +51,9 @@ export default function SubAgentPolicySettings() {
     };
     useEffect(() => { void reload(); }, []);
     const next: SubAgentLimits | undefined = input ? {
-        maxUnfinishedPerRoot: Number(input.maxUnfinishedPerRoot),
-        maxTaskDurationMinutes: Number(input.maxTaskDurationMinutes),
+        maxSubagentsPerRoot: Number(input.maxSubagentsPerRoot),
+        activationModelCalls: Number(input.activationModelCalls),
+        activationToolCalls: Number(input.activationToolCalls),
     } : undefined;
     const valid = validLimits(next);
     const dirty = !!current && !!next && fields.some(({ key }) => current.limits[key] !== next[key]);

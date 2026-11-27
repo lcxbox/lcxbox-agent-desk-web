@@ -3,36 +3,40 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import SubAgentPolicySettings from './subagent-policy-settings';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-const policy = (revision: number, unfinished = 2, duration = 120) => ({
-    schemaVersion: 2, revision, limits: { maxUnfinishedPerRoot: unfinished, maxTaskDurationMinutes: duration },
+const policy = (revision: number, subagents = 2, modelCalls = 160, toolCalls = 200) => ({
+    schemaVersion: 3, revision,
+    limits: { maxSubagentsPerRoot: subagents, activationModelCalls: modelCalls, activationToolCalls: toolCalls },
 });
 const response = (data: unknown) => ({ ok: true, json: async () => ({ success: true, data }) });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('subagent policy settings', () => {
-    it('saves the unfinished limit and task duration with the loaded revision', async () => {
+    it('saves the subagent limit and activation quotas with the loaded revision', async () => {
         const fetchMock = vi.fn().mockResolvedValueOnce(response(policy(4)))
-            .mockResolvedValueOnce(response(policy(5, 8, 45)));
+            .mockResolvedValueOnce(response(policy(5, 8, 45, 60)));
         vi.stubGlobal('fetch', fetchMock);
         render(<SubAgentPolicySettings />);
-        const unfinished = await screen.findByLabelText('pages.aiAgent.subagentPolicyUnfinished');
+        const unfinished = await screen.findByLabelText('pages.aiAgent.subagentPolicySubagents');
         await waitFor(() => expect(unfinished).toHaveValue(2));
-        const duration = screen.getByLabelText('pages.aiAgent.subagentPolicyTaskDuration');
-        expect(duration).toHaveValue(120);
+        const modelCalls = screen.getByLabelText('pages.aiAgent.subagentPolicyModelCalls');
+        const toolCalls = screen.getByLabelText('pages.aiAgent.subagentPolicyToolCalls');
+        expect(modelCalls).toHaveValue(160);
+        expect(toolCalls).toHaveValue(200);
         fireEvent.change(unfinished, { target: { value: '8' } });
-        fireEvent.change(duration, { target: { value: '45' } });
+        fireEvent.change(modelCalls, { target: { value: '45' } });
+        fireEvent.change(toolCalls, { target: { value: '60' } });
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.goalBudgetSave' }));
         await screen.findByText('pages.aiAgent.subagentPolicySaved');
         expect(fetchMock.mock.calls[1][0]).toBe('/api/admin/system/subagent-policy');
         expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ expectedRevision: 4,
-            limits: { maxUnfinishedPerRoot: 8, maxTaskDurationMinutes: 45 } });
+            limits: { maxSubagentsPerRoot: 8, activationModelCalls: 45, activationToolCalls: 60 } });
     });
 
     it('rejects zero, fractional and out-of-range values without submitting', async () => {
         const fetchMock = vi.fn().mockResolvedValue(response(policy(0)));
         vi.stubGlobal('fetch', fetchMock);
         render(<SubAgentPolicySettings />);
-        const unfinished = await screen.findByLabelText('pages.aiAgent.subagentPolicyUnfinished');
+        const unfinished = await screen.findByLabelText('pages.aiAgent.subagentPolicySubagents');
         await waitFor(() => expect(unfinished).toHaveValue(2));
         const save = screen.getByRole('button', { name: 'pages.aiAgent.goalBudgetSave' });
         for (const value of ['0', '1.5', '33', '']) {
@@ -40,12 +44,12 @@ describe('subagent policy settings', () => {
             expect(save).toBeDisabled();
         }
         fireEvent.change(unfinished, { target: { value: '32' } });
-        const duration = screen.getByLabelText('pages.aiAgent.subagentPolicyTaskDuration');
-        for (const value of ['0', '1.5', '4294967296', '']) {
-            fireEvent.change(duration, { target: { value } });
+        const modelCalls = screen.getByLabelText('pages.aiAgent.subagentPolicyModelCalls');
+        for (const value of ['0', '1.5', '10001', '']) {
+            fireEvent.change(modelCalls, { target: { value } });
             expect(save).toBeDisabled();
         }
-        fireEvent.change(duration, { target: { value: '1' } });
+        fireEvent.change(modelCalls, { target: { value: '1' } });
         expect(save).toBeEnabled();
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });
@@ -56,7 +60,7 @@ describe('subagent policy settings', () => {
             .mockResolvedValueOnce(response(policy(1, 6)));
         vi.stubGlobal('fetch', fetchMock);
         render(<SubAgentPolicySettings />);
-        const unfinished = await screen.findByLabelText('pages.aiAgent.subagentPolicyUnfinished');
+        const unfinished = await screen.findByLabelText('pages.aiAgent.subagentPolicySubagents');
         await waitFor(() => expect(unfinished).toHaveValue(2));
         fireEvent.change(unfinished, { target: { value: '8' } });
         const save = screen.getByRole('button', { name: 'pages.aiAgent.goalBudgetSave' });
