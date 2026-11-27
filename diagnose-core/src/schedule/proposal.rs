@@ -162,12 +162,12 @@ pub fn creation(
             observation.reject(Stage::Preflight, InputIssue::Combination);
         })?;
     let continuation = input.kind == ScheduledTaskKind::ConversationResume;
-    // A timer resumes the conversation the owner sees; a child's would resume
-    // only the child.
-    if continuation && session.agent_role.binding().is_some() {
+    // A timer resumes the conversation the owner sees; a subagent's would
+    // resume only the subagent.
+    if continuation && session.agent_role.subagent().is_some() {
         observation.reject(Stage::Preflight, InputIssue::Combination);
         return Err(
-            "a delegated request cannot propose conversation_resume; propose fresh_task, or report back so the main conversation proposes the timer",
+            "a subagent cannot propose conversation_resume; propose fresh_task, or use message_main so the main agent proposes the timer",
         );
     }
     if !continuation && matches!(spec.rule, ScheduleRule::AfterConfirmation { .. }) {
@@ -461,48 +461,26 @@ mod tests {
         }
     }
 
-    fn delegated(source: crate::subagent::DelegationSource) -> PersistedAgentSession {
+    fn delegated(
+        issue_source: Option<crate::issue_authority::IssueWorkSource>,
+    ) -> PersistedAgentSession {
         let target = crate::dynamic_run::AgentInputTarget {
             reference: "ref-b".into(),
             device_id: "b".into(),
             member_generation: None,
         };
-        let mut child = PersistedAgentSession::new_subagent(
-            "sa_child",
-            "owner",
-            "",
-            1,
-            desk_agent_protocol::AgentScope {
-                granted: Vec::new(),
-                mode: desk_agent_protocol::ExecutionMode::ReadOnly,
-                expires_at: None,
-                policy_name: None,
-            },
-            crate::subagent::DelegatedTaskBinding {
-                targets: vec![target.clone()],
-                root_conversation_id: "chat".into(),
-                group_id: "group".into(),
-                task_id: "task".into(),
-                source,
-                objective: "Check".into(),
-                acceptance_criteria: vec!["Report".into()],
-                input_revision: 1,
-                control_revision: 1,
-                source_epoch: 1,
-                deadline_ms: 1_799_999_999_999,
-            },
-            "2026-10-20T00:00:00Z",
-        )
-        .unwrap();
-        child.surface = AgentSessionSurface::AiAgent;
-        child.trigger_origin = crate::session::TriggerOrigin::DelegatedTask;
+        let mut child =
+            PersistedAgentSession::subagent_for_test("sa_child", "owner", "", "chat", &[target]);
+        if let crate::subagent::AgentRole::SubAgent { identity } = &mut child.agent_role {
+            identity.issue_source = issue_source.map(Box::new);
+        }
+        child.trigger_origin = crate::session::TriggerOrigin::SubAgentMailbox;
         child.turn_state = crate::session::TurnState::Running;
-        child.bind_agent_input_targets(&[target]).unwrap();
         child
     }
 
     #[test]
-    fn a_directly_delegated_request_proposes_fresh_tasks_but_not_conversation_timers() {
+    fn a_subagent_of_owner_work_proposes_fresh_tasks_but_not_conversation_timers() {
         let call = |kind: &str| {
             ToolCall {
             id: "proposal".into(),
@@ -510,21 +488,21 @@ mod tests {
             arguments_json: json!({"kind":kind,"target_ref":"ref-b","title":"Later","prompt":"Check B","rule":{"kind":"once","at":"2099-01-01T00:00:00Z"}}).to_string(),
         }
         };
-        let child = delegated(crate::subagent::DelegationSource::UserInput { input_revision: 1 });
+        let child = delegated(None);
         assert!(child.owner_direct_planning());
         assert!(!clock_prompt(&child, 1).is_empty());
         let fresh = creation(&child, &call("fresh_task"), &Default::default()).unwrap();
         assert_eq!(fresh.target_device_id, "b");
         let resume =
             creation(&child, &call("conversation_resume"), &Default::default()).unwrap_err();
-        assert!(resume.contains("delegated request"), "{resume}");
-        // Only a request the owner delegated directly, in its delegated turn.
+        assert!(resume.contains("subagent"), "{resume}");
+        // Only in a turn started by the main agent's assignment.
         let mut resumed = child.clone();
         resumed.trigger_origin = crate::session::TriggerOrigin::PermissionDecision;
         assert!(creation(&resumed, &call("fresh_task"), &Default::default()).is_err());
-        let issue = delegated(crate::subagent::DelegationSource::Goal {
-            goal_id: "goal".into(),
-        });
+        let issue = delegated(Some(crate::issue_authority::IssueWorkSource::for_test(
+            crate::issue_authority::IssueWorkKind::DeviceInvestigation,
+        )));
         assert!(!issue.owner_direct_planning());
         assert!(creation(&issue, &call("fresh_task"), &Default::default()).is_err());
         assert!(clock_prompt(&issue, 1).is_empty());
@@ -572,7 +550,7 @@ mod tests {
             root_conversation_id: "chat".into(),
             actor_id: "owner".into(),
             device_id: String::new(),
-            targets: child.agent_role.binding().unwrap().targets.clone(),
+            targets: child.admitted_agent_request_targets().unwrap().to_vec(),
             main_request_id: None,
             source: crate::subagent::DelegationSource::UserInput { input_revision: 1 },
             parent_input_revision: 1,

@@ -1,6 +1,6 @@
-//! Owner agent data frozen with a delegation group. A child request uses
-//! the personalization and retrieval consent its main conversation had for the
-//! same source, never the root's later state.
+//! Owner agent data a subagent receives from its main conversation: the
+//! personalization and retrieval consent the main conversation had when it
+//! sent the subagent's input, under the subagent's own retrieval scope.
 
 use super::{
     data_control::AgentDataSession, history::AgentRetrievalBudget,
@@ -54,50 +54,42 @@ impl DelegatedAgentSeed {
         }))
     }
 
-    /// Replace the child's agent data for the request it is bound to. Each
-    /// request has its own retrieval episode and budget, and the scopes name the
-    /// child conversation and request so they are usable only there.
+    /// Replace the subagent's agent data at a new activation. Each activation
+    /// has its own retrieval episode and budget; like a main conversation's,
+    /// the scopes name the subagent's conversation and carry no task id.
     pub fn bind(
         seed: Option<&Self>,
         session: &mut PersistedAgentSession,
     ) -> Result<(), &'static str> {
-        let binding = session
-            .agent_role
-            .binding()
-            .ok_or("delegated agent data requires a child request")?;
+        if session.agent_role.subagent().is_none() {
+            return Err("delegated agent data requires a subagent");
+        }
         let Some(seed) = seed else {
             session.agent_data = None;
             return Ok(());
         };
-        let task_id = binding.task_id.clone();
-        let deadline = u64::try_from(binding.deadline_ms).map_err(|_| "invalid child deadline")?;
         let episode = native_ids::stable(
             Kind::RetrievalEpisode,
-            &("delegated-retrieval-v1", &session.actor_id, &task_id),
+            &(
+                "subagent-retrieval-v1",
+                &session.actor_id,
+                &session.conversation_id,
+                session.latest_input_seq,
+            ),
         );
         let conversation_id = session.conversation_id.clone();
         let mut history = seed.history_scope.clone();
         if let Some(scope) = &mut history {
             scope.root_conversation_id = conversation_id.clone();
-            scope.task_id = Some(task_id.clone());
+            scope.task_id = None;
             scope.retrieval_episode_id = episode.clone();
-            scope.expires_at_unix_ms = Some(
-                scope
-                    .expires_at_unix_ms
-                    .map_or(deadline, |old| old.min(deadline)),
-            );
             scope.validate()?;
         }
         let mut memory = seed.memory_scope.clone();
         if let Some(scope) = &mut memory {
             scope.root_conversation_id = conversation_id;
-            scope.task_id = Some(task_id.clone());
+            scope.task_id = None;
             scope.retrieval_episode_id = episode.clone();
-            scope.expires_at_unix_ms = Some(
-                scope
-                    .expires_at_unix_ms
-                    .map_or(deadline, |old| old.min(deadline)),
-            );
             scope.validate()?;
         }
         let data = AgentDataSession {
@@ -116,7 +108,7 @@ impl DelegatedAgentSeed {
                 episode,
                 seed.limits.retrieval.episode,
             )?,
-            retrieval_task_id: Some(task_id),
+            retrieval_task_id: None,
             history_access_scope: history,
             memory_access_scope: memory,
             history_dependencies: Vec::new(),
@@ -131,16 +123,8 @@ impl DelegatedAgentSeed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        registry::ToolEffect,
-        session::TriggerOrigin,
-        subagent::{DelegatedTaskBinding, DelegationSource},
-    };
-    use desk_agent_protocol::{
-        AgentScope, ExecutionMode, ai_agent::user_instructions::AgentDataSettings,
-    };
-
-    const DEADLINE_MS: i64 = 1_799_999_999_999;
+    use crate::{registry::ToolEffect, session::TriggerOrigin};
+    use desk_agent_protocol::ai_agent::user_instructions::AgentDataSettings;
 
     fn main_session() -> PersistedAgentSession {
         let mut session = crate::ai_agent::test_support::personal_session("owner", "root", "");
@@ -181,37 +165,10 @@ mod tests {
         session
     }
 
-    fn child(task_id: &str) -> PersistedAgentSession {
-        let mut child = PersistedAgentSession::new_subagent(
-            "sa_child",
-            "owner",
-            "",
-            1,
-            AgentScope {
-                granted: Vec::new(),
-                mode: ExecutionMode::ReadOnly,
-                expires_at: None,
-                policy_name: None,
-            },
-            DelegatedTaskBinding {
-                targets: vec![],
-                root_conversation_id: "root".into(),
-                group_id: "group".into(),
-                task_id: task_id.into(),
-                source: DelegationSource::UserInput { input_revision: 1 },
-                objective: "Check".into(),
-                acceptance_criteria: vec!["Report".into()],
-                input_revision: 1,
-                control_revision: 1,
-                source_epoch: 1,
-                deadline_ms: DEADLINE_MS,
-            },
-            "2026-10-20T00:00:00Z",
-        )
-        .unwrap();
-        child.surface = crate::session::AgentSessionSurface::AiAgent;
-        child.trigger_origin = TriggerOrigin::DelegatedTask;
-        child.bind_agent_input_targets(&[]).unwrap();
+    fn child() -> PersistedAgentSession {
+        let mut child =
+            PersistedAgentSession::subagent_for_test("sa_child", "owner", "", "root", &[]);
+        child.trigger_origin = TriggerOrigin::SubAgentMailbox;
         child
     }
 
@@ -219,33 +176,31 @@ mod tests {
     fn a_child_uses_its_main_conversations_owner_data_in_its_own_scope() {
         let main = main_session();
         let seed = DelegatedAgentSeed::capture(&main).expect("owner input may use its data");
-        let mut child = child("task-1");
+        let mut child = child();
         DelegatedAgentSeed::bind(Some(&seed), &mut child).unwrap();
         let data = child.agent_data.as_deref().unwrap();
         let root = main.agent_data.as_deref().unwrap();
         assert_eq!(data.instructions, root.instructions);
         assert_eq!(data.current_actor_input_seq, root.current_actor_input_seq);
-        assert_eq!(data.retrieval_task_id.as_deref(), Some("task-1"));
+        // Like a main conversation, the subagent's scope has no task id.
+        assert_eq!(data.retrieval_task_id, None);
         let history = data.history_access_scope.as_deref().unwrap();
         let memory = data.memory_access_scope.as_deref().unwrap();
-        for (root_id, task, episode, expires) in [
+        for (root_id, task, episode) in [
             (
                 &history.root_conversation_id,
                 &history.task_id,
                 &history.retrieval_episode_id,
-                history.expires_at_unix_ms,
             ),
             (
                 &memory.root_conversation_id,
                 &memory.task_id,
                 &memory.retrieval_episode_id,
-                memory.expires_at_unix_ms,
             ),
         ] {
             assert_eq!(root_id, "sa_child");
-            assert_eq!(task.as_deref(), Some("task-1"));
+            assert_eq!(*task, None);
             assert_eq!(episode, &data.retrieval_budget.episode_id);
-            assert!(expires.is_some_and(|until| until <= DEADLINE_MS as u64));
         }
         assert_ne!(
             data.retrieval_budget.episode_id,
@@ -257,8 +212,9 @@ mod tests {
         let stored = child.encode_json_for_storage().unwrap();
         assert_eq!(PersistedAgentSession::decode_json(&stored).unwrap(), child);
 
-        // Each request has its own retrieval budget.
-        let mut next = self::child("task-2");
+        // Each activation has its own retrieval budget.
+        let mut next = child.clone();
+        next.begin_subagent_activation().unwrap();
         DelegatedAgentSeed::bind(Some(&seed), &mut next).unwrap();
         assert_ne!(
             next.agent_data
@@ -268,7 +224,7 @@ mod tests {
                 .episode_id,
             data.retrieval_budget.episode_id
         );
-        // A request without a seed carries no owner data.
+        // An activation without a seed carries no owner data.
         DelegatedAgentSeed::bind(None, &mut next).unwrap();
         assert!(next.agent_data.is_none());
         assert!(!super::super::data_access::eligible_origin(&next));
@@ -293,7 +249,7 @@ mod tests {
 
     #[test]
     fn a_child_has_owner_data_tools_but_not_delegation_or_goal_proposals() {
-        let child = child("task-1");
+        let child = child();
         for allowed in [
             ToolEffect::MemoryQuery,
             ToolEffect::MemoryWrite,

@@ -4,7 +4,7 @@
 
 `ask_user` 的 `answered` 结果按原题顺序逐项返回答案，每项类型为 `choice`、`text` 或 `skipped`。用户关闭提问卡时返回 `declined`。开始作答后，目标提问会保持打开，等待用户提交、关闭或停止工作。一直未操作且等待到期时返回 `timed_out`，并附上 `reason` 字段，其值为 `user may be away`。
 
-`read_subagent_reports` 返回 `WorkerReportPage`。报告按序号排列，有报告时附验收标准，并给出下一页游标及是否还有后续页。正文和可用的证据、回执引用随每条报告返回。
+`list_subagent_tasks` 和 `list_my_tasks` 返回 `AiAgentSubAgentTaskPage`，任务按创建时间由新到旧排列：标题、说明、验收标准、状态、版本号和子智能体报告的结果，并给出下一页游标。结果是子智能体自己的报告，不是已核验的事实。
 
 `fetch_public_web_page` 返回 `FetchOutput`：请求与最终 URL、找到时的标题与发布时间、读取时间、媒体类型、下载字节数及其 SHA-256、表示下载或输出达到上限的 `truncated`，以及由网页或文档转换得到、不可信的 Markdown `excerpt`。读取 PDF 时另有 `document`，给出原文页数与已转换页数。
 
@@ -12,18 +12,18 @@
 
 | 工具 | 业务出参类型 | 目录版本 | 可能的投递形态 |
 |---|---|---:|---|
-| `send_subagent_request` | `SubAgentSpawnReceipt` | 1 | inline |
-| `list_subagents` | `AiAgentSubAgentPage` | 1 | inline |
-| `get_subagent_status` | `AiAgentSubAgentSummary` | 1 | inline |
-| `read_subagent_reports` | `WorkerReportPage` | 1 | inline |
-| `acknowledge_subagent_reports` | `WorkerReportAcknowledgement` | 1 | inline |
-| `report_subagent_status` | `WorkerReportReceipt` | 1 | inline |
-| `wait_for_subagent_device` | `WorkerDeviceWaitReceipt` | 1 | inline |
-| `reply_subagent_request` | `AiAgentSubAgentSummary` | 1 | inline |
-| `ask_owner_for_subagent` | `WorkerQuestionHandoffReceipt` | 1 | inline |
-| `wait_subagent_reports` | `SubAgentWaitReceipt` | 1 | inline |
-| `cancel_subagent_request` | `SubAgentControlReceipt` | 1 | inline |
-| `adjust_subagent_request` | `SubAgentControlReceipt` | 1 | inline |
+| `create_subagent` | `AiAgentSubAgentSummary` | 1 | inline |
+| `update_subagent` | `AiAgentSubAgentSummary` | 1 | inline |
+| `list_subagents` | `AiAgentSubAgentList` | 1 | inline |
+| `assign_subagent_task` | `AiAgentSubAgentTask` | 1 | inline |
+| `list_subagent_tasks` | `AiAgentSubAgentTaskPage` | 1 | inline |
+| `cancel_subagent_task` | `AiAgentSubAgentTask` | 1 | inline |
+| `message_subagent` | `SubAgentMessageReceipt` | 1 | inline |
+| `wait_subagent_updates` | `SubAgentWaitReceipt` | 1 | inline |
+| `update_assigned_task` | `AiAgentSubAgentTask` | 1 | inline |
+| `message_main` | `SubAgentMessageReceipt` | 1 | inline |
+| `list_my_tasks` | `AiAgentSubAgentTaskPage` | 1 | inline |
+| `wait_for_subagent_device` | `SubAgentWaitReceipt` | 1 | inline |
 | `update_task_status` | `TaskStatusUpdateReceipt` | 1 | inline |
 | `ask_user` | `OwnerQuestionResult` | 1 | inline |
 | `control_goal` | `GoalControlReceipt` | 1 | inline |

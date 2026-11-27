@@ -2397,7 +2397,7 @@ impl SessionSeam for SignalAgentSessionStore {
             params.trigger_origin,
             desk_diagnose_core::session::TriggerOrigin::ScheduledContinuation
                 | desk_diagnose_core::session::TriggerOrigin::GoalContinuation
-                | desk_diagnose_core::session::TriggerOrigin::DelegatedTask
+                | desk_diagnose_core::session::TriggerOrigin::SubAgentMailbox
                 | desk_diagnose_core::session::TriggerOrigin::SubAgentCompletion
         ) {
             return Err(ClaimError::Backend(internal(

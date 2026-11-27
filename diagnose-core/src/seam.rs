@@ -1277,9 +1277,9 @@ pub trait SessionSeam {
         _upper: crate::goal::GoalUsage,
         _now: &str,
     ) -> Result<crate::subagent::reservation::CallAdmission, AgentError> {
-        if session.agent_role.binding().is_some() {
+        if session.agent_role.subagent().is_some() {
             return Err(crate::subagent::invalid(
-                "durable child call accounting is unavailable",
+                "durable subagent call accounting is unavailable",
             ));
         }
         Ok(crate::subagent::reservation::CallAdmission::Untracked)

@@ -413,11 +413,12 @@ pub enum TriggerOrigin {
     /// A server-claimed slice of a persisted long-running goal. The coordinator
     /// must claim the goal and session together before this origin is adopted.
     GoalContinuation,
-    /// A finite child task claimed by the trusted delegation coordinator.
-    /// Source, budget and review eligibility remain bound by its persisted role.
-    DelegatedTask,
-    /// An explicit child-result wait resumes its original finite owner task.
-    /// Current source controls, budgets and operation grants still apply.
+    /// A subagent turn started by the main agent's tasks and messages, which
+    /// the claim appended as the subagent's input. Each one renews the
+    /// subagent's activation quota and starts a new automation chain.
+    SubAgentMailbox,
+    /// A main conversation turn started by subagent updates, which the claim
+    /// appended as data. It spends the chain's automation budget.
     SubAgentCompletion,
     /// A server-fired continuation of the existing owner requirement after a durable
     /// work result arrived. It uses the ordinary tool and grant path, adds no
@@ -463,7 +464,7 @@ impl TriggerOrigin {
                 | TriggerOrigin::ScheduledContinuation
                 | TriggerOrigin::ScheduledTask
                 | TriggerOrigin::GoalContinuation
-                | TriggerOrigin::DelegatedTask
+                | TriggerOrigin::SubAgentMailbox
                 | TriggerOrigin::SubAgentCompletion
         )
     }
@@ -490,7 +491,7 @@ impl TriggerOrigin {
                 | TriggerOrigin::ScheduledContinuation
                 | TriggerOrigin::ScheduledTask
                 | TriggerOrigin::GoalContinuation
-                | TriggerOrigin::DelegatedTask
+                | TriggerOrigin::SubAgentMailbox
                 | TriggerOrigin::SubAgentCompletion
         )
     }
@@ -540,38 +541,16 @@ pub struct MainCoordinationLease {
     pub expires_at_ms: i64,
 }
 
-/// A Worker session admits its requests one after another, like owner inputs
-/// to a main conversation. Each request keeps its own revisions, which start at
-/// one and fence the parent's waits and controls; the session's revisions keep
-/// increasing across requests. The offsets map the bound request's revisions to
-/// the session's, and the watermark excludes earlier requests' actions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChildRequestAdmission {
-    pub input_offset: u64,
-    pub control_offset: u64,
-    pub action_watermark: i64,
-}
-
-impl ChildRequestAdmission {
-    pub fn is_first(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 /// One agent conversation + session, in the shape the manager persists (and the
 /// Direct runtime keeps in memory).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedAgentSession {
     /// Trusted identity retained independently of model-visible history.
     pub agent_role: crate::subagent::AgentRole,
-    /// Authentic source evidence for ordinary business preflights. It is never
-    /// inserted as a User turn and never conveys parent grants or consent.
-    pub delegated_owner_requirement: Option<Box<ChatMessage>>,
-    /// Owner controls fence main waits and interpretation without changing child input.
+    /// Owner controls fence main waits without changing a subagent's input.
     pub control_revision: u64,
     /// Explicit owner stop blocks automatic claims until a new owner input or
-    /// an explicit goal resume. Children use their independent task control.
+    /// an explicit goal resume.
     pub main_stopped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_coordination: Option<MainCoordinationLease>,
@@ -579,23 +558,13 @@ pub struct PersistedAgentSession {
     /// turn owns the lease and releases the slot as soon as it settles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinating_work: Option<String>,
+    /// A main conversation's source context: the delegation group whose
+    /// budget pays for its calls and under which it assigns tasks.
     pub delegation_group_id: Option<String>,
-    pub subagent_wait: Option<crate::subagent::wait::ParentWait>,
-    /// Resolved wait awaiting its source-qualified coordinator, never owner input.
-    pub ready_subagent_wait: Option<crate::subagent::wait::ParentWait>,
-    pub ready_subagent_notification: Option<crate::subagent::notification::ParentNotification>,
-    /// A published result segment stays read-only across subsequent dependency
-    /// waits, even after the individual notification has been acknowledged.
-    pub subagent_result_only: bool,
-    /// Tool reads staged for delivery; they have not necessarily reached a model.
-    pub observed_subagent_results: Vec<crate::subagent::seam::ObservedResult>,
-    pub accepted_subagent_observations: Vec<crate::subagent::seam::AcceptedResultObservation>,
-    pub interpreted_subagent_results: Vec<crate::subagent::seam::AcceptedResultObservation>,
-    // Historical audit count; text answers never consume a report-repair call.
-    pub subagent_report_corrections_used: u8,
-    /// How a Worker session numbers its currently bound request.
-    #[serde(default, skip_serializing_if = "ChildRequestAdmission::is_first")]
-    pub child_request_admission: ChildRequestAdmission,
+    /// The turn ended waiting for subagent updates or, in a subagent, for
+    /// one of its devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_wait: Option<crate::subagent::wait::SubAgentWait>,
     /// Presentation preference only; never used as execution authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_locale: Option<String>,
@@ -1138,12 +1107,6 @@ impl PersistedAgentSession {
         }
         if let Some(data) = &session.agent_data {
             if session.surface != AgentSessionSurface::AiAgent
-                // A child uses its request's frozen owner data only.
-                || session.agent_role.binding().is_some_and(|binding| {
-                    data.temporary
-                        || data.current_actor_input_seq == 0
-                        || data.retrieval_task_id.as_deref() != Some(binding.task_id.as_str())
-                })
                 || (data.source_device_ref.is_empty() != session.device_id.is_empty()
                     && session.trigger_origin != TriggerOrigin::ScheduledTask)
                 || (data.source_device_ref.is_empty()
@@ -1174,10 +1137,6 @@ impl PersistedAgentSession {
                 .delegation_group_id
                 .as_ref()
                 .is_some_and(|id| !crate::subagent::valid_id(id))
-            || session.observed_subagent_results.len() > 64
-            || session.accepted_subagent_observations.len() > 64
-            || session.interpreted_subagent_results.len() > 64
-            || session.subagent_report_corrections_used > 1
         {
             return Err(SessionDecodeError::InvalidDynamicRun(
                 "invalid delegation control state".into(),
@@ -1239,150 +1198,31 @@ impl PersistedAgentSession {
                 "invalid workbench coordination slot".into(),
             ));
         }
-        if session.agent_role.binding().is_none() && !session.child_request_admission.is_first() {
-            return Err(SessionDecodeError::InvalidDynamicRun(
-                "only a Worker session admits further requests".into(),
-            ));
-        }
-        if let Some(binding) = session.agent_role.binding() {
-            binding
+        if let Some(identity) = session.agent_role.subagent() {
+            identity
                 .validate(&session.conversation_id)
                 .map_err(|error| SessionDecodeError::InvalidDynamicRun(error.into()))?;
             if session.surface != AgentSessionSurface::AiAgent
-                || session.bound_input_revision() != Some(binding.input_revision)
-                || session.bound_control_revision() != Some(binding.control_revision)
-                || !crate::dynamic_run::AgentInputTarget::matches_request(
-                    &binding.targets,
-                    &session,
-                )
                 || session.client_conversation_id.is_some()
-                || session.delegation_group_id.as_ref() != Some(&binding.group_id)
-                || session.subagent_wait.is_some()
-                || session.ready_subagent_wait.is_some()
-                || session.ready_subagent_notification.is_some()
+                || session.delegation_group_id.is_some()
                 || session.main_stopped
-                || !session.observed_subagent_results.is_empty()
-                || !session.accepted_subagent_observations.is_empty()
-                || !session.interpreted_subagent_results.is_empty()
             {
                 return Err(SessionDecodeError::InvalidDynamicRun(
-                    "invalid child session ownership".into(),
-                ));
-            }
-            if session
-                .delegated_owner_requirement
-                .as_deref()
-                .is_some_and(|source| {
-                    source.role != crate::chat::ChatRole::User
-                        || crate::permission_resume::is_resume_control_message(source)
-                        || source.text.trim().is_empty()
-                        || !source.tool_calls.is_empty()
-                        || source.tool_call_id.is_some()
-                        || source.image_data_url.is_some()
-                        || source
-                            .data_envelope
-                            .as_ref()
-                            .is_none_or(|label| label.validate().is_err())
-                })
-            {
-                return Err(SessionDecodeError::InvalidDynamicRun(
-                    "invalid child owner source".into(),
-                ));
-            }
-        } else if session.delegated_owner_requirement.is_some() {
-            return Err(SessionDecodeError::InvalidDynamicRun(
-                "main session cannot adopt child owner source".into(),
-            ));
-        }
-        for observed in &session.observed_subagent_results {
-            observed
-                .validate()
-                .map_err(|error| SessionDecodeError::InvalidDynamicRun(error.into()))?;
-        }
-        for accepted in session
-            .accepted_subagent_observations
-            .iter()
-            .chain(&session.interpreted_subagent_results)
-        {
-            accepted
-                .validate()
-                .map_err(|error| SessionDecodeError::InvalidDynamicRun(error.into()))?;
-            if !session.observed_subagent_results.contains(&accepted.result) {
-                return Err(SessionDecodeError::InvalidDynamicRun(
-                    "unbound subagent observation".into(),
+                    "invalid subagent session".into(),
                 ));
             }
         }
-        if session
-            .interpreted_subagent_results
-            .iter()
-            .any(|interpretation| {
-                !session
-                    .accepted_subagent_observations
-                    .iter()
-                    .any(|accepted| accepted.result == interpretation.result)
-            })
-        {
-            return Err(SessionDecodeError::InvalidDynamicRun(
-                "unobserved subagent interpretation".into(),
-            ));
-        }
-        if session.subagent_wait.is_some() && session.ready_subagent_wait.is_some() {
-            return Err(SessionDecodeError::InvalidDynamicRun(
-                "conflicting parent waits".into(),
-            ));
-        }
-        if session.subagent_result_only
-            && (!session.agent_role.is_main()
-                || session.surface != AgentSessionSurface::AiAgent
-                || !matches!(
-                    session.trigger_origin,
-                    TriggerOrigin::ScheduledTask | TriggerOrigin::SubAgentCompletion
-                ))
-        {
-            return Err(SessionDecodeError::InvalidDynamicRun(
-                "invalid result-only task authority".into(),
-            ));
-        }
-        if let Some(notification) = &session.ready_subagent_notification {
-            notification
-                .validate()
-                .map_err(|error| SessionDecodeError::InvalidDynamicRun(error.into()))?;
-            if session.subagent_wait.is_some()
-                || session.ready_subagent_wait.is_some()
-                || session.main_stopped
-                || !session.agent_role.is_main()
-                || session.surface != AgentSessionSurface::AiAgent
-                || session.delegation_group_id.as_ref() != Some(&notification.group_id)
-                || session.input_revision != notification.parent_input_revision
-                || session.control_revision != notification.parent_control_revision
-                || !session.conversation.iter().any(|message| {
-                    message.message_id == notification.message_id
-                        && message.role == crate::chat::ChatRole::SystemEvent
-                        && message
-                            .data_envelope
-                            .as_ref()
-                            .is_some_and(|label| label.validate().is_ok())
-                })
-            {
-                return Err(SessionDecodeError::InvalidDynamicRun(
-                    "invalid parent notification fence".into(),
-                ));
-            }
-        }
-        for wait in session
-            .subagent_wait
-            .iter()
-            .chain(&session.ready_subagent_wait)
-        {
+        if let Some(wait) = &session.subagent_wait {
             wait.validate()
                 .map_err(|error| SessionDecodeError::InvalidDynamicRun(error.into()))?;
-            if session.delegation_group_id.as_ref() != Some(&wait.group_id)
-                || wait.parent_input_revision != session.input_revision
-                || wait.parent_control_revision != session.control_revision
-            {
+            // The main agent waits for updates; a subagent waits for devices.
+            let device = matches!(
+                wait.target,
+                crate::subagent::wait::WaitTarget::Device { .. }
+            );
+            if device != session.agent_role.subagent().is_some() || session.turn_state.is_active() {
                 return Err(SessionDecodeError::InvalidDynamicRun(
-                    "invalid parent wait fence".into(),
+                    "invalid subagent wait".into(),
                 ));
             }
         }
@@ -1663,21 +1503,12 @@ impl PersistedAgentSession {
         let now: String = now.into();
         Self {
             agent_role: crate::subagent::AgentRole::Main,
-            delegated_owner_requirement: None,
             control_revision: 1,
             main_stopped: false,
             main_coordination: None,
             coordinating_work: None,
             delegation_group_id: None,
             subagent_wait: None,
-            ready_subagent_wait: None,
-            ready_subagent_notification: None,
-            subagent_result_only: false,
-            observed_subagent_results: Vec::new(),
-            accepted_subagent_observations: Vec::new(),
-            interpreted_subagent_results: Vec::new(),
-            subagent_report_corrections_used: 0,
-            child_request_admission: ChildRequestAdmission::default(),
             conversation_id,
             response_locale: None,
             client_conversation_id: None,
@@ -1746,73 +1577,96 @@ impl PersistedAgentSession {
         }
     }
 
-    /// Construct an independent child. No conversation, grant, directory scope,
-    /// pending approval, background action or lease is copied from the parent.
+    /// Construct a subagent's conversation. No conversation, grant, directory
+    /// scope, pending approval, background action or lease is copied from its
+    /// main conversation; it inherits only the no-review eligibility, which
+    /// is fixed for the main conversation. Its input revision stays at one:
+    /// the main agent's messages add to its input without superseding work
+    /// awaiting approval.
     pub fn new_subagent(
         conversation_id: impl Into<String>,
-        actor_id: impl Into<String>,
-        device_id: impl Into<String>,
-        policy_revision: i64,
-        scope: AgentScope,
-        binding: crate::subagent::DelegatedTaskBinding,
+        root: &Self,
+        identity: crate::subagent::SubAgentIdentity,
+        targets: &[crate::dynamic_run::AgentInputTarget],
         now: impl Into<String> + Clone,
     ) -> Result<Self, &'static str> {
         let mut session = Self::new(
             conversation_id,
-            actor_id,
-            device_id,
-            policy_revision,
-            scope,
+            root.actor_id.clone(),
+            root.device_id.clone(),
+            root.policy_revision,
+            AgentScope {
+                granted: Vec::new(),
+                mode: root.scope_snapshot.mode,
+                expires_at: None,
+                policy_name: Some("subagent-independent".into()),
+            },
             now,
         );
-        binding.validate(&session.conversation_id)?;
+        identity.validate(&session.conversation_id)?;
+        if identity.root_conversation_id != root.conversation_id
+            || !root.agent_role.can_create_subagents()
+        {
+            return Err("a subagent belongs to its main conversation");
+        }
         session.surface = AgentSessionSurface::AiAgent;
-        // Hosts copy the main conversation's eligibility after creation.
-        session.no_review_eligible = false;
-        // A delegated requirement is the child's first independent input. It is
-        // carried by its creation envelope rather than a copied user queue item.
-        session.latest_input_seq = 1;
-        session.input_revision = binding.input_revision;
-        session.control_revision = binding.control_revision;
-        session.bind_agent_input_targets(&binding.targets)?;
-        session.delegation_group_id = Some(binding.group_id.clone());
+        session.no_review_eligible = root.no_review_eligible;
+        session.response_locale = root.response_locale.clone();
+        session.input_revision = 1;
+        session.bind_agent_input_targets(targets)?;
         session.agent_role = crate::subagent::AgentRole::SubAgent {
-            binding: Box::new(binding),
+            identity: Box::new(identity),
         };
-        session.begin_focus_epoch(session.input_revision, Vec::new())?;
+        session.begin_focus_epoch(1, Vec::new())?;
         Ok(session)
     }
 
-    /// Published result delivery retains its original scheduled provenance and
-    /// the report-only authority frozen in that published occurrence.
-    pub fn is_subagent_result_turn(&self) -> bool {
-        self.agent_role.is_main()
-            && self.trigger_origin == TriggerOrigin::ScheduledTask
-            && (self.subagent_result_only || self.ready_subagent_notification.is_some())
-    }
-
-    /// A main conversation has a ready subtask result: an explicit wait that
-    /// became ready, or a server notification of finished delegated work.
-    pub fn has_ready_subagent_completion(&self) -> bool {
-        self.ready_subagent_wait.is_some() || self.ready_subagent_notification.is_some()
-    }
-
-    pub fn has_workbench_report_notification(&self) -> bool {
-        self.agent_role.workbench_request_id().is_some()
-            && self.ready_subagent_notification.is_some()
+    /// A subagent of a main conversation `root_conversation_id` of the same
+    /// actor and device, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn subagent_for_test(
+        conversation_id: &str,
+        actor_id: &str,
+        device_id: &str,
+        root_conversation_id: &str,
+        targets: &[crate::dynamic_run::AgentInputTarget],
+    ) -> Self {
+        let now = "2026-11-26T00:00:00Z";
+        let mut root = Self::new(
+            root_conversation_id,
+            actor_id,
+            device_id,
+            1,
+            AgentScope {
+                granted: Vec::new(),
+                mode: desk_agent_protocol::ExecutionMode::ReadOnly,
+                expires_at: None,
+                policy_name: None,
+            },
+            now,
+        );
+        root.surface = AgentSessionSurface::AiAgent;
+        let identity = crate::subagent::SubAgentIdentity::of_root("subagent", &root)
+            .expect("test root creates subagents");
+        Self::new_subagent(conversation_id, &root, identity, targets, now)
+            .expect("valid test subagent")
     }
 
     pub fn allows_new_mutation(&self) -> bool {
-        self.trigger_origin.allows_new_mutation() && !self.is_subagent_result_turn()
+        self.trigger_origin.allows_new_mutation()
     }
 
+    /// AI review follows the turn origin; a subagent of an analysis-only issue
+    /// work keeps that work's manual review.
     pub fn allows_delegated_review(&self) -> bool {
-        !self.is_subagent_result_turn()
-            && self.trigger_origin.allows_delegated_review()
+        self.trigger_origin.allows_delegated_review()
             && self
                 .agent_role
-                .binding()
-                .is_none_or(|binding| binding.source.allows_delegated_review())
+                .subagent()
+                .and_then(|identity| identity.issue_source.as_deref())
+                .is_none_or(|source| {
+                    source.work_kind == crate::issue_authority::IssueWorkKind::DeviceInvestigation
+                })
     }
 
     /// Whether this conversation may use the no-review approval mode. It is
@@ -1833,25 +1687,11 @@ impl PersistedAgentSession {
         self.no_review_eligible = false;
     }
 
-    /// A child takes the eligibility of its main conversation.
-    pub fn inherit_direct_approval_origin(&mut self, parent: &Self) {
-        self.no_review_eligible = parent.no_review_eligible
-            && self
-                .agent_role
-                .binding()
-                .is_some_and(|binding| binding.root_conversation_id == parent.conversation_id)
-            && self.actor_id == parent.actor_id
-            && self.device_id == parent.device_id;
-    }
-
-    /// The child source is authenticated separately from its delegated objective.
-    /// This accessor does not treat a model task or resume bridge as owner input.
+    /// The work an action must serve: the owner's latest input, or in a
+    /// subagent the main agent's latest assignment. A resume bridge is never
+    /// treated as either.
     pub fn authorization_requirement(&self) -> Option<&ChatMessage> {
-        if self.agent_role.is_main() {
-            crate::permission_resume::latest_user_requirement(&self.conversation)
-        } else {
-            self.delegated_owner_requirement.as_deref()
-        }
+        crate::permission_resume::latest_user_requirement(&self.conversation)
     }
 
     pub fn validate_request_origin(&self, origin: TriggerOrigin) -> Result<(), &'static str> {
@@ -1872,17 +1712,19 @@ impl PersistedAgentSession {
         self.device_roster_conversation_id()
     }
 
-    /// A work's source selects devices from its coordinator's roster.
+    /// The conversation holding the device roster and approval switch: the
+    /// workbench for its works and their subagents, otherwise the main
+    /// conversation.
     pub fn device_roster_conversation_id(&self) -> &str {
-        if let Some(binding) = self.agent_role.binding() {
-            binding
-                .source
+        match self.agent_role.subagent() {
+            Some(identity) => identity
+                .workbench_id
+                .as_deref()
+                .unwrap_or(&identity.root_conversation_id),
+            None => self
+                .agent_role
                 .workbench_id()
-                .unwrap_or(&binding.root_conversation_id)
-        } else {
-            self.agent_role
-                .workbench_id()
-                .unwrap_or(&self.conversation_id)
+                .unwrap_or(&self.conversation_id),
         }
     }
 
@@ -1955,19 +1797,15 @@ impl PersistedAgentSession {
         Ok(())
     }
 
-    /// A delegated child of an owner conversation or work follows that owner's
-    /// current devices: devices the owner adds become usable and devices it
-    /// removes do not. Returns whether the child's devices changed.
+    /// A subagent uses its devices among its main conversation's current
+    /// ones: the host passes that intersection each turn, so devices the main
+    /// conversation removes stop being usable at once. Returns whether the
+    /// subagent's devices changed.
     pub fn refresh_subagent_targets(
         &mut self,
         owner_targets: &[crate::dynamic_run::AgentInputTarget],
     ) -> Result<bool, &'static str> {
-        if !self.device_id.is_empty()
-            || !self
-                .agent_role
-                .binding()
-                .is_some_and(|binding| binding.source.follows_owner_devices())
-        {
+        if !self.device_id.is_empty() || self.agent_role.subagent().is_none() {
             return Ok(false);
         }
         if self.admitted_agent_request_targets() == Some(owner_targets) {
@@ -1981,9 +1819,6 @@ impl PersistedAgentSession {
             return Err("invalid agent device membership snapshot");
         }
         self.agent_request_targets = Some(Box::new(targets));
-        if let crate::subagent::AgentRole::SubAgent { binding } = &mut self.agent_role {
-            binding.targets = owner_targets.to_vec();
-        }
         Ok(true)
     }
 
@@ -1997,14 +1832,7 @@ impl PersistedAgentSession {
     /// Published automations retain their sealed task-contract executor.
     /// Owner inputs and their continuations share per-request device tools.
     pub fn uses_request_device_tools(&self) -> bool {
-        self.has_admitted_agent_input()
-            && self.trigger_origin != TriggerOrigin::ScheduledTask
-            && !self.agent_role.binding().is_some_and(|binding| {
-                matches!(
-                    binding.source,
-                    crate::subagent::DelegationSource::ScheduledOccurrence { .. }
-                )
-            })
+        self.has_admitted_agent_input() && self.trigger_origin != TriggerOrigin::ScheduledTask
     }
 
     /// A personal input retains the account subject even when it selects devices.
@@ -2017,17 +1845,19 @@ impl PersistedAgentSession {
         self.terminal_permission_request_id.is_some() || self.decision_pause.is_some()
     }
 
+    /// A turn acting on the owner's work: the owner's own input, or the
+    /// main agent's assignment to a subagent outside an issue work.
     pub fn owner_direct_planning(&self) -> bool {
-        match self.agent_role.binding() {
+        match self.agent_role.subagent() {
             None => self.trigger_origin == TriggerOrigin::User,
-            Some(binding) => {
-                self.trigger_origin == TriggerOrigin::DelegatedTask
-                    && binding.source.is_owner_direct()
+            Some(identity) => {
+                self.trigger_origin == TriggerOrigin::SubAgentMailbox
+                    && identity.issue_source.is_none()
             }
         }
     }
 
-    /// The main conversation, or a child carrying its request's frozen owner data.
+    /// The main conversation, or a subagent with the owner data it was given.
     pub fn uses_owner_agent_data(&self) -> bool {
         self.agent_role.is_main() || self.agent_data.is_some()
     }
@@ -2112,26 +1942,14 @@ impl PersistedAgentSession {
         }
     }
 
-    /// A delegated child's history may hold actions on any device its request
-    /// admits; every other session acts only on its own device.
+    /// A subagent's history may hold actions on any device it may use; every
+    /// other session acts only on its own device.
     pub fn owns_action_device(&self, device_id: &str) -> bool {
-        if self.agent_role.binding().is_some() {
+        if self.agent_role.subagent().is_some() {
             self.admits_agent_device(device_id)
         } else {
             self.device_id == device_id
         }
-    }
-
-    /// The session's input revision in its bound request's numbering.
-    pub fn bound_input_revision(&self) -> Option<u64> {
-        self.input_revision
-            .checked_sub(self.child_request_admission.input_offset)
-    }
-
-    /// The session's control revision in its bound request's numbering.
-    pub fn bound_control_revision(&self) -> Option<u64> {
-        self.control_revision
-            .checked_sub(self.child_request_admission.control_offset)
     }
 
     /// The pending work result an automation turn handles first.
@@ -2155,29 +1973,18 @@ impl PersistedAgentSession {
             }
     }
 
-    pub fn bind_delegated_owner_requirement(
-        &mut self,
-        source: &crate::subagent::creation::CreationEnvelope,
-    ) -> Result<(), &'static str> {
-        source
-            .validate()
-            .map_err(|_| "invalid delegated owner evidence")?;
-        let binding = self
-            .agent_role
-            .binding()
-            .ok_or("only a child may bind delegated owner evidence")?;
-        if source.root_conversation_id != binding.root_conversation_id
-            || source.source != binding.source
-            || source.actor_id != self.actor_id
-            || source.device_id != self.device_id
-            || self
-                .delegated_owner_requirement
-                .as_deref()
-                .is_some_and(|previous| previous != &source.owner_requirement)
-        {
-            return Err("delegated owner evidence differs from the original source");
+    /// A new activation of a subagent: the entries the main agent sent renew
+    /// its step allowance. Its conversation, task progress and pending
+    /// approvals stay; retries and resumes of an activation keep its count.
+    pub fn begin_subagent_activation(&mut self) -> Result<(), &'static str> {
+        if self.agent_role.subagent().is_none() {
+            return Err("only a subagent starts an activation");
         }
-        self.delegated_owner_requirement = Some(Box::new(source.owner_requirement.clone()));
+        self.latest_input_seq = self
+            .latest_input_seq
+            .checked_add(1)
+            .ok_or("subagent input sequence exhausted")?;
+        self.focus_epoch.steps_used = 0;
         Ok(())
     }
 
@@ -2208,13 +2015,8 @@ impl PersistedAgentSession {
         next_input_revision: u64,
         selected_attachment_ids: impl IntoIterator<Item = String>,
     ) -> Result<usize, &'static str> {
-        if self.agent_role.binding().is_some_and(|binding| {
-            binding
-                .input_revision
-                .checked_add(self.child_request_admission.input_offset)
-                != Some(next_input_revision)
-        }) {
-            return Err("child input must be adjusted through its durable task control");
+        if self.agent_role.subagent().is_some() && next_input_revision != 1 {
+            return Err("a subagent's input arrives through its mailbox");
         }
         self.close_awaiting_permission(
             "not executed: a new owner message replaced this request before approval; call it again if still needed",
@@ -2242,7 +2044,6 @@ impl PersistedAgentSession {
                 .reset(next_input_revision, selected_attachment_ids)?;
             if self.agent_role.is_main() && next_input_revision > previous_input_revision {
                 self.main_stopped = false;
-                self.subagent_result_only = false;
             }
             self.capability_disclosure
                 .reset_for_input(next_input_revision);
@@ -2250,11 +2051,6 @@ impl PersistedAgentSession {
             self.pending_visual_verification = None;
             if input_changed {
                 self.subagent_wait = None;
-                self.ready_subagent_wait = None;
-                self.ready_subagent_notification = None;
-                self.observed_subagent_results.clear();
-                self.accepted_subagent_observations.clear();
-                self.interpreted_subagent_results.clear();
             }
         }
         Ok(self
@@ -2380,9 +2176,10 @@ impl PersistedAgentSession {
     }
 
     /// Whether a follow-up of `chain_id` dropped at `limit` should tell the owner.
-    /// A child is driven by its parent, so the owner cannot continue it directly.
+    /// A subagent is driven by its main agent, so the owner cannot continue it
+    /// directly.
     pub fn automation_limit_reached(&self, chain_id: &str, limit: u32) -> bool {
-        self.agent_role.binding().is_none()
+        self.agent_role.is_main()
             && self.chain_id == chain_id
             && self.automation_turns_used >= limit
     }
@@ -2755,22 +2552,11 @@ impl PersistedAgentSession {
     /// Native work remains protected independently of a model tool-group proof.
     pub fn native_context_protection_set(&self) -> crate::model_context::ContextProtectionSet {
         let mut protection = crate::model_context::ContextProtectionSet::default();
-        for result in &self.observed_subagent_results {
-            if result.parent_input_revision == self.input_revision
-                && result.parent_control_revision == self.control_revision
-                && !self
-                    .accepted_subagent_observations
-                    .iter()
-                    .any(|accepted| accepted.result == *result)
-            {
-                protection.protect_message(result.result_message_id.clone());
-            }
-        }
         if let Some(wait) = &self.owner_question {
             protection.protect_message(wait.issuing_message_id.clone());
         }
-        if let Some(notification) = &self.ready_subagent_notification {
-            protection.protect_message(notification.message_id.clone());
+        if let Some(wait) = &self.subagent_wait {
+            protection.protect_message(wait.result_message_id.clone());
         }
         for pending in &self.pending_auto_triggers {
             protection.protect_message(pending.event_id.clone());
@@ -2846,10 +2632,9 @@ impl PersistedAgentSession {
                 self.owner_question = None;
             }
             self.scheduled_request = None;
-            self.subagent_result_only = false;
         }
         match origin {
-            TriggerOrigin::User | TriggerOrigin::ScheduledTask => {
+            TriggerOrigin::User | TriggerOrigin::ScheduledTask | TriggerOrigin::SubAgentMailbox => {
                 self.chain_id = turn_id.to_string();
                 self.automation_turns_used = 0;
                 self.review_denials.clear();
@@ -2858,12 +2643,16 @@ impl PersistedAgentSession {
             | TriggerOrigin::ProposalDecision
             | TriggerOrigin::ScheduledContinuation
             | TriggerOrigin::GoalContinuation => {}
-            TriggerOrigin::IssueSubscription
-            | TriggerOrigin::DelegatedTask
-            | TriggerOrigin::SubAgentCompletion => {
+            TriggerOrigin::IssueSubscription => {
                 if self.chain_id.is_empty() {
                     self.chain_id = turn_id.to_string();
                 }
+            }
+            TriggerOrigin::SubAgentCompletion => {
+                if self.chain_id.is_empty() {
+                    self.chain_id = turn_id.to_string();
+                }
+                self.automation_turns_used = self.automation_turns_used.saturating_add(1);
             }
             TriggerOrigin::WorkContinuation
             | TriggerOrigin::ExecCompletion
@@ -4797,18 +4586,9 @@ mod tests {
         issue.agent_role = crate::subagent::AgentRole::Coordinator {
             workbench_id: "workbench".into(),
             request_id: Some("request".into()),
-            issue_source: Some(Box::new(crate::issue_authority::IssueWorkSource {
-                reference: crate::issue_authority::IssueSourceRef {
-                    authorization_id: "authorization".into(),
-                    subscription_revision: 1,
-                    tool_ref: "issue".into(),
-                },
-                subscription_id: "subscription".into(),
-                work_id: "work".into(),
-                request_id: "request".into(),
-                workbench_id: "workbench".into(),
-                work_kind: crate::issue_authority::IssueWorkKind::DeviceInvestigation,
-            })),
+            issue_source: Some(Box::new(crate::issue_authority::IssueWorkSource::for_test(
+                crate::issue_authority::IssueWorkKind::DeviceInvestigation,
+            ))),
         };
         assert!(!issue.has_direct_approval_origin());
     }

@@ -140,7 +140,7 @@ pub(super) fn claim_params(run: &SubAgentRun) -> ClaimTurnParams {
         turn_id: "child-turn".into(),
         request_id: Some("child-request".into()),
         connection_id: None,
-        trigger_origin: TriggerOrigin::DelegatedTask,
+        trigger_origin: TriggerOrigin::SubAgentMailbox,
         now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
     }
 }
@@ -714,7 +714,7 @@ async fn new_main_input_does_not_invalidate_an_existing_child_claim() {
         Some(&original.binding)
     );
     assert_eq!(claimed.session.latest_input_seq, 1);
-    assert_eq!(claimed.session.trigger_origin, TriggerOrigin::DelegatedTask);
+    assert_eq!(claimed.session.trigger_origin, TriggerOrigin::SubAgentMailbox);
     assert_eq!(claimed.session.lease_token, 1);
     assert_eq!(claimed.session.version, 1);
     assert_eq!(load(&db, &task.task_id).await.state, SubAgentState::Running);

@@ -25,7 +25,6 @@ pub(crate) fn accepts_device_reads(session: &crate::session::PersistedAgentSessi
     session.uses_request_device_tools()
         && !session.has_admitted_targetless_input()
         && session.agent_role.allows_effect(ToolEffect::ReadOnly)
-        && !session.is_subagent_result_turn()
 }
 
 pub fn selected_action_descriptor(

@@ -4,7 +4,7 @@ Generated from `diagnose-core/src/output_contracts.rs`. Catalog version describe
 
 `ask_user` returns `answered` with one entry per question in the original order. An entry has kind `choice`, `text` or `skipped`. Closing the card returns `declined`. Once the owner starts answering, the goal question stays open until they respond or stop the work. An untouched goal question that expires returns `timed_out` with the reason `user may be away`.
 
-The `read_subagent_reports` tool returns a `WorkerReportPage` with reports in sequence order, acceptance criteria when reports are present, a next cursor, and an indication of further pages. Report text and available evidence and receipt references stay with the individual report.
+`list_subagent_tasks` and `list_my_tasks` return an `AiAgentSubAgentTaskPage` with tasks newest first: title, details, acceptance criteria, state, revision and the result the subagent reported, with a next cursor. A result is the subagent's own report, not a verified fact.
 
 `fetch_public_web_page` returns a `FetchOutput`: the requested and final URL, title and publication time when found, fetch time, media type, the size and SHA-256 of the downloaded bytes, a `truncated` flag for a download or output limit, and an untrusted Markdown `excerpt` converted from the page or document. A PDF read also has `document` with its source and converted page counts.
 
@@ -12,18 +12,18 @@ Model results retain business text, outcomes, times, coverage and usable referen
 
 | Tool | Business output type | Catalog version | Possible delivery |
 |---|---|---:|---|
-| `send_subagent_request` | `SubAgentSpawnReceipt` | 1 | inline |
-| `list_subagents` | `AiAgentSubAgentPage` | 1 | inline |
-| `get_subagent_status` | `AiAgentSubAgentSummary` | 1 | inline |
-| `read_subagent_reports` | `WorkerReportPage` | 1 | inline |
-| `acknowledge_subagent_reports` | `WorkerReportAcknowledgement` | 1 | inline |
-| `report_subagent_status` | `WorkerReportReceipt` | 1 | inline |
-| `wait_for_subagent_device` | `WorkerDeviceWaitReceipt` | 1 | inline |
-| `reply_subagent_request` | `AiAgentSubAgentSummary` | 1 | inline |
-| `ask_owner_for_subagent` | `WorkerQuestionHandoffReceipt` | 1 | inline |
-| `wait_subagent_reports` | `SubAgentWaitReceipt` | 1 | inline |
-| `cancel_subagent_request` | `SubAgentControlReceipt` | 1 | inline |
-| `adjust_subagent_request` | `SubAgentControlReceipt` | 1 | inline |
+| `create_subagent` | `AiAgentSubAgentSummary` | 1 | inline |
+| `update_subagent` | `AiAgentSubAgentSummary` | 1 | inline |
+| `list_subagents` | `AiAgentSubAgentList` | 1 | inline |
+| `assign_subagent_task` | `AiAgentSubAgentTask` | 1 | inline |
+| `list_subagent_tasks` | `AiAgentSubAgentTaskPage` | 1 | inline |
+| `cancel_subagent_task` | `AiAgentSubAgentTask` | 1 | inline |
+| `message_subagent` | `SubAgentMessageReceipt` | 1 | inline |
+| `wait_subagent_updates` | `SubAgentWaitReceipt` | 1 | inline |
+| `update_assigned_task` | `AiAgentSubAgentTask` | 1 | inline |
+| `message_main` | `SubAgentMessageReceipt` | 1 | inline |
+| `list_my_tasks` | `AiAgentSubAgentTaskPage` | 1 | inline |
+| `wait_for_subagent_device` | `SubAgentWaitReceipt` | 1 | inline |
 | `update_task_status` | `TaskStatusUpdateReceipt` | 1 | inline |
 | `ask_user` | `OwnerQuestionResult` | 1 | inline |
 | `control_goal` | `GoalControlReceipt` | 1 | inline |

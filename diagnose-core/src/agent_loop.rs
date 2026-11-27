@@ -317,12 +317,9 @@ pub enum LoopOutcome {
         control: crate::goal::GoalControl,
         call_id: String,
     },
-    /// A durable main dependency wait releases this turn's lease and model slot.
+    /// A durable subagent wait (for updates, or a subagent's wait for a
+    /// device) releases this turn's lease and model slot.
     SubAgentsWaiting { wait_id: String },
-    /// The worker committed a report or wait and released the execution lease.
-    SubAgentYielded,
-    /// The child's source group closed admission while its original task persists.
-    DelegationSourcePaused,
 }
 
 /// Recover only the accepted input's first handling turn. The host must first
@@ -445,8 +442,8 @@ mod goal_control;
 mod issue_reply;
 mod retrieval_accounting;
 pub use fresh_task::{
-    resume_claimed_fresh_task_children_turn, resume_claimed_fresh_task_notification_turn,
     resume_claimed_fresh_task_permission_turn, resume_claimed_fresh_task_turn,
+    resume_claimed_fresh_task_updates_turn,
 };
 
 /// Drive a continuation already claimed atomically with its durable occurrence.
@@ -639,15 +636,16 @@ pub async fn run_preclaimed_goal_slice(
     drive_claimed(deps, session, turn_id, None, sink).await
 }
 
-/// Execute only an existing child claimed by its durable coordinator. The role
-/// and input are never reconstructed from a completion or model tool argument.
+/// Run a subagent turn whose claim appended the main agent's mailbox entries
+/// as its input. The role and input are never reconstructed from a model
+/// tool argument.
 pub async fn run_preclaimed_subagent_turn(
     deps: &LoopDeps<'_>,
     session: PersistedAgentSession,
     sink: &mut dyn TurnSink,
 ) -> Result<LoopOutcome, AgentError> {
-    if session.agent_role.binding().is_none()
-        || session.trigger_origin != TriggerOrigin::DelegatedTask
+    if session.agent_role.subagent().is_none()
+        || session.trigger_origin != TriggerOrigin::SubAgentMailbox
         || session.surface != AgentSessionSurface::AiAgent
         || !session.turn_state.is_active()
         || session.lease_token == 0
@@ -655,7 +653,7 @@ pub async fn run_preclaimed_subagent_turn(
         || deps.session_seam.subagents(&session).is_none()
     {
         return Err(crate::subagent::invalid(
-            "delegated task requires a durable child claim and heartbeat",
+            "a subagent turn requires a durable mailbox claim and heartbeat",
         ));
     }
     let turn_id = session
@@ -665,14 +663,14 @@ pub async fn run_preclaimed_subagent_turn(
     drive_claimed(deps, session, turn_id, None, sink).await
 }
 
-/// Original command interpretation has its own source-qualified claim. It
-/// cannot dispatch tools or count an intermediate explanation as a task report.
+/// A subagent's interpretation of a background command result has its own
+/// qualified claim. It cannot dispatch tools or read the mailbox.
 pub async fn run_preclaimed_child_completion(
     deps: &LoopDeps<'_>,
     session: PersistedAgentSession,
     sink: &mut dyn TurnSink,
 ) -> Result<LoopOutcome, AgentError> {
-    if session.agent_role.binding().is_none()
+    if session.agent_role.subagent().is_none()
         || !session.turn_state.is_active()
         || session.lease_token == 0
         || deps.heartbeat.is_none()
@@ -696,8 +694,8 @@ pub async fn run_preclaimed_child_completion(
     drive_claimed(deps, session, turn_id, None, sink).await
 }
 
-/// Resume a dependency or report under its original owner task and budget.
-/// The coordinator binds the claim to the original input and control revisions.
+/// Run a main conversation turn whose claim appended subagent updates. It
+/// is an ordinary planning turn under the conversation's current source.
 pub async fn run_preclaimed_subagent_completion(
     deps: &LoopDeps<'_>,
     session: PersistedAgentSession,
@@ -707,7 +705,6 @@ pub async fn run_preclaimed_subagent_completion(
         || session.trigger_origin != TriggerOrigin::SubAgentCompletion
         || session.surface != AgentSessionSurface::AiAgent
         || !session.turn_state.is_active()
-        || !session.has_ready_subagent_completion()
         || session.subagent_wait.is_some()
         || session.lease_token == 0
         || deps.heartbeat.is_none()
@@ -833,15 +830,6 @@ async fn drive_claimed_inner(
     } else {
         run_inner(deps, &mut session, &turn_id, sink).await
     };
-    if matches!(&result, Ok(LoopOutcome::SubAgentYielded)) {
-        return result;
-    }
-    if matches!(&result, Ok(LoopOutcome::DelegationSourcePaused)) {
-        // The source-control transaction already released and fenced this child
-        // claim. Its old history must not overwrite that committed pause.
-        sink.on_turn_discarded();
-        return result;
-    }
     if let Some(outcome) = settle_if_superseded(deps, &session, sink).await? {
         return Ok(outcome);
     }
@@ -898,62 +886,12 @@ async fn drive_claimed_inner(
         }
     }
     let settled_at = (deps.clock)();
-    if session.is_subagent_result_turn()
-        || session.trigger_origin == TriggerOrigin::SubAgentCompletion
-    {
-        if matches!(&result, Err(error) if error.kind == AgentErrorKind::ModelUnavailable && error.retryable)
-            && session.unclosed_tool_call_ids().is_empty()
-            && session.execution_state.states().is_empty()
-        {
-            if let Some(wait) = session.ready_subagent_wait.as_mut() {
-                let now_ms = desk_utils::datetime::parse_rfc3339(&settled_at)
-                    .map(desk_utils::datetime::unix_millis)
-                    .map_err(|_| crate::subagent::invalid("invalid root interpretation clock"))?;
-                wait.retry_after_ms = Some(
-                    now_ms
-                        .checked_add(30_000)
-                        .ok_or_else(|| crate::subagent::invalid("root retry clock overflow"))?,
-                );
-            }
-            if let Some(notification) = session.ready_subagent_notification.as_mut() {
-                let now_ms = desk_utils::datetime::parse_rfc3339(&settled_at)
-                    .map(desk_utils::datetime::unix_millis)
-                    .map_err(|_| crate::subagent::invalid("invalid root interpretation clock"))?;
-                notification.retry_after_ms = Some(
-                    now_ms
-                        .checked_add(30_000)
-                        .ok_or_else(|| crate::subagent::invalid("root retry clock overflow"))?,
-                );
-            }
-            if session
-                .ready_subagent_notification
-                .as_ref()
-                .is_some_and(|notification| notification.accepted_response_message_id.is_some())
-            {
-                session.ready_subagent_notification = None;
-            }
-        } else {
-            session.ready_subagent_wait = None;
-            session.ready_subagent_notification = None;
-        }
-    }
-    if session.agent_role.is_main()
-        && session.trigger_origin == TriggerOrigin::ScheduledTask
-        && !session.is_subagent_result_turn()
-    {
-        // A consumed dependency belongs to this segment. A new wait remains in
-        // subagent_wait and is acknowledged by the original occurrence coordinator.
-        session.ready_subagent_wait = None;
-    }
-
-    // A failed main-conversation turn must not leave tool calls without a
-    // result: the next turn replays the history to the provider, and a dangling
-    // call keeps holding new input. Child, goal and scheduled turns keep their own
-    // recovery. The decisions above that inspect unclosed calls are already made;
-    // the turn state and terminal error are settled below.
+    // A failed turn must not leave tool calls without a result: the next turn
+    // replays the history to the provider, and a dangling call keeps holding
+    // new input. Goal and scheduled turns keep their own recovery. The
+    // decisions above that inspect unclosed calls are already made; the turn
+    // state and terminal error are settled below.
     if (terminal == TurnState::Failed || result.is_err())
-        && session.agent_role.is_main()
-        && session.agent_role.binding().is_none()
         && !matches!(
             session.trigger_origin,
             TriggerOrigin::GoalContinuation
@@ -996,60 +934,7 @@ async fn drive_claimed_inner(
     // Commit their terminal transition together, including the ledger event.
     // The ordinary save would expose an idle session while the goal is still
     // running after a process crash.
-    let save = if session.agent_role.binding().is_some()
-        && deps.model.command_completion_event_id().is_none()
-        && let Ok(LoopOutcome::Answered(text)) = &result
-    {
-        let binding = session.agent_role.binding().expect("checked child binding");
-        let fence = crate::subagent::state::PlanningFence {
-            input_revision: binding.input_revision,
-            control_revision: binding.control_revision,
-            source_epoch: binding.source_epoch,
-        };
-        deps.session_seam
-            .subagents(&session)
-            .ok_or_else(|| crate::subagent::invalid("durable child settlement is unavailable"))?
-            .settle_child_answer(&mut session, fence, text.clone())
-            .await
-            .map(|_| ())
-    } else if session.agent_role.binding().is_some() {
-        let reason = match &result {
-            Err(error)
-                if crate::subagent::reservation::CallRejection::from_error(error).is_some() =>
-            {
-                crate::subagent::reservation::CallRejection::from_error(error)
-                    .map(|reason| reason.reason())
-            }
-            Err(error)
-                if error.kind == AgentErrorKind::ModelUnavailable
-                    && error.retryable
-                    && session.unclosed_tool_call_ids().is_empty()
-                    && session.execution_state.states().is_empty() =>
-            {
-                Some("delegated_model_unavailable")
-            }
-            Err(_)
-            | Ok(LoopOutcome::ProtocolError(_))
-            | Ok(LoopOutcome::ContentSafetyUnavailable(_)) => Some("delegated_turn_failed"),
-            Ok(LoopOutcome::ContentRejected(_)) => Some("delegated_content_rejected"),
-            Ok(LoopOutcome::ContextWindowExceeded) => Some("delegated_context_window_exceeded"),
-            Ok(LoopOutcome::PermissionRequested { .. })
-            | Ok(LoopOutcome::DecisionRequested { .. })
-            | Ok(LoopOutcome::CircuitBreak(_))
-            | Ok(LoopOutcome::Truncated)
-            | Ok(LoopOutcome::Answered(_)) => None,
-            _ => Some("delegated_turn_unsupported_outcome"),
-        };
-        let allow_continue = deps.model.command_completion_event_id().is_some()
-            && matches!(&result, Ok(LoopOutcome::Answered(_)));
-        deps.session_seam
-            .subagents(&session)
-            .ok_or_else(|| {
-                crate::subagent::invalid("durable child turn settlement is unavailable")
-            })?
-            .settle_child_turn(&mut session, reason, allow_continue)
-            .await
-    } else if session.trigger_origin == crate::session::TriggerOrigin::GoalContinuation {
+    let save = if session.trigger_origin == crate::session::TriggerOrigin::GoalContinuation {
         let result_fingerprints =
             settled_goal_result_fingerprints(&session, deps.registry, &prior_message_ids);
         let end = match &result {
@@ -1760,17 +1645,8 @@ async fn project_command_completion(
     event_id: &str,
     request: Box<ModelRequest>,
 ) -> Result<Box<ModelRequest>, AgentError> {
-    if session.agent_role.binding().is_some() {
-        let seam = deps
-            .session_seam
-            .subagents(session)
-            .ok_or_else(|| crate::subagent::invalid("child runtime seam is unavailable"))?;
-        let creation = seam.child_creation_context(session).await?;
-        crate::command_completion::project_child_request(*request, session, event_id, &creation)
-            .map(Box::new)
-    } else {
-        crate::command_completion::project_request(*request, session, event_id).map(Box::new)
-    }
+    let _ = deps;
+    crate::command_completion::project_request(*request, session, event_id).map(Box::new)
 }
 
 #[inline(never)]
@@ -2312,24 +2188,6 @@ async fn ensure_lease_healthy(deps: &LoopDeps<'_>) -> Result<(), AgentError> {
         });
     }
     Ok(())
-}
-
-async fn child_source_paused(
-    deps: &LoopDeps<'_>,
-    session: &PersistedAgentSession,
-) -> Result<bool, AgentError> {
-    if session.agent_role.is_main() {
-        return Ok(false);
-    }
-    let admission = deps
-        .session_seam
-        .subagents(session)
-        .ok_or_else(|| {
-            crate::subagent::invalid("child planning requires durable delegation admission")
-        })?
-        .validate_child_admission(session)
-        .await?;
-    Ok(admission == crate::subagent::seam::ChildAdmission::SourcePaused)
 }
 
 // Keep the growing per-tool state machine on the heap for every entry point,
@@ -3404,63 +3262,6 @@ fn validate_permission_request_availability(
 /// Emit a tool's terminal UI event from the authoritative result that was just
 /// appended to the conversation. Tool output reaches the UI through the same
 /// redacted, bounded path used for model context.
-fn stage_subagent_observations(
-    session: &mut PersistedAgentSession,
-    request_message_ids: &HashSet<String>,
-    response_message_id: &str,
-    interpreted: bool,
-) -> Result<(), AgentError> {
-    if !session.agent_role.is_main() {
-        return Ok(());
-    }
-    if let Some(notification) = session.ready_subagent_notification.as_mut()
-        && notification.parent_input_revision == session.input_revision
-        && notification.parent_control_revision == session.control_revision
-        && notification.accepted_response_message_id.is_none()
-        && request_message_ids.contains(&notification.message_id)
-    {
-        notification.accepted_response_message_id = Some(response_message_id.into());
-    }
-    for result in &session.observed_subagent_results {
-        if result.parent_input_revision != session.input_revision
-            || result.parent_control_revision != session.control_revision
-            || !request_message_ids.contains(&result.result_message_id)
-        {
-            continue;
-        }
-        let accepted = crate::subagent::seam::AcceptedResultObservation {
-            result: result.clone(),
-            response_message_id: response_message_id.into(),
-        };
-        if !session
-            .accepted_subagent_observations
-            .iter()
-            .any(|previous| previous.result == *result)
-        {
-            if session.accepted_subagent_observations.len() >= 64 {
-                return Err(crate::subagent::invalid("too many subagent observations"));
-            }
-            session
-                .accepted_subagent_observations
-                .push(accepted.clone());
-        }
-        if interpreted
-            && !session
-                .interpreted_subagent_results
-                .iter()
-                .any(|previous| previous.result == *result)
-        {
-            if session.interpreted_subagent_results.len() >= 64 {
-                return Err(crate::subagent::invalid(
-                    "too many subagent interpretations",
-                ));
-            }
-            session.interpreted_subagent_results.push(accepted);
-        }
-    }
-    Ok(())
-}
-
 fn finish_tool(
     session: &mut crate::session::PersistedAgentSession,
     call_id: &str,

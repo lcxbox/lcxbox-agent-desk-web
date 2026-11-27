@@ -118,7 +118,7 @@ async fn child(
         panic!("child claim");
     };
     let mut session = claimed.session;
-    session.trigger_origin = TriggerOrigin::DelegatedTask;
+    session.trigger_origin = TriggerOrigin::SubAgentMailbox;
     let mut event = super::paused_permission::request(&mut session);
     event.request.request_id = format!("request-{}", task.task_id);
     event.event.event_id = format!("requested-{}", task.task_id);

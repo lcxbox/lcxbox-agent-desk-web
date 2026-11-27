@@ -1,246 +1,180 @@
-//! Durable parent waits for scoped reports or terminal dependencies.
+//! A durable wait that ends the turn: the main agent waiting for subagent
+//! updates, or a subagent waiting for one of its devices. The host resolves
+//! it once, replacing the pending tool result before the turn resumes.
 
 use serde::{Deserialize, Serialize};
 
-use super::{MAX_SUBAGENT_WAIT_TASKS, SubAgentState, report::ReportKind, valid_id};
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaitMode {
-    AllTerminal,
-    #[default]
-    AnyTerminal,
-}
+use super::{invalid, valid_id};
+use crate::{
+    chat::{ChatMessage, ChatRole},
+    session::PersistedAgentSession,
+};
+use desk_agent_protocol::AgentError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TaskFence {
-    pub task_id: String,
-    pub input_revision: u64,
-    pub control_revision: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ReportCursor {
-    pub request_id: String,
-    pub after_seq: u64,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WaitTarget {
+    /// Any update for the main conversation, or only for these tasks.
+    Updates {
+        task_ids: Vec<String>,
+    },
+    Device {
+        target_ref: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReportWait {
-    pub requests: Vec<ReportCursor>,
-    pub kinds: Vec<ReportKind>,
-    #[serde(default)]
-    pub mode: WaitMode,
-}
-
-impl ReportWait {
-    pub fn reply_cursor(&self, request_id: &str) -> Option<u64> {
-        if !self.kinds.contains(&ReportKind::NeedsInput) {
-            return None;
-        }
-        self.requests
-            .iter()
-            .find(|cursor| cursor.request_id == request_id)
-            .map(|cursor| cursor.after_seq)
-    }
-
-    pub fn validate(&self) -> Result<(), &'static str> {
-        let unique: std::collections::BTreeSet<_> = self
-            .requests
-            .iter()
-            .map(|request| &request.request_id)
-            .collect();
-        if self.requests.is_empty()
-            || self.requests.len() > MAX_SUBAGENT_WAIT_TASKS
-            || self.requests.len() != unique.len()
-            || self.requests.iter().any(|request| {
-                !valid_id(&request.request_id) || request.after_seq > i64::MAX as u64
-            })
-            || self.kinds.is_empty()
-            || self.kinds.len() > 4
-            || self
-                .kinds
-                .iter()
-                .enumerate()
-                .any(|(index, kind)| self.kinds[..index].contains(kind))
-        {
-            return Err("invalid delegated report wait");
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ParentWait {
+pub struct SubAgentWait {
     pub wait_id: String,
     pub tool_call_id: String,
     pub result_message_id: String,
-    pub group_id: String,
-    pub source_epoch: u64,
-    pub retry_after_ms: Option<i64>,
-    pub parent_input_revision: u64,
-    pub parent_control_revision: u64,
-    pub tasks: Vec<TaskFence>,
-    pub report_wait: ReportWait,
+    pub target: WaitTarget,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitEvaluation {
-    Pending,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitStatus {
+    Waiting,
     Ready,
-    DependencyChanged,
-    ParentSuperseded,
+    /// The device left the subagent's devices, or the tasks no longer exist.
+    Unavailable,
 }
 
-impl ParentWait {
+impl SubAgentWait {
     pub fn validate(&self) -> Result<(), &'static str> {
-        let unique: std::collections::BTreeSet<_> =
-            self.tasks.iter().map(|task| &task.task_id).collect();
         if !valid_id(&self.wait_id)
             || !valid_id(&self.tool_call_id)
             || !valid_id(&self.result_message_id)
-            || !valid_id(&self.group_id)
-            || self.source_epoch == 0
-            || self.retry_after_ms.is_some_and(|at| at < 0)
-            || self.parent_input_revision == 0
-            || self.parent_control_revision == 0
-            || self.tasks.is_empty()
-            || self.tasks.len() > MAX_SUBAGENT_WAIT_TASKS
-            || self.tasks.len() != unique.len()
-            || self.tasks.iter().any(|task| {
-                !valid_id(&task.task_id) || task.input_revision == 0 || task.control_revision == 0
-            })
         {
             return Err("invalid subagent wait");
         }
-        self.report_wait.validate()?;
-        if self.tasks.len() != self.report_wait.requests.len()
-            || self
-                .tasks
-                .iter()
-                .zip(&self.report_wait.requests)
-                .any(|(task, cursor)| task.task_id != cursor.request_id)
-        {
-            return Err("report wait does not match its request fences");
-        }
-        Ok(())
-    }
-
-    /// The store evaluates and registers this wait under the same root lock.
-    pub fn evaluate(
-        &self,
-        parent_input_revision: u64,
-        parent_control_revision: u64,
-        current: &[(TaskFence, SubAgentState)],
-    ) -> WaitEvaluation {
-        self.evaluate_reports(
-            parent_input_revision,
-            parent_control_revision,
-            current,
-            false,
-        )
-    }
-
-    pub fn evaluate_reports(
-        &self,
-        parent_input_revision: u64,
-        parent_control_revision: u64,
-        current: &[(TaskFence, SubAgentState)],
-        matching_report: bool,
-    ) -> WaitEvaluation {
-        if self.parent_input_revision != parent_input_revision
-            || self.parent_control_revision != parent_control_revision
-        {
-            return WaitEvaluation::ParentSuperseded;
-        }
-        let mut terminal = 0;
-        for expected in &self.tasks {
-            let Some((actual, state)) = current
-                .iter()
-                .find(|(task, _)| task.task_id == expected.task_id)
-            else {
-                return WaitEvaluation::DependencyChanged;
-            };
-            if actual != expected {
-                return WaitEvaluation::DependencyChanged;
+        match &self.target {
+            WaitTarget::Updates { task_ids }
+                if task_ids.len() <= super::tools::MAX_WAIT_TASKS
+                    && task_ids.iter().all(|id| valid_id(id)) =>
+            {
+                Ok(())
             }
-            terminal += usize::from(state.is_terminal());
-        }
-        let ready = match self.report_wait.mode {
-            WaitMode::AllTerminal => terminal == self.tasks.len(),
-            WaitMode::AnyTerminal => terminal > 0 || matching_report,
-        };
-        if ready {
-            WaitEvaluation::Ready
-        } else {
-            WaitEvaluation::Pending
+            WaitTarget::Device { target_ref } if valid_id(target_ref) => Ok(()),
+            _ => Err("invalid subagent wait"),
         }
     }
+
+    /// Whether an update about `task_id` (none for a message) ends the wait.
+    pub fn matches_update(&self, task_id: Option<&str>) -> bool {
+        match &self.target {
+            WaitTarget::Updates { task_ids } => {
+                task_ids.is_empty() || task_id.is_none_or(|id| task_ids.iter().any(|t| t == id))
+            }
+            WaitTarget::Device { .. } => false,
+        }
+    }
+
+    pub fn receipt_text(&self, status: WaitStatus) -> String {
+        serde_json::json!({"wait_id": self.wait_id, "target": self.target, "status": status})
+            .to_string()
+    }
+}
+
+/// Replace the pending result of `wait` with its final status and clear the
+/// wait, before the turn resumes. The host calls this in the same
+/// transaction as the claim that resumes the turn.
+pub fn resolve(
+    session: &mut PersistedAgentSession,
+    status: WaitStatus,
+) -> Result<SubAgentWait, AgentError> {
+    let wait = session
+        .subagent_wait
+        .take()
+        .ok_or_else(|| invalid("no subagent wait is pending"))?;
+    if status == WaitStatus::Waiting {
+        return Err(invalid("a resolved wait needs a final status"));
+    }
+    let message = session
+        .conversation
+        .iter_mut()
+        .find(|message| {
+            message.message_id == wait.result_message_id
+                && message.role == ChatRole::Tool
+                && message.tool_call_id.as_deref() == Some(wait.tool_call_id.as_str())
+        })
+        .ok_or_else(|| invalid("the wait receipt is unavailable"))?;
+    if message.text != wait.receipt_text(WaitStatus::Waiting) {
+        return Err(invalid("the wait receipt changed"));
+    }
+    let label = message
+        .data_envelope
+        .clone()
+        .ok_or_else(|| invalid("the wait receipt is unlabelled"))?;
+    let text = wait.receipt_text(status);
+    let tool = match wait.target {
+        WaitTarget::Updates { .. } => super::tools::WAIT_UPDATES,
+        WaitTarget::Device { .. } => super::tools::WAIT_DEVICE,
+    };
+    let resolved = super::projection::envelope(
+        &format!("{}-resolved", wait.wait_id),
+        &text,
+        tool,
+        std::slice::from_ref(&label),
+    )?;
+    message.replace_content(text, Some(resolved));
+    Ok(wait)
+}
+
+/// The pending receipt a wait call returns, labelled from the issuing call.
+pub fn pending_receipt(
+    wait: &SubAgentWait,
+    tool_name: &str,
+    issuing: &desk_agent_protocol::data_lineage::DataEnvelope,
+) -> Result<ChatMessage, AgentError> {
+    let text = wait.receipt_text(WaitStatus::Waiting);
+    let mut message = ChatMessage::tool_result(&wait.result_message_id, &wait.tool_call_id, &text);
+    message.tool_ok = Some(true);
+    message.set_label(Some(super::projection::envelope(
+        &wait.result_message_id,
+        &text,
+        tool_name,
+        std::slice::from_ref(issuing),
+    )?));
+    Ok(message)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn matching_report_and_terminal_state_still_respect_request_and_parent_fences() {
-        let fence = TaskFence {
-            task_id: "request".into(),
-            input_revision: 2,
-            control_revision: 3,
-        };
-        let wait = ParentWait {
+    fn wait(target: WaitTarget) -> SubAgentWait {
+        SubAgentWait {
             wait_id: "wait".into(),
             tool_call_id: "call".into(),
-            result_message_id: "receipt".into(),
-            group_id: "group".into(),
-            source_epoch: 1,
-            retry_after_ms: None,
-            parent_input_revision: 1,
-            parent_control_revision: 1,
-            tasks: vec![fence.clone()],
-            report_wait: ReportWait {
-                requests: vec![ReportCursor {
-                    request_id: fence.task_id.clone(),
-                    after_seq: 4,
-                }],
-                kinds: vec![ReportKind::NeedsInput],
-                mode: WaitMode::AnyTerminal,
-            },
-        };
-        wait.validate().unwrap();
-        let current = [(fence.clone(), SubAgentState::WaitingInput)];
-        assert_eq!(
-            wait.evaluate_reports(1, 1, &current, false),
-            WaitEvaluation::Pending
-        );
-        assert_eq!(
-            wait.evaluate_reports(1, 1, &current, true),
-            WaitEvaluation::Ready
-        );
-        let mut all = wait.clone();
-        all.report_wait.mode = WaitMode::AllTerminal;
-        assert_eq!(
-            all.evaluate_reports(1, 1, &current, true),
-            WaitEvaluation::Pending,
-        );
-        assert_eq!(
-            wait.evaluate_reports(1, 2, &current, true),
-            WaitEvaluation::ParentSuperseded
-        );
-        assert_eq!(
-            wait.evaluate_reports(1, 1, &[(fence.clone(), SubAgentState::Cancelled)], false),
-            WaitEvaluation::Ready,
-        );
-        let changed = TaskFence {
-            control_revision: 4,
-            ..fence
-        };
-        assert_eq!(
-            wait.evaluate_reports(1, 1, &[(changed, SubAgentState::WaitingInput)], true),
-            WaitEvaluation::DependencyChanged,
+            result_message_id: "result".into(),
+            target,
+        }
+    }
+
+    #[test]
+    fn an_update_wait_matches_messages_and_its_tasks() {
+        let any = wait(WaitTarget::Updates { task_ids: vec![] });
+        assert!(any.matches_update(Some("t1")));
+        assert!(any.matches_update(None));
+        let some = wait(WaitTarget::Updates {
+            task_ids: vec!["t1".into()],
+        });
+        assert!(some.matches_update(Some("t1")));
+        assert!(!some.matches_update(Some("t2")));
+        assert!(some.matches_update(None));
+        let device = wait(WaitTarget::Device {
+            target_ref: "d".into(),
+        });
+        assert!(!device.matches_update(None));
+        assert!(device.validate().is_ok());
+        assert!(
+            wait(WaitTarget::Device {
+                target_ref: " ".into()
+            })
+            .validate()
+            .is_err()
         );
     }
 }

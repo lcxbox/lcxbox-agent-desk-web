@@ -181,49 +181,6 @@ pub fn project_request(
     Ok(request)
 }
 
-/// Child completion is still one tool-free receipt interpretation. Its original
-/// source and finite task are supplied by the host under the child identity.
-pub fn project_child_request(
-    mut request: ModelRequest,
-    session: &PersistedAgentSession,
-    event_id: &str,
-    creation: &crate::subagent::creation::TaskCreationEnvelope,
-) -> Result<ModelRequest, AgentError> {
-    let binding = session.agent_role.binding().ok_or_else(denied)?;
-    creation.validate_task(binding)?;
-    if !request.tools.is_empty() {
-        return Err(denied());
-    }
-    let result = session
-        .conversation
-        .iter()
-        .find(|message| message.message_id == event_id)
-        .filter(|message| {
-            matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
-                && message.data_envelope.is_some()
-        })
-        .ok_or_else(denied)?
-        .clone();
-    let runtime = request
-        .messages
-        .iter()
-        .filter(|message| crate::runtime_context::is_runtime(message))
-        .cloned()
-        .collect::<Vec<_>>();
-    request
-        .messages
-        .retain(|message| message.role == ChatRole::System);
-    request
-        .messages
-        .push(creation.source.child_source_message(&binding.task_id)?);
-    request.messages.push(creation.instruction.clone());
-    let mut result = result;
-    result.role = ChatRole::UntrustedOutput;
-    request.messages.push(result);
-    request.messages.extend(runtime);
-    Ok(request)
-}
-
 fn denied() -> AgentError {
     AgentError { kind: AgentErrorKind::PermissionDenied,
         message: "The completed result is saved, but its original model export authorization is no longer available.".into(),

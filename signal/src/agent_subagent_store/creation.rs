@@ -405,7 +405,7 @@ async fn create_request_on(
             )
             .map_err(|_| invalid())?;
             child.response_locale = context.response_locale.clone();
-            child.trigger_origin = TriggerOrigin::DelegatedTask;
+            child.trigger_origin = TriggerOrigin::SubAgentMailbox;
             child.chain_id = child_id.clone();
             child.conversation.push(
                 context

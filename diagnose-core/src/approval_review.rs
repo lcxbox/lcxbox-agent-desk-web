@@ -3421,21 +3421,7 @@ pub(crate) mod tests {
         assert!(not_web.validate().is_err());
         // A child conversation's central web request is reviewed like its main one.
         let mut child = pending.clone();
-        child.agent_role = crate::subagent::AgentRole::SubAgent {
-            binding: Box::new(crate::subagent::DelegatedTaskBinding {
-                targets: vec![],
-                root_conversation_id: "root".into(),
-                group_id: "group".into(),
-                task_id: "task".into(),
-                source: crate::subagent::DelegationSource::UserInput { input_revision: 1 },
-                objective: "Read".into(),
-                acceptance_criteria: vec!["Report".into()],
-                input_revision: 1,
-                control_revision: 1,
-                source_epoch: 1,
-                deadline_ms: 1,
-            }),
-        };
+        child.agent_role = crate::subagent::AgentRole::subagent_for_test("root");
         assert!(crate::agent_policy::is_targetless_permission(
             &child, &request
         ));

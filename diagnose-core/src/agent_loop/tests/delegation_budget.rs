@@ -63,19 +63,24 @@ impl SessionSeam for BudgetSessions {
         let receipt = DelegationCallReservation {
             reservation_id: format!("receipt-{}", self.reservations.borrow().len()),
             logical_call_id: logical_id.into(),
-            root_conversation_id: session.agent_role.binding().map_or_else(
+            root_conversation_id: session.agent_role.subagent().map_or_else(
                 || session.conversation_id.clone(),
-                |binding| binding.root_conversation_id.clone(),
+                |identity| identity.root_conversation_id.clone(),
             ),
             conversation_id: session.conversation_id.clone(),
-            group_id: "group".into(),
-            task_id: session
-                .agent_role
-                .binding()
-                .map(|binding| binding.task_id.clone()),
+            ledger: match session.agent_role.subagent() {
+                Some(identity) => crate::subagent::reservation::CallLedger::SubAgent {
+                    subagent_id: identity.subagent_id.clone(),
+                    activation: 1,
+                },
+                None => crate::subagent::reservation::CallLedger::Source {
+                    group_id: "group".into(),
+                    source_epoch: 1,
+                    source_goal_upper: None,
+                },
+            },
             kind,
             arguments_sha256: digest.into(),
-            source_epoch: 1,
             input_revision: session.input_revision,
             control_revision: session.control_revision,
             planning_lease_token: Some(session.lease_token),
@@ -85,7 +90,6 @@ impl SessionSeam for BudgetSessions {
                 tool_calls: u64::from(upper.tool_calls),
                 tokens: upper.total_tokens().unwrap(),
             },
-            source_goal_upper: None,
         };
         receipt.validate().unwrap();
         self.reservations.borrow_mut().push(receipt.clone());

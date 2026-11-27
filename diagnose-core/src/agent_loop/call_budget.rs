@@ -48,9 +48,9 @@ async fn reserve(
     {
         CallAdmission::Reserved(receipt) => Accounting::Delegation(receipt),
         CallAdmission::Rejected(reason) => return Err(reason.into_error()),
-        CallAdmission::Untracked if session.agent_role.binding().is_some() => {
+        CallAdmission::Untracked if session.agent_role.subagent().is_some() => {
             return Err(crate::subagent::invalid(
-                "a child call requires durable budget admission",
+                "a subagent call requires its activation quota",
             ));
         }
         CallAdmission::Untracked if session.trigger_origin == TriggerOrigin::GoalContinuation => {

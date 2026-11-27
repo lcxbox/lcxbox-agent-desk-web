@@ -2072,7 +2072,6 @@ impl GoalRun {
                 self.state = GoalState::Failed;
                 "absolute_deadline_reached"
             }
-            CallRejection::TaskExpired => "delegation_deadline_reached",
         };
         self.status_reason = Some(label.into());
         self.text_sources.checkpoint = CheckpointSource::Server;

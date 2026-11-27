@@ -280,7 +280,7 @@ impl From<crate::session::TriggerOrigin> for Origin {
             Trigger::PermissionDecision | Trigger::ProposalDecision => Self::PermissionResume,
             Trigger::ScheduledContinuation | Trigger::ScheduledTask => Self::ScheduledTask,
             Trigger::GoalContinuation => Self::GoalContinuation,
-            Trigger::DelegatedTask => Self::Subagent,
+            Trigger::SubAgentMailbox => Self::Subagent,
             Trigger::SubAgentCompletion
             | Trigger::WorkContinuation
             | Trigger::ExecCompletion

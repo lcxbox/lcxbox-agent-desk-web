@@ -292,8 +292,8 @@ impl TaskRetrievalConsent {
             || !child.owner_direct_planning()
             || child
                 .agent_role
-                .binding()
-                .map(|binding| &binding.root_conversation_id)
+                .subagent()
+                .map(|identity| &identity.root_conversation_id)
                 != Some(&creation.root_conversation_id)
         {
             return Err("task retrieval consent requires a request the owner delegated directly");

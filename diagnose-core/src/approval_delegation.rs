@@ -422,11 +422,11 @@ impl ApprovalDelegation {
         &self,
         session: &crate::session::PersistedAgentSession,
     ) -> Result<(), ApprovalDelegationError> {
-        if let Some(binding) = session.agent_role.binding() {
-            binding
+        if let Some(identity) = session.agent_role.subagent() {
+            identity
                 .validate(&session.conversation_id)
                 .map_err(|_| ApprovalDelegationError::StaleAuthority)?;
-            if !binding.source.allows_delegated_review() {
+            if !session.allows_delegated_review() {
                 return Err(ApprovalDelegationError::StaleAuthority);
             }
         }

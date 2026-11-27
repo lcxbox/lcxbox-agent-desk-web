@@ -14,6 +14,23 @@ pub struct IssueWorkSource {
 }
 
 impl IssueWorkSource {
+    /// A source of the given kind for tests; it is not a native admission.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(work_kind: IssueWorkKind) -> Self {
+        Self {
+            reference: IssueSourceRef {
+                authorization_id: "authorization".into(),
+                subscription_revision: 1,
+                tool_ref: "issue".into(),
+            },
+            subscription_id: "subscription".into(),
+            work_id: "work".into(),
+            request_id: "request".into(),
+            workbench_id: "workbench".into(),
+            work_kind,
+        }
+    }
+
     pub fn from_admission(admission: &IssueAdmission) -> Result<Self, &'static str> {
         admission.validate()?;
         if admission.execution_root_id
@@ -142,7 +159,7 @@ mod tests {
     use crate::{
         external_tools::IssueTarget,
         session::PersistedAgentSession,
-        subagent::{AgentRole, DelegatedTaskBinding, DelegationSource},
+        subagent::{AgentRole, DelegationSource},
     };
 
     fn admitted() -> IssueAdmission {
@@ -246,31 +263,19 @@ mod tests {
         assert!(matches!(&delegated, DelegationSource::IssueWork { .. }));
         assert_eq!(delegated.workbench_id(), Some("root"));
         assert_eq!(delegated.request_input_revision(), Some(1));
-        assert!(delegated.allows_delegated_review());
         let child_id = native_ids::stable(Kind::ChildConversation, &"child");
         let child = PersistedAgentSession::new_subagent(
             child_id,
-            "owner",
-            "",
-            1,
-            scope(),
-            DelegatedTaskBinding {
-                root_conversation_id: parent.conversation_id.clone(),
-                group_id: "group".into(),
-                task_id: native_ids::stable(Kind::Task, &"task"),
-                source: delegated,
-                targets: vec![],
-                objective: source.requirement().into(),
-                acceptance_criteria: vec!["Report the result".into()],
-                input_revision: 1,
-                control_revision: 1,
-                source_epoch: 1,
-                deadline_ms: 1_799_999_999_999,
-            },
+            &restored,
+            crate::subagent::SubAgentIdentity::of_root("subagent", &restored).unwrap(),
+            &[],
             "2026-11-05T00:00:00Z",
         )
         .unwrap();
+        // A subagent keeps its issue work's source and workbench.
         assert_eq!(child.agent_role.issue_source(), Some(&source));
+        assert_eq!(child.agent_role.workbench_id(), Some("root"));
+        assert!(child.allows_delegated_review());
         assert!(
             child
                 .agent_role
@@ -307,31 +312,26 @@ mod tests {
             device_id: "selected-mac".into(),
             member_generation: Some(1),
         };
-        let mut child = PersistedAgentSession::new_subagent(
-            native_ids::stable(Kind::ChildConversation, &"device-worker"),
+        let mut root = PersistedAgentSession::new_workbench_coordinator(
             "owner",
-            "",
+            &admitted.subscription.conversation_id,
+            Some(&admitted.request_id),
             1,
             scope(),
-            DelegatedTaskBinding {
-                root_conversation_id: admitted.execution_root_id.clone(),
-                group_id: "group".into(),
-                task_id: native_ids::stable(Kind::Task, &"device-request"),
-                source: DelegationSource::IssueWork {
-                    source: Box::new(source),
-                },
-                targets: vec![target.clone()],
-                objective: "Reproduce the issue on the selected Mac".into(),
-                acceptance_criteria: vec!["Report observed output".into()],
-                input_revision: 1,
-                control_revision: 1,
-                source_epoch: 1,
-                deadline_ms: 1_799_999_999_999,
-            },
             NOW,
         )
         .unwrap();
-        child.adopt_trigger(TriggerOrigin::DelegatedTask, "worker-chain");
+        assert!(root.bind_issue_work_source(&admitted).unwrap());
+        assert_eq!(root.agent_role.issue_source(), Some(&source));
+        let mut child = PersistedAgentSession::new_subagent(
+            native_ids::stable(Kind::ChildConversation, &"device-worker"),
+            &root,
+            crate::subagent::SubAgentIdentity::of_root("subagent", &root).unwrap(),
+            std::slice::from_ref(&target),
+            NOW,
+        )
+        .unwrap();
+        child.adopt_trigger(TriggerOrigin::SubAgentMailbox, "worker-chain");
         let mut command_policy = crate::command_confirmation::test_policy();
         command_policy.actor_id = child.actor_id.clone();
         command_policy.target_device_id = target.device_id.clone();

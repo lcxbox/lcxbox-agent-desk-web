@@ -1,0 +1,185 @@
+use super::*;
+
+fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
+    ToolCall {
+        id: "call".into(),
+        name: name.into(),
+        arguments_json: arguments.to_string(),
+    }
+}
+
+fn parse(name: &str, arguments: serde_json::Value) -> Result<Operation, AgentError> {
+    parse_arguments(&call(name, arguments))
+}
+
+#[test]
+fn every_registered_tool_has_an_effect_and_an_object_schema() {
+    let tools = registry();
+    let names: std::collections::BTreeSet<_> = tools.iter().map(|tool| tool.name()).collect();
+    assert_eq!(names.len(), tools.len());
+    for tool in &tools {
+        assert_eq!(effect(tool.name()), Some(tool.effect));
+        assert_eq!(tool.spec.parameters_schema["type"], "object");
+        assert_eq!(tool.spec.parameters_schema["additionalProperties"], false);
+    }
+    // Only the subagent reports; only the main agent plans and controls.
+    for name in [UPDATE_TASK, MESSAGE_MAIN, LIST_MY_TASKS, WAIT_DEVICE] {
+        assert_eq!(effect(name), Some(ToolEffect::SubAgentReport), "{name}");
+    }
+    assert_eq!(effect(CREATE), Some(ToolEffect::SubAgentPlanning));
+    assert_eq!(effect(ASSIGN), Some(ToolEffect::SubAgentPlanning));
+    assert_eq!(effect(MESSAGE_SUBAGENT), Some(ToolEffect::SubAgentControl));
+    assert_eq!(effect("send_subagent_request"), None);
+}
+
+#[test]
+fn creation_follows_all_main_devices_unless_a_subset_is_given() {
+    let Operation::Create(request) = parse(
+        CREATE,
+        json!({"name":"Disk checker","instructions":"Check disks"}),
+    )
+    .unwrap() else {
+        panic!("create")
+    };
+    assert_eq!(request.devices, DeviceSelection::FollowMain);
+    let Operation::Create(request) = parse(
+        CREATE,
+        json!({"name":"Disk checker","instructions":"Check disks","device_refs":["d1"]}),
+    )
+    .unwrap() else {
+        panic!("create")
+    };
+    assert_eq!(request.devices, DeviceSelection::Subset(vec!["d1".into()]));
+    for invalid in [
+        json!({"name":" ","instructions":"x"}),
+        json!({"name":"a\nb","instructions":"x"}),
+        json!({"name":"a","instructions":"x","device_refs":[]}),
+        json!({"name":"a","instructions":"x","device_refs":["d1","d1"]}),
+        json!({"name":"a","instructions":"x","extra":true}),
+    ] {
+        assert!(parse(CREATE, invalid.clone()).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn an_update_changes_something_and_chooses_one_device_mode() {
+    assert!(matches!(
+        parse(
+            UPDATE,
+            json!({"subagent_id":"s","expected_version":1,"follow_all_devices":true})
+        ),
+        Ok(Operation::Update(UpdateRequest {
+            devices: Some(DeviceSelection::FollowMain),
+            ..
+        }))
+    ));
+    for invalid in [
+        json!({"subagent_id":"s","expected_version":1}),
+        json!({"subagent_id":"s","expected_version":0,"name":"x"}),
+        json!({"subagent_id":"s","expected_version":1,"device_refs":["d"],"follow_all_devices":true}),
+    ] {
+        assert!(parse(UPDATE, invalid.clone()).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn assignment_defaults_details_and_criteria() {
+    let Operation::Assign(request) =
+        parse(ASSIGN, json!({"subagent_id":"s","title":"Check /var"})).unwrap()
+    else {
+        panic!("assign")
+    };
+    assert_eq!(request.details, "");
+    assert!(request.acceptance_criteria.is_empty());
+    assert!(parse(ASSIGN, json!({"subagent_id":"s","title":" "})).is_err());
+}
+
+#[test]
+fn a_subagent_records_only_its_own_states_and_ends_with_a_summary() {
+    let update = |state: &str, summary: Option<&str>| {
+        let mut arguments = json!({"task_id":"t","state":state,"expected_revision":1});
+        if let Some(summary) = summary {
+            arguments["summary"] = summary.into();
+        }
+        parse(UPDATE_TASK, arguments)
+    };
+    assert!(update("in_progress", None).is_ok());
+    assert!(update("blocked", Some("Waiting for the device")).is_ok());
+    assert!(update("done", Some("91% used")).is_ok());
+    assert!(update("done", None).is_err());
+    assert!(update("unable", None).is_err());
+    assert!(update("cancelled", Some("x")).is_err());
+    assert!(update("todo", None).is_err());
+    assert!(
+        parse(
+            UPDATE_TASK,
+            json!({"task_id":"t","state":"in_progress","expected_revision":1,"evidence_refs":["r1"]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn task_pages_are_bounded_and_my_tasks_name_no_subagent() {
+    let Operation::ListTasks(query) = parse(LIST_TASKS, json!({"states":["todo","done"]})).unwrap()
+    else {
+        panic!("tasks")
+    };
+    assert_eq!(query.limit, 20);
+    assert_eq!(
+        query.states,
+        [SubAgentTaskState::Todo, SubAgentTaskState::Done]
+    );
+    assert!(parse(LIST_TASKS, json!({"limit":0})).is_err());
+    assert!(parse(LIST_TASKS, json!({"limit":MAX_TASK_PAGE + 1})).is_err());
+    assert!(parse(LIST_TASKS, json!({"states":["done","done"]})).is_err());
+    assert!(matches!(
+        parse(LIST_MY_TASKS, json!({})),
+        Ok(Operation::ListMyTasks(_))
+    ));
+    assert!(parse(LIST_MY_TASKS, json!({"subagent_id":"s"})).is_err());
+}
+
+#[test]
+fn messages_and_waits_are_bounded() {
+    assert!(parse(MESSAGE_SUBAGENT, json!({"subagent_id":"s","text":"hi"})).is_ok());
+    assert!(parse(MESSAGE_SUBAGENT, json!({"subagent_id":"s","text":" "})).is_err());
+    assert!(
+        parse(
+            MESSAGE_MAIN,
+            json!({"text":"x".repeat(MAX_MESSAGE_CHARS + 1)})
+        )
+        .is_err()
+    );
+    assert!(matches!(
+        parse(WAIT_UPDATES, json!({})),
+        Ok(Operation::WaitUpdates { task_ids }) if task_ids.is_empty()
+    ));
+    assert!(parse(WAIT_UPDATES, json!({"task_ids":["t","t"]})).is_err());
+    assert!(Operation::WaitUpdates { task_ids: vec![] }.requires_single_call());
+    assert!(!Operation::List.requires_single_call());
+}
+
+#[test]
+fn defaults_match_without_accepting_changed_or_unknown_arguments() {
+    let original = r#"{"subagent_id":"s","title":"Check"}"#;
+    assert!(same_arguments(
+        &Default::default(),
+        ASSIGN,
+        original,
+        r#"{"subagent_id":"s","title":"Check","details":"","acceptance_criteria":[]}"#
+    ));
+    for changed in [
+        r#"{"subagent_id":"s","title":"Other"}"#,
+        r#"{"subagent_id":"s","title":"Check","extra":false}"#,
+    ] {
+        assert!(!same_arguments(
+            &Default::default(),
+            ASSIGN,
+            original,
+            changed
+        ));
+    }
+    assert!(same_arguments(&Default::default(), LIST, "{}", "{}"));
+    assert!(!same_arguments(&Default::default(), "unknown", "{}", "{}"));
+}

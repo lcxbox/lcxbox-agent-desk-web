@@ -992,12 +992,7 @@ mod tests {
 
     #[test]
     fn final_schemas_hide_derived_fields_and_keep_business_identifiers() {
-        for name in [
-            "cancel_subagent_request",
-            "adjust_subagent_request",
-            "cancel_scheduled_task",
-            "preview_computer_action",
-        ] {
+        for name in ["cancel_scheduled_task", "preview_computer_action"] {
             let mut tool = tools()[name].clone();
             crate::ui_model_ids::project_tool(&mut tool);
             let schema = tool.parameters_schema;
@@ -1010,6 +1005,15 @@ mod tests {
                 assert!(schema.pointer(pointer).is_none(), "{name}: {pointer}");
             }
         }
+        // A subagent task control compares the revision the model read.
+        let mut cancel = tools()["cancel_subagent_task"].clone();
+        crate::ui_model_ids::project_tool(&mut cancel);
+        assert!(
+            cancel
+                .parameters_schema
+                .pointer("/properties/expected_revision")
+                .is_some()
+        );
         let mut task = tools()["update_task_status"].clone();
         crate::ui_model_ids::project_tool(&mut task);
         assert!(
@@ -1152,10 +1156,7 @@ mod tests {
                 "request_scheduled_task",
                 json!({"kind":"fresh_task","title":"test","prompt":"test","rule":{"kind":"after_confirmation","delay_seconds":10},"time_input":{"timezone":"UTC","reference_date":"2026-10-07","local_time":"08:00:00","rule":{"kind":"once"}}}),
             ),
-            (
-                "wait_subagent_reports",
-                json!({"requests":[{"request_id":"same","after_seq":0},{"request_id":"same","after_seq":0}],"kinds":["completed"]}),
-            ),
+            ("wait_subagent_updates", json!({"task_ids":["same","same"]})),
             (
                 "create_word_report",
                 json!({"preview_id":"p","file_name":"report.docx","title":"Report","web_source_ids":["source_id"]}),
@@ -1210,8 +1211,12 @@ mod tests {
         )
         .unwrap();
         crate::goal_tools::parse_open(&call).unwrap();
-        crate::subagent::role::validate_task(&"任务😀".repeat(2000), &["验收😀".repeat(300)])
-            .unwrap();
+        crate::subagent::role::validate_task(
+            "任务😀",
+            &"任务😀".repeat(2000),
+            &["验收😀".repeat(300)],
+        )
+        .unwrap();
         let schema = json!({"type":"string","maxLength":4,"x-maxUtf8Bytes":8});
         assert!(check(&schema, &json!("中文"), "$", 0).is_ok());
         assert!(check(&schema, &json!("中文😀"), "$", 0).is_err());

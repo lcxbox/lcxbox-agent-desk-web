@@ -40,13 +40,11 @@ pub enum CallAdmission {
 pub enum CallRejection {
     Budget(super::budget::BudgetDimension),
     SourceExpired,
-    TaskExpired,
 }
 
 impl CallRejection {
     pub fn from_reserve(error: super::budget::ReserveError) -> Option<Self> {
         match error {
-            super::budget::ReserveError::DeadlineReached => Some(Self::SourceExpired),
             super::budget::ReserveError::Budget(dimension) => Some(Self::Budget(dimension)),
             super::budget::ReserveError::InvalidLimits
             | super::budget::ReserveError::ArithmeticOverflow => None,
@@ -58,16 +56,12 @@ impl CallRejection {
             Self::SourceExpired => {
                 "The originating task has reached its absolute deadline. No new model request or device operation was started."
             }
-            Self::TaskExpired => {
-                "This subagent has reached its fixed execution deadline. Its main goal may still continue; this task was not restarted."
-            }
         }
     }
     pub fn reason(self) -> &'static str {
         match self {
             Self::Budget(dimension) => dimension.reason(),
             Self::SourceExpired => "source_deadline_reached",
-            Self::TaskExpired => "delegation_deadline_reached",
         }
     }
     pub fn storage_message(self) -> String {
@@ -75,7 +69,7 @@ impl CallRejection {
     }
     pub fn from_storage(message: &str) -> Option<Self> {
         let reason = message.strip_prefix("call_admission:")?;
-        [Self::SourceExpired, Self::TaskExpired]
+        [Self::SourceExpired]
             .into_iter()
             .chain(
                 super::budget::BudgetDimension::ALL
@@ -88,7 +82,6 @@ impl CallRejection {
         match self {
             Self::Budget(_) => crate::approval_observation::ReviewReason::Budget,
             Self::SourceExpired => crate::approval_observation::ReviewReason::SourceExpired,
-            Self::TaskExpired => crate::approval_observation::ReviewReason::TaskExpired,
         }
     }
     #[inline(never)]
@@ -106,7 +99,7 @@ impl CallRejection {
         if error.kind != desk_agent_protocol::AgentErrorKind::OutputLimitExceeded {
             return None;
         }
-        [Self::SourceExpired, Self::TaskExpired]
+        [Self::SourceExpired]
             .into_iter()
             .chain(
                 super::budget::BudgetDimension::ALL
@@ -138,26 +131,40 @@ pub fn known_model_usage(
     })
 }
 
+/// The ledger a call is charged to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CallLedger {
+    /// The main conversation's budget under its current source.
+    Source {
+        group_id: String,
+        source_epoch: u64,
+        /// A goal segment's source also reserves the goal's budget. This is
+        /// allocation accounting, not another provider call or billing event.
+        source_goal_upper: Option<crate::goal::GoalUsage>,
+    },
+    /// A subagent's quota for its current activation.
+    SubAgent {
+        subagent_id: String,
+        activation: u64,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DelegationCallReservation {
     pub reservation_id: String,
     pub logical_call_id: String,
     pub root_conversation_id: String,
-    pub group_id: String,
     pub conversation_id: String,
-    pub task_id: Option<String>,
+    pub ledger: CallLedger,
     pub kind: DelegationCallKind,
     pub arguments_sha256: String,
-    pub source_epoch: u64,
     pub input_revision: u64,
     pub control_revision: u64,
     pub planning_lease_token: Option<u64>,
     pub review_authority: Option<ReviewCallAuthority>,
     pub upper: Usage,
-    /// Both constraints reserve one logical call. This is allocation accounting,
-    /// not another provider call or billing event.
-    pub source_goal_upper: Option<crate::goal::GoalUsage>,
 }
 
 impl DelegationCallReservation {
@@ -169,23 +176,49 @@ impl DelegationCallReservation {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
+        let subagent = match &self.ledger {
+            CallLedger::Source {
+                group_id,
+                source_epoch,
+                source_goal_upper,
+            } => {
+                if !valid_id(group_id)
+                    || *source_epoch == 0
+                    || *source_epoch > i64::MAX as u64
+                    || source_goal_upper.is_some_and(|goal| {
+                        goal.slices != 0
+                            || u64::from(goal.model_calls) != self.upper.model_calls
+                            || u64::from(goal.tool_calls) != self.upper.tool_calls
+                            || goal.total_tokens() != Some(self.upper.tokens)
+                    })
+                {
+                    return Err("invalid delegation call reservation");
+                }
+                None
+            }
+            CallLedger::SubAgent {
+                subagent_id,
+                activation,
+            } => {
+                if !valid_id(subagent_id) || *activation == 0 || *activation > i64::MAX as u64 {
+                    return Err("invalid delegation call reservation");
+                }
+                Some(subagent_id)
+            }
+        };
         if [
             &self.reservation_id,
             &self.logical_call_id,
             &self.root_conversation_id,
-            &self.group_id,
             &self.conversation_id,
         ]
         .iter()
         .any(|id| !valid_id(id))
-            || self.task_id.as_ref().is_some_and(|id| !valid_id(id))
             || self.arguments_sha256.len() != 64
             || !self
                 .arguments_sha256
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            || self.source_epoch == 0
-            || self.source_epoch > i64::MAX as u64
             || self.input_revision == 0
             || self.input_revision > i64::MAX as u64
             || self.control_revision == 0
@@ -199,14 +232,25 @@ impl DelegationCallReservation {
                     || self.kind != DelegationCallKind::ApprovalReview
                     || review.request_sha256 != self.arguments_sha256
                     || review.root_conversation_id != self.root_conversation_id
-                    || review.group_id.as_ref() != Some(&self.group_id)
                     || review.conversation_id != self.conversation_id
-                    || review.task_id != self.task_id
+                    || review.subagent_id.as_ref() != subagent
                     || review.input_revision != self.input_revision
                     || review.control_revision != self.control_revision
-                    || review.source_epoch != Some(self.source_epoch)
+                    || match &self.ledger {
+                        CallLedger::Source {
+                            group_id,
+                            source_epoch,
+                            ..
+                        } => {
+                            review.group_id.as_ref() != Some(group_id)
+                                || review.source_epoch != Some(*source_epoch)
+                        }
+                        CallLedger::SubAgent { .. } => {
+                            review.group_id.is_some() || review.source_epoch.is_some()
+                        }
+                    }
             })
-            || self.task_id.is_some() == (self.root_conversation_id == self.conversation_id)
+            || subagent.is_some() == (self.root_conversation_id == self.conversation_id)
             || match self.kind {
                 DelegationCallKind::Tool => {
                     self.upper.tool_calls != 1
@@ -219,12 +263,6 @@ impl DelegationCallReservation {
                         || self.upper.tokens == 0
                 }
             }
-            || self.source_goal_upper.is_some_and(|goal| {
-                goal.slices != 0
-                    || u64::from(goal.model_calls) != self.upper.model_calls
-                    || u64::from(goal.tool_calls) != self.upper.tool_calls
-                    || goal.total_tokens() != Some(self.upper.tokens)
-            })
         {
             return Err("invalid delegation call reservation");
         }
@@ -254,8 +292,10 @@ pub struct ReviewCallAuthority {
     pub request_sha256: String,
     pub model_destination: desk_agent_protocol::data_lineage::DestinationIdentity,
     pub root_conversation_id: String,
+    /// The main conversation's source, when its budget pays for the review.
     pub group_id: Option<String>,
-    pub task_id: Option<String>,
+    /// The subagent whose action is reviewed; its quota pays for the review.
+    pub subagent_id: Option<String>,
     pub conversation_id: String,
     pub actor_id: String,
     pub device_id: String,
@@ -290,7 +330,7 @@ impl ReviewCallAuthority {
             || !valid_device_audience
             || !valid_review_device
             || self.group_id.as_ref().is_some_and(|id| !valid_id(id))
-            || self.task_id.as_ref().is_some_and(|id| !valid_id(id))
+            || self.subagent_id.as_ref().is_some_and(|id| !valid_id(id))
             || [
                 self.lease_epoch,
                 self.lease_deadline_ms,
@@ -333,8 +373,8 @@ impl ReviewCallAuthority {
             || self
                 .source_epoch
                 .is_some_and(|epoch| epoch == 0 || epoch > i64::MAX as u64)
-            || self.task_id.is_some() == (self.root_conversation_id == self.conversation_id)
-            || self.task_id.is_some() && self.group_id.is_none()
+            || self.subagent_id.is_some() == (self.root_conversation_id == self.conversation_id)
+            || self.subagent_id.is_some() && self.group_id.is_some()
         {
             return Err("invalid independent review authority");
         }
@@ -377,15 +417,15 @@ mod tests {
                 profile_revision: 1,
             },
             root_conversation_id: "root".into(),
-            group_id: Some("group".into()),
-            task_id: Some("task".into()),
+            group_id: None,
+            subagent_id: Some("subagent".into()),
             conversation_id: "child".into(),
             actor_id: "1".into(),
             device_id: "1".into(),
             review_device_id: "1".into(),
             input_revision: 1,
             control_revision: 1,
-            source_epoch: Some(1),
+            source_epoch: None,
         }
     }
     #[test]
@@ -422,12 +462,13 @@ mod tests {
             reservation_id: "reservation".into(),
             logical_call_id: "review:candidate".into(),
             root_conversation_id: "root".into(),
-            group_id: "group".into(),
             conversation_id: "child".into(),
-            task_id: Some("task".into()),
+            ledger: CallLedger::SubAgent {
+                subagent_id: "subagent".into(),
+                activation: 1,
+            },
             kind: DelegationCallKind::ApprovalReview,
             arguments_sha256: "b".repeat(64),
-            source_epoch: 1,
             input_revision: 1,
             control_revision: 1,
             planning_lease_token: None,
@@ -437,7 +478,6 @@ mod tests {
                 tokens: 5000,
                 ..Default::default()
             },
-            source_goal_upper: None,
         }
     }
     #[test]
@@ -529,15 +569,19 @@ mod tests {
         let mut other_control = original.clone();
         other_control.control_revision += 1;
         assert!(other_control.validate().is_err());
-        let mut other_source = original.clone();
-        other_source.source_epoch += 1;
-        assert!(other_source.validate().is_err());
+        let mut other_subagent = original.clone();
+        other_subagent.ledger = CallLedger::SubAgent {
+            subagent_id: "other".into(),
+            activation: 1,
+        };
+        assert!(other_subagent.validate().is_err());
         let mut other_body = original.clone();
         other_body.arguments_sha256 = "c".repeat(64);
         assert!(other_body.validate().is_err());
-        let mut no_task_source = original.clone();
-        no_task_source.review_authority.as_mut().unwrap().group_id = None;
-        assert!(no_task_source.validate().is_err());
+        // A subagent's review is paid by its quota, never a source ledger.
+        let mut source_paid = original.clone();
+        source_paid.review_authority.as_mut().unwrap().group_id = Some("group".into());
+        assert!(source_paid.validate().is_err());
         let mut invalid_destination = original.clone();
         invalid_destination
             .review_authority
@@ -579,7 +623,7 @@ mod admission_reason_tests {
 
     #[test]
     fn closed_reasons_round_trip_without_turning_internal_errors_into_budget_exhaustion() {
-        for reason in [CallRejection::SourceExpired, CallRejection::TaskExpired]
+        for reason in [CallRejection::SourceExpired]
             .into_iter()
             .chain(BudgetDimension::ALL.into_iter().map(CallRejection::Budget))
         {
@@ -599,10 +643,6 @@ mod admission_reason_tests {
         assert_eq!(
             CallRejection::from_reserve(ReserveError::InvalidLimits),
             None
-        );
-        assert_eq!(
-            CallRejection::from_reserve(ReserveError::DeadlineReached),
-            Some(CallRejection::SourceExpired)
         );
         assert_eq!(
             CallRejection::from_storage("database connection failed"),

@@ -1096,7 +1096,7 @@ async fn personal_worker_web_request_scenario() {
         turn_id: "worker-turn".into(),
         request_id: Some("worker-request".into()),
         connection_id: None,
-        trigger_origin: desk_diagnose_core::session::TriggerOrigin::DelegatedTask,
+        trigger_origin: desk_diagnose_core::session::TriggerOrigin::SubAgentMailbox,
         now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
     };
     let crate::agent_subagent_store::SubAgentClaimOutcome::Claimed(claimed) = store

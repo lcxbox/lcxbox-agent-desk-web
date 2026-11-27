@@ -104,7 +104,7 @@ async fn live_project_model_subagent_completion() {
         turn_id: "final-report".into(),
         request_id: None,
         connection_id: None,
-        trigger_origin: desk_diagnose_core::session::TriggerOrigin::DelegatedTask,
+        trigger_origin: desk_diagnose_core::session::TriggerOrigin::SubAgentMailbox,
         now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
     };
     let SubAgentClaimOutcome::Claimed(claimed) = tasks
