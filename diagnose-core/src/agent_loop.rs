@@ -665,37 +665,6 @@ pub async fn run_preclaimed_subagent_turn(
     drive_claimed(deps, session, turn_id, None, sink).await
 }
 
-/// A subagent's interpretation of a background command result has its own
-/// qualified claim. It cannot dispatch tools or read the mailbox.
-pub async fn run_preclaimed_child_completion(
-    deps: &LoopDeps<'_>,
-    session: PersistedAgentSession,
-    sink: &mut dyn TurnSink,
-) -> Result<LoopOutcome, AgentError> {
-    if session.agent_role.subagent().is_none()
-        || !session.turn_state.is_active()
-        || session.lease_token == 0
-        || deps.heartbeat.is_none()
-        || deps.model.command_completion_event_id().is_none()
-        || !matches!(
-            session.trigger_origin,
-            TriggerOrigin::ExecCompletion
-                | TriggerOrigin::WorkCompletion {
-                    kind: crate::session::WorkKind::AgentExec
-                }
-        )
-    {
-        return Err(crate::subagent::invalid(
-            "child command interpretation requires its original qualified claim",
-        ));
-    }
-    let turn_id = session
-        .current_turn_id
-        .clone()
-        .ok_or_else(|| crate::subagent::invalid("child interpretation has no turn identity"))?;
-    drive_claimed(deps, session, turn_id, None, sink).await
-}
-
 /// Run a main conversation turn whose claim appended subagent updates. It
 /// is an ordinary planning turn under the conversation's current source.
 pub async fn run_preclaimed_subagent_completion(
