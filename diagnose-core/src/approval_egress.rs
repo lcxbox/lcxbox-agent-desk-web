@@ -130,7 +130,7 @@ pub fn authorize_permission_review_egress(
         let expected_trust = if message.role == ChatRole::User
             && !crate::permission_resume::is_resume_control_message(message)
         {
-            ApprovalEvidenceTrust::OwnerInstruction
+            ApprovalEvidenceTrust::instruction_for(session)
         } else {
             ApprovalEvidenceTrust::UntrustedContent
         };
@@ -318,7 +318,7 @@ pub fn authorize_source_review_egress(
         let expected_trust = if message.role == ChatRole::User
             && !crate::permission_resume::is_resume_control_message(message)
         {
-            ApprovalEvidenceTrust::OwnerInstruction
+            ApprovalEvidenceTrust::instruction_for(session)
         } else {
             ApprovalEvidenceTrust::UntrustedContent
         };

@@ -307,7 +307,7 @@ pub fn is_subagent_input(message: &ChatMessage) -> bool {
 
 /// Take entries in order until the page bounds are reached; at least one is
 /// always taken so an oversized entry cannot block the mailbox.
-pub fn page<'a>(entries: &'a [ClaimedEntry]) -> &'a [ClaimedEntry] {
+pub fn page(entries: &[ClaimedEntry]) -> &[ClaimedEntry] {
     let mut bytes = 0;
     let mut taken = 0;
     for entry in entries.iter().take(super::MAX_CLAIMED_ENTRIES) {
@@ -426,7 +426,7 @@ mod tests {
                 unfinished_tasks: 1,
             },
         );
-        assert!(subagent_input("input-2", "turn", &[update.clone()]).is_err());
+        assert!(subagent_input("input-2", "turn", std::slice::from_ref(&update)).is_err());
         assert!(subagent_input("input-3", "turn", &[]).is_err());
         let notice = main_notification("notice", &[update]).unwrap();
         assert_eq!(notice.role, ChatRole::SystemEvent);
