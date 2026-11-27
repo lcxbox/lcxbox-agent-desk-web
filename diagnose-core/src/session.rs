@@ -1160,32 +1160,38 @@ impl PersistedAgentSession {
                 ));
             }
         }
-        if session.agent_role.workbench_id().is_some_and(|id| {
-            !crate::subagent::valid_id(id)
-                || session.surface != AgentSessionSurface::AiAgent
-                || !session.device_id.is_empty()
-                || match session.agent_role.workbench_request_id() {
-                    Some(request) => {
-                        !crate::native_ids::is(crate::native_ids::Kind::AgentMainRequest, request)
-                            || crate::native_ids::workbench_work_conversation(
+        // A workbench coordinator and its works; a work's subagent carries the
+        // workbench id only to find its devices.
+        if session.agent_role.subagent().is_none()
+            && session.agent_role.workbench_id().is_some_and(|id| {
+                !crate::subagent::valid_id(id)
+                    || session.surface != AgentSessionSurface::AiAgent
+                    || !session.device_id.is_empty()
+                    || match session.agent_role.workbench_request_id() {
+                        Some(request) => {
+                            !crate::native_ids::is(
+                                crate::native_ids::Kind::AgentMainRequest,
+                                request,
+                            ) || crate::native_ids::workbench_work_conversation(
                                 &session.actor_id,
                                 id,
                                 request,
                             ) != session.conversation_id
-                            || session.input_revision > 1
+                                || session.input_revision > 1
+                        }
+                        None => id != session.conversation_id || session.input_revision != 0,
                     }
-                    None => id != session.conversation_id || session.input_revision != 0,
-                }
-                || session.permission_requests.iter().any(|request| {
-                    request.items.iter().any(|item| {
-                        !session.agent_role.allows_effect(
-                            crate::registry::ToolEffect::from_capability_effect(
-                                item.expected_effect,
-                            ),
-                        )
+                    || session.permission_requests.iter().any(|request| {
+                        request.items.iter().any(|item| {
+                            !session.agent_role.allows_effect(
+                                crate::registry::ToolEffect::from_capability_effect(
+                                    item.expected_effect,
+                                ),
+                            )
+                        })
                     })
-                })
-        }) {
+            })
+        {
             return Err(SessionDecodeError::InvalidDynamicRun(
                 "invalid workbench coordination session".into(),
             ));
@@ -4540,6 +4546,43 @@ mod tests {
     /// A `User` claim starts a fresh chain (its turn id) and zeroes the budget; a
     /// following `ExecCompletion` claim keeps the chain id and spends one budget per
     /// claim; the next `User` claim resets both again.
+    #[test]
+    fn a_workbench_work_subagent_session_round_trips() {
+        let request = crate::native_ids::stable(crate::native_ids::Kind::AgentMainRequest, &"r");
+        let mut work = PersistedAgentSession::new(
+            crate::native_ids::workbench_work_conversation("1", "workbench", &request),
+            "1",
+            "",
+            1,
+            AgentScope {
+                granted: Vec::new(),
+                mode: desk_agent_protocol::ExecutionMode::ReadOnly,
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-11-26T00:00:00Z",
+        );
+        work.surface = AgentSessionSurface::AiAgent;
+        work.agent_role = crate::subagent::AgentRole::Coordinator {
+            workbench_id: "workbench".into(),
+            request_id: Some(request),
+            issue_source: None,
+        };
+        let identity = crate::subagent::SubAgentIdentity::of_root("subagent", &work).unwrap();
+        assert_eq!(identity.workbench_id.as_deref(), Some("workbench"));
+        let child = PersistedAgentSession::new_subagent(
+            "child",
+            &work,
+            identity,
+            &[],
+            "2026-11-26T00:00:00Z",
+        )
+        .unwrap();
+        let decoded =
+            PersistedAgentSession::decode_json(&child.encode_json_for_storage().unwrap()).unwrap();
+        assert_eq!(decoded.agent_role, child.agent_role);
+    }
+
     #[test]
     fn no_review_eligibility_is_fixed_per_conversation() {
         let mut conversation = session();

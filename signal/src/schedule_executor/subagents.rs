@@ -1,16 +1,14 @@
-//! Child planning and root result delivery release independent session leases.
+//! Start subagent mailbox turns and main-conversation wakes. Each turn holds
+//! only its own conversation's lease.
 use super::*;
-use crate::agent_subagent_store::{ParentWaitResolution, SubAgentStore};
-use desk_agent_data_store::entity::{agent_delegation_group, agent_subagent_run};
+use crate::agent_subagent_store::{MailboxCandidate, SubAgentStore, SubAgentTurn, WakeCandidate};
 use desk_diagnose_core::future::phase;
-use desk_diagnose_core::subagent::device_wait::DeviceWaitStatus;
 use std::time::Instant;
 
 impl SignalScheduleExecutor {
     pub(super) async fn run_subagent_tasks(self) {
-        let store = crate::agent_subagent_store::SubAgentStore::new(self.db.clone());
+        let store = SubAgentStore::new(self.db.clone());
         let mut cursor = 0;
-        let mut expiry_cursor = 0;
         let mut source_cleanup_cursor = 0;
         loop {
             match store
@@ -45,107 +43,43 @@ impl SignalScheduleExecutor {
                     log::warn!("[subagent-executor] withdrawn source scan unavailable: {error}");
                 }
             }
-            match store
-                .expired_task_candidates(expiry_cursor, BATCH_SIZE)
-                .await
-            {
-                Ok(rows) => {
-                    expiry_cursor = if rows.len() == BATCH_SIZE as usize {
-                        rows.last().map_or(0, |row| row.id)
-                    } else {
-                        0
-                    };
-                    for row in rows {
-                        if let Err(error) = store.expire_task(&row.task_id).await {
-                            log::warn!(
-                                "[subagent-executor] task {} expiry unavailable: {}",
-                                row.task_id,
-                                error
-                            );
-                        }
-                    }
-                }
-                Err(error) => {
-                    expiry_cursor = 0;
-                    log::warn!("[subagent-executor] expiry scan unavailable: {error}");
-                }
-            }
             if self.gate.is_enabled() {
-                match store.queued_task_candidates(cursor, BATCH_SIZE).await {
-                    Ok(candidates) => {
-                        cursor = if candidates.len() == BATCH_SIZE as usize {
-                            candidates.last().map_or(0, |row| row.id)
-                        } else {
-                            0
-                        };
-                        let mut tasks = stream::iter(
-                            candidates
-                                .into_iter()
-                                .map(|row| phase(|| self.process_subagent_task(&store, row))),
-                        )
-                        .buffer_unordered(LOCAL_CONCURRENCY);
-                        while tasks.next().await.is_some() {}
+                match store.mailbox_candidates(cursor, BATCH_SIZE).await {
+                    Ok((candidates, next)) => {
+                        cursor = next.unwrap_or(0);
+                        let mut turns =
+                            stream::iter(candidates.into_iter().map(|candidate| {
+                                phase(|| self.process_mailbox(&store, candidate))
+                            }))
+                            .buffer_unordered(LOCAL_CONCURRENCY);
+                        while turns.next().await.is_some() {}
                     }
                     Err(error) => {
                         cursor = 0;
-                        log::warn!("[subagent-executor] candidate scan unavailable: {error}");
+                        log::warn!("[subagent-executor] mailbox scan unavailable: {error}");
                     }
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    }
-
-    /// Receipt reconciliation does not depend on the model/automation gate.
-    pub(super) async fn run_subagent_recovery(self) {
-        let store = crate::agent_subagent_store::SubAgentStore::new(self.db.clone());
-        let mut cursor = 0;
-        loop {
-            match store.recovery_candidates(cursor, BATCH_SIZE).await {
-                Ok(rows) => {
-                    cursor = if rows.len() == BATCH_SIZE as usize {
-                        rows.last().map_or(0, |row| row.id)
-                    } else {
-                        0
-                    };
-                    for row in rows {
-                        if let Err(error) = phase(|| store.reconcile_task(&row.task_id)).await {
-                            log::warn!(
-                                "[subagent-executor] task {} reconciliation unavailable: {}",
-                                row.task_id,
-                                error
-                            );
-                        }
-                    }
-                }
-                Err(error) => {
-                    cursor = 0;
-                    log::warn!("[subagent-executor] recovery scan unavailable: {error}");
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
 
     pub(super) async fn run_subagent_waits(self) {
-        let store = crate::agent_subagent_store::SubAgentStore::new(self.db.clone());
-        let mut cursor = 0;
+        let store = SubAgentStore::new(self.db.clone());
         loop {
             if self.gate.is_enabled() {
-                match store.root_wait_candidates(cursor, BATCH_SIZE).await {
-                    Ok((candidates, next_cursor)) => {
-                        cursor = next_cursor.unwrap_or(0);
-                        let mut tasks = stream::iter(
+                match store.wake_candidates(BATCH_SIZE).await {
+                    Ok(candidates) => {
+                        let mut wakes = stream::iter(
                             candidates
                                 .into_iter()
-                                .map(|row| phase(|| self.process_subagent_wait(&store, row))),
+                                .map(|candidate| phase(|| self.process_wake(&store, candidate))),
                         )
                         .buffer_unordered(LOCAL_CONCURRENCY);
-                        while tasks.next().await.is_some() {}
+                        while wakes.next().await.is_some() {}
                     }
                     Err(error) => {
-                        cursor = 0;
-                        log::warn!("[subagent-executor] root scan unavailable: {error}");
+                        log::warn!("[subagent-executor] wake scan unavailable: {error}");
                     }
                 }
             }
@@ -153,121 +87,78 @@ impl SignalScheduleExecutor {
         }
     }
 
-    async fn selected_wait_device_status(&self, device: &str) -> DeviceWaitStatus {
+    /// Whether the device a subagent waits for is online with its agent
+    /// enabled and ready.
+    async fn wait_device_ready(&self, device: &str) -> bool {
         let connections = self.connections.read().await;
         let Some(connection) = connections
             .current_oss_server(device)
             .filter(|connection| !connection.lifecycle.is_retired())
         else {
-            return DeviceWaitStatus::Waiting;
+            return false;
         };
-        let Some(settings) = connection.model.ai_agent_settings.as_ref() else {
-            return DeviceWaitStatus::Waiting;
-        };
-        if !settings.enabled {
-            return DeviceWaitStatus::Unavailable;
-        }
-        let ready = crate::computer_use_readiness::global_computer_use_readiness_cache()
-            .get_fresh(&connection.model.connection_id, jiff::Timestamp::now())
-            .is_some();
-        if ready {
-            DeviceWaitStatus::Ready
-        } else {
-            DeviceWaitStatus::Waiting
-        }
+        connection
+            .model
+            .ai_agent_settings
+            .as_ref()
+            .is_some_and(|settings| settings.enabled)
+            && crate::computer_use_readiness::global_computer_use_readiness_cache()
+                .get_fresh(&connection.model.connection_id, jiff::Timestamp::now())
+                .is_some()
     }
 
-    async fn delegated_device_available(&self, device: &str) -> bool {
-        let connections = self.connections.read().await;
-        let mut targets = connections.values().filter(|target| {
-            target.auth_context.auth_kind == AuthKind::TokenAuth
-                && target.auth_context.remote_desk_type == RemoteDeskTypeEnum::Server
-                && target.client_id.as_deref() == Some(device)
-        });
-        targets.next().is_some() && targets.next().is_none()
-    }
-
-    async fn process_subagent_task(&self, store: &SubAgentStore, row: agent_subagent_run::Model) {
-        if !self.subagent_backoff.is_ready(&row.task_id, Instant::now()) {
+    async fn process_mailbox(&self, store: &SubAgentStore, candidate: MailboxCandidate) {
+        let key = candidate.session.conversation_id.clone();
+        if !self.subagent_backoff.is_ready(&key, Instant::now()) {
             return;
         }
-        if row.state == "waiting_resource" {
-            let Ok(run) = crate::agent_subagent_store::decode_run(&row) else {
-                return;
-            };
-            let device = run.resource_device_id();
-            let availability = if let Some((target, _)) = run.waiting_target() {
-                self.selected_wait_device_status(&target.device_id).await
-            } else if let Some(device) = device
-                && self.delegated_device_available(device).await
-            {
-                DeviceWaitStatus::Ready
-            } else {
-                DeviceWaitStatus::Waiting
-            };
-            if !phase(|| store.retry_resource_task(&row.task_id, device, availability))
-                .await
-                .unwrap_or(false)
-            {
-                return;
-            }
-        }
-        let succeeded = match phase(|| store.child_runtime_candidate(&row.task_id)).await {
-            Ok(Some(runtime)) => phase(|| self.drive_subagent(runtime)).await,
-            Ok(None) => true,
-            Err(error) => {
-                log::warn!(
-                    "[subagent-executor] task {} unavailable: {}",
-                    row.task_id,
-                    error
-                );
-                false
-            }
+        let device_ready = match &candidate.waiting_device {
+            Some(device) if !device.is_empty() => self.wait_device_ready(device).await,
+            Some(_) => false,
+            None => false,
         };
-        self.settle_subagent_attempt(&row.task_id, succeeded);
-    }
-
-    async fn process_subagent_wait(
-        &self,
-        store: &SubAgentStore,
-        row: agent_delegation_group::Model,
-    ) {
-        if !self
-            .subagent_backoff
-            .is_ready(&row.root_conversation_id, Instant::now())
+        if !candidate.has_input && !device_ready && candidate.waiting_device.as_deref() != Some("")
         {
             return;
         }
-        let subject = (&row.root_conversation_id, &row.actor_id, &row.device_id);
-        let succeeded =
-            match phase(|| store.resolve_parent_wait(subject.0, subject.1, subject.2)).await {
-                Ok(ParentWaitResolution::Ready(_) | ParentWaitResolution::NotWaiting) => {
-                    match phase(|| store.parent_runtime_candidate(subject.0, subject.1, subject.2))
-                        .await
-                    {
-                        Ok(Some(runtime)) => phase(|| self.drive_subagent(runtime)).await,
-                        Ok(None) => true,
-                        Err(error) => {
-                            log::warn!(
-                                "[subagent-executor] root {} unavailable: {}",
-                                row.root_conversation_id,
-                                error
-                            );
-                            false
-                        }
-                    }
-                }
-                Ok(_) => true,
-                Err(error) => {
-                    log::warn!(
-                        "[subagent-executor] root wait {} unavailable: {}",
-                        row.root_conversation_id,
-                        error
-                    );
-                    false
-                }
-            };
-        self.settle_subagent_attempt(&row.root_conversation_id, succeeded);
+        let succeeded = self
+            .drive_subagent(SubAgentTurn::Child {
+                session: candidate.session,
+                device_ready,
+                read_context: candidate.read_context,
+            })
+            .await;
+        if succeeded && let Err(error) = phase(|| store.notice_after_turn(&key, false)).await {
+            log::warn!("[subagent-executor] subagent {key} notice unavailable: {error}");
+        }
+        self.settle_subagent_attempt(&key, succeeded);
+    }
+
+    async fn process_wake(&self, store: &SubAgentStore, candidate: WakeCandidate) {
+        let key = candidate.root_conversation_id.clone();
+        if !self.subagent_backoff.is_ready(&key, Instant::now()) {
+            return;
+        }
+        let session = match phase(|| {
+            store.main_session(
+                &candidate.root_conversation_id,
+                &candidate.actor_id,
+                &candidate.device_id,
+            )
+        })
+        .await
+        {
+            Ok(session) => session,
+            Err(error) => {
+                log::warn!("[subagent-executor] root {key} unavailable: {error}");
+                self.settle_subagent_attempt(&key, false);
+                return;
+            }
+        };
+        let succeeded = self
+            .drive_subagent(SubAgentTurn::MainWake { session })
+            .await;
+        self.settle_subagent_attempt(&key, succeeded);
     }
 
     fn settle_subagent_attempt(&self, key: &str, succeeded: bool) {
@@ -278,63 +169,38 @@ impl SignalScheduleExecutor {
         }
     }
 
-    /// Returns whether this attempt ended without an unresolved failure.
-    async fn drive_subagent(
-        &self,
-        runtime: desk_diagnose_core::subagent::runtime::RuntimeTurn,
-    ) -> bool {
-        let conversation_id = runtime.session().conversation_id.clone();
-        let store = crate::agent_subagent_store::SubAgentStore::new(self.db.clone());
-        if matches!(
-            &runtime,
-            desk_diagnose_core::subagent::runtime::RuntimeTurn::Child { .. }
-        ) && !runtime.session().device_id.is_empty()
-            && !self
-                .delegated_device_available(&runtime.session().device_id)
-                .await
-        {
-            let _ = phase(|| {
-                store.defer_child_candidate(
-                    &runtime,
-                    Some(desk_diagnose_core::subagent::SubAgentWaitReason::DeviceUnavailable),
-                    None,
-                )
-            })
-            .await;
-            return true;
-        }
-        let candidate = runtime.clone();
+    /// Returns whether this attempt ended without an unresolved failure. A
+    /// subagent that ran out of quota tells its main agent.
+    async fn drive_subagent(&self, turn: SubAgentTurn) -> bool {
+        let conversation_id = turn.session().conversation_id.clone();
+        let child = matches!(turn, SubAgentTurn::Child { .. });
         let connections = self.connections.clone();
         let db = self.db.clone();
         let gate = self.gate.clone();
         match owned_task::run(phase(|| async move {
-            crate::ai_agent_orchestrator::resume_subagent_turn(connections, db, &gate, runtime)
-                .await
+            crate::ai_agent_orchestrator::resume_subagent_turn(connections, db, &gate, turn).await
         }))
         .await
         {
             Ok(Ok(_)) => true,
             Ok(Err(error)) => {
-                if error.kind == desk_agent_protocol::AgentErrorKind::ModelRejected {
-                    let _ = phase(|| {
-                        store.defer_child_candidate(
-                            &candidate,
-                            None,
-                            Some("delegated_model_rejected"),
-                        )
-                    })
-                    .await;
-                } else if error.kind == desk_agent_protocol::AgentErrorKind::ModelUnavailable
-                    && error.retryable
+                if child
+                    && matches!(
+                        desk_diagnose_core::subagent::reservation::CallRejection::from_error(
+                            &error
+                        ),
+                        Some(desk_diagnose_core::subagent::reservation::CallRejection::Budget(_))
+                    )
                 {
-                    let _ = phase(|| {
-                        store.defer_child_candidate(
-                            &candidate,
-                            Some(desk_diagnose_core::subagent::SubAgentWaitReason::ModelCapacity),
-                            None,
-                        )
-                    })
-                    .await;
+                    let store = SubAgentStore::new(self.db.clone());
+                    if let Err(error) =
+                        phase(|| store.notice_after_turn(&conversation_id, true)).await
+                    {
+                        log::warn!(
+                            "[subagent-executor] subagent {conversation_id} quota notice unavailable: {error}"
+                        );
+                    }
+                    return true;
                 }
                 log::warn!(
                     "[subagent-executor] turn {} deferred: {}",

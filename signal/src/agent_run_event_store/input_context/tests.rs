@@ -945,45 +945,27 @@ fn handled_control_recovery_fits_explicit_small_stacks() {
     }
 }
 
-/// A child reads the objects its main conversation selected when it delegated,
-/// only while the owner still keeps them selected there.
+/// A subagent reads the objects its main agent sent with its task, only while
+/// the owner still keeps them selected in the main conversation.
 #[tokio::test]
-async fn a_child_reads_only_the_objects_its_main_conversation_selected_and_still_keeps() {
-    use desk_diagnose_core::subagent::{
-        DelegatedTaskBinding, DelegationSource,
-        creation::{CreationEnvelope, TaskCreationEnvelope},
-    };
+async fn a_subagent_reads_only_the_objects_its_main_agent_sent_and_the_owner_keeps() {
+    use desk_agent_data_store::subagent_store;
     use sea_orm::{ActiveModelTrait, Set};
     let store = setup("sqlite::memory:").await;
     let chosen = attach(&store, "first", ObjectKind::File).await;
     let params = input("message", vec![chosen.clone()]);
     store.append_user_followup(&params).await.unwrap();
     let selection = params.read_context.clone().unwrap();
-    let mut child = PersistedAgentSession::new_subagent(
+    let mut child = PersistedAgentSession::subagent_for_test(
         "sa_child",
         "1",
         "device",
-        desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
-        params.current_scope.clone(),
-        DelegatedTaskBinding {
-            targets: vec![desk_diagnose_core::dynamic_run::AgentInputTarget::fixed(
-                "device".into(),
-            )],
-            root_conversation_id: "run".into(),
-            group_id: "group".into(),
-            task_id: "task".into(),
-            source: DelegationSource::UserInput { input_revision: 1 },
-            objective: "Read the chosen object".into(),
-            acceptance_criteria: vec!["Report".into()],
-            input_revision: 1,
-            control_revision: 1,
-            source_epoch: 1,
-            deadline_ms: 1_799_999_999_999,
-        },
-        desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
-    )
-    .unwrap();
-    child.surface = AgentSessionSurface::AiAgent;
+        "run",
+        &[desk_diagnose_core::dynamic_run::AgentInputTarget::fixed(
+            "device".into(),
+        )],
+    );
+    child.input_revision = 1;
     agent_session::ActiveModel {
         conversation_id: Set(child.conversation_id.clone()),
         actor_id: Set("1".into()),
@@ -1001,58 +983,58 @@ async fn a_child_reads_only_the_objects_its_main_conversation_selected_and_still
     .insert(&store.db)
     .await
     .unwrap();
-    let creation = TaskCreationEnvelope {
-        source: CreationEnvelope {
-            root_conversation_id: "run".into(),
-            actor_id: "1".into(),
-            device_id: "device".into(),
-            targets: vec![desk_diagnose_core::dynamic_run::AgentInputTarget::fixed(
-                "device".into(),
-            )],
-            main_request_id: None,
-            source: DelegationSource::UserInput { input_revision: 1 },
-            parent_input_revision: 1,
-            parent_control_revision: 1,
-            owner_requirement: params.message.clone(),
-            scheduled_source: None,
-            original_read_context: Some(selection.clone()),
-            model_destination: destination(),
-            agent_seed: None,
+    let label = params.message.data_envelope.clone().unwrap();
+    let (subagent, _) = subagent_store::create_on(
+        &store.db,
+        subagent_store::NewSubAgent {
+            subagent_id: "subagent",
+            child_conversation_id: "sa_child",
+            root_conversation_id: "run",
+            actor_id: "1",
+            device_id: "device",
+            origin_key: "create-call",
+            name: "reader",
+            instructions: "Read the chosen object",
+            devices: None,
+            creation_label: &label,
+            limits: crate::subagent_policy::read(&store.db)
+                .await
+                .unwrap()
+                .limits,
+            now_ms: 0,
         },
-        instruction: desk_diagnose_core::chat::ChatMessage::text(
-            "task-instruction",
-            desk_diagnose_core::chat::ChatRole::SystemEvent,
-            "{}",
-        ),
-        input_envelopes: Vec::new(),
-        response_locale: None,
-    };
-    crate::entity::agent_subagent_run::ActiveModel {
-        task_id: Set("task".into()),
-        child_conversation_id: Set(child.conversation_id.clone()),
-        worker_id: Set("worker".into()),
-        root_conversation_id: Set("run".into()),
-        group_id: Set("group".into()),
-        actor_id: Set("1".into()),
-        device_id: Set("device".into()),
-        origin_kind: Set("subagent_creation".into()),
-        origin_ref: Set("call".into()),
-        creation_arguments_sha256: Set("digest".into()),
-        creation_envelope_json: Set(serde_json::to_string(&creation).unwrap()),
-        state: Set("running".into()),
-        input_revision: Set(1),
-        control_revision: Set(1),
-        source_epoch: Set(1),
-        state_revision: Set(1),
-        state_json: Set("{}".into()),
-        deadline_ms: Set(1_799_999_999_999),
-        created_at: Set(0),
-        updated_at: Set(0),
-        ..Default::default()
-    }
-    .insert(&store.db)
+    )
     .await
     .unwrap();
+    subagent_store::assign_on(
+        &store.db,
+        &subagent,
+        "task",
+        "group",
+        "assign-call",
+        &desk_diagnose_core::subagent::tools::AssignRequest {
+            subagent_id: "subagent".into(),
+            title: "Read the chosen object".into(),
+            details: "Report what it says".into(),
+            acceptance_criteria: vec!["Report".into()],
+        },
+        &label,
+        Some(selection.clone()),
+        0,
+    )
+    .await
+    .unwrap();
+    let pending = subagent_store::pending_on(
+        &store.db,
+        desk_diagnose_core::subagent::mailbox::MailboxDirection::ToSubAgent,
+        "subagent",
+        8,
+    )
+    .await
+    .unwrap();
+    subagent_store::consume_on(&store.db, &pending, "child-turn", 1)
+        .await
+        .unwrap();
     let read = |selection: ReadContextSelection| {
         let store = &store;
         let revision = child.input_revision;
@@ -1074,12 +1056,8 @@ async fn a_child_reads_only_the_objects_its_main_conversation_selected_and_still
                 .await
         }
     };
-    assert_eq!(
-        creation.source.child_read_context(),
-        Some(selection.clone())
-    );
     read(selection.clone()).await.unwrap();
-    // Only the delegated selection, not one the child names itself.
+    // Only the selection its main agent sent, not one the subagent names.
     let mut other = selection.clone();
     other.object_attachments.clear();
     assert!(read(other).await.is_err());

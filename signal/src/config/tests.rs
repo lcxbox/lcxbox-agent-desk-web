@@ -323,8 +323,9 @@ async fn policy_compare_and_swap_preserves_other_sections() {
     let request = desk_agent_protocol::ai_agent::subagent_policy::UpdateSubAgentPolicy {
         expected_revision: initial.revision,
         limits: desk_agent_protocol::ai_agent::subagent_policy::SubAgentLimits {
-            max_unfinished_per_root: 8,
-            max_task_duration_minutes: 45,
+            max_subagents_per_root: 8,
+            activation_model_calls: 45,
+            activation_tool_calls: 60,
         },
     };
     let (first, second) = tokio::join!(
@@ -342,8 +343,9 @@ async fn policy_compare_and_swap_preserves_other_sections() {
     .await
     .unwrap();
     let saved = db.config_read().await;
-    assert_eq!(saved.subagent_policy.limits.max_unfinished_per_root, 8);
-    assert_eq!(saved.subagent_policy.limits.max_task_duration_minutes, 45);
+    assert_eq!(saved.subagent_policy.limits.max_subagents_per_root, 8);
+    assert_eq!(saved.subagent_policy.limits.activation_model_calls, 45);
+    assert_eq!(saved.subagent_policy.limits.activation_tool_calls, 60);
     assert_eq!(saved.usage_retention.turn_days, 7);
 }
 

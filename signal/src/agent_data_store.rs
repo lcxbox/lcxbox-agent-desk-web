@@ -203,7 +203,7 @@ pub(crate) async fn accept_input_on<C: ConnectionTrait + ConfigConnection>(
     now_unix_ms: u64,
 ) -> Result<(), DbErr> {
     if session.surface != AgentSessionSurface::AiAgent
-        || session.agent_role.binding().is_some()
+        || session.agent_role.subagent().is_some()
         || session.actor_id != crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string()
     {
         return Err(invalid(

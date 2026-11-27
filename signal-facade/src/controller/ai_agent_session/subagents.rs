@@ -1,36 +1,47 @@
-//! The same one-level delegation API shape for OSS Signal and Manager.
+//! The same subagent API shape for OSS Signal and Manager. The main
+//! conversation's snapshot lists its subagents; a subagent's conversation,
+//! questions and approvals use the ordinary session APIs.
 
 pub use desk_agent_protocol::ai_agent::subagent::{
-    AiAgentStopControl, AiAgentStopResult, AiAgentSubAgentControl, AiAgentSubAgentEvent,
-    AiAgentSubAgentPage, AiAgentSubAgentResult, AiAgentSubAgentSummary,
+    AiAgentStopControl, AiAgentStopResult, AiAgentSubAgentSummary, AiAgentSubAgentTask,
+    AiAgentSubAgentTaskPage,
 };
 use serde::Deserialize;
 use utoipa::ToSchema;
 
+/// One subagent's tasks, newest first.
 #[derive(Debug, Deserialize, ToSchema)]
-pub struct AiAgentSubAgentsQuery {
+pub struct AiAgentSubAgentTasksQuery {
     pub connection: String,
     pub conversation: Option<String>,
     pub session: Option<String>,
+    pub subagent_id: String,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
 }
 
+/// The owner cancels one task; the subagent and the main agent are told.
 #[derive(Debug, Deserialize, ToSchema)]
-pub struct AiAgentSubAgentQuery {
+#[serde(deny_unknown_fields)]
+pub struct AiAgentSubAgentTaskCancelBody {
     pub connection: String,
     pub conversation: Option<String>,
     pub session: Option<String>,
+    pub subagent_id: String,
     pub task_id: String,
-    pub before_report_seq: Option<u64>,
+    pub expected_revision: u64,
 }
 
+/// The owner deletes a subagent: its unfinished tasks are cancelled and its
+/// current work stops.
 #[derive(Debug, Deserialize, ToSchema)]
-pub struct AiAgentSubAgentControlBody {
+#[serde(deny_unknown_fields)]
+pub struct AiAgentSubAgentDeleteBody {
     pub connection: String,
     pub conversation: Option<String>,
     pub session: Option<String>,
-    pub control: AiAgentSubAgentControl,
+    pub subagent_id: String,
+    pub expected_version: u64,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -104,15 +115,16 @@ pub struct AiAgentDirectoryControlBody {
     pub operation: AiAgentDirectoryControlAction,
 }
 
+/// Advance the owner's read position of one subagent to what was displayed.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AiAgentSubAgentReadBody {
     pub connection: String,
     pub conversation: Option<String>,
     pub session: Option<String>,
-    pub task_id: String,
-    /// Marks only UI notifications at or before the revision displayed by the owner.
-    pub through_state_revision: u64,
+    pub subagent_id: String,
+    /// The last ended task the owner saw; the position never moves back.
+    pub through_seq: u64,
 }
 
 /// Idempotency is the immutable native request/generation pair, not the latest turn.

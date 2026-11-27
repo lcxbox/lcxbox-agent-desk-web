@@ -48,15 +48,6 @@ pub(crate) fn observe(id: &str, point: &'static str) {
     }
 }
 impl Probe {
-    pub(crate) fn count(&self, point: &str) -> usize {
-        self.state
-            .lock()
-            .unwrap()
-            .points
-            .get(point)
-            .copied()
-            .unwrap_or(0)
-    }
     pub(crate) fn assert_points(&self, points: &[&str]) {
         let state = self.state.lock().unwrap();
         for point in points {

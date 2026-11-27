@@ -2,7 +2,7 @@
 use super::*;
 
 impl SubAgentStore {
-    /// Select only withdrawn or expired original occurrences before LIMIT, so
+    /// Select only withdrawn or finished original occurrences before LIMIT, so
     /// long-lived healthy sources cannot starve cleanup on another instance.
     pub(crate) async fn withdrawn_scheduled_source_candidates(
         &self,
@@ -29,13 +29,7 @@ impl SubAgentStore {
             .filter(group_row::Column::SourceScheduleId.is_not_null())
             .filter(group_row::Column::SourceOccurrenceId.is_not_null())
             .filter(group_row::Column::SourceAdmission.ne("closed"))
-            .filter(
-                Condition::any()
-                    .add(group_row::Column::SourceOccurrenceId.in_subquery(withdrawn))
-                    .add(
-                        group_row::Column::DeadlineMs.lte(jiff::Timestamp::now().as_millisecond()),
-                    ),
-            )
+            .filter(group_row::Column::SourceOccurrenceId.in_subquery(withdrawn))
             .order_by_asc(group_row::Column::Id)
             .limit(limit)
             .all(&self.db)
@@ -80,7 +74,6 @@ impl SubAgentStore {
                 super::scheduled_budget::lock_historical_on(&txn, &row).await
             })
             .await?;
-            let group = decode_group(&row)?;
             let work = crate::entity::agent_schedule_run::Entity::find()
                 .filter(crate::entity::agent_schedule_run::Column::RunId.eq(root))
                 .filter(
@@ -93,7 +86,16 @@ impl SubAgentStore {
             let source_withdrawn = work.cancel_requested_at.is_some()
                 || work.failure_accounted
                 || work.finished_at.is_some()
-                || now.timestamp_millis() >= group.limits.deadline_ms;
+                || desk_agent_data_store::schedule::lock_delegation_source_authority(
+                    &txn,
+                    actor.parse::<i32>().map_err(|_| invalid())?,
+                    device,
+                    &decode_creation(&row)?
+                        .scheduled_source
+                        .ok_or_else(|| invalid())?,
+                )
+                .await
+                .is_err();
             if !source_withdrawn {
                 return Err(invalid());
             }
@@ -147,37 +149,23 @@ pub(crate) async fn close_scheduled_group_on(
         })
         .await?;
     }
-    let children =
-        desk_diagnose_core::future::boxed(|| async { super::group_children_on(txn, &group).await })
-            .await?;
+    // The run's subagents stop with it: their current work ends and the
+    // run's unfinished tasks are cancelled.
     let mut closed = 0;
-    let mut permission_ends =
-        desk_diagnose_core::model_observability::permission::PendingEnds::default();
-    for child in children {
-        let mut run = decode_run(&child)?;
-        if run.state.is_terminal() {
-            continue;
-        }
-        run.request_cancel(run.fence(), &now.to_rfc3339())
-            .map_err(|_| invalid())?;
-        run.binding.source_epoch = group.source_epoch;
-        run.settle_cancel(&now.to_rfc3339())
-            .map_err(|_| invalid())?;
-        desk_diagnose_core::future::boxed(|| async {
-            replace_run_on(txn, &child, &run, now_ms).await
-        })
-        .await?;
-        permission_ends.extend(
-            desk_diagnose_core::future::boxed(|| async {
-                synchronize_control_on(txn, &run, now_ms, false).await
-            })
-            .await?,
-        );
-        desk_diagnose_core::future::boxed(|| async {
-            append_state_event_on(txn, &group, &run, now_ms).await
+    let key = format!("schedule_closed:{}", group.group_id);
+    for child in desk_agent_data_store::subagent_store::live_on(
+        txn,
+        &group.root_conversation_id,
+        &group.actor_id,
+    )
+    .await
+    .map_err(store_error)?
+    {
+        desk_diagnose_core::future::boxed(|| {
+            super::deletion::stop_subagent_on(txn, &child, TaskActor::SourceEnded, &key, now)
         })
         .await?;
         closed += 1;
     }
-    Ok((closed, permission_ends))
+    Ok((closed, Default::default()))
 }

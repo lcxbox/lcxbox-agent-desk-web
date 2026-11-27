@@ -54,6 +54,15 @@ impl DelegationGroup {
         Ok(())
     }
 
+    /// Whether the main conversation's planning at these revisions still
+    /// works under this open source.
+    pub fn can_interpret(&self, parent_input_revision: u64, parent_control_revision: u64) -> bool {
+        self.parent_active
+            && self.source_admission == SourceAdmission::Open
+            && self.parent_input_revision == parent_input_revision
+            && self.parent_control_revision == parent_control_revision
+    }
+
     /// Whether the main conversation may still assign tasks under this source.
     pub fn admits_tasks(&self) -> bool {
         self.source_admission == SourceAdmission::Open && self.parent_active

@@ -4,7 +4,11 @@ use crate::config::connection::DatabaseTransaction;
 use crate::entity::{
     agent_delegation_reservation as reservation, agent_file_recovery_cleanup as tombstone,
 };
-use sea_orm::{QueryTrait, sea_query::OnConflict};
+use desk_agent_data_store::{
+    entity::{agent_subagent as subagent_row, agent_subagent_task as task_row},
+    subagent_store,
+};
+use sea_orm::{QuerySelect, QueryTrait, Set, sea_query::OnConflict};
 
 /// The cleanup queue is also the durable deletion tombstone. Completing file
 /// cleanup does not permit reuse of the original conversation identity.
@@ -120,11 +124,6 @@ pub(crate) async fn close_root_for_subject_on(
     now_ms: i64,
 ) -> Result<desk_diagnose_core::model_observability::permission::PendingEnds, DbErr> {
     tombstone_on(db, conversation, actor, device, now_ms).await?;
-    let mut permission_ends =
-        desk_diagnose_core::model_observability::permission::PendingEnds::default();
-    let now = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now_ms)
-        .ok_or_else(|| invalid())?
-        .to_rfc3339();
     let mut after = 0;
     loop {
         let rows = desk_diagnose_core::future::boxed(|| async {
@@ -155,60 +154,40 @@ pub(crate) async fn close_root_for_subject_on(
                 replace_group_on(db, &row, &group, now_ms).await
             })
             .await?;
-            let children = desk_diagnose_core::future::boxed(|| async {
-                run_row::Entity::find()
-                    .filter(run_row::Column::GroupId.eq(&group.group_id))
-                    .filter(run_row::Column::RootConversationId.eq(conversation))
-                    .filter(run_row::Column::ActorId.eq(actor))
-                    .filter(run_row::Column::DeviceId.eq(device))
-                    .order_by_asc(run_row::Column::Id)
-                    .all(db)
-                    .await
+        }
+    }
+    // The conversation's subagents end with it: their work stops, their
+    // tasks are cancelled and their conversations are removed too.
+    let now = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now_ms).ok_or_else(invalid)?;
+    for row in subagent_store::of_roots_on(db, &[conversation.to_owned()])
+        .await
+        .map_err(store_error)?
+    {
+        if row.actor_id != actor || row.device_id != device {
+            return Err(invalid());
+        }
+        if row.deleted_at_ms.is_none() {
+            desk_diagnose_core::future::boxed(|| {
+                super::deletion::stop_subagent_on(
+                    db,
+                    &row,
+                    TaskActor::Owner,
+                    "conversation_removed",
+                    now,
+                )
             })
             .await?;
-            for child in children {
-                let mut run = decode_run(&child)?;
-                // A workbench Worker's session outlives one removed work while
-                // another work's request still refers to it.
-                if !desk_agent_data_store::worker_request::shared_with_other_root_on(
-                    db,
-                    &run.child_conversation_id,
-                    conversation,
-                    tombstone::Entity::find()
-                        .select_only()
-                        .column(tombstone::Column::ConversationId)
-                        .into_query(),
-                )
-                .await?
-                {
-                    desk_diagnose_core::future::boxed(|| async {
-                        tombstone_on(db, &run.child_conversation_id, actor, device, now_ms).await
-                    })
-                    .await?;
-                }
-                if run.state.is_terminal() {
-                    continue;
-                }
-                run.request_cancel(run.fence(), &now)
-                    .map_err(|_| invalid())?;
-                run.binding.source_epoch = group.source_epoch;
-                run.settle_cancel(&now).map_err(|_| invalid())?;
-                desk_diagnose_core::future::boxed(|| async {
-                    replace_run_on(db, &child, &run, now_ms).await
-                })
-                .await?;
-                permission_ends.extend(
-                    desk_diagnose_core::future::boxed(|| async {
-                        close_child_on(db, &run, now_ms).await
-                    })
-                    .await?,
-                );
-                desk_diagnose_core::future::boxed(|| async {
-                    append_state_event_on(db, &group, &run, now_ms).await
-                })
-                .await?;
-            }
+            let current = subagent_store::find_on(db, conversation, actor, &row.subagent_id)
+                .await
+                .map_err(store_error)?;
+            subagent_store::delete_on(db, &current, now_ms)
+                .await
+                .map_err(store_error)?;
         }
+        desk_diagnose_core::future::boxed(|| async {
+            tombstone_on(db, &row.child_conversation_id, actor, device, now_ms).await
+        })
+        .await?;
     }
     desk_diagnose_core::future::boxed(|| async {
         super::native_cancel::cancel_native_actions_for_subject_on(
@@ -222,94 +201,43 @@ pub(crate) async fn close_root_for_subject_on(
         .await
     })
     .await?;
-    Ok(permission_ends)
-}
-
-/// A removed child keeps its original JSON and native receipts. Only its lease is fenced.
-fn close_child_on<'a>(
-    db: &'a DatabaseTransaction,
-    run: &'a SubAgentRun,
-    now_ms: i64,
-) -> std::pin::Pin<
-    Box<
-        dyn std::future::Future<
-                Output = Result<
-                    desk_diagnose_core::model_observability::permission::PendingEnds,
-                    DbErr,
-                >,
-            > + Send
-            + 'a,
-    >,
-> {
-    desk_diagnose_core::future::send_phase(|| async move {
-        let row = session_row::Entity::find()
-            .filter(session_row::Column::ConversationId.eq(&run.child_conversation_id))
-            .filter(session_row::Column::ActorId.eq(&run.actor_id))
-            .filter(session_row::Column::DeviceId.eq(&run.device_id))
-            .one(db)
-            .await?;
-        let Some(row) = row else {
-            return Ok(Default::default());
-        };
-        if row.conversation_schema_version
-            == Some(i32::from(
-                desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
-            ))
-        {
-            return desk_diagnose_core::future::boxed(|| {
-                synchronize_control_on(db, run, now_ms, false)
-            })
-            .await;
-        }
-        super::native_cancel::cancel_native_actions_for_subject_on(
-            db,
-            &run.child_conversation_id,
-            &run.actor_id,
-            &run.device_id,
-            "conversation_removed",
-            now_ms,
-        )
-        .await?;
-        let changed = session_row::Entity::update_many()
-            .set(session_row::ActiveModel {
-                version: Set(row.version.checked_add(1).ok_or_else(|| invalid())?),
-                lease_token: Set(row.lease_token.checked_add(1).ok_or_else(|| invalid())?),
-                lease_deadline: Set(None),
-
-                ..Default::default()
-            })
-            .filter(session_row::Column::Id.eq(row.id))
-            .filter(session_row::Column::Version.eq(row.version))
-            .filter(session_row::Column::LeaseToken.eq(row.lease_token))
-            .filter(session_row::Column::StateJson.eq(&row.state_json))
-            .exec(db)
-            .await?;
-        if changed.rows_affected != 1 {
-            return Err(invalid());
-        }
-        Ok(Default::default())
-    })
+    Ok(Default::default())
 }
 
 /// Filter before LIMIT and recheck under control locks. A parent's idle state
 /// does not imply its independent tasks or provider ledgers are settled.
 pub(crate) fn reclaim_condition(cutoff_ms: i64) -> sea_orm::Condition {
-    let live = || {
-        run_row::Entity::find()
+    // Subagents with unfinished tasks or recent changes keep their main
+    // conversation; a live main conversation keeps its subagents'.
+    let unfinished_subagents = || {
+        task_row::Entity::find()
             .select_only()
-            .column(run_row::Column::RootConversationId)
+            .column(task_row::Column::SubagentId)
+            .filter(task_row::Column::State.is_in(subagent_store::unfinished_states()))
+            .into_query()
+    };
+    let live = || {
+        subagent_row::Entity::find()
+            .select_only()
+            .column(subagent_row::Column::RootConversationId)
+            .filter(subagent_row::Column::DeletedAtMs.is_null())
             .filter(
                 sea_orm::Condition::any()
-                    .add(run_row::Column::State.is_not_in(["completed", "failed", "cancelled"]))
-                    .add(run_row::Column::UpdatedAt.gte(cutoff_ms)),
+                    .add(subagent_row::Column::SubagentId.in_subquery(unfinished_subagents()))
+                    .add(subagent_row::Column::UpdatedAt.gte(cutoff_ms)),
             )
             .into_query()
     };
     let unfinished = || {
-        run_row::Entity::find()
+        let roots = session_row::Entity::find()
             .select_only()
-            .column(run_row::Column::ChildConversationId)
-            .filter(run_row::Column::State.is_not_in(["completed", "failed", "cancelled"]))
+            .column(session_row::Column::ConversationId)
+            .into_query();
+        subagent_row::Entity::find()
+            .select_only()
+            .column(subagent_row::Column::ChildConversationId)
+            .filter(subagent_row::Column::DeletedAtMs.is_null())
+            .filter(subagent_row::Column::RootConversationId.in_subquery(roots))
             .into_query()
     };
     let unsettled_roots = || {
@@ -350,10 +278,10 @@ pub(crate) fn reclaim_condition(cutoff_ms: i64) -> sea_orm::Condition {
             )
             .into_query()
     };
-    let native_roots = run_row::Entity::find()
+    let native_roots = subagent_row::Entity::find()
         .select_only()
-        .column(run_row::Column::RootConversationId)
-        .filter(run_row::Column::ChildConversationId.in_subquery(native()))
+        .column(subagent_row::Column::RootConversationId)
+        .filter(subagent_row::Column::ChildConversationId.in_subquery(native()))
         .into_query();
     let commands = crate::entity::agent_exec_task::Entity::find()
         .select_only()
@@ -363,10 +291,10 @@ pub(crate) fn reclaim_condition(cutoff_ms: i64) -> sea_orm::Condition {
                 .is_in(crate::usage_retention::UNRESOLVED_EXEC_STATES),
         )
         .into_query();
-    let command_roots = run_row::Entity::find()
+    let command_roots = subagent_row::Entity::find()
         .select_only()
-        .column(run_row::Column::RootConversationId)
-        .filter(run_row::Column::ChildConversationId.in_subquery(commands))
+        .column(subagent_row::Column::RootConversationId)
+        .filter(subagent_row::Column::ChildConversationId.in_subquery(commands))
         .into_query();
     // The workbench shell owns its native work queue. Reclaim it only after
     // those sessions have passed their own lifetime and reconciliation checks.
@@ -400,14 +328,10 @@ pub(crate) async fn purge_groups(db: &DatabaseConnection, cutoff_ms: i64) -> Res
             .into_query()
     };
     let retained_groups = || {
-        run_row::Entity::find()
+        task_row::Entity::find()
             .select_only()
-            .column(run_row::Column::GroupId)
-            .filter(
-                sea_orm::Condition::any()
-                    .add(run_row::Column::State.is_not_in(["completed", "failed", "cancelled"]))
-                    .add(run_row::Column::ChildConversationId.in_subquery(live_sessions())),
-            )
+            .column(task_row::Column::GroupId)
+            .filter(task_row::Column::State.is_in(subagent_store::unfinished_states()))
             .into_query()
     };
     let reserved_groups = || {
@@ -434,7 +358,7 @@ pub(crate) async fn purge_groups(db: &DatabaseConnection, cutoff_ms: i64) -> Res
         .limit(100)
         .all(db)
         .await?;
-    let mut removed = 0;
+    let mut removed = purge_subagents(db).await?;
     for candidate in candidates {
         let txn = crate::db::begin_write(db, session_row::Entity).await?;
 
@@ -451,10 +375,6 @@ pub(crate) async fn purge_groups(db: &DatabaseConnection, cutoff_ms: i64) -> Res
             continue;
         };
         decode_group(&row)?;
-        crate::entity::agent_subagent_inbox::Entity::delete_many()
-            .filter(crate::entity::agent_subagent_inbox::Column::GroupId.eq(&row.group_id))
-            .exec(&txn)
-            .await?;
         reservation::Entity::delete_many()
             .filter(reservation::Column::GroupId.eq(&row.group_id))
             .filter(reservation::Column::State.is_not_in(["reserved", "usage_unknown"]))
@@ -462,10 +382,6 @@ pub(crate) async fn purge_groups(db: &DatabaseConnection, cutoff_ms: i64) -> Res
                 reservation::Column::ReservationId
                     .not_in_subquery(crate::agent_approval_usage::pinned_reservation_ids()),
             )
-            .exec(&txn)
-            .await?;
-        run_row::Entity::delete_many()
-            .filter(run_row::Column::GroupId.eq(&row.group_id))
             .exec(&txn)
             .await?;
         removed += group_row::Entity::delete_by_id(row.id)
@@ -549,13 +465,9 @@ pub(crate) async fn purge_authority(db: &DatabaseConnection, cutoff_ms: i64) -> 
                 .one(&txn)
                 .await?
                 .is_some()
-            || run_row::Entity::find()
-                .filter(run_row::Column::RootConversationId.eq(&candidate.conversation_id))
-                .filter(
-                    sea_orm::Condition::any()
-                        .add(run_row::Column::State.is_not_in(["completed", "failed", "cancelled"]))
-                        .add(run_row::Column::ChildConversationId.in_subquery(live())),
-                )
+            || subagent_row::Entity::find()
+                .filter(subagent_row::Column::RootConversationId.eq(&candidate.conversation_id))
+                .filter(subagent_row::Column::ChildConversationId.in_subquery(live()))
                 .one(&txn)
                 .await?
                 .is_some()
@@ -671,139 +583,18 @@ pub(crate) async fn redact_deleted_content(
             continue;
         };
         let group = decode_group(&row)?;
-        let tasks = run_row::Entity::find()
-            .filter(run_row::Column::GroupId.eq(&group.group_id))
-            .order_by_asc(run_row::Column::Id)
-            .all(&txn)
-            .await?;
-        if tasks
-            .iter()
-            .any(|task| !matches!(task.state.as_str(), "completed" | "failed" | "cancelled"))
+        // Task text, results and messages go with the subagents; a child
+        // conversation still kept for its unresolved actions is emptied.
+        for subagent in
+            subagent_store::of_roots_on(&txn, std::slice::from_ref(&row.root_conversation_id))
+                .await
+                .map_err(store_error)?
         {
-            txn.commit().await?;
-            continue;
+            redact_child_on(&txn, &subagent).await?;
+            subagent_store::purge_on(&txn, &subagent.subagent_id)
+                .await
+                .map_err(store_error)?;
         }
-        for task in tasks {
-            let mut run = decode_run(&task)?;
-            run.name = "Content expired".into();
-            run.binding.objective = "Task content expired under conversation retention".into();
-            run.binding.acceptance_criteria = vec!["Original criteria expired".into()];
-            run.partial_report = None;
-            if let Some(report) = &mut run.terminal_report {
-                // Preserve the persisted assessment, never invent an outcome.
-                report.summary = "Report content expired under conversation retention".into();
-                report.findings.clear();
-                report.delivered.clear();
-                report.remaining.clear();
-                report.reason = (report.assessment
-                    != desk_diagnose_core::subagent::TaskAssessment::Complete)
-                    .then(|| "Report content expired".into());
-            }
-            run.state_revision = run.state_revision.checked_add(1).ok_or_else(|| invalid())?;
-            run.validate().map_err(|error| {
-                DbErr::Custom(format!("invalid redacted delegated task: {error}"))
-            })?;
-            let child = session_row::Entity::find()
-                .filter(session_row::Column::ConversationId.eq(&run.child_conversation_id))
-                .filter(session_row::Column::ActorId.eq(&run.actor_id))
-                .filter(session_row::Column::DeviceId.eq(&run.device_id))
-                .one(&txn)
-                .await?;
-            // A Worker session is redacted with the request it works on, and
-            // only once no other work's request refers to it.
-            let child = match child {
-                Some(_)
-                    if desk_agent_data_store::worker_request::shared_with_other_root_on(
-                        &txn,
-                        &run.child_conversation_id,
-                        &run.binding.root_conversation_id,
-                        tombstone::Entity::find()
-                            .select_only()
-                            .column(tombstone::Column::ConversationId)
-                            .into_query(),
-                    )
-                    .await? =>
-                {
-                    None
-                }
-                child => child,
-            };
-            if let Some(child) = child.filter(|row| {
-                row.conversation_schema_version
-                    == Some(i32::from(
-                        desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
-                    ))
-                    && PersistedAgentSession::decode_json(&row.state_json).map_or(true, |session| {
-                        desk_diagnose_core::subagent::control::is_bound(&session, &run)
-                    })
-            }) {
-                let mut session =
-                    PersistedAgentSession::decode_json(&child.state_json).map_err(|error| {
-                        DbErr::Custom(format!("invalid current child snapshot: {error}"))
-                    })?;
-                if session.turn_state.is_active() || session.agent_role.binding().is_none() {
-                    return Err(invalid());
-                }
-                session.agent_role = desk_diagnose_core::subagent::AgentRole::SubAgent {
-                    binding: Box::new(run.binding.clone()),
-                };
-                session.conversation.clear();
-                session.ui_references = Default::default();
-                session.thinking_prefix = Default::default();
-                session.latest_model_context = None;
-                session.delegated_owner_requirement = None;
-                session.model_context_state = Default::default();
-                session.context_usage_basis = None;
-                session.cache_projection = None;
-                session.context_notices.clear();
-                session.context_attachments.clear();
-                session.visual_evidence.clear();
-                session.focus_epoch.selected_attachment_ids.clear();
-                session.capability_disclosure = Default::default();
-                session
-                    .capability_disclosure
-                    .reset_for_input(session.input_revision);
-                session.pending_visual_verification = None;
-                session.task_status_projection = None;
-                session.version = child.version.checked_add(1).ok_or_else(|| invalid())?;
-                let encoded = session.encode_json_for_storage().map_err(|_| invalid())?;
-                PersistedAgentSession::decode_json(&encoded).map_err(|error| {
-                    DbErr::Custom(format!("invalid redacted child session: {error:?}"))
-                })?;
-                let updated = session_row::Entity::update_many()
-                    .set(session_row::ActiveModel {
-                        state_json: Set(encoded),
-                        version: Set(session.version),
-                        ..Default::default()
-                    })
-                    .filter(session_row::Column::Id.eq(child.id))
-                    .filter(session_row::Column::Version.eq(child.version))
-                    .filter(session_row::Column::LeaseToken.eq(child.lease_token))
-                    .exec(&txn)
-                    .await?;
-                if updated.rows_affected != 1 {
-                    return Err(invalid());
-                }
-            }
-            let changed = run_row::Entity::update_many()
-                .set(run_row::ActiveModel {
-                    state_json: Set(serde_json::to_string(&run).map_err(|_| invalid())?),
-                    state_revision: Set(i64::try_from(run.state_revision).map_err(|_| invalid())?),
-                    creation_envelope_json: Set(String::new()),
-                    ..Default::default()
-                })
-                .filter(run_row::Column::Id.eq(task.id))
-                .filter(run_row::Column::StateRevision.eq(task.state_revision))
-                .exec(&txn)
-                .await?;
-            if changed.rows_affected != 1 {
-                return Err(invalid());
-            }
-        }
-        crate::entity::agent_subagent_inbox::Entity::delete_many()
-            .filter(crate::entity::agent_subagent_inbox::Column::GroupId.eq(&group.group_id))
-            .exec(&txn)
-            .await?;
         // Control receipts contain task text; cost reservations contain only IDs,
         // digests and counters and remain available for immutable late settlement.
         reservation::Entity::delete_many()
@@ -829,4 +620,93 @@ pub(crate) async fn redact_deleted_content(
         redacted += 1;
     }
     Ok(redacted)
+}
+
+/// Remove the rows of subagents whose conversation is gone.
+async fn purge_subagents(db: &DatabaseConnection) -> Result<u64, DbErr> {
+    let live = session_row::Entity::find()
+        .select_only()
+        .column(session_row::Column::ConversationId)
+        .into_query();
+    let gone = subagent_row::Entity::find()
+        .filter(subagent_row::Column::ChildConversationId.not_in_subquery(live))
+        .limit(100)
+        .all(db)
+        .await?;
+    let mut removed = 0;
+    for row in gone {
+        let txn = crate::db::begin_write(db, session_row::Entity).await?;
+        if session_row::Entity::find()
+            .filter(session_row::Column::ConversationId.eq(&row.child_conversation_id))
+            .one(&txn)
+            .await?
+            .is_none()
+        {
+            if row.deleted_at_ms.is_none() {
+                subagent_store::delete_on(&txn, &row, jiff::Timestamp::now().as_millisecond())
+                    .await
+                    .map_err(store_error)?;
+            }
+            subagent_store::purge_on(&txn, &row.subagent_id)
+                .await
+                .map_err(store_error)?;
+            removed += 1;
+        }
+        txn.commit().await?;
+    }
+    Ok(removed)
+}
+
+/// Empty a child conversation that unresolved device actions still keep.
+async fn redact_child_on(
+    txn: &DatabaseTransaction,
+    row: &subagent_row::Model,
+) -> Result<(), DbErr> {
+    let Some(child) = session_row::Entity::find()
+        .filter(session_row::Column::ConversationId.eq(&row.child_conversation_id))
+        .filter(session_row::Column::ActorId.eq(&row.actor_id))
+        .filter(session_row::Column::DeviceId.eq(&row.device_id))
+        .one(txn)
+        .await?
+    else {
+        return Ok(());
+    };
+    let mut session = PersistedAgentSession::decode_json(&child.state_json)
+        .map_err(|error| DbErr::Custom(format!("invalid current child snapshot: {error}")))?;
+    if session.turn_state.is_active() || session.agent_role.subagent().is_none() {
+        return Err(invalid());
+    }
+    session.conversation.clear();
+    session.ui_references = Default::default();
+    session.thinking_prefix = Default::default();
+    session.latest_model_context = None;
+    session.model_context_state = Default::default();
+    session.context_usage_basis = None;
+    session.cache_projection = None;
+    session.context_notices.clear();
+    session.context_attachments.clear();
+    session.visual_evidence.clear();
+    session.focus_epoch.selected_attachment_ids.clear();
+    session.capability_disclosure = Default::default();
+    session
+        .capability_disclosure
+        .reset_for_input(session.input_revision);
+    session.pending_visual_verification = None;
+    session.task_status_projection = None;
+    session.version = child.version.checked_add(1).ok_or_else(invalid)?;
+    let updated = session_row::Entity::update_many()
+        .set(session_row::ActiveModel {
+            state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
+            version: Set(session.version),
+            ..Default::default()
+        })
+        .filter(session_row::Column::Id.eq(child.id))
+        .filter(session_row::Column::Version.eq(child.version))
+        .filter(session_row::Column::LeaseToken.eq(child.lease_token))
+        .exec(txn)
+        .await?;
+    if updated.rows_affected != 1 {
+        return Err(invalid());
+    }
+    Ok(())
 }

@@ -816,12 +816,12 @@ async fn control_owner_input_on(
         .agent_data
         .as_ref()
         .ok_or(AgentStoreError::Inaccessible)?;
-    // A child acts on the owner input its main conversation delegated.
+    // A subagent acts for its main conversation's owner.
     let owner_root = session
         .agent_role
-        .binding()
-        .map_or(session.conversation_id.as_str(), |binding| {
-            binding.root_conversation_id.as_str()
+        .subagent()
+        .map_or(session.conversation_id.as_str(), |identity| {
+            identity.root_conversation_id.as_str()
         });
     let mut rows = origin::Entity::find()
         .filter(origin::Column::ActorId.eq(&session.actor_id))
@@ -835,11 +835,8 @@ async fn control_owner_input_on(
         return Err(AgentStoreError::Inaccessible);
     }
     let input = rows.pop().unwrap();
-    let message = if session.agent_role.binding().is_some() {
-        session
-            .delegated_owner_requirement
-            .as_deref()
-            .filter(|message| message.message_id == input.native_id)
+    let message = if session.agent_role.subagent().is_some() {
+        None
     } else {
         session
             .conversation

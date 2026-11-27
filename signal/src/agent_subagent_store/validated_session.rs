@@ -48,16 +48,6 @@ impl<'t> TxnValidatedSession<'t> {
         Ok(&self.session)
     }
 
-    #[cfg(test)]
-    pub(super) async fn recheck(&self) -> Result<session_row::Model, DbErr> {
-        self.recheck_subject(
-            &self.row.conversation_id,
-            &self.row.actor_id,
-            &self.row.device_id,
-        )
-        .await
-    }
-
     pub(super) async fn recheck_subject(
         &self,
         conversation_id: &str,

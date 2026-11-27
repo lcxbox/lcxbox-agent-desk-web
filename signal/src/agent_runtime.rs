@@ -298,39 +298,24 @@ impl ModelSeam for CompletionModel {
         if export != self.export {
             return Err(export_denied());
         }
-        let child_creation = crate::agent_subagent_store::SubAgentStore::new(self.inner.db.clone())
-            .child_creation_context(&session)
+        if !crate::agent_subagent_store::check_child_action_on(&self.inner.db, &session)
             .await
-            .map_err(|_| export_denied())?;
-        if child_creation.is_some()
-            && !crate::agent_subagent_store::SubAgentStore::new(self.inner.db.clone())
-                .child_resume_available(&session)
-                .await
-                .map_err(|_| export_denied())?
+            .map_err(|_| export_denied())?
         {
             return Err(export_denied());
         }
-        let request = if session
-            .pending_auto_triggers
-            .iter()
-            .any(|trigger| trigger.event_id == self.event_id && trigger.kind == WorkKind::AgentExec)
-        {
-            match child_creation.as_ref() {
-                Some(creation) => desk_diagnose_core::command_completion::project_child_request(
+        let request =
+            if session.pending_auto_triggers.iter().any(|trigger| {
+                trigger.event_id == self.event_id && trigger.kind == WorkKind::AgentExec
+            }) {
+                desk_diagnose_core::command_completion::project_request(
                     request,
                     &session,
                     &self.event_id,
-                    creation,
-                )?,
-                None => desk_diagnose_core::command_completion::project_request(
-                    request,
-                    &session,
-                    &self.event_id,
-                )?,
-            }
-        } else {
-            request
-        };
+                )?
+            } else {
+                request
+            };
         let request = self
             .inner
             .model_egress_policy()?
@@ -491,35 +476,14 @@ async fn resume_completion_turn_inner(
         )
         .await;
     }
-    let child_store = crate::agent_subagent_store::SubAgentStore::new(db.clone());
-    let child_creation = child_store
-        .child_creation_context(&session)
+    // A subagent's result is interpreted like the main conversation's, while
+    // the subagent and the scheduled run it works for still exist.
+    if !crate::agent_subagent_store::check_child_action_on(&db, &session)
         .await
-        .map_err(|_| export_denied())?;
-    if child_creation.is_some()
-        && (work_kind != WorkKind::AgentExec
-            || !child_store
-                .child_resume_available(&session)
-                .await
-                .map_err(|_| export_denied())?)
+        .map_err(|_| export_denied())?
     {
         return Ok(LoopOutcome::TurnBusy);
     }
-    let child_completion_event = if child_creation.is_some() {
-        Some(
-            session
-                .pending_auto_triggers
-                .iter()
-                .find(|pending| {
-                    pending.kind == WorkKind::AgentExec && pending.chain_id == session.chain_id
-                })
-                .ok_or_else(export_denied)?
-                .event_id
-                .clone(),
-        )
-    } else {
-        None
-    };
     let response_locale = session.response_locale.clone();
     let config = model_provider::load(&db).await.map_err(|error| {
         transport_error(format!("failed to load model provider config: {error}"))
@@ -536,14 +500,6 @@ async fn resume_completion_turn_inner(
             .filter(|_| matches!(work_kind, WorkKind::ComputerAction | WorkKind::AgentExec))
             .ok_or_else(export_denied)?;
         let destination = config.destination_identity().map_err(|_| export_denied())?;
-        if child_creation.as_ref().is_some_and(|creation| {
-            !desk_diagnose_core::model_egress::same_recipient(
-                &creation.source.model_destination,
-                &destination,
-            )
-        }) {
-            return Err(export_denied());
-        }
         let export = crate::capability_grant_store::SignalCapabilityGrantStore::new(db.clone())
             .completion_export(&session, &pending.event_id, &destination)
             .await
@@ -618,25 +574,7 @@ async fn resume_completion_turn_inner(
         heartbeat: Some(&heartbeat),
     };
     let mut sink = DiscardTurnSink;
-    match child_completion_event {
-        Some(event_id) => {
-            let destination = config.destination_identity().map_err(|_| export_denied())?;
-            match child_store
-                .claim_child_completion(&claim, &destination, &event_id)
-                .await
-                .map_err(|_| export_denied())?
-            {
-                Some(claimed) => {
-                    desk_diagnose_core::agent_loop::run_preclaimed_child_completion(
-                        &deps, claimed, &mut sink,
-                    )
-                    .await
-                }
-                None => Ok(LoopOutcome::TurnBusy),
-            }
-        }
-        None => resume_agent_turn(&deps, claim, &mut sink).await,
-    }
+    resume_agent_turn(&deps, claim, &mut sink).await
 }
 
 #[cfg(test)]

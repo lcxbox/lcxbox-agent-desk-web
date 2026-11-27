@@ -320,6 +320,8 @@ pub enum LoopOutcome {
     /// A durable subagent wait (for updates, or a subagent's wait for a
     /// device) releases this turn's lease and model slot.
     SubAgentsWaiting { wait_id: String },
+    /// The input was handed to a subagent as its task; this turn ends.
+    SubAgentYielded,
 }
 
 /// Recover only the accepted input's first handling turn. The host must first

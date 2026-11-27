@@ -34,9 +34,9 @@ pub mod agent_attachment;
 
 pub use desk_agent_data_store::entity::agent_delegation_group;
 
-pub use desk_agent_data_store::entity::agent_subagent_run;
-
-pub use desk_agent_data_store::entity::agent_subagent_inbox;
+pub use desk_agent_data_store::entity::{
+    agent_subagent, agent_subagent_mailbox, agent_subagent_task,
+};
 
 pub mod agent_delegation_reservation;
 

@@ -51,10 +51,9 @@ pub(crate) fn retire_unsupported_for_expiry<'a>(
         let Some(row) = current else {
             return Ok(false);
         };
-        let child = crate::entity::agent_subagent_run::Entity::find()
+        let child = crate::entity::agent_subagent::Entity::find()
             .filter(
-                crate::entity::agent_subagent_run::Column::ChildConversationId
-                    .eq(&row.conversation_id),
+                crate::entity::agent_subagent::Column::ChildConversationId.eq(&row.conversation_id),
             )
             .one(&txn)
             .await?;

@@ -201,13 +201,11 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
         let sse = memory_sse(serde_json::json!({"content":"Resumed by the host"}), "stop");
         if workbench {
             let spawn = report_test_call(
-                "spawn-workbench-worker",
-                "send_subagent_request",
+                "spawn-workbench-subagent",
+                "create_subagent",
                 serde_json::json!({
                     "name":"diagnose",
-                    "task":"Investigate the original work",
-                    "acceptance_criteria":["Return the result"],
-                    "required_for_completion":true
+                    "instructions":"Investigate the original work"
                 }),
             );
             let first = capture_one_openai_request_with_sse(
@@ -326,17 +324,6 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
     } else {
         None
     };
-    let wake = if workbench {
-        let work = execution(&row.request_id);
-        Some(
-            desk_diagnose_core::future::boxed(|| {
-                prepare_workbench_mixed_reports(&db, &listener, &work, &row.actor_id)
-            })
-            .await,
-        )
-    } else {
-        None
-    };
     let pending_delivery = if let Some(fixture) = &issue_fixture {
         let destination = desk_agent_data_store::main_request::FrozenRequestInput::decode(&b)
             .unwrap()
@@ -370,16 +357,7 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
     } else {
         None
     };
-    if let Some((task, reports)) = &wake {
-        assert_unreadable_reports_are_skipped(&db, &b, task, &reports[1]).await;
-    }
-    assert_changed_batch_charges_nothing(
-        &db,
-        &executor,
-        &[&b, &c],
-        wake.as_ref().map(|(task, reports)| (task, &reports[1])),
-    )
-    .await;
+    assert_changed_batch_charges_nothing(&db, &executor, &[&b, &c]).await;
     let mut decisions = vec![
         serde_json::json!({"request_id":b.request_id,"route":"native"}),
         if workbench {
@@ -388,96 +366,48 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
             serde_json::json!({"request_id":c.request_id,"route":"native"})
         },
     ];
-    if let Some((_, reports)) = &wake {
-        decisions.push(serde_json::json!({"request_id":reports[1].event_id,"route":"native"}));
-    }
     if let Some(d) = &d {
         decisions.push(serde_json::json!({"request_id":d.request_id,"route":"native"}));
     }
-    let read_report = wake.as_ref().map(|(_, reports)| {
-        let report: desk_diagnose_core::subagent::report::StoredReport =
-            serde_json::from_str(&reports[1].event_json).unwrap();
-        (
-            report.report.report_id,
-            report.report.content.evidence_refs[0].clone(),
-        )
-    });
     let pending_request_id = b.request_id.clone();
     let reply = serde_json::json!({"decisions":decisions}).to_string();
     let batch = actix_web::rt::spawn({
         let listener = listener.clone();
         async move {
             let decision = memory_sse(serde_json::json!({"content":reply}), "stop");
-            let Some((report_id, evidence_ref)) = read_report else {
+            if !workbench {
                 return capture_one_openai_request_with_sse(listener.as_ref(), &decision).await;
-            };
-            let read = report_test_call(
-                "read-in-batch",
-                "read_coordination_report",
-                serde_json::json!({"report_id":report_id}),
-            );
-            let mut foreign = report_test_call(
-                "read-outside-batch",
-                "read_coordination_report",
-                serde_json::json!({"report_id":"unknown-report"}),
-            );
-            foreign["index"] = 1.into();
-            let mut write = report_test_call(
-                "forged-write",
-                "exec_command",
-                serde_json::json!({"command":"unapproved command"}),
-            );
-            write["index"] = 2.into();
-            let mut history = report_test_call(
-                "read-request-history",
-                "read_coordination_report",
-                serde_json::json!({"report_id":report_id,"history_after_seq":0,"limit":1}),
-            );
-            history["index"] = 3.into();
-            let mut evidence = report_test_call(
-                "read-exact-evidence",
-                "read_coordination_report",
-                serde_json::json!({"report_id":report_id,"evidence_ref":evidence_ref}),
-            );
-            evidence["index"] = 4.into();
-            let mut uncited = report_test_call(
-                "read-uncited-evidence",
-                "read_coordination_report",
-                serde_json::json!({"report_id":report_id,"evidence_ref":"foreign-evidence"}),
-            );
-            uncited["index"] = 5.into();
-            let mut pending = report_test_call(
+            }
+            let pending = report_test_call(
                 "read-pending-devices",
                 "read_coordination_request",
                 serde_json::json!({"request_id":pending_request_id}),
             );
-            pending["index"] = 6.into();
             let mut foreign_request = report_test_call(
                 "read-foreign-request",
                 "read_coordination_request",
                 serde_json::json!({"request_id":"unleased-owner-request"}),
             );
-            foreign_request["index"] = 7.into();
+            foreign_request["index"] = 1.into();
+            let mut calls = vec![pending, foreign_request];
             if let Some(issue) = &issue_binding {
-                write = report_test_call(
+                let mut read = report_test_call(
                     "batch-issue-read",
                     "call_external_tool",
                     serde_json::json!({"request_id":pending_request_id,"tool_ref":issue.tool_ref(),"args":{"method":"get"}}),
                 );
-                write["index"] = 2.into();
-                uncited = report_test_call(
+                read["index"] = 2.into();
+                let mut forged = report_test_call(
                     "batch-forged-issue-write",
                     "call_external_tool",
                     serde_json::json!({"request_id":pending_request_id,"tool_ref":issue.tool_ref(),"args":{"method":"add_comment"}}),
                 );
-                uncited["index"] = 5.into();
+                forged["index"] = 3.into();
+                calls.extend([read, forged]);
             }
             let original = capture_one_openai_request_with_sse(
                 listener.as_ref(),
-                &memory_sse(
-                    serde_json::json!({"tool_calls":[read, foreign, write, history, evidence, uncited, pending, foreign_request]}),
-                    "tool_calls",
-                ),
+                &memory_sse(serde_json::json!({"tool_calls":calls}), "tool_calls"),
             )
             .await;
             let decided = capture_one_openai_request_with_sse(listener.as_ref(), &decision).await;
@@ -494,11 +424,12 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
                     result
                 })
                 .collect();
-            assert_eq!(results.len(), 8);
-            assert_eq!(
-                results[0]["report"]["content"]["question"],
-                "Which version should I use?"
-            );
+            assert_eq!(results.len(), if issue_binding.is_some() { 4 } else { 2 });
+            assert_eq!(results[0]["request_id"], pending_request_id);
+            assert_eq!(results[0]["devices"].as_array().unwrap().len(), 1);
+            assert_eq!(results[0]["devices"][0]["target_ref"], "queue-selected-mac");
+            assert_eq!(results[0]["devices"][0]["platform"], "macOS");
+            assert_eq!(results[0]["devices"][0]["online"], true);
             assert_eq!(results[1], serde_json::json!({"status":"unavailable"}));
             if issue_binding.is_some() {
                 assert!(
@@ -506,33 +437,8 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
                         .to_string()
                         .contains("Reproduce the macOS problem")
                 );
-            } else {
-                assert_eq!(results[2], results[1]);
+                assert_eq!(results[3], results[1]);
             }
-            assert_eq!(results[0]["worker"]["state"], "waiting_input");
-            assert_eq!(results[0]["worker"]["wait_reason"], "main_agent_reply");
-            assert_eq!(results[3]["request_id"], results[0]["request_id"]);
-            assert_eq!(results[3]["worker"], results[0]["worker"]);
-            let page = &results[3]["history"];
-            assert_eq!(page["reports"].as_array().unwrap().len(), 1);
-            assert_eq!(
-                page["reports"][0]["content"]["summary"],
-                "Checked the first part"
-            );
-            assert_eq!(page["next_after_seq"], 1);
-            assert_eq!(page["has_more"], true);
-            assert_eq!(results[4]["evidence"]["role"], "tool");
-            let progress_receipt: serde_json::Value =
-                serde_json::from_str(results[4]["evidence"]["text"].as_str().unwrap()).unwrap();
-            assert_eq!(progress_receipt["seq"], 1);
-            assert_eq!(results[5]["status"], "unavailable");
-            assert!(results[5].get("evidence").is_none());
-            assert_eq!(results[6]["request_id"], pending_request_id);
-            assert_eq!(results[6]["devices"].as_array().unwrap().len(), 1);
-            assert_eq!(results[6]["devices"][0]["target_ref"], "queue-selected-mac");
-            assert_eq!(results[6]["devices"][0]["platform"], "macOS");
-            assert_eq!(results[6]["devices"][0]["online"], true);
-            assert_eq!(results[7], serde_json::json!({"status":"unavailable"}));
             original
         }
     });
@@ -593,30 +499,14 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
     assert!(projected.contains("Coordinate request B"));
     assert!(projected.contains("Coordinate request C"));
     assert!(!projected.contains(&ask.question));
-    if let Some((task, reports)) = &wake {
+    if workbench {
         let tools = batch_body["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), if with_issues { 6 } else { 5 });
-        assert_eq!(tools[0]["function"]["name"], "read_coordination_report");
-        assert_eq!(tools[1]["function"]["name"], "read_coordination_request");
-        assert_eq!(tools[2]["function"]["name"], "load_skill");
-        assert_eq!(tools[3]["function"]["name"], "list_subagents");
-        assert_eq!(tools[4]["function"]["name"], "get_subagent_status");
+        assert_eq!(tools.len(), if with_issues { 3 } else { 2 });
+        assert_eq!(tools[0]["function"]["name"], "read_coordination_request");
+        assert_eq!(tools[1]["function"]["name"], "load_skill");
         if with_issues {
-            assert_eq!(tools[5]["function"]["name"], "call_external_tool");
+            assert_eq!(tools[2]["function"]["name"], "call_external_tool");
         }
-        assert!(projected.contains(&reports[0].event_id));
-        assert!(projected.contains(&reports[1].event_id));
-        assert!(!projected.contains("Which version should I use?"));
-        let routed = workbench_report_rows(&db, &task.task_id).await;
-        assert_eq!(routed[0].coordination_attempts, Some(1));
-        assert!(routed[0].coordinated_at_ms.is_none());
-        assert!(routed[0].coordination_retry_at_ms.is_some());
-        assert!(routed[1].coordinated_at_ms.is_some());
-        assert!(
-            routed
-                .iter()
-                .all(|report| report.interpreted_at_ms.is_none())
-        );
     } else {
         assert!(batch_body["tools"].as_array().is_none_or(Vec::is_empty));
     }
@@ -713,61 +603,14 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
         assert!(ack.newly_appended);
     }
     let next_gateway = listener.clone();
-    let worker = wake.as_ref().map(|(task, _)| task.worker_id.clone());
-    if workbench {
-        use desk_agent_protocol::ai_agent::subagent_policy::{
-            SubAgentLimits, UpdateSubAgentPolicy,
-        };
-        let policy = crate::subagent_policy::read(&db).await.unwrap();
-        crate::subagent_policy::update(
-            &db,
-            &UpdateSubAgentPolicy {
-                expected_revision: policy.revision,
-                limits: SubAgentLimits {
-                    max_unfinished_per_root: 1,
-                    ..policy.limits
-                },
-            },
-        )
-        .await
-        .unwrap();
-    }
     let gateway = actix_web::rt::spawn(async move {
         let listener = next_gateway;
         let reply = memory_sse(serde_json::json!({"content":"Request B handled"}), "stop");
-        if let Some(worker) = worker {
-            let dispatch = report_test_call(
-                "reuse-workbench-worker",
-                "send_subagent_request",
-                serde_json::json!({
-                    "worker_id":worker,
-                    "name":"diagnose",
-                    "task":"Investigate the independent second work",
-                    "acceptance_criteria":["Return the second result"],
-                    "required_for_completion":false
-                }),
-            );
-            let mut independent = report_test_call(
-                "dispatch-independent-workbench-worker",
-                "send_subagent_request",
-                serde_json::json!({
-                    "name":"verify",
-                    "task":"Verify one independent detail",
-                    "acceptance_criteria":["Return a short finding"],
-                    "required_for_completion":false
-                }),
-            );
-            independent["index"] = 1.into();
-            let first = capture_one_openai_request_with_sse(
-                listener.as_ref(),
-                &memory_sse(
-                    serde_json::json!({"tool_calls":[dispatch, independent]}),
-                    "tool_calls",
-                ),
-            )
-            .await;
-            capture_openai_answer_with_title(listener.as_ref(), &reply).await;
-            first
+        // A new work conversation is also given a title.
+        if workbench {
+            capture_openai_answer_with_title(listener.as_ref(), &reply)
+                .await
+                .0
         } else {
             capture_one_openai_request_with_sse(listener.as_ref(), &reply).await
         }
@@ -807,67 +650,6 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
             Some(b.request_id.as_str())
         );
     }
-    let followup_for_history = if let Some((task, _)) = wake {
-        use crate::agent_subagent_store::SubAgentStore;
-        use crate::entity::agent_subagent_run as run;
-        assert!(native.contains(&task.worker_id));
-        assert!(!native.contains("Need the version"));
-        let followup = run::Entity::find()
-            .filter(run::Column::RootConversationId.eq(execution(&b.request_id)))
-            .filter(run::Column::WorkerId.eq(&task.worker_id))
-            .one(&db)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(followup.worker_id, task.worker_id);
-        assert_eq!(
-            followup.workbench_id.as_deref(),
-            Some(row.conversation_id.as_str())
-        );
-        // A workbench Worker continues in one session across works.
-        assert_eq!(followup.child_conversation_id, task.child_conversation_id);
-        assert_ne!(followup.group_id, task.group_id);
-        let store = SubAgentStore::new(db.clone());
-        let independent = run::Entity::find()
-            .filter(run::Column::RootConversationId.eq(execution(&b.request_id)))
-            .filter(run::Column::WorkerId.ne(&task.worker_id))
-            .one(&db)
-            .await
-            .unwrap()
-            .unwrap();
-        desk_diagnose_core::future::boxed(|| {
-            verify_workbench_worker_slot(&db, &listener, &independent, false)
-        })
-        .await;
-        assert!(
-            store
-                .child_runtime_candidate(&followup.task_id)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let work = execution(&row.request_id);
-        desk_diagnose_core::future::boxed(|| {
-            exercise_workbench_report_wake(&db, &listener, &work, &row.actor_id, task, with_issues)
-        })
-        .await;
-        let ready = store
-            .child_runtime_candidate(&followup.task_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            ready.source().owner_requirement.text,
-            "Coordinate request B"
-        );
-        desk_diagnose_core::future::boxed(|| {
-            verify_workbench_worker_slot(&db, &listener, &independent, true)
-        })
-        .await;
-        Some(ready)
-    } else {
-        None
-    };
     let c_work = execution(&c.request_id);
     let destination_change = if let Some(d) = d {
         tokio::time::timeout(MODEL_IO_TIMEOUT, executor.scan_once(0))
@@ -885,8 +667,16 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
             OwnerAdmissionResult::Dispatched
         ));
         let work = execution(&c.request_id);
-        let [child]: [_; 1] = crate::entity::agent_subagent_run::Entity::find()
-            .filter(crate::entity::agent_subagent_run::Column::RootConversationId.eq(&work))
+        // The work's own subagent has the original request as its first task.
+        let [child]: [_; 1] = crate::entity::agent_subagent::Entity::find()
+            .filter(crate::entity::agent_subagent::Column::RootConversationId.eq(&work))
+            .all(&db)
+            .await
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let [task]: [_; 1] = crate::entity::agent_subagent_task::Entity::find()
+            .filter(crate::entity::agent_subagent_task::Column::SubagentId.eq(&child.subagent_id))
             .all(&db)
             .await
             .unwrap()
@@ -894,86 +684,44 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
             .unwrap();
         assert_eq!(
             committed.first_worker_request_id.as_deref(),
-            Some(child.task_id.as_str())
+            Some(task.task_id.as_str())
         );
-        let context: desk_diagnose_core::subagent::creation::TaskCreationEnvelope =
-            serde_json::from_str(&child.creation_envelope_json).unwrap();
-        assert_eq!(
-            context.source.owner_requirement.text,
-            "Coordinate request C"
-        );
-        assert!(context.instruction.text.contains("Coordinate request C"));
-        assert!(!context.instruction.text.contains("Coordinate request B"));
-        assert!(
-            !context
-                .instruction
-                .text
-                .contains("Which version should I use?")
-        );
-        desk_diagnose_core::future::boxed(|| {
-            verify_workbench_worker_slot(&db, &listener, &child, true)
-        })
-        .await;
-        let original = crate::agent_subagent_store::SubAgentStore::new(db.clone())
-            .parent_runtime_candidate(&work, &row.actor_id, "")
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(original.session().has_workbench_report_notification());
-        assert_eq!(
-            original.source().owner_requirement.text,
-            "Coordinate request C"
-        );
+        assert_eq!(task.state, "todo");
+        assert!(task.details.contains("Coordinate request C"));
+        assert!(!task.details.contains("Coordinate request B"));
+        let pending = desk_agent_data_store::subagent_store::pending_on(
+            &db,
+            desk_diagnose_core::subagent::mailbox::MailboxDirection::ToSubAgent,
+            &child.subagent_id,
+            8,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].kind, "task_assigned");
         let ack = activate_without_claim(d.clone()).await.native().unwrap();
         assert!(ack.newly_appended);
         d
     } else {
         c
     };
-    if let Some(ready) = followup_for_history {
-        let gate = crate::ai_agent_gate::global_ai_agent_gate();
-        let (outcome, _) = tokio::time::timeout(SCENARIO_TIMEOUT, async {
-            tokio::join!(
-                desk_diagnose_core::future::boxed(|| resume_subagent_turn(
-                    web::Data::new(SharedConnectionMap::new_oss()),
-                    db.clone(),
-                    &gate,
-                    ready,
-                )),
-                capture_one_openai_request_with_reply(listener.as_ref(), |body| {
-                    let sent: serde_json::Value = serde_json::from_slice(body).unwrap();
-                    let messages = sent["messages"].to_string();
-                    // The Worker sees its earlier work in its own history.
-                    assert!(!messages.contains("previous_worker_report"));
-                    assert!(messages.contains("Validated version 15"));
-                    assert!(messages.contains("Investigate the independent second work"));
-                    assert!(!messages.contains("Coordinate request C"));
-                    memory_sse(
-                        serde_json::json!({"tool_calls":[report_test_call(
-                            "followup-question",
-                            "report_subagent_status",
-                            serde_json::json!({"kind":"needs_input","summary":"Confirm the next environment",
-                                "question":"Which environment should I use?"})
-                        )]}),
-                        "tool_calls",
-                    )
-                }),
-            )
-        })
-        .await
-        .unwrap();
-        assert!(matches!(outcome.unwrap(), LoopOutcome::SubAgentYielded));
-    }
     if workbench {
-        use crate::{agent_subagent_store::SubAgentStore, entity::agent_subagent_run as run};
+        use crate::{agent_subagent_store::SubAgentStore, entity::agent_subagent as subagent};
         use desk_agent_protocol::ai_agent::subagent::{AiAgentStopControl, SubAgentStopChoice};
-        let child = run::Entity::find()
-            .filter(run::Column::RootConversationId.eq(execution(&b.request_id)))
-            .filter(run::Column::State.eq("waiting_input"))
+        let child = subagent::Entity::find()
+            .filter(subagent::Column::RootConversationId.eq(&c_work))
             .one(&db)
             .await
             .unwrap()
             .unwrap();
+        let child_task = |db: DatabaseConnection, id: String| async move {
+            crate::entity::agent_subagent_task::Entity::find()
+                .filter(crate::entity::agent_subagent_task::Column::SubagentId.eq(id))
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+        };
         let store = SubAgentStore::new(db.clone());
         if delete_workbench {
             let native_works = [
@@ -1013,12 +761,11 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
             .await
             .unwrap();
         assert!(stopped.result.stopped_subagents.is_empty());
-        assert!(
-            run::Entity::find_by_id(child.id)
-                .one(&db)
+        assert_eq!(
+            child_task(db.clone(), child.subagent_id.clone())
                 .await
-                .unwrap()
-                .is_some_and(|row| row.state == "waiting_input")
+                .state,
+            "todo"
         );
         assert_eq!(
             store
@@ -1064,14 +811,28 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
             )
             .await
             .unwrap();
-        assert_eq!(all.result.stopped_subagents.len(), 1);
-        assert_eq!(all.result.stopped_subagents[0].task_id, child.task_id);
-        assert!(
-            store
-                .child_runtime_candidate(&child.task_id)
+        assert_eq!(
+            all.result.stopped_subagents,
+            vec![child.subagent_id.clone()]
+        );
+        // Its task is cancelled and its unread input voided, so it has no
+        // turn to start.
+        assert_eq!(
+            child_task(db.clone(), child.subagent_id.clone())
                 .await
-                .unwrap()
-                .is_none()
+                .state,
+            "cancelled"
+        );
+        assert!(
+            desk_agent_data_store::subagent_store::pending_on(
+                &db,
+                desk_diagnose_core::subagent::mailbox::MailboxDirection::ToSubAgent,
+                &child.subagent_id,
+                8,
+            )
+            .await
+            .unwrap()
+            .is_empty()
         );
         store
             .resume_main_queue_for_owner(
@@ -1119,18 +880,16 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
 async fn verify_workbench_deletion(
     db: &DatabaseConnection,
     root: &desk_agent_data_store::entity::agent_main_request::Model,
-    worker: &crate::entity::agent_subagent_run::Model,
+    worker: &crate::entity::agent_subagent::Model,
     native_works: &[String],
     unclaimed_request: &str,
 ) {
     use crate::agent_session_store::SignalAgentSessionStore;
-    use crate::agent_subagent_store::{
-        SubAgentStore, assert_stop_only, reclaim_condition, seed_native_stop_test,
-    };
+    use crate::agent_subagent_store::{assert_stop_only, reclaim_condition, seed_native_stop_test};
     use crate::entity::{
         agent_delegation_group as group, agent_exec_task as command,
         agent_file_recovery_cleanup as removed, agent_session as session,
-        agent_subagent_inbox as inbox, agent_subagent_run as run,
+        agent_subagent as subagent, agent_subagent_task as task,
     };
     use sea_orm::{ColumnTrait, QueryFilter};
     let now = desk_agent_data_store::datetime::utc_now();
@@ -1199,38 +958,27 @@ async fn verify_workbench_deletion(
             .unwrap();
         assert!(marker.history_deleted_at_unix_ms.is_some());
     }
-
-    let group = group::Entity::find()
-        .filter(group::Column::GroupId.eq(&worker.group_id))
+    let work_group = group::Entity::find()
+        .filter(group::Column::RootConversationId.eq(&worker.root_conversation_id))
         .one(db)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(group.source_admission, "closed");
-    let cancelled = run::Entity::find_by_id(worker.id)
+    assert_eq!(work_group.source_admission, "closed");
+    let deleted = subagent::Entity::find_by_id(worker.id)
         .one(db)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(cancelled.state, "cancelled");
-    assert_eq!(
-        cancelled.child_conversation_id,
-        worker.child_conversation_id
-    );
-    assert_eq!(cancelled.input_revision, worker.input_revision);
-    let workers = SubAgentStore::new(db.clone());
+    assert!(deleted.deleted_at_ms.is_some());
     assert!(
-        workers
-            .queued_task_candidates(0, 32)
+        task::Entity::find()
+            .filter(task::Column::SubagentId.eq(&worker.subagent_id))
+            .all(db)
             .await
             .unwrap()
-            .is_empty()
-    );
-    assert!(
-        workers
-            .child_runtime_candidate(&worker.task_id)
-            .await
-            .is_err()
+            .iter()
+            .all(|task| task.state == "cancelled")
     );
     let settled = command::Entity::find_by_id(action.id)
         .one(db)
@@ -1238,14 +986,6 @@ async fn verify_workbench_deletion(
         .unwrap()
         .unwrap();
     assert_stop_only(&action, &settled);
-    let original_reports = inbox::Entity::find()
-        .filter(inbox::Column::TaskId.eq(&worker.task_id))
-        .filter(inbox::Column::ReportSeq.is_not_null())
-        .all(db)
-        .await
-        .unwrap();
-    assert_eq!(original_reports.len(), 1);
-    assert_eq!(original_reports[0].event_kind, "report_needs_input");
     let child_removal = removed::Entity::find_by_id(&worker.child_conversation_id)
         .one(db)
         .await
@@ -1254,274 +994,26 @@ async fn verify_workbench_deletion(
     assert_eq!(child_removal.actor_id, root.actor_id);
 }
 
-async fn verify_workbench_worker_slot(
-    db: &DatabaseConnection,
-    listener: &TcpListener,
-    queued: &crate::entity::agent_subagent_run::Model,
-    expect_claim: bool,
-) {
-    use crate::agent_subagent_store::SubAgentStore;
-    use crate::entity::agent_subagent_run as run;
-    let store = SubAgentStore::new(db.clone());
-    let runtime = store
-        .child_runtime_candidate(&queued.task_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let gate = crate::ai_agent_gate::global_ai_agent_gate();
-    let turn = desk_diagnose_core::future::boxed(|| {
-        resume_subagent_turn(
-            web::Data::new(SharedConnectionMap::new_oss()),
-            db.clone(),
-            &gate,
-            runtime,
-        )
-    });
-    if expect_claim {
-        let (outcome, _) = tokio::time::timeout(SCENARIO_TIMEOUT, async {
-            tokio::join!(
-                turn,
-                capture_one_openai_request_with_reply(listener, |_| {
-                    memory_sse(
-                        serde_json::json!({"content":"Independent check finished"}),
-                        "stop",
-                    )
-                })
-            )
-        })
-        .await
-        .unwrap();
-        assert!(matches!(outcome.unwrap(), LoopOutcome::Answered(_)));
-    } else {
-        assert!(matches!(
-            tokio::time::timeout(MODEL_IO_TIMEOUT, turn)
-                .await
-                .unwrap()
-                .unwrap(),
-            LoopOutcome::TurnBusy
-        ));
-    }
-    let actual = run::Entity::find_by_id(queued.id)
-        .one(db)
-        .await
-        .unwrap()
-        .unwrap();
-    if expect_claim {
-        assert_eq!(actual.state, "completed");
-        assert!(actual.workbench_claimed_at_ms.is_some());
-    } else {
-        assert!(queued.workbench_claimed_at_ms.is_none());
-        assert_eq!(&actual, queued);
-    }
-}
-
 fn report_test_call(id: &str, name: &str, arguments: serde_json::Value) -> serde_json::Value {
     serde_json::json!({"index":0,"id":id,"type":"function","function":{
         "name":name,"arguments":arguments.to_string()
     }})
 }
 
-async fn prepare_workbench_mixed_reports(
-    db: &DatabaseConnection,
-    listener: &TcpListener,
-    work: &str,
-    actor: &str,
-) -> (
-    crate::entity::agent_subagent_run::Model,
-    Vec<crate::entity::agent_subagent_inbox::Model>,
-) {
-    use crate::agent_subagent_store::SubAgentStore;
-    use crate::entity::{agent_session, agent_subagent_run as run};
-    use desk_diagnose_core::{session::PersistedAgentSession, subagent::report::ReportKind};
-    use sea_orm::{ColumnTrait, QueryFilter};
-    use serde_json::json;
-
-    let store = SubAgentStore::new(db.clone());
-    let task = run::Entity::find()
-        .filter(run::Column::RootConversationId.eq(work))
-        .one(db)
-        .await
-        .unwrap()
-        .unwrap();
-    let connections = web::Data::new(SharedConnectionMap::new_oss());
-    let gate = crate::ai_agent_gate::global_ai_agent_gate();
-    assert!(
-        store
-            .parent_runtime_candidate(work, actor, "")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let worker = store
-        .child_runtime_candidate(&task.task_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let (outcome, ()) = tokio::time::timeout(SCENARIO_TIMEOUT, async {
-        tokio::join!(
-            resume_subagent_turn(connections.clone(), db.clone(), &gate, worker),
-            async {
-                let progress = memory_sse(
-                    json!({"tool_calls":[report_test_call(
-                        "progress", "report_subagent_status",
-                        json!({"kind":"progress","summary":"Checked the first part"}),
-                    )]}),
-                    "tool_calls",
-                );
-                capture_one_openai_request_with_sse(listener, &progress).await;
-                let (arrived, captured) = tokio::sync::oneshot::channel();
-                let (release, paused) = tokio::sync::oneshot::channel();
-                let evidence = std::cell::OnceCell::<String>::new();
-                tokio::join!(
-                    capture_one_openai_request_with_reply_paused(
-                        listener,
-                        |_| memory_sse(
-                            json!({"tool_calls":[report_test_call(
-                                "question", "report_subagent_status",
-                                json!({"kind":"needs_input","summary":"Need the version",
-                                    "question":"Which version should I use?",
-                                    "evidence_refs":[evidence.get().unwrap()]}),
-                            )]}),
-                            "tool_calls",
-                        ),
-                        Some((arrived, paused)),
-                    ),
-                    async {
-                        captured.await.unwrap();
-                        let child = agent_session::Entity::find()
-                            .filter(
-                                agent_session::Column::ConversationId
-                                    .eq(&task.child_conversation_id),
-                            )
-                            .one(db)
-                            .await
-                            .unwrap()
-                            .unwrap();
-                        let child = PersistedAgentSession::decode_json(&child.state_json).unwrap();
-                        let label = child
-                            .conversation
-                            .iter()
-                            .rev()
-                            .find_map(|message| {
-                                (message.role == ChatRole::Tool)
-                                    .then_some(message.data_envelope.as_ref())
-                                    .flatten()
-                            })
-                            .unwrap();
-                        evidence.set(label.envelope_id.clone()).unwrap();
-                        release.send(()).unwrap();
-                    }
-                );
-            }
-        )
-    })
-    .await
-    .unwrap();
-    assert!(matches!(outcome.unwrap(), LoopOutcome::SubAgentYielded));
-    let first_reports = workbench_report_rows(db, &task.task_id).await;
-    assert_eq!(first_reports.len(), 2);
-    assert_eq!(
-        first_reports[0].event_kind,
-        ReportKind::Progress.inbox_kind()
-    );
-    assert_eq!(
-        first_reports[1].event_kind,
-        ReportKind::NeedsInput.inbox_kind()
-    );
-    assert!(
-        store
-            .parent_runtime_candidate(work, actor, "")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    (task, first_reports)
-}
-
-/// A report whose event or Worker run cannot be decoded is unavailable to the
-/// batch; the read reports no error.
-async fn assert_unreadable_reports_are_skipped(
-    db: &DatabaseConnection,
-    head: &crate::entity::agent_main_request::Model,
-    task: &crate::entity::agent_subagent_run::Model,
-    report: &crate::entity::agent_subagent_inbox::Model,
-) {
-    use crate::agent_subagent_store::notification::batch_report_read_scope_on;
-    use crate::entity::agent_subagent_run as run;
-    use sea_orm::{ColumnTrait, QueryFilter, TransactionTrait};
-    let destination = main_request::FrozenRequestInput::decode(head)
-        .unwrap()
-        .destination;
-    let now = jiff::Timestamp::now().as_millisecond();
-    let workbench = &head.conversation_id;
-    assert!(
-        batch_report_read_scope_on(db, report, workbench, &destination, now)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    let mut unreadable = report.clone();
-    unreadable.event_json = "{}".into();
-    assert!(
-        batch_report_read_scope_on(db, &unreadable, workbench, &destination, now)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let txn = db.begin().await.unwrap();
-    run::Entity::update_many()
-        .col_expr(
-            run::Column::StateJson,
-            sea_orm::sea_query::Expr::value("{}"),
-        )
-        .filter(run::Column::TaskId.eq(&task.task_id))
-        .exec(&txn)
-        .await
-        .unwrap();
-    assert!(
-        batch_report_read_scope_on(&txn, report, workbench, &destination, now)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    txn.rollback().await.unwrap();
-}
-
-/// The final reservation of the second request, or of a Worker report, finds
-/// it changed: one full scan rolls back and charges neither count.
 async fn assert_changed_batch_charges_nothing(
     db: &DatabaseConnection,
     executor: &main_requests::SignalMainRequestExecutor,
     requests: &[&crate::entity::agent_main_request::Model],
-    report: Option<(
-        &crate::entity::agent_subagent_run::Model,
-        &crate::entity::agent_subagent_inbox::Model,
-    )>,
 ) {
     use sea_orm::ConnectionTrait;
-    let change = match report {
-        Some((_, report)) => format!(
-            "UPDATE agent_subagent_inbox SET coordination_attempts = coordination_attempts + 1 \
-             WHERE id = {}",
-            report.id
-        ),
-        None => format!(
-            "UPDATE agent_main_request SET activation_attempts = activation_attempts + 1 \
-             WHERE id = {}",
-            requests[1].id
-        ),
-    };
     db.execute_unprepared(&format!(
         "CREATE TRIGGER changed_batch AFTER UPDATE OF coordination_attempts ON \
-         agent_main_request WHEN NEW.id = {} BEGIN {change}; END",
-        requests[0].id
+         agent_main_request WHEN NEW.id = {} BEGIN UPDATE agent_main_request SET \
+         activation_attempts = activation_attempts + 1 WHERE id = {}; END",
+        requests[0].id, requests[1].id
     ))
     .await
     .unwrap();
-    let reports_before = match report {
-        Some((task, _)) => workbench_report_rows(db, &task.task_id).await,
-        None => Vec::new(),
-    };
     tokio::time::timeout(SCENARIO_TIMEOUT, executor.scan_once(0))
         .await
         .unwrap()
@@ -1539,263 +1031,6 @@ async fn assert_changed_batch_charges_nothing(
         assert_eq!(saved.activation_attempts, 0);
         assert!(saved.activation_retry_at_ms.is_none());
     }
-    if let Some((task, _)) = report {
-        assert_eq!(
-            workbench_report_rows(db, &task.task_id).await,
-            reports_before
-        );
-    }
-}
-
-async fn workbench_report_rows(
-    db: &DatabaseConnection,
-    task: &str,
-) -> Vec<crate::entity::agent_subagent_inbox::Model> {
-    use crate::entity::agent_subagent_inbox as inbox;
-    use sea_orm::{ColumnTrait, QueryFilter, QueryOrder};
-    inbox::Entity::find()
-        .filter(inbox::Column::TaskId.eq(task))
-        .filter(inbox::Column::ReportSeq.is_not_null())
-        .order_by_asc(inbox::Column::ReportSeq)
-        .all(db)
-        .await
-        .unwrap()
-}
-
-async fn exercise_workbench_report_wake(
-    db: &DatabaseConnection,
-    listener: &TcpListener,
-    work: &str,
-    actor: &str,
-    task: crate::entity::agent_subagent_run::Model,
-    handoff: bool,
-) {
-    use crate::agent_subagent_store::{ParentWaitResolution, SubAgentStore};
-    use crate::entity::agent_subagent_run as run;
-    use desk_diagnose_core::subagent::report::ReportKind;
-    use serde_json::json;
-
-    let store = SubAgentStore::new(db.clone());
-    let connections = web::Data::new(SharedConnectionMap::new_oss());
-    let gate = crate::ai_agent_gate::global_ai_agent_gate();
-    let reports = || workbench_report_rows(db, &task.task_id);
-    let first_reports = reports().await;
-    let question = &first_reports[1];
-    if handoff {
-        assert!(
-            store
-                .result_for_owner(work, actor, "", &task.task_id, None)
-                .await
-                .unwrap()
-                .open_question
-                .is_none()
-        );
-    }
-    let (eligible, _) = store.root_wait_candidates(0, 32).await.unwrap();
-    assert!(
-        eligible
-            .iter()
-            .any(|group| group.root_conversation_id == work)
-    );
-    assert!(matches!(
-        store.resolve_parent_wait(work, actor, "").await.unwrap(),
-        ParentWaitResolution::NotWaiting
-    ));
-    let ready = store
-        .parent_runtime_candidate(work, actor, "")
-        .await
-        .unwrap()
-        .unwrap();
-    let repeated = store
-        .parent_runtime_candidate(work, actor, "")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        ready.session().ready_subagent_notification,
-        repeated.session().ready_subagent_notification
-    );
-    assert!(ready.session().ready_subagent_wait.is_none());
-
-    let (outcome, ()) = tokio::time::timeout(SCENARIO_TIMEOUT, async {
-        tokio::join!(
-            resume_subagent_turn(connections.clone(), db.clone(), &gate, ready),
-            async {
-                let mut acknowledge = report_test_call(
-                    "ack-first-progress",
-                    "acknowledge_subagent_reports",
-                    json!({"report_ids":[first_reports[0].event_id]}),
-                );
-                acknowledge["index"] = json!(1);
-                capture_one_openai_request_with_reply(listener, |body| {
-                    let input: serde_json::Value = serde_json::from_slice(body).unwrap();
-                    let messages = input["messages"].to_string();
-                    assert!(messages.contains("Checked the first part"), "{messages}");
-                    assert!(messages.contains(&question.event_id), "{messages}");
-                    assert!(!messages.contains("Coordinate request B"), "{messages}");
-                    assert!(
-                        input["tools"]
-                            .to_string()
-                            .contains("reply_subagent_request")
-                    );
-                    let reply = if handoff {
-                        assert!(input["tools"].to_string().contains("ask_owner_for_subagent"));
-                        report_test_call("handoff-exact-question", "ask_owner_for_subagent", json!({
-                            "request_id":task.task_id, "question_id":question.event_id,
-                        }))
-                    } else {
-                        report_test_call("reply-exact-question", "reply_subagent_request", json!({
-                            "request_id": task.task_id, "question_id": question.event_id, "message":"Use version 15",
-                        }))
-                    };
-                    memory_sse(
-                        json!({"tool_calls":[reply, acknowledge]}),
-                        "tool_calls",
-                    )
-                })
-                .await;
-                let reply = memory_sse(json!({"content":"I answered the Worker"}), "stop");
-                capture_one_openai_request_with_sse(listener, &reply).await;
-            }
-        )
-    })
-    .await
-    .unwrap();
-    assert!(matches!(outcome.unwrap(), LoopOutcome::Answered(_)));
-    let latest = run::Entity::find_by_id(task.id)
-        .one(db)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        latest.state,
-        if handoff { "waiting_input" } else { "queued" }
-    );
-    let delivered = reports().await;
-    assert!(delivered[0].interpreted_at_ms.is_some());
-    assert!(delivered[1].model_notified_at_ms.is_some());
-    assert_eq!(delivered[1].interpreted_at_ms.is_some(), handoff);
-    if handoff {
-        use desk_agent_protocol::ai_agent::subagent::{
-            AiAgentSubAgentControl, SubAgentControlAction,
-        };
-        use desk_signal_facade::controller::ai_agent_session::AiAgentAttentionReason;
-        let attention = || {
-            crate::agent_owner_attention::list_goal_attention(
-                db,
-                actor,
-                jiff::Timestamp::now().as_millisecond() as u64,
-            )
-        };
-        let items = attention().await.unwrap();
-        let item = items
-            .iter()
-            .find(|item| item.reason == AiAgentAttentionReason::WorkerQuestion)
-            .unwrap();
-        assert_eq!(item.request_id.as_deref(), Some(question.event_id.as_str()));
-        let reference = item.workbench.as_ref().unwrap();
-        assert_eq!(
-            reference.worker_task_id.as_deref(),
-            Some(task.task_id.as_str())
-        );
-        assert_eq!(
-            reference.workbench_id,
-            task.workbench_id.as_deref().unwrap()
-        );
-        let result = store
-            .result_for_owner(work, actor, "", &task.task_id, None)
-            .await
-            .unwrap();
-        assert_eq!(
-            result.open_question.as_ref().unwrap().question_id,
-            question.event_id
-        );
-        let mut control = AiAgentSubAgentControl {
-            client_request_id: "handoff-owner-reply".into(),
-            task_id: task.task_id.clone(),
-            expected_input_revision: result.task.input_revision,
-            expected_control_revision: result.task.control_revision,
-            action: SubAgentControlAction::Reply {
-                question_id: question.event_id.clone(),
-                message: "Use version 15".into(),
-            },
-        };
-        store
-            .control_for_owner(work, actor, "", &control)
-            .await
-            .unwrap();
-        store
-            .control_for_owner(work, actor, "", &control)
-            .await
-            .unwrap();
-        control.client_request_id = "late-handoff-reply".into();
-        assert!(
-            store
-                .control_for_owner(work, actor, "", &control)
-                .await
-                .is_err()
-        );
-        assert!(
-            !attention()
-                .await
-                .unwrap()
-                .iter()
-                .any(|pending| pending.attention_id == item.attention_id)
-        );
-    }
-    assert!(
-        store
-            .parent_runtime_candidate(work, actor, "")
-            .await
-            .unwrap()
-            .is_none()
-    );
-
-    let worker = store
-        .child_runtime_candidate(&task.task_id)
-        .await
-        .unwrap()
-        .unwrap();
-    let (outcome, _) = tokio::time::timeout(SCENARIO_TIMEOUT, async {
-        tokio::join!(
-            resume_subagent_turn(connections.clone(), db.clone(), &gate, worker),
-            capture_one_openai_request_with_reply(listener, |body| {
-                assert!(String::from_utf8_lossy(body).contains("Use version 15"));
-                memory_sse(json!({"tool_calls":[report_test_call("finish-work",
-                    "report_subagent_status", json!({"kind":"completed","summary":"Validated version 15"}))
-                ]}), "tool_calls")
-            })
-        )
-    }).await.unwrap();
-    assert!(matches!(outcome.unwrap(), LoopOutcome::SubAgentYielded));
-    let ready = store
-        .parent_runtime_candidate(work, actor, "")
-        .await
-        .unwrap()
-        .unwrap();
-    let (outcome, _) = tokio::time::timeout(SCENARIO_TIMEOUT, async {
-        tokio::join!(
-            resume_subagent_turn(connections, db.clone(), &gate, ready),
-            capture_one_openai_request_with_reply(listener, |body| {
-                assert!(String::from_utf8_lossy(body).contains("Validated version 15"));
-                memory_sse(json!({"content":"Work complete"}), "stop")
-            })
-        )
-    })
-    .await
-    .unwrap();
-    assert!(matches!(outcome.unwrap(), LoopOutcome::Answered(_)));
-    let complete = reports().await;
-    assert_eq!(complete.len(), 3);
-    assert_eq!(complete[2].event_kind, ReportKind::Completed.inbox_kind());
-    assert!(complete[2].model_notified_at_ms.is_some());
-    assert!(
-        store
-            .parent_runtime_candidate(work, actor, "")
-            .await
-            .unwrap()
-            .is_none()
-    );
 }
 
 async fn personal_input_roundtrip(target_refs: Vec<String>, temporary: bool) {
@@ -4225,8 +3460,8 @@ fn assert_targetless_web_tools(request: &serde_json::Value, approved: bool) {
         approved,
         "{names:?}"
     );
-    assert!(names.contains(tools::SPAWN), "{names:?}");
-    assert!(!names.contains(tools::REPORT), "{names:?}");
+    assert!(names.contains(tools::CREATE), "{names:?}");
+    assert!(!names.contains(tools::UPDATE_TASK), "{names:?}");
     assert!(
         names.iter().all(|name| matches!(
             *name,

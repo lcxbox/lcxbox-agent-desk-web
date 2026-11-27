@@ -157,31 +157,12 @@ impl SignalPermissionResumeExecutor {
             }
             connection_id
         };
-        let child_creation = crate::agent_subagent_store::SubAgentStore::new(self.db.clone())
-            .child_creation_context(&session)
-            .await
-            .map_err(|_| AgentError {
-                kind: desk_agent_protocol::AgentErrorKind::Internal,
-                message: "delegated permission source changed".into(),
-                retryable: false,
-                safe_for_model: false,
-                error_code: None,
-            })?;
-        let Some(question) = child_creation
-            .as_ref()
-            .map(|creation| creation.source.owner_requirement.text.clone())
-            .or_else(|| {
-                desk_diagnose_core::permission_resume::latest_user_requirement(
-                    &session.conversation,
-                )
+        let Some(question) =
+            desk_diagnose_core::permission_resume::latest_user_requirement(&session.conversation)
                 .map(|message| message.text.clone())
-            })
         else {
             return Ok(false);
         };
-        let locale = child_creation
-            .as_ref()
-            .and_then(|creation| creation.response_locale.clone());
         crate::ai_agent_orchestrator::resume_after_permission_decision(
             self.connections.clone(),
             self.db.clone(),
@@ -194,7 +175,7 @@ impl SignalPermissionResumeExecutor {
             AiAgentAsk {
                 temporary_conversation: None,
                 question,
-                locale,
+                locale: None,
                 client_message_id: candidate.permission_id.clone(),
                 conversation_id: session.client_conversation_id,
                 ..Default::default()

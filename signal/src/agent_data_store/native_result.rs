@@ -93,13 +93,11 @@ async fn capture_prepared_on(
     native: NativeSendResult<'_>,
 ) -> Result<(), AgentStoreError> {
     let fence = &native.origin.turn_fence;
-    let root = fence
-        .delegation
-        .as_ref()
-        .map_or(fence.conversation_id.as_str(), |binding| {
-            binding.root_conversation_id.as_str()
-        });
-    let scope = super::native_status::scope_on(db, &fence.actor_id, &fence.device_id, root).await?;
+    let root = crate::agent_subagent_store::root_of_on(db, &fence.conversation_id)
+        .await?
+        .unwrap_or_else(|| fence.conversation_id.clone());
+    let scope =
+        super::native_status::scope_on(db, &fence.actor_id, &fence.device_id, &root).await?;
     let Some(scope) = scope else {
         return Ok(());
     };
@@ -154,7 +152,9 @@ async fn fallback_gap_on(
 ) -> Result<(), AgentStoreError> {
     let fence = &native.origin.turn_fence;
     if fence.actor_id != crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string()
-        || fence.delegation.is_some()
+        || crate::agent_subagent_store::root_of_on(db, &fence.conversation_id)
+            .await?
+            .is_some()
         || !matches!(
             native.origin.tool_name.as_str(),
             "send_gmail_message" | "send_slack_message"
@@ -207,7 +207,9 @@ async fn prepare_on(
     if !matches!(
         origin.tool_name.as_str(),
         "send_gmail_message" | "send_slack_message"
-    ) || origin.turn_fence.delegation.is_some()
+    ) || crate::agent_subagent_store::root_of_on(db, &origin.turn_fence.conversation_id)
+        .await?
+        .is_some()
     {
         return Ok(None);
     }

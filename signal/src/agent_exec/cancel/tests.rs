@@ -31,14 +31,6 @@ async fn fixture() -> (DatabaseConnection, i64) {
             input_revision: 1,
             lease_token: 1,
             control_revision: 1,
-            delegation: Some(
-                desk_diagnose_core::action_turn_fence::DelegatedActionFence {
-                    root_conversation_id: "root".into(),
-                    group_id: "group".into(),
-                    task_id: "task".into(),
-                    source_epoch: 1,
-                },
-            ),
         },
         tool_call_id: "model-call".into(),
         provider_id: "provider".into(),
@@ -192,16 +184,7 @@ async fn cancelled_child_native_stop_uses_frozen_origin_without_current_parent_s
     let selected = candidate(&db, id).await.unwrap().unwrap();
     assert_eq!(selected.target_connection_id, "original-host");
     assert_eq!(selected.audience, "original-device");
-    assert_eq!(
-        selected
-            .origin
-            .turn_fence
-            .delegation
-            .as_ref()
-            .unwrap()
-            .task_id,
-        "task"
-    );
+    assert_eq!(selected.origin.turn_fence.conversation_id, "child");
     assert_eq!(
         task::Entity::find_by_id(id)
             .one(&db)

@@ -173,39 +173,33 @@ impl SubAgentStore {
         {
             return Err(invalid());
         }
-        let children = desk_diagnose_core::future::boxed(|| async {
-            let query = if workbench {
-                desk_agent_data_store::worker_request::unfinished_in_scope(
-                    actor,
-                    device,
-                    root,
-                    Some(root),
-                )
-            } else {
-                run_row::Entity::find()
-                    .filter(run_row::Column::RootConversationId.eq(root))
-                    .filter(run_row::Column::ActorId.eq(actor))
-                    .filter(run_row::Column::DeviceId.eq(device))
-                    .filter(run_row::Column::State.is_not_in(["completed", "failed", "cancelled"]))
-            };
-            query
-                .order_by_asc(run_row::Column::ChildConversationId)
-                .limit(desk_diagnose_core::subagent::SUBAGENT_ROOT_CAPACITY as u64 + 1)
-                .all(&txn)
-                .await
-        })
-        .await?;
-        if children.len() > desk_diagnose_core::subagent::SUBAGENT_ROOT_CAPACITY
-            || (!children.is_empty() && control.subagent_choice.is_none())
-        {
-            return Err(invalid());
-        }
-
         let parents = if workbench {
-            workbench_parents_on(&txn, &parent, &children).await?
+            workbench_parents_on(&txn, &parent).await?
         } else {
             BTreeSet::new()
         };
+        // A workbench's subagents belong to its works, including works whose
+        // planning an earlier stop already ended.
+        let roots: Vec<String> = if workbench {
+            workbench_works_on(&txn, &parent).await?
+        } else {
+            vec![root.to_owned()]
+        };
+        let mut children = Vec::new();
+        for row in desk_agent_data_store::subagent_store::of_roots_on(&txn, &roots)
+            .await
+            .map_err(store_error)?
+        {
+            if row.deleted_at_ms.is_none()
+                && row.actor_id == actor
+                && super::deletion::is_busy_on(&txn, &row).await?
+            {
+                children.push(row);
+            }
+        }
+        if !children.is_empty() && control.subagent_choice.is_none() {
+            return Err(invalid());
+        }
         let now = desk_agent_data_store::datetime::utc_now();
         if control.subagent_choice == Some(SubAgentStopChoice::IncludeSubAgents) {
             let now = now.timestamp_millis();
@@ -232,10 +226,19 @@ impl SubAgentStore {
         let scope = StopScope {
             children: &children,
             key: &reservation_id,
-            choice: control.subagent_choice,
             now,
         };
         let mut effects = StopEffects::default();
+        if control.subagent_choice == Some(SubAgentStopChoice::IncludeSubAgents) {
+            for child in &children {
+                let cancelled = desk_diagnose_core::future::boxed(|| {
+                    super::deletion::stop_subagent_on(&txn, child, TaskActor::Owner, scope.key, now)
+                })
+                .await?;
+                effects.cancel_request_ids.extend(cancelled);
+                effects.stopped_subagents.push(child.subagent_id.clone());
+            }
+        }
         for work in parents {
             desk_diagnose_core::future::boxed(|| {
                 stop_workbench_work_on(&txn, &parent, &work, &scope, &mut effects)
@@ -290,23 +293,22 @@ impl SubAgentStore {
 }
 
 struct StopScope<'a> {
-    children: &'a [run_row::Model],
+    /// Subagents with current work; their works stop planning too.
+    children: &'a [desk_agent_data_store::entity::agent_subagent::Model],
     key: &'a str,
-    choice: Option<SubAgentStopChoice>,
     now: sea_orm::prelude::DateTimeUtc,
 }
 
 #[derive(Default)]
 struct StopEffects {
     cancel_request_ids: Vec<String>,
-    stopped_subagents: Vec<AiAgentSubAgentSummary>,
+    stopped_subagents: Vec<String>,
     permission_ends: PendingEnds,
 }
 
 async fn workbench_parents_on(
     txn: &DatabaseTransaction,
     root: &PersistedAgentSession,
-    children: &[run_row::Model],
 ) -> Result<BTreeSet<String>, DbErr> {
     let unclaimed = main_request::unclaimed_workbench_conversations(txn, root)
         .await
@@ -318,18 +320,42 @@ async fn workbench_parents_on(
         .filter(group_row::Column::ParentActive.eq(true))
         .select_only()
         .column(group_row::Column::RootConversationId)
+        .distinct()
         .into_tuple::<String>()
         .all(txn)
         .await?;
     Ok(parents
         .into_iter()
         .chain(main_request::coordinating_work_conversation(root))
-        .chain(
-            children
-                .iter()
-                .map(|child| child.root_conversation_id.clone()),
-        )
         .filter(|conversation| !unclaimed.contains(conversation))
+        .collect())
+}
+
+/// Every claimed work of the workbench, whether or not its planning is
+/// still active.
+async fn workbench_works_on(
+    txn: &DatabaseTransaction,
+    root: &PersistedAgentSession,
+) -> Result<Vec<String>, DbErr> {
+    let unclaimed = main_request::unclaimed_workbench_conversations(txn, root)
+        .await
+        .map_err(|_| invalid())?;
+    let works = group_row::Entity::find()
+        .filter(group_row::Column::SourceWorkbenchId.eq(&root.conversation_id))
+        .filter(group_row::Column::ActorId.eq(&root.actor_id))
+        .filter(group_row::Column::DeviceId.eq(""))
+        .select_only()
+        .column(group_row::Column::RootConversationId)
+        .distinct()
+        .into_tuple::<String>()
+        .all(txn)
+        .await?;
+    Ok(works
+        .into_iter()
+        .chain(main_request::coordinating_work_conversation(root))
+        .filter(|conversation| !unclaimed.contains(conversation))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect())
 }
 
@@ -381,20 +407,13 @@ async fn stop_native_parent_on(
     effects: &mut StopEffects,
 ) -> Result<u64, DbErr> {
     let now = scope.now;
-    let children = scope.children;
     let root = &parent.conversation_id;
     let actor = &parent.actor_id;
     let device = &parent.device_id;
-    let mut group_ids: BTreeSet<String> = children
-        .iter()
-        .filter(|child| child.root_conversation_id == *root)
-        .map(|child| child.group_id.clone())
-        .collect();
-    group_ids.extend(parent.delegation_group_id.iter().cloned());
-    for group_id in group_ids {
+    if let Some(group_id) = &parent.delegation_group_id {
         let row = desk_diagnose_core::future::boxed(|| async {
             group_row::Entity::find()
-                .filter(group_row::Column::GroupId.eq(&group_id))
+                .filter(group_row::Column::GroupId.eq(group_id))
                 .filter(group_row::Column::RootConversationId.eq(root))
                 .filter(group_row::Column::ActorId.eq(actor))
                 .filter(group_row::Column::DeviceId.eq(device))
@@ -409,62 +428,6 @@ async fn stop_native_parent_on(
             replace_group_on(txn, &row, &group, now.timestamp_millis()).await
         })
         .await?;
-        if scope.choice == Some(SubAgentStopChoice::IncludeSubAgents) {
-            for child_row in children
-                .iter()
-                .filter(|child| child.root_conversation_id == *root && child.group_id == group_id)
-            {
-                let mut run = decode_run(child_row)?;
-                let row = desk_diagnose_core::future::boxed(|| async {
-                    session_row::Entity::find()
-                        .filter(session_row::Column::ConversationId.eq(&run.child_conversation_id))
-                        .filter(session_row::Column::ActorId.eq(actor))
-                        .filter(session_row::Column::DeviceId.eq(device))
-                        .one(txn)
-                        .await
-                })
-                .await?
-                .ok_or_else(|| invalid())?;
-                let child =
-                    PersistedAgentSession::decode_json(&row.state_json).map_err(|_| invalid())?;
-                // Only the request a Worker session works on owns its actions.
-                if desk_diagnose_core::subagent::control::is_bound(&child, &run) {
-                    run.validate_session(&child).map_err(|_| invalid())?;
-                    desk_diagnose_core::future::boxed(|| async {
-                        super::native_cancel::cancel_native_actions_on(
-                            txn,
-                            &child,
-                            scope.key,
-                            now.timestamp_millis(),
-                        )
-                        .await
-                    })
-                    .await?;
-                    effects
-                        .cancel_request_ids
-                        .extend(child.current_request_id.iter().cloned());
-                }
-                run.request_cancel(run.fence(), &now.to_rfc3339())
-                    .map_err(|_| invalid())?;
-                run.settle_cancel(&now.to_rfc3339())
-                    .map_err(|_| invalid())?;
-                desk_diagnose_core::future::boxed(|| async {
-                    replace_run_on(txn, child_row, &run, now.timestamp_millis()).await
-                })
-                .await?;
-                effects.permission_ends.extend(
-                    desk_diagnose_core::future::boxed(|| async {
-                        synchronize_control_on(txn, &run, now.timestamp_millis(), false).await
-                    })
-                    .await?,
-                );
-                desk_diagnose_core::future::boxed(|| async {
-                    append_state_event_on(txn, &group, &run, now.timestamp_millis()).await
-                })
-                .await?;
-                effects.stopped_subagents.push(run.summary());
-            }
-        }
     }
     if !stop_planning {
         return Ok(parent.control_revision);
@@ -496,7 +459,7 @@ async fn stop_native_parent_on(
     })
     .await?;
     let mut stopped = Box::new(parent.clone());
-    desk_diagnose_core::subagent::control::stop_main_session(&mut stopped, &now.to_rfc3339())
+    desk_diagnose_core::session::stop::stop_main_session(&mut stopped, &now.to_rfc3339())
         .map_err(|_| invalid())?;
     desk_diagnose_core::future::boxed(|| async {
         crate::decision_resume::withdraw_on(txn, parent, &stopped).await

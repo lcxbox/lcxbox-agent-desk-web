@@ -2375,7 +2375,6 @@ pub enum AiAgentAttentionReason {
     GoalBlocked,
     GoalDeadlineSoon,
     SubAgentResult,
-    WorkerQuestion,
     IssueReplyNeedsAttention,
 }
 
@@ -2392,7 +2391,6 @@ impl AiAgentAttentionReason {
             Self::GoalBlocked => "goal_blocked",
             Self::GoalDeadlineSoon => "goal_deadline_soon",
             Self::SubAgentResult => "subagent_result",
-            Self::WorkerQuestion => "worker_question",
             Self::IssueReplyNeedsAttention => "issue_reply_needs_attention",
         }
     }
@@ -2419,13 +2417,14 @@ pub struct AiAgentAttentionItemDto {
 pub struct AiAgentAttentionWorkRef {
     pub workbench_id: String,
     pub request_id: String,
-    pub worker_task_id: Option<String>,
+    /// The work's subagent the item is about, if any.
+    pub subagent_id: Option<String>,
 }
 
 impl AiAgentAttentionWorkRef {
     pub fn from_session(
         parent: &desk_diagnose_core::session::PersistedAgentSession,
-        worker_task_id: Option<String>,
+        subagent_id: Option<String>,
     ) -> Option<Self> {
         let workbench_id = parent.agent_role.workbench_id()?;
         let request_id = parent.agent_role.workbench_request_id()?;
@@ -2438,7 +2437,7 @@ impl AiAgentAttentionWorkRef {
         .then(|| Self {
             workbench_id: workbench_id.into(),
             request_id: request_id.into(),
-            worker_task_id,
+            subagent_id,
         })
     }
 }
@@ -2469,7 +2468,7 @@ impl AiAgentAttentionItemDto {
             workbench: Some(AiAgentAttentionWorkRef {
                 workbench_id: workbench.to_owned(),
                 request_id: request.to_owned(),
-                worker_task_id: None,
+                subagent_id: None,
             }),
         }
     }

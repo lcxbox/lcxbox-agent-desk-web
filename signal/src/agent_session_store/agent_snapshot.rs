@@ -198,7 +198,7 @@ async fn load_snapshot_on(
         session.input_revision,
     );
     let grants = SignalCapabilityGrantStore::list_for_subject_on(txn, run, actor, device).await?;
-    let subagents = crate::agent_subagent_store::presentation_on(txn, &session).await?;
+    let subagents = crate::agent_subagent_store::snapshot_on(txn, &session).await?;
     let goal = crate::agent_goal_store::load_latest_for_subject(txn, run, actor, device).await?;
     let pending_goal_open_request =
         crate::agent_goal_open_store::pending_for_subject(txn, run, actor, device).await?;

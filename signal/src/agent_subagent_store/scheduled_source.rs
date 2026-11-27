@@ -3,25 +3,20 @@
 use super::*;
 use crate::config::connection::DatabaseTransaction;
 
-/// Owner/root/child controls are already held. Acquire a scheduled source fence
-/// before locking the child's session or creating any new business authority.
+/// A subagent of a scheduled run acts only while the run's source is live:
+/// acquire its publication fence before creating new business authority.
 pub(crate) async fn lock_child_source_on(
     txn: &DatabaseTransaction,
     session: &PersistedAgentSession,
 ) -> Result<(), DbErr> {
-    let Some(binding) = session.agent_role.binding() else {
+    let Some(identity) = session.agent_role.subagent() else {
         return Ok(());
     };
-    let row = group_row::Entity::find()
-        .filter(group_row::Column::GroupId.eq(&binding.group_id))
-        .filter(group_row::Column::RootConversationId.eq(&binding.root_conversation_id))
-        .filter(group_row::Column::ActorId.eq(&session.actor_id))
-        .filter(group_row::Column::DeviceId.eq(&session.device_id))
-        .one(txn)
-        .await?
-        .ok_or_else(|| invalid())?;
-    current_scheduled_source_on(txn, &row).await?;
-    Ok(())
+    if root_source_live_on(txn, &identity.root_conversation_id, &session.actor_id).await? {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
 }
 
 /// Owner/root/child controls precede this task fence. This records no grant and
@@ -43,11 +38,7 @@ pub(crate) async fn current_scheduled_source_on(
         .as_ref()
         .ok_or_else(|| invalid())?;
     if group.source_admission != SourceAdmission::Open
-        || creation
-            .new_group(row.created_at, None, group.max_task_duration_minutes)
-            .map_err(|_| invalid())?
-            .limits
-            != group.limits
+        || creation.new_group(None).map_err(|_| invalid())?.limits != group.limits
     {
         return Err(invalid());
     }
@@ -60,7 +51,6 @@ pub(crate) async fn current_scheduled_source_on(
     .await
     .map_err(|_| invalid())?;
     if authority.provenance() != &frozen.provenance
-        || authority.verified_at() >= group.limits.deadline_ms
         || authority.deadline_ms() != frozen.deadline_ms().map_err(|_| invalid())?
     {
         return Err(invalid());

@@ -1,0 +1,682 @@
+//! Subagent tools of the main agent and of its subagents. Each call commits
+//! its change, its labelled result and the held session together; a replay of
+//! the same call in the same turn returns the committed result.
+
+use super::*;
+use crate::config::connection::DatabaseTransaction;
+use desk_agent_data_store::subagent_store::{self, SubAgentChange, TaskChange, TaskScope};
+use desk_agent_protocol::{AgentError, data_lineage::DataEnvelope};
+use desk_diagnose_core::{
+    chat::{ChatMessage, ChatRole, ToolCall},
+    model_observability::tool::ToolObservation,
+    native_ids::{self, Kind},
+    subagent::{
+        SubAgentIdentity, SubAgentTaskResult, SubAgentTaskState,
+        mailbox::MailboxDirection,
+        seam::ToolReceipt,
+        tools::{DeviceSelection, Operation},
+        wait::{SubAgentWait, WaitTarget},
+    },
+};
+use sea_orm::{ActiveModelTrait, Set};
+
+/// Storage errors with this prefix carry text the model may read.
+pub(super) const MODEL_ERROR_PREFIX: &str = "subagent_tool: ";
+
+/// The model-safe text of a tool error, if any.
+pub(crate) fn model_error(error: &DbErr) -> Option<&str> {
+    match error {
+        DbErr::Custom(message) => message.strip_prefix(MODEL_ERROR_PREFIX),
+        _ => None,
+    }
+}
+
+fn model_invalid(message: &'static str) -> DbErr {
+    DbErr::Custom(format!("{MODEL_ERROR_PREFIX}{message}"))
+}
+
+/// Ids derived from the issuing call, stable for its replay.
+fn call_ids(session: &PersistedAgentSession, call: &ToolCall) -> Result<(String, String), DbErr> {
+    let turn = session.current_turn_id.as_deref().ok_or_else(invalid)?;
+    let origin = format!("call:{}:{turn}:{}", session.conversation_id, call.id);
+    Ok((
+        origin.clone(),
+        native_ids::stable(Kind::SubAgent, &(&session.conversation_id, turn, &call.id)),
+    ))
+}
+
+fn summary_json(
+    row: &desk_agent_data_store::entity::agent_subagent::Model,
+    unfinished: u64,
+) -> Result<serde_json::Value, DbErr> {
+    Ok(serde_json::json!({
+        "subagent_id": row.subagent_id,
+        "name": row.name,
+        "instructions": row.instructions,
+        "devices": subagent_store::devices(row).map_err(store_error)?.map_or_else(
+            || serde_json::json!("all of this conversation's devices"),
+            |devices| serde_json::json!(devices),
+        ),
+        "version": row.version,
+        "unfinished_tasks": unfinished,
+    }))
+}
+
+fn task_json(
+    row: &desk_agent_data_store::entity::agent_subagent_task::Model,
+) -> Result<serde_json::Value, DbErr> {
+    serde_json::to_value(subagent_store::task_view(row).map_err(store_error)?)
+        .map_err(|_| invalid())
+}
+
+/// The read selection the main conversation's current source carries, which
+/// the subagent may read for the entries it sends.
+async fn source_read_context_on(
+    txn: &DatabaseTransaction,
+    root: &PersistedAgentSession,
+) -> Result<Option<desk_diagnose_core::input_read_context::ReadContextSelection>, DbErr> {
+    let Some(group_id) = &root.delegation_group_id else {
+        return Ok(None);
+    };
+    let row = group_row::Entity::find()
+        .filter(group_row::Column::GroupId.eq(group_id))
+        .filter(group_row::Column::RootConversationId.eq(&root.conversation_id))
+        .one(txn)
+        .await?
+        .ok_or_else(invalid)?;
+    Ok(decode_creation(&row)?.child_read_context())
+}
+
+/// The issuing model message's label for this call.
+fn caller_label(session: &PersistedAgentSession, call: &ToolCall) -> Result<DataEnvelope, DbErr> {
+    desk_diagnose_core::model_controls::caller(session, call)
+        .ok()
+        .and_then(|message| message.data_envelope.clone())
+        .ok_or_else(invalid)
+}
+
+/// The committed result of this call in the current turn, if any. Only the
+/// result that follows the call's own message counts, so a later turn that
+/// reuses a provider call id is not given an older result.
+fn committed_receipt(
+    session: &PersistedAgentSession,
+    call: &ToolCall,
+) -> Result<Option<ToolReceipt>, DbErr> {
+    let Some(caller) = session.conversation.iter().position(|message| {
+        message.role == ChatRole::Assistant
+            && message.turn_id == session.current_turn_id
+            && message
+                .tool_calls
+                .iter()
+                .any(|reference| reference.id == call.id)
+    }) else {
+        return Ok(None);
+    };
+    let Some(result) = session.conversation[caller + 1..].iter().find(|message| {
+        message.role == ChatRole::Tool && message.tool_call_id.as_deref() == Some(call.id.as_str())
+    }) else {
+        return Ok(None);
+    };
+    if result
+        .data_envelope
+        .as_ref()
+        .is_none_or(|label| label.provenance.source_tool_name != call.name)
+    {
+        return Err(invalid());
+    }
+    Ok(Some(ToolReceipt {
+        payload: serde_json::from_str(&result.text).map_err(|_| invalid())?,
+        result_message_id: result.message_id.clone(),
+    }))
+}
+
+impl SubAgentStore {
+    pub async fn execute_tool(
+        &self,
+        held: &mut PersistedAgentSession,
+        call: &ToolCall,
+        operation: Operation,
+        result_message_id: &str,
+        observation: &ToolObservation,
+    ) -> Result<ToolReceipt, DbErr> {
+        use desk_diagnose_core::model_observability::{Stage, StageOutcome};
+        if desk_diagnose_core::subagent::tools::parse_observed(held, call, observation)
+            .map_err(|_| invalid())?
+            != operation
+            || !desk_diagnose_core::subagent::valid_id(result_message_id)
+        {
+            return Err(invalid());
+        }
+        let txn = desk_diagnose_core::future::boxed(|| async {
+            crate::db::begin_write(&self.db, session_row::Entity).await
+        })
+        .await?;
+        if let Some(receipt) = committed_receipt(held, call)? {
+            desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
+            return Ok(receipt);
+        }
+        let now = desk_agent_data_store::datetime::utc_now();
+        let label = caller_label(held, call)?;
+        let mut next = held.clone();
+        let mut receipt = None;
+        let payload = desk_diagnose_core::future::boxed(|| {
+            run_operation(
+                &txn,
+                &mut next,
+                call,
+                operation,
+                result_message_id,
+                &label,
+                now,
+                &mut receipt,
+            )
+        })
+        .await?;
+        observation.stage(Stage::Preflight, StageOutcome::Passed);
+        let message = match receipt {
+            Some(message) => message,
+            None => {
+                let text = payload.to_string();
+                let mut message = ChatMessage::tool_result(result_message_id, &call.id, &text);
+                message.tool_ok = Some(true);
+                message.set_label(Some(
+                    desk_diagnose_core::subagent::projection::envelope(
+                        result_message_id,
+                        &text,
+                        &call.name,
+                        std::slice::from_ref(&label),
+                    )
+                    .map_err(|_| invalid())?,
+                ));
+                message
+            }
+        };
+        let payload: serde_json::Value =
+            serde_json::from_str(&message.text).map_err(|_| invalid())?;
+        if next
+            .conversation
+            .iter()
+            .any(|existing| existing.message_id == result_message_id)
+        {
+            return Err(invalid());
+        }
+        next.conversation.push(message);
+        let version = desk_diagnose_core::future::boxed(|| async {
+            session::write_child_session_on(&txn, &next, now).await
+        })
+        .await?;
+        desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
+        next.version = version;
+        *held = next;
+        Ok(ToolReceipt {
+            payload,
+            result_message_id: result_message_id.into(),
+        })
+    }
+}
+
+/// The main conversation a tool acts for: the session itself, or a
+/// subagent's main conversation.
+fn root_id(session: &PersistedAgentSession) -> &str {
+    session
+        .agent_role
+        .subagent()
+        .map_or(session.conversation_id.as_str(), |identity| {
+            identity.root_conversation_id.as_str()
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_operation(
+    txn: &DatabaseTransaction,
+    session: &mut PersistedAgentSession,
+    call: &ToolCall,
+    operation: Operation,
+    result_message_id: &str,
+    label: &DataEnvelope,
+    now: sea_orm::prelude::DateTimeUtc,
+    receipt: &mut Option<ChatMessage>,
+) -> Result<serde_json::Value, DbErr> {
+    let now_ms = now.timestamp_millis();
+    let root = root_id(session).to_owned();
+    let actor = session.actor_id.clone();
+    let (origin, derived_id) = call_ids(session, call)?;
+    Ok(match operation {
+        Operation::Create(request) => {
+            let main_targets = session
+                .admitted_agent_request_targets()
+                .map(<[_]>::to_vec)
+                .unwrap_or_default();
+            let devices = match &request.devices {
+                DeviceSelection::FollowMain => None,
+                DeviceSelection::Subset(refs) => Some(
+                    subagent_store::resolve_device_refs(refs, &main_targets)
+                        .map_err(store_error)?,
+                ),
+            };
+            let limits = crate::subagent_policy::read(txn)
+                .await
+                .map_err(|_| invalid())?
+                .limits;
+            let child_id = native_ids::stable(Kind::ChildConversation, &derived_id);
+            let (row, created) = subagent_store::create_on(
+                txn,
+                subagent_store::NewSubAgent {
+                    subagent_id: &derived_id,
+                    child_conversation_id: &child_id,
+                    root_conversation_id: &root,
+                    actor_id: &actor,
+                    device_id: &session.device_id,
+                    origin_key: &origin,
+                    name: &request.name,
+                    instructions: &request.instructions,
+                    devices: devices.as_deref(),
+                    creation_label: label,
+                    limits,
+                    now_ms,
+                },
+            )
+            .await
+            .map_err(store_error)?;
+            if created {
+                insert_child_session_on(txn, session, &row, &main_targets, now).await?;
+            }
+            summary_json(&row, 0)?
+        }
+        Operation::Update(request) => {
+            let row = subagent_store::find_on(txn, &root, &actor, &request.subagent_id)
+                .await
+                .map_err(store_error)?;
+            let main_targets = session
+                .admitted_agent_request_targets()
+                .map(<[_]>::to_vec)
+                .unwrap_or_default();
+            let devices = match &request.devices {
+                None => None,
+                Some(DeviceSelection::FollowMain) => Some(None),
+                Some(DeviceSelection::Subset(refs)) => Some(Some(
+                    subagent_store::resolve_device_refs(refs, &main_targets)
+                        .map_err(store_error)?,
+                )),
+            };
+            let row = subagent_store::update_on(
+                txn,
+                &row,
+                SubAgentChange {
+                    expected_version: request.expected_version,
+                    name: request.name.as_deref(),
+                    instructions: request.instructions.as_deref(),
+                    devices: devices.as_ref().map(|devices| devices.as_deref()),
+                },
+                now_ms,
+            )
+            .await
+            .map_err(store_error)?;
+            let unfinished = subagent_store::unfinished_count_on(txn, &row.subagent_id)
+                .await
+                .map_err(store_error)?;
+            summary_json(&row, unfinished)?
+        }
+        Operation::List => {
+            let mut items = Vec::new();
+            for row in subagent_store::live_on(txn, &root, &actor)
+                .await
+                .map_err(store_error)?
+            {
+                let unfinished = subagent_store::unfinished_count_on(txn, &row.subagent_id)
+                    .await
+                    .map_err(store_error)?;
+                let mut item = summary_json(&row, unfinished)?;
+                let child = child_session_on(txn, &row).await?;
+                item["waiting_for_owner"] = serde_json::json!(
+                    child
+                        .owner_question
+                        .as_ref()
+                        .is_some_and(|question| question.open)
+                        || child.terminal_permission_request_id.is_some()
+                );
+                items.push(item);
+            }
+            serde_json::json!({"subagents": items})
+        }
+        Operation::Assign(request) => {
+            let row = subagent_store::find_on(txn, &root, &actor, &request.subagent_id)
+                .await
+                .map_err(store_error)?;
+            let group_id = session
+                .delegation_group_id
+                .clone()
+                .ok_or_else(|| model_invalid("Tasks can be assigned only while this conversation works on an owner request, goal or scheduled run."))?;
+            let read_context = source_read_context_on(txn, session).await?;
+            let task_id = native_ids::stable(Kind::Task, &origin);
+            let task = subagent_store::assign_on(
+                txn,
+                &row,
+                &task_id,
+                &group_id,
+                &origin,
+                &request,
+                label,
+                read_context,
+                now_ms,
+            )
+            .await
+            .map_err(store_error)?;
+            task_json(&task)?
+        }
+        Operation::ListTasks(query) => serde_json::to_value(
+            subagent_store::tasks_page_on(txn, TaskScope::Root(&root), &query)
+                .await
+                .map_err(store_error)?,
+        )
+        .map_err(|_| invalid())?,
+        Operation::CancelTask {
+            task_id,
+            expected_revision,
+        } => {
+            let task = subagent_store::root_task_on(txn, &root, &task_id)
+                .await
+                .map_err(store_error)?;
+            let row = subagent_store::find_on(txn, &root, &actor, &task.subagent_id)
+                .await
+                .map_err(store_error)?;
+            let (task, _) = subagent_store::change_task_on(
+                txn,
+                &row,
+                &task,
+                TaskChange {
+                    expected_revision,
+                    state: SubAgentTaskState::Cancelled,
+                    result: None,
+                    by: desk_diagnose_core::subagent::mailbox::TaskActor::MainAgent,
+                },
+                label,
+                now_ms,
+            )
+            .await
+            .map_err(store_error)?;
+            task_json(&task)?
+        }
+        Operation::MessageSubAgent {
+            subagent_id,
+            task_id,
+            text,
+        } => {
+            let row = subagent_store::find_on(txn, &root, &actor, &subagent_id)
+                .await
+                .map_err(store_error)?;
+            let read_context = source_read_context_on(txn, session).await?;
+            let entry = subagent_store::send_message_on(
+                txn,
+                &row,
+                MailboxDirection::ToSubAgent,
+                &origin,
+                task_id.as_deref(),
+                &text,
+                label,
+                read_context,
+                now_ms,
+            )
+            .await
+            .map_err(store_error)?;
+            serde_json::json!({"status": "sent", "seq": entry.id})
+        }
+        Operation::WaitUpdates { task_ids } => {
+            let wait = SubAgentWait {
+                wait_id: native_ids::stable(Kind::Message, &("subagent-wait", &origin)),
+                tool_call_id: call.id.clone(),
+                result_message_id: result_message_id.into(),
+                target: WaitTarget::Updates { task_ids },
+            };
+            *receipt = Some(
+                desk_diagnose_core::subagent::wait::pending_receipt(&wait, &call.name, label)
+                    .map_err(|_| invalid())?,
+            );
+            session.subagent_wait = Some(wait);
+            serde_json::Value::Null
+        }
+        Operation::UpdateTask(update) => {
+            let row = own_subagent_on(txn, session).await?;
+            let task = subagent_store::task_on(txn, &row.subagent_id, &update.task_id)
+                .await
+                .map_err(store_error)?;
+            // Evidence names results of this subagent's own conversation.
+            if update.evidence_refs.iter().any(|reference| {
+                !session.conversation.iter().any(|message| {
+                    message.message_id == *reference
+                        && matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
+                })
+            }) {
+                return Err(model_invalid(
+                    "evidence_refs must name result ids in your own conversation.",
+                ));
+            }
+            let result = update.summary.map(|summary| SubAgentTaskResult {
+                summary,
+                evidence_refs: update.evidence_refs,
+            });
+            let (task, _) = subagent_store::change_task_on(
+                txn,
+                &row,
+                &task,
+                TaskChange {
+                    expected_revision: update.expected_revision,
+                    state: update.state,
+                    result: result.as_ref(),
+                    by: desk_diagnose_core::subagent::mailbox::TaskActor::Subagent,
+                },
+                label,
+                now_ms,
+            )
+            .await
+            .map_err(store_error)?;
+            task_json(&task)?
+        }
+        Operation::MessageMain { task_id, text } => {
+            let row = own_subagent_on(txn, session).await?;
+            let entry = subagent_store::send_message_on(
+                txn,
+                &row,
+                MailboxDirection::ToMain,
+                &origin,
+                task_id.as_deref(),
+                &text,
+                label,
+                None,
+                now_ms,
+            )
+            .await
+            .map_err(store_error)?;
+            serde_json::json!({"status": "sent", "seq": entry.id})
+        }
+        Operation::ListMyTasks(query) => {
+            let row = own_subagent_on(txn, session).await?;
+            serde_json::to_value(
+                subagent_store::tasks_page_on(txn, TaskScope::SubAgent(&row.subagent_id), &query)
+                    .await
+                    .map_err(store_error)?,
+            )
+            .map_err(|_| invalid())?
+        }
+        Operation::WaitDevice { target_ref } => {
+            own_subagent_on(txn, session).await?;
+            if !session
+                .admitted_agent_request_targets()
+                .is_some_and(|targets| {
+                    targets.iter().any(|target| {
+                        target.reference == target_ref || target.device_id == target_ref
+                    })
+                })
+            {
+                return Err(model_invalid("target_ref is not one of your devices."));
+            }
+            let wait = SubAgentWait {
+                wait_id: native_ids::stable(Kind::Message, &("device-wait", &origin)),
+                tool_call_id: call.id.clone(),
+                result_message_id: result_message_id.into(),
+                target: WaitTarget::Device { target_ref },
+            };
+            *receipt = Some(
+                desk_diagnose_core::subagent::wait::pending_receipt(&wait, &call.name, label)
+                    .map_err(|_| invalid())?,
+            );
+            session.subagent_wait = Some(wait);
+            serde_json::Value::Null
+        }
+    })
+}
+
+/// The live subagent row of a subagent session.
+async fn own_subagent_on(
+    txn: &DatabaseTransaction,
+    session: &PersistedAgentSession,
+) -> Result<desk_agent_data_store::entity::agent_subagent::Model, DbErr> {
+    let identity = session.agent_role.subagent().ok_or_else(invalid)?;
+    subagent_store::find_on(
+        txn,
+        &identity.root_conversation_id,
+        &session.actor_id,
+        &identity.subagent_id,
+    )
+    .await
+    .map_err(store_error)
+}
+
+pub(super) async fn child_session_on(
+    txn: &impl ConnectionTrait,
+    row: &desk_agent_data_store::entity::agent_subagent::Model,
+) -> Result<Box<PersistedAgentSession>, DbErr> {
+    let stored = session_row::Entity::find()
+        .filter(session_row::Column::ConversationId.eq(&row.child_conversation_id))
+        .filter(session_row::Column::ActorId.eq(&row.actor_id))
+        .filter(session_row::Column::DeviceId.eq(&row.device_id))
+        .one(txn)
+        .await?
+        .ok_or_else(invalid)?;
+    PersistedAgentSession::decode_boxed_json(&stored.state_json).map_err(|_| invalid())
+}
+
+/// The new subagent's own conversation. It starts empty; the first mailbox
+/// claim gives it its input.
+async fn insert_child_session_on(
+    txn: &DatabaseTransaction,
+    root: &PersistedAgentSession,
+    row: &desk_agent_data_store::entity::agent_subagent::Model,
+    main_targets: &[desk_diagnose_core::dynamic_run::AgentInputTarget],
+    now: sea_orm::prelude::DateTimeUtc,
+) -> Result<(), DbErr> {
+    let identity = SubAgentIdentity::of_root(&row.subagent_id, root).map_err(|_| invalid())?;
+    let targets = subagent_store::effective_targets(row, main_targets).map_err(store_error)?;
+    let child = PersistedAgentSession::new_subagent(
+        &row.child_conversation_id,
+        root,
+        identity,
+        &targets,
+        now.to_rfc3339(),
+    )
+    .map_err(|_| invalid())?;
+    session_row::ActiveModel {
+        conversation_id: Set(row.child_conversation_id.clone()),
+        actor_id: Set(root.actor_id.clone()),
+        device_id: Set(root.device_id.clone()),
+        conversation_schema_version: Set(Some(i32::from(
+            desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
+        ))),
+        state_json: Set(child.encode_json_for_storage().map_err(|_| invalid())?),
+        version: Set(0),
+        lease_token: Set(0),
+        lease_deadline: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(txn)
+    .await?;
+    Ok(())
+}
+
+/// A workbench work the coordinator dispatched gets its own subagent, with
+/// the work's original request as its first task. Runs in the transaction
+/// that admits the work's input, after its delegation group exists; a
+/// replay of the same request creates nothing new.
+pub(crate) async fn first_dispatch_on(
+    txn: &DatabaseTransaction,
+    work: &mut PersistedAgentSession,
+    queued: &desk_agent_data_store::entity::agent_main_request::Model,
+    now: sea_orm::prelude::DateTimeUtc,
+) -> Result<Option<String>, DbErr> {
+    use desk_agent_data_store::main_request::dispatch::FirstDispatch;
+    let Some((name, mut assignment)) =
+        FirstDispatch::request_from(queued, work).map_err(|_| invalid())?
+    else {
+        return Ok(None);
+    };
+    let now_ms = now.timestamp_millis();
+    let origin = format!("first_dispatch:{}", queued.request_id);
+    let subagent_id = native_ids::stable(Kind::SubAgent, &origin);
+    let child_id = native_ids::stable(Kind::ChildConversation, &origin);
+    // The coordinator only routes; the subagent's text and data are the
+    // work's own input and selections.
+    let label = work
+        .authorization_requirement()
+        .and_then(|message| message.data_envelope.clone())
+        .ok_or_else(invalid)?;
+    let main_targets = work
+        .admitted_agent_request_targets()
+        .map(<[_]>::to_vec)
+        .unwrap_or_default();
+    let limits = crate::subagent_policy::read(txn)
+        .await
+        .map_err(|_| invalid())?
+        .limits;
+    let (row, created) = subagent_store::create_on(
+        txn,
+        subagent_store::NewSubAgent {
+            subagent_id: &subagent_id,
+            child_conversation_id: &child_id,
+            root_conversation_id: &work.conversation_id,
+            actor_id: &work.actor_id,
+            device_id: &work.device_id,
+            origin_key: &origin,
+            name: &name,
+            instructions: "Work on the original request of this workbench work.",
+            devices: None,
+            creation_label: &label,
+            limits,
+            now_ms,
+        },
+    )
+    .await
+    .map_err(store_error)?;
+    if created {
+        insert_child_session_on(txn, work, &row, &main_targets, now).await?;
+    }
+    let group_id = work.delegation_group_id.clone().ok_or_else(invalid)?;
+    let read_context = source_read_context_on(txn, work).await?;
+    assignment.subagent_id = row.subagent_id.clone();
+    let task = subagent_store::assign_on(
+        txn,
+        &row,
+        &native_ids::stable(Kind::Task, &origin),
+        &group_id,
+        &origin,
+        &assignment,
+        &label,
+        read_context,
+        now_ms,
+    )
+    .await
+    .map_err(store_error)?;
+    work.handled_input_seq = work.latest_input_seq;
+    Ok(Some(task.task_id))
+}
+
+/// A tool error the model may read, or a generic one.
+pub(crate) fn tool_error(error: DbErr) -> AgentError {
+    match model_error(&error) {
+        Some(message) => desk_diagnose_core::subagent::invalid(message.to_owned()),
+        None => desk_diagnose_core::subagent::invalid(
+            "The subagent tool is temporarily unavailable; no change was applied.",
+        ),
+    }
+}

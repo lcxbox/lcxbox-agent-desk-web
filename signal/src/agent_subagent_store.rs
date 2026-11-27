@@ -1,40 +1,24 @@
-//! Durable delegation records and source controls, scoped to one owner and root.
+//! Persistent subagents of OSS conversations: their tools, mailbox turns,
+//! main-conversation wakes, budgets, stops and retention. The storage rules
+//! shared with Manager live in `desk_agent_data_store::subagent_store`.
 
 use crate::config::connection::DatabaseConnection;
 pub(crate) use desk_agent_data_store::delegation_group::{
-    admission_label, decode_creation, decode_group, group_children_on,
+    admission_label, decode_creation, decode_group,
 };
-mod control;
-mod issue_control;
-pub(crate) use issue_control::apply_issue_changes_on;
-mod facts;
-mod lifecycle;
-mod main_tools;
-pub(crate) mod notification;
-mod observation;
-mod session;
-pub(crate) use notification::{
-    mark_notification_attempt_on, prepare_notification_on, ready_notification_source_on,
-};
-mod parent_wait;
-pub(crate) use main_tools::required_children_complete_on;
-pub(crate) use observation::{acknowledge_results_on, save_main_delegation_session};
-pub use parent_wait::{ClaimedParentCompletion, ParentWaitResolution};
-pub(crate) use parent_wait::{goal_wait_ready_on, ready_wait_source_on};
 mod native_cancel;
 pub(crate) use native_cancel::cancel_native_actions_for_subject_on;
 mod retention;
-mod task_control;
 pub(crate) use retention::{
     close_root_for_subject_on, close_root_on, deleted_on, pinned_conversation_ids, pinned_goal_ids,
     purge_authority, purge_groups, reclaim_condition, redact_deleted_content, tombstone_on,
 };
-pub(crate) use task_control::expire_owner_questions;
+mod main_save;
+pub(crate) use main_save::save_main_delegation_session;
 mod main_stop;
 pub use main_stop::MainStopOutcome;
 pub(crate) use main_stop::resume_goal_parent_on;
 mod owner_attention;
-mod presentation;
 pub(crate) use owner_attention::augment_owner_attention_on;
 mod budget;
 mod funding;
@@ -45,76 +29,52 @@ use validated_session::{CallSession, SessionRead, TxnValidatedSession};
 mod shared_approval;
 pub(crate) use shared_approval::shared_approval_current_on;
 mod runtime_budget;
-mod ui_read;
 pub(crate) use funding::{reserve_call_budget_on, settle_call_budget_on};
 pub(crate) use review_budget::{
     check_goal_review_funding_on, mark_review_dispatch_on, reserve_review_attempt_on,
     reserve_review_call_on, settle_review_call_on,
 };
-mod candidates;
 mod claim;
-mod command_completion;
-mod creation;
+pub(crate) use claim::task_context_on;
+pub use claim::{ClaimedMailboxTurn, MailboxCandidate, MailboxClaimOutcome, SubAgentTurn};
+mod deletion;
 mod initialization;
-mod recovery;
-mod resources;
 mod scheduled_source;
-mod source_context;
+mod snapshot;
 mod source_timing;
+mod tools;
+mod wake;
 pub(crate) use scheduled_source::lock_child_source_on;
 use source_timing::current_group_on;
-mod scheduled_initialization;
-#[cfg(test)]
-pub(crate) use tests::scheduled::{
-    answered_children_fixture as scheduled_test_answer_fixture,
-    answered_children_fixture_at as scheduled_test_answer_fixture_at,
-    awaiting_children_fixture as scheduled_test_wait_fixture,
-    complete_scheduled_child as complete_scheduled_test_child, record_test_notice_answer,
-};
+pub use wake::{ClaimedWake, WakeCandidate, WakeOutcome};
+pub(crate) use wake::{deliver_to_goal_slice_on, goal_wait_ready_on};
 mod scheduled_budget;
-mod scheduled_native;
-pub(crate) use scheduled_native::{ScheduledNativeDisposition, scheduled_native_on};
 mod scheduled_control;
-#[cfg(test)]
-pub(crate) use budget::reserve_budget_on;
+mod scheduled_initialization;
 pub(crate) use budget::{BudgetAdmission, replace_group_on, settle_budget_on};
-pub use claim::{ClaimedSubAgentTurn, SubAgentClaimBlock, SubAgentClaimOutcome};
-pub(crate) use control::{
-    append_state_event_on, check_child_permission_on, synchronize_control_on,
-};
-pub(crate) use creation::{first_dispatch_on, parent_planning_on};
 pub(crate) use initialization::{
     initialize_continuation_group_on, initialize_goal_group_on, initialize_input_group_on,
 };
-pub(crate) use presentation::presentation_on;
-pub(crate) use scheduled_control::close_scheduled_group_on;
-pub(crate) use session::{save_child_session, write_child_session_on};
-pub(crate) use source_context::{
-    child_resume_admitted_on, record_child_resume_on, task_context_on,
-};
-pub use task_control::SubAgentControlOutcome;
+pub(crate) use session::save_child_session;
 #[cfg(test)]
-pub(crate) use task_control::apply_task_control_on;
+pub(crate) use session::write_child_session_on;
+pub(crate) use snapshot::{snapshot_on, summary_on};
+pub(crate) use tools::{first_dispatch_on, model_error, tool_error};
+mod session;
 
 use crate::entity::{
     agent_delegation_group as group_row, agent_goal_run as goal_row, agent_session as session_row,
-    agent_subagent_run as run_row,
-};
-use desk_agent_protocol::ai_agent::subagent::{
-    AiAgentSubAgentPage, AiAgentSubAgentResult, AiAgentSubAgentSummary, MAX_SUBAGENT_PAGE_SIZE,
 };
 use desk_diagnose_core::{
     goal::GoalState,
     session::{AgentSessionSurface, PersistedAgentSession},
     subagent::{
-        SubAgentState,
         group::{DelegationGroup, SourceAdmission},
-        state::SubAgentRun,
+        mailbox::TaskActor,
     },
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, Set, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 
 #[derive(Clone)]
@@ -131,10 +91,20 @@ fn invalid() -> DbErr {
         location.file(),
         location.line()
     );
-    DbErr::Custom("delegated task is unavailable or its control state changed".into())
+    DbErr::Custom("the subagent is unavailable or changed".into())
 }
 
-pub(crate) use desk_agent_data_store::worker_request::decode_run;
+/// A storage rule's error: model-safe rules keep their text for the tool
+/// result, everything else stays generic.
+fn store_error(error: desk_agent_data_store::AgentStoreError) -> DbErr {
+    match error {
+        desk_agent_data_store::AgentStoreError::Invalid(message) => {
+            DbErr::Custom(format!("{}{message}", tools::MODEL_ERROR_PREFIX))
+        }
+        desk_agent_data_store::AgentStoreError::Backend(error) => error,
+        _ => invalid(),
+    }
+}
 
 #[inline(never)]
 fn parent_on<'a, C: ConnectionTrait + crate::config::ConfigConnection + 'a>(
@@ -163,7 +133,7 @@ async fn parent_on_inner<C: ConnectionTrait + crate::config::ConfigConnection>(
         .ok_or_else(|| invalid())?;
     let session =
         PersistedAgentSession::decode_boxed_json(&row.state_json).map_err(|_| invalid())?;
-    if !session.agent_role.is_main()
+    if !session.agent_role.can_create_subagents()
         || session.surface != AgentSessionSurface::AiAgent
         || session.conversation_id != root
         || session.actor_id != actor
@@ -179,163 +149,23 @@ impl SubAgentStore {
     pub fn new(db: DatabaseConnection) -> Self {
         Self { db }
     }
-
-    pub async fn list_for_owner(
-        &self,
-        root: &str,
-        actor: &str,
-        device: &str,
-        cursor: Option<&str>,
-        limit: u32,
-    ) -> Result<AiAgentSubAgentPage, DbErr> {
-        if !(1..=MAX_SUBAGENT_PAGE_SIZE).contains(&limit) {
-            return Err(invalid());
-        }
-        let before = match cursor {
-            Some(cursor) => cursor.parse::<i64>().map_err(|_| invalid())?,
-            None => i64::MAX,
-        };
-        if before <= 0 {
-            return Err(invalid());
-        }
-        let txn = self.db.begin().await?;
-        parent_on(&txn, root, actor, device).await?;
-        let query = run_row::Entity::find()
-            .filter(run_row::Column::RootConversationId.eq(root))
-            .filter(run_row::Column::ActorId.eq(actor))
-            .filter(run_row::Column::DeviceId.eq(device));
-        let total = query.clone().count(&txn).await?;
-        let unfinished = query
-            .clone()
-            .filter(run_row::Column::State.is_not_in(["completed", "failed", "cancelled"]))
-            .count(&txn)
-            .await?;
-        let rows = query
-            .filter(run_row::Column::Id.lt(before))
-            .order_by_desc(run_row::Column::Id)
-            .limit(u64::from(limit) + 1)
-            .all(&txn)
-            .await?;
-        let has_more = rows.len() > limit as usize;
-        let visible: Vec<_> = rows.iter().take(limit as usize).collect();
-        let items = visible
-            .iter()
-            .map(|row| decode_run(row).map(|run| run.summary()))
-            .collect::<Result<_, _>>()?;
-        let next_cursor = if has_more {
-            visible.last().map(|row| row.id.to_string())
-        } else {
-            None
-        };
-        txn.commit().await?;
-        Ok(AiAgentSubAgentPage {
-            items,
-            total,
-            unfinished,
-            next_cursor,
-            has_more,
-        })
-    }
-
-    pub async fn status_for_owner(
-        &self,
-        root: &str,
-        actor: &str,
-        device: &str,
-        task_id: &str,
-    ) -> Result<AiAgentSubAgentSummary, DbErr> {
-        let txn = self.db.begin().await?;
-        let task = decode_run(&owned_task_on(&txn, root, actor, device, task_id).await?)?.summary();
-        txn.commit().await?;
-        Ok(task)
-    }
-
-    pub async fn result_for_owner(
-        &self,
-        root: &str,
-        actor: &str,
-        device: &str,
-        task_id: &str,
-        before_report_seq: Option<u64>,
-    ) -> Result<AiAgentSubAgentResult, DbErr> {
-        let txn = self.db.begin().await?;
-        let row = owned_task_on(&txn, root, actor, device, task_id).await?;
-        let task = decode_run(&row)?;
-        let result = desk_agent_data_store::worker_report::owner_result_on(
-            &txn,
-            &task,
-            row.owner_question_deadline_ms,
-            before_report_seq,
-            jiff::Timestamp::now().as_millisecond(),
-        )
-        .await?;
-        txn.commit().await?;
-        Ok(result)
-    }
 }
 
-async fn owned_task_on(
-    txn: &crate::config::connection::DatabaseTransaction,
-    root: &str,
-    actor: &str,
-    device: &str,
-    task_id: &str,
-) -> Result<run_row::Model, DbErr> {
-    parent_on(txn, root, actor, device).await?;
-    run_row::Entity::find()
-        .filter(run_row::Column::RootConversationId.eq(root))
-        .filter(run_row::Column::ActorId.eq(actor))
-        .filter(run_row::Column::DeviceId.eq(device))
-        .filter(run_row::Column::TaskId.eq(task_id))
-        .one(txn)
-        .await?
-        .ok_or_else(invalid)
-}
-
-/// The caller holds owner/device and root conversation control. Acquire child
-/// conversations before group/task/session/goal rows, matching every coordinator.
+/// The caller holds owner/device and root conversation control. Goal
+/// sources lock no child rows; their tasks change under the subagent rows.
 pub(crate) async fn lock_goal_source_on<C: ConnectionTrait + crate::config::ConfigConnection>(
-    db: &C,
-    root: &str,
-    actor: &str,
-    device: &str,
-    goal_id: &str,
+    _db: &C,
+    _root: &str,
+    _actor: &str,
+    _device: &str,
+    _goal_id: &str,
 ) -> Result<(), DbErr> {
-    let groups = group_row::Entity::find()
-        .filter(group_row::Column::RootConversationId.eq(root))
-        .filter(group_row::Column::ActorId.eq(actor))
-        .filter(group_row::Column::DeviceId.eq(device))
-        .filter(group_row::Column::SourceGoalId.eq(goal_id))
-        .order_by_asc(group_row::Column::Id)
-        .all(db)
-        .await?;
-    if groups.is_empty() {
-        return Ok(());
-    }
-    let group_ids: Vec<_> = groups.iter().map(|group| group.group_id.clone()).collect();
-    let runs = run_row::Entity::find()
-        .filter(run_row::Column::GroupId.is_in(group_ids.clone()))
-        .filter(run_row::Column::RootConversationId.eq(root))
-        .filter(run_row::Column::ActorId.eq(actor))
-        .filter(run_row::Column::DeviceId.eq(device))
-        .order_by_asc(run_row::Column::ChildConversationId)
-        .all(db)
-        .await?;
-    let mut session_ids: Vec<_> = runs
-        .iter()
-        .map(|run| run.child_conversation_id.clone())
-        .collect();
-    // Requests of one Worker share its session.
-    session_ids.dedup();
-
-    session_ids.push(root.into());
-    session_ids.sort();
-
     Ok(())
 }
 
-/// Commit source epoch, child admission and task states with the main goal. A new
-/// parent message never enters this path and cannot invalidate independent children.
+/// Commit a goal's source admission with the goal. When the goal ends, the
+/// unfinished tasks the main agent assigned during it are cancelled and the
+/// subagents are told; tasks assigned before the goal are not affected.
 pub(crate) async fn apply_goal_source_on<C: ConnectionTrait + crate::config::ConfigConnection>(
     db: &C,
     root: &str,
@@ -348,11 +178,9 @@ pub(crate) async fn apply_goal_source_on<C: ConnectionTrait + crate::config::Con
     let admission = match goal_state {
         GoalState::Paused(_) => SourceAdmission::Paused,
         GoalState::Queued => SourceAdmission::Open,
-        GoalState::Cancelled | GoalState::Failed => SourceAdmission::Closed,
+        GoalState::Completed | GoalState::Cancelled | GoalState::Failed => SourceAdmission::Closed,
         _ => return Ok(Default::default()),
     };
-    let mut permission_ends =
-        desk_diagnose_core::model_observability::permission::PendingEnds::default();
     let groups = desk_diagnose_core::future::boxed(|| async {
         group_row::Entity::find()
             .filter(group_row::Column::RootConversationId.eq(root))
@@ -364,242 +192,170 @@ pub(crate) async fn apply_goal_source_on<C: ConnectionTrait + crate::config::Con
             .await
     })
     .await?;
-    for row in groups {
-        permission_ends.extend(apply_group_admission_on(db, &row, admission, now_ms).await?);
-    }
-    Ok(permission_ends)
-}
-
-async fn apply_group_admission_on<C: ConnectionTrait + crate::config::ConfigConnection>(
-    db: &C,
-    row: &group_row::Model,
-    admission: SourceAdmission,
-    now_ms: i64,
-) -> Result<desk_diagnose_core::model_observability::permission::PendingEnds, DbErr> {
-    let mut permission_ends =
-        desk_diagnose_core::model_observability::permission::PendingEnds::default();
-    let now = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now_ms)
-        .ok_or_else(|| invalid())?
-        .to_rfc3339();
-    let mut group = current_group_on(db, row).await?;
-    if group.source_admission == SourceAdmission::Closed {
-        return Ok(permission_ends);
-    }
-    let epoch = group
-        .set_source_admission(admission)
-        .map_err(|_| invalid())?;
-    if group.limits.deadline_ms != row.deadline_ms && group.version == row.version as u64 {
-        group.version = group.version.checked_add(1).ok_or_else(|| invalid())?;
-    }
-    desk_diagnose_core::future::boxed(|| replace_group_on(db, row, &group, now_ms)).await?;
-    let runs = desk_diagnose_core::future::boxed(|| async {
-        run_row::Entity::find()
-            .filter(run_row::Column::GroupId.eq(&group.group_id))
-            .filter(run_row::Column::RootConversationId.eq(&group.root_conversation_id))
-            .filter(run_row::Column::ActorId.eq(&group.actor_id))
-            .filter(run_row::Column::DeviceId.eq(&group.device_id))
-            .order_by_asc(run_row::Column::Id)
-            .all(db)
-            .await
-    })
-    .await?;
-    for row in runs {
-        let mut run = decode_run(&row)?;
-        if run.state.is_terminal() || run.state == SubAgentState::Cancelling {
+    for row in &groups {
+        let mut group = current_group_on(db, row).await?;
+        if group.source_admission == SourceAdmission::Closed || group.source_admission == admission
+        {
             continue;
         }
-        match admission {
-            SourceAdmission::Paused if !run.source_paused || run.binding.source_epoch != epoch => {
-                run.pause_source(epoch, &now).map_err(|_| invalid())?;
-            }
-            SourceAdmission::Open if now_ms >= run.binding.deadline_ms => {
-                run.fail("delegation_deadline_reached", &now)
-                    .map_err(|_| invalid())?;
-            }
-            SourceAdmission::Open if run.source_paused => {
-                run.resume_source(epoch, &now).map_err(|_| invalid())?;
-            }
-            SourceAdmission::Closed => {
-                run.request_cancel(run.fence(), &now)
-                    .map_err(|_| invalid())?;
-                run.binding.source_epoch = epoch;
-                run.settle_cancel(&now).map_err(|_| invalid())?;
-            }
-            _ => continue,
-        }
-        desk_diagnose_core::future::boxed(|| async {
-            replace_run_on(db, &row, &run, now_ms).await
-        })
-        .await?;
-        permission_ends.extend(
-            desk_diagnose_core::future::boxed(|| async {
-                synchronize_control_on(
-                    db,
-                    &run,
-                    now_ms,
-                    admission == SourceAdmission::Open && now_ms >= run.binding.deadline_ms,
-                )
-                .await
-            })
-            .await?,
-        );
-        desk_diagnose_core::future::boxed(|| async {
-            append_state_event_on(db, &group, &run, now_ms).await
-        })
-        .await?;
+        group
+            .set_source_admission(admission)
+            .map_err(|_| invalid())?;
+        desk_diagnose_core::future::boxed(|| replace_group_on(db, row, &group, now_ms)).await?;
     }
-    Ok(permission_ends)
+    if admission == SourceAdmission::Closed {
+        let ids: Vec<_> = groups.iter().map(|row| row.group_id.clone()).collect();
+        cancel_group_tasks_on(db, root, &ids, now_ms).await?;
+    }
+    Ok(Default::default())
 }
 
-pub(crate) async fn replace_run_on<C: ConnectionTrait + crate::config::ConfigConnection>(
+/// Cancel the unfinished tasks assigned under these groups: their goal or
+/// scheduled run ended.
+pub(crate) async fn cancel_group_tasks_on<C: ConnectionTrait>(
     db: &C,
-    old: &run_row::Model,
-    run: &SubAgentRun,
+    root: &str,
+    groups: &[String],
     now_ms: i64,
 ) -> Result<(), DbErr> {
-    run.validate().map_err(|_| invalid())?;
-    let changed = run_row::Entity::update_many()
-        .set(run_row::ActiveModel {
-            state: Set(run.state.as_str().into()),
-            owner_question_deadline_ms: Set(if run.pending_question_id.is_some() {
-                old.owner_question_deadline_ms
-            } else {
-                None
-            }),
-            input_revision: Set(i64::try_from(run.binding.input_revision).map_err(|_| invalid())?),
-            control_revision: Set(
-                i64::try_from(run.binding.control_revision).map_err(|_| invalid())?
-            ),
-            source_epoch: Set(i64::try_from(run.binding.source_epoch).map_err(|_| invalid())?),
-            state_revision: Set(i64::try_from(run.state_revision).map_err(|_| invalid())?),
-            state_json: Set(serde_json::to_string(run).map_err(|_| invalid())?),
-            next_attempt_at_ms: Set(matches!(
-                run.state,
-                SubAgentState::Queued | SubAgentState::WaitingResource
-            )
-            .then_some(now_ms)),
-            workbench_claimed_at_ms: Set(old.workbench_claimed_at_ms.or_else(|| {
-                (old.workbench_id.is_some() && run.state == SubAgentState::Running)
-                    .then_some(now_ms)
-            })),
-            updated_at: Set(now_ms),
-            ..Default::default()
-        })
-        .filter(run_row::Column::Id.eq(old.id))
-        .filter(run_row::Column::StateRevision.eq(old.state_revision))
-        .filter(run_row::Column::ControlRevision.eq(old.control_revision))
-        .exec(db)
-        .await?;
-    if changed.rows_affected != 1 {
-        return Err(invalid());
+    use desk_agent_data_store::subagent_store;
+    for subagent in subagent_store::subagents_with_group_tasks_on(db, root, groups)
+        .await
+        .map_err(store_error)?
+    {
+        subagent_store::cancel_unfinished_on(
+            db,
+            &subagent,
+            Some(groups),
+            TaskActor::SourceEnded,
+            now_ms,
+        )
+        .await
+        .map_err(store_error)?;
     }
     Ok(())
 }
 
-/// Final child action admission under the caller's owner/root control locks.
-/// Main input/control changes are independent of this child's frozen input.
+/// The main conversation of a conversation: its own id, or a subagent's
+/// main conversation.
+pub(crate) async fn root_of_on<C: ConnectionTrait>(
+    db: &C,
+    conversation_id: &str,
+) -> Result<Option<String>, DbErr> {
+    Ok(
+        desk_agent_data_store::subagent_store::by_child_on(db, conversation_id)
+            .await
+            .map_err(store_error)?
+            .map(|row| row.root_conversation_id),
+    )
+}
+
+/// Final admission of a subagent's action or permission decision under the
+/// caller's locks: the subagent still exists, and a scheduled run it works
+/// for is still live. A main conversation's own checks are unchanged.
 pub(crate) async fn check_child_action_on<C: ConnectionTrait + crate::config::ConfigConnection>(
     db: &C,
     session: &PersistedAgentSession,
-    fence: &desk_diagnose_core::action_turn_fence::AgentTurnFence,
-    now_ms: i64,
 ) -> Result<bool, DbErr> {
-    let Some(binding) = session.agent_role.binding() else {
-        return Ok(fence.delegation.is_none());
+    let Some(identity) = session.agent_role.subagent() else {
+        return Ok(true);
     };
-    let Some(delegation) = &fence.delegation else {
-        return Ok(false);
-    };
-    if delegation.root_conversation_id != binding.root_conversation_id
-        || delegation.group_id != binding.group_id
-        || delegation.task_id != binding.task_id
-    {
+    let row = desk_agent_data_store::subagent_store::by_child_on(db, &session.conversation_id)
+        .await
+        .map_err(store_error)?;
+    if !row.as_ref().is_some_and(|row| {
+        row.subagent_id == identity.subagent_id
+            && row.root_conversation_id == identity.root_conversation_id
+            && row.actor_id == session.actor_id
+            && row.deleted_at_ms.is_none()
+    }) {
         return Ok(false);
     }
-    let Some(expected) = desk_diagnose_core::subagent::control::request_fence(session, fence)
-    else {
-        return Ok(false);
-    };
-    check_child_planning_on(db, session, expected, now_ms).await
+    root_source_live_on(db, &identity.root_conversation_id, &session.actor_id).await
 }
 
-/// A central action, such as a web read, has no device to fence; the held
-/// session's current request revisions stand in for the device fence.
-pub(crate) async fn check_child_central_on<C: ConnectionTrait + crate::config::ConfigConnection>(
+/// A scheduled run's subagents stop with the run: its live source check
+/// (cancellation, withdrawal, fixed deadline) applies to them too.
+async fn root_source_live_on<C: ConnectionTrait + crate::config::ConfigConnection>(
     db: &C,
-    session: &PersistedAgentSession,
-    now_ms: i64,
+    root: &str,
+    actor: &str,
 ) -> Result<bool, DbErr> {
-    if session.agent_role.binding().is_none() {
+    if !root.starts_with("schedule-run-") {
         return Ok(true);
     }
-    let Some(expected) = desk_diagnose_core::subagent::control::session_fence(session) else {
+    let Some(creation) =
+        desk_agent_data_store::delegation_group::latest_creation_on(db, root, actor).await?
+    else {
         return Ok(false);
     };
-    check_child_planning_on(db, session, expected, now_ms).await
+    let Some(source) = creation.scheduled_source.as_ref() else {
+        return Ok(false);
+    };
+    let owner = actor.parse::<i32>().map_err(|_| invalid())?;
+    Ok(
+        desk_agent_data_store::schedule::lock_delegation_source_authority(
+            db,
+            owner,
+            &creation.device_id,
+            source,
+        )
+        .await
+        .is_ok(),
+    )
 }
 
-async fn check_child_planning_on<C: ConnectionTrait + crate::config::ConfigConnection>(
-    db: &C,
-    session: &PersistedAgentSession,
-    expected: desk_diagnose_core::subagent::state::PlanningFence,
+/// Apply an issue subscription change to the works it affects: their
+/// sources pause, reopen or close, and a closed work's unfinished tasks are
+/// cancelled.
+pub(crate) async fn apply_issue_changes_on<C: ConnectionTrait + crate::config::ConfigConnection>(
+    txn: &C,
+    actor: &str,
+    subscription: &str,
+    affected: &[desk_agent_data_store::issue_authority::settings::AffectedWork],
     now_ms: i64,
-) -> Result<bool, DbErr> {
-    let Some(binding) = session.agent_role.binding() else {
-        return Ok(false);
-    };
-    let Some(row) = run_row::Entity::find()
-        .filter(run_row::Column::TaskId.eq(&binding.task_id))
-        .filter(run_row::Column::RootConversationId.eq(&binding.root_conversation_id))
-        .filter(run_row::Column::ActorId.eq(&session.actor_id))
-        .filter(run_row::Column::DeviceId.eq(&session.device_id))
-        .one(db)
-        .await?
-    else {
-        return Ok(false);
-    };
-    let run = decode_run(&row)?;
-    let Some(row) = group_row::Entity::find()
-        .filter(group_row::Column::GroupId.eq(&binding.group_id))
-        .filter(group_row::Column::RootConversationId.eq(&binding.root_conversation_id))
-        .filter(group_row::Column::ActorId.eq(&session.actor_id))
-        .filter(group_row::Column::DeviceId.eq(&session.device_id))
-        .one(db)
-        .await?
-    else {
-        return Ok(false);
-    };
-    let group = current_group_on(db, &row).await?;
-    if group.source_admission != SourceAdmission::Open
-        || now_ms >= group.limits.deadline_ms
-        || now_ms >= run.binding.deadline_ms
-        || group.source_epoch != expected.source_epoch
-        || group.source != run.binding.source
-        || run.validate_session(session).is_err()
-        || !group
-            .budget
-            .child_charged
-            .checked_add(group.budget.child_outstanding)
-            .map_err(|_| invalid())?
-            .fits_allowance(group.limits.child_ceiling())
-        || !group
-            .budget
-            .charged
-            .checked_add(group.budget.outstanding)
-            .map_err(|_| invalid())?
-            .fits_allowance(group.limits.total)
-    {
-        return Ok(false);
+) -> Result<desk_diagnose_core::model_observability::permission::PendingEnds, DbErr> {
+    for work in affected {
+        let Some(row) = group_row::Entity::find()
+            .filter(group_row::Column::RootConversationId.eq(&work.execution_root_id))
+            .filter(group_row::Column::ActorId.eq(actor))
+            .filter(group_row::Column::SourceWorkbenchId.eq(&work.workbench_id))
+            .filter(group_row::Column::DeviceId.eq(""))
+            .one(txn)
+            .await?
+        else {
+            continue;
+        };
+        let mut group = decode_group(&row)?;
+        let desk_diagnose_core::subagent::DelegationSource::IssueWork { source } = &group.source
+        else {
+            return Err(invalid());
+        };
+        if source.subscription_id != subscription || source.request_id != work.request_id {
+            return Err(invalid());
+        }
+        if group.source_admission == SourceAdmission::Closed
+            || group.source_admission == work.source_admission
+        {
+            continue;
+        }
+        group
+            .set_source_admission(work.source_admission)
+            .map_err(|_| invalid())?;
+        replace_group_on(txn, &row, &group, now_ms).await?;
+        if work.source_admission == SourceAdmission::Closed {
+            cancel_group_tasks_on(
+                txn,
+                &row.root_conversation_id,
+                std::slice::from_ref(&row.group_id),
+                now_ms,
+            )
+            .await?;
+        }
     }
-    Ok(run.require_current(expected).is_ok())
+    Ok(Default::default())
 }
-
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::native_cancel::{assert_stop_only, seed_native as seed_native_stop_test};
-
-#[inline(never)]
-fn boxed_group(row: &group_row::Model) -> Result<Box<DelegationGroup>, DbErr> {
-    Ok(Box::new(decode_group(row)?))
-}
+pub(crate) use tests::{assert_stop_only, seed_native_stop_test};

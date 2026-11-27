@@ -224,14 +224,10 @@ impl SignalAgentSessionStore {
                 .await
                 .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
             // A child resumes only while its task source still admits it.
-            if session.agent_role.binding().is_some()
-                && !crate::agent_subagent_store::child_resume_admitted_on(
-                    &txn,
-                    &session,
-                    now.timestamp_millis(),
-                )
-                .await
-                .map_err(|error| ClaimError::Backend(internal(error.to_string())))?
+            if session.agent_role.subagent().is_some()
+                && !crate::agent_subagent_store::check_child_action_on(&txn, &session)
+                    .await
+                    .map_err(|error| ClaimError::Backend(internal(error.to_string())))?
             {
                 return Err(ClaimError::Busy);
             }

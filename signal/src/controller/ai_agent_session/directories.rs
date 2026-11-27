@@ -40,7 +40,7 @@ pub async fn control_ai_agent_directory(
             )
         })?
         .session;
-    let selector = if snapshot.subagents.task.is_some() {
+    let selector = if snapshot.subagents.subagent_id.is_some() {
         run.clone()
     } else {
         snapshot.client_conversation_id.ok_or_else(|| {

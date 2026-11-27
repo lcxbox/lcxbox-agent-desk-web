@@ -19,8 +19,6 @@ mod search;
 pub use desk_agent_data_store::schedule::RunHistoryPage;
 mod fresh_admission;
 mod fresh_children;
-#[cfg(test)]
-mod fresh_children_recovery;
 mod fresh_children_settlement;
 mod fresh_model;
 mod fresh_recovery;

@@ -398,11 +398,12 @@ async fn original_with_time_on(
     {
         return Ok(context);
     }
-    if let Some((creation, created_at)) = crate::agent_subagent_store::task_context_on(txn, session)
-        .await
-        .map_err(|_| internal("delegated input context changed"))?
+    if let Some((selection, created_at)) =
+        crate::agent_subagent_store::task_context_on(txn, session)
+            .await
+            .map_err(|_| internal("delegated input context changed"))?
     {
-        return Ok((creation.source.child_read_context(), created_at));
+        return Ok((selection, created_at));
     }
     let rows = agent_run_event::Entity::find()
         .filter(agent_run_event::Column::RunId.eq(&session.conversation_id))
@@ -505,22 +506,13 @@ impl SignalAgentRunEventStore {
         }
         // A child reads the objects its main conversation selected when it
         // delegated, while the owner still keeps them in that conversation.
-        if let Some(binding) = session.agent_role.binding() {
-            let run = crate::entity::agent_subagent_run::Entity::find()
-                .filter(crate::entity::agent_subagent_run::Column::TaskId.eq(&binding.task_id))
-                .filter(
-                    crate::entity::agent_subagent_run::Column::ChildConversationId
-                        .eq(&session.conversation_id),
-                )
-                .one(&txn)
+        if let Some(identity) = session.agent_role.subagent() {
+            let current = crate::agent_subagent_store::task_context_on(&txn, &session)
                 .await
                 .map_err(|_| internal("object read storage unavailable"))?
-                .ok_or_else(|| internal("delegated object read request missing"))?;
-            let creation: desk_diagnose_core::subagent::creation::TaskCreationEnvelope =
-                serde_json::from_str(&run.creation_envelope_json)
-                    .map_err(|_| internal("invalid delegated object read request"))?;
+                .and_then(|(selection, _)| selection);
             if session.input_revision != input_revision
-                || creation.source.child_read_context().as_ref() != Some(original)
+                || current.as_ref() != Some(original)
                 || !original.live_targets.is_empty()
                 || original.expires_at.as_ref().is_some_and(|expiry| {
                     parse_time(expiry)
@@ -532,7 +524,7 @@ impl SignalAgentRunEventStore {
                 return Err(internal("delegated object input changed or expired"));
             }
             let root_row = agent_session::Entity::find()
-                .filter(agent_session::Column::ConversationId.eq(&binding.root_conversation_id))
+                .filter(agent_session::Column::ConversationId.eq(&identity.root_conversation_id))
                 .filter(agent_session::Column::ActorId.eq(&session.actor_id))
                 .one(&txn)
                 .await
@@ -540,7 +532,7 @@ impl SignalAgentRunEventStore {
                 .ok_or_else(|| internal("delegating conversation missing"))?;
             let root = PersistedAgentSession::decode_boxed_json(&root_row.state_json)
                 .map_err(|_| internal("invalid delegating conversation"))?;
-            if root.conversation_id != binding.root_conversation_id
+            if root.conversation_id != identity.root_conversation_id
                 || root.actor_id != session.actor_id
                 || !root.agent_role.is_main()
             {

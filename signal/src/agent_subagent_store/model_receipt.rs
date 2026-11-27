@@ -1,7 +1,9 @@
 //! Link budget admission to the existing immutable provider usage ledger.
 use super::*;
 use crate::entity::agent_delegation_reservation as reservation_row;
-use desk_diagnose_core::subagent::reservation::{DelegationCallKind, DelegationCallReservation};
+use desk_diagnose_core::subagent::reservation::{
+    CallLedger, DelegationCallKind, DelegationCallReservation,
+};
 
 pub(super) async fn provider_usage_on<C: ConnectionTrait + crate::config::ConfigConnection>(
     db: &C,
@@ -60,41 +62,9 @@ async fn validate_dispatch_on_inner(
     reservation: &DelegationCallReservation,
     now_ms: i64,
 ) -> Result<(), DbErr> {
-    let source = desk_diagnose_core::future::boxed(|| async {
-        group_row::Entity::find()
-            .filter(group_row::Column::GroupId.eq(&reservation.group_id))
-            .filter(group_row::Column::RootConversationId.eq(&reservation.root_conversation_id))
-            .one(txn)
-            .await
-    })
-    .await?
-    .ok_or_else(|| invalid())?;
-    let group = decode_group(&source)?;
-    if group.source_admission != SourceAdmission::Open
-        || group.source_epoch != reservation.source_epoch
-        || now_ms >= group.limits.deadline_ms
-    {
-        return Err(invalid());
-    }
-    desk_diagnose_core::future::boxed(|| async {
-        super::scheduled_source::current_scheduled_source_on(txn, &source).await
-    })
-    .await?;
-    desk_diagnose_core::future::boxed(|| async {
-        parent_on(
-            txn,
-            &group.root_conversation_id,
-            &group.actor_id,
-            &group.device_id,
-        )
-        .await
-    })
-    .await?;
     let row = desk_diagnose_core::future::boxed(|| async {
         session_row::Entity::find()
             .filter(session_row::Column::ConversationId.eq(&reservation.conversation_id))
-            .filter(session_row::Column::ActorId.eq(&group.actor_id))
-            .filter(session_row::Column::DeviceId.eq(&group.device_id))
             .one(txn)
             .await
     })
@@ -103,12 +73,21 @@ async fn validate_dispatch_on_inner(
     let session = PersistedAgentSession::decode_json(&row.state_json).map_err(|_| invalid())?;
     if session.surface != AgentSessionSurface::AiAgent
         || session.version != row.version
-        || session.delegation_group_id.as_ref() != Some(&reservation.group_id)
         || session.input_revision != reservation.input_revision
         || session.control_revision != reservation.control_revision
     {
         return Err(invalid());
     }
+    desk_diagnose_core::future::boxed(|| async {
+        parent_on(
+            txn,
+            &reservation.root_conversation_id,
+            &session.actor_id,
+            &session.device_id,
+        )
+        .await
+    })
+    .await?;
     if let Some(review) = &reservation.review_authority {
         desk_diagnose_core::future::boxed(|| async {
             super::review_budget::validate_review_scope_on(txn, review, now_ms).await
@@ -126,35 +105,66 @@ async fn validate_dispatch_on_inner(
             return Err(invalid());
         }
     }
-    if let Some(task_id) = &reservation.task_id {
-        let task = desk_diagnose_core::future::boxed(|| async {
-            run_row::Entity::find()
-                .filter(run_row::Column::TaskId.eq(task_id))
-                .filter(run_row::Column::GroupId.eq(&group.group_id))
-                .filter(run_row::Column::RootConversationId.eq(&group.root_conversation_id))
-                .filter(run_row::Column::ActorId.eq(&group.actor_id))
-                .filter(run_row::Column::DeviceId.eq(&group.device_id))
-                .one(txn)
-                .await
-        })
-        .await?
-        .ok_or_else(|| invalid())?;
-        let run = decode_run(&task)?;
-        run.validate_session(&session).map_err(|_| invalid())?;
-        run.require_current(run.fence()).map_err(|_| invalid())?;
-        if run.binding.source_epoch != group.source_epoch
-            || run.binding.source != group.source
-            || now_ms >= run.binding.deadline_ms
-        {
-            return Err(invalid());
-        }
-    } else if !session.agent_role.is_main()
-        || session.main_stopped
-        || !group.can_interpret(session.input_revision, session.control_revision)
-    {
+    if !ledger_current_on(txn, reservation, &session).await? {
         return Err(invalid());
     }
     Ok(())
+}
+
+/// Whether the reservation's ledger still admits calls of this session: the
+/// main conversation's open source, or the subagent's current activation.
+async fn ledger_current_on(
+    txn: &crate::config::connection::DatabaseTransaction,
+    reservation: &DelegationCallReservation,
+    session: &PersistedAgentSession,
+) -> Result<bool, DbErr> {
+    match &reservation.ledger {
+        CallLedger::Source {
+            group_id,
+            source_epoch,
+            ..
+        } => {
+            let source = desk_diagnose_core::future::boxed(|| async {
+                group_row::Entity::find()
+                    .filter(group_row::Column::GroupId.eq(group_id))
+                    .filter(
+                        group_row::Column::RootConversationId.eq(&reservation.root_conversation_id),
+                    )
+                    .one(txn)
+                    .await
+            })
+            .await?
+            .ok_or_else(|| invalid())?;
+            let group = decode_group(&source)?;
+            if group.source_epoch != *source_epoch
+                || session.delegation_group_id.as_ref() != Some(group_id)
+                || !session.agent_role.is_main()
+                || session.main_stopped
+                || !group.can_interpret(session.input_revision, session.control_revision)
+            {
+                return Ok(false);
+            }
+            desk_diagnose_core::future::boxed(|| async {
+                super::scheduled_source::current_scheduled_source_on(txn, &source).await
+            })
+            .await?;
+            Ok(true)
+        }
+        CallLedger::SubAgent {
+            subagent_id,
+            activation,
+        } => {
+            let row =
+                desk_agent_data_store::subagent_store::by_child_on(txn, &session.conversation_id)
+                    .await
+                    .map_err(store_error)?;
+            Ok(row.is_some_and(|row| {
+                row.subagent_id == *subagent_id
+                    && u64::try_from(row.activation).ok() == Some(*activation)
+                    && row.deleted_at_ms.is_none()
+            }) && check_child_action_on(txn, session).await?)
+        }
+    }
 }
 
 impl SubAgentStore {
@@ -266,13 +276,6 @@ impl SubAgentStore {
             return Ok(false);
         }
         let txn = crate::db::begin_write(&self.db, session_row::Entity).await?;
-        let source = group_row::Entity::find()
-            .filter(group_row::Column::GroupId.eq(&reservation.group_id))
-            .filter(group_row::Column::RootConversationId.eq(&reservation.root_conversation_id))
-            .one(&txn)
-            .await?
-            .ok_or_else(|| invalid())?;
-        let group = decode_group(&source)?;
         let row = reservation_row::Entity::find()
             .filter(reservation_row::Column::ReservationId.eq(&reservation.reservation_id))
             .one(&txn)
@@ -286,16 +289,10 @@ impl SubAgentStore {
         }
         let live = session_row::Entity::find()
             .filter(session_row::Column::ConversationId.eq(&reservation.conversation_id))
-            .filter(session_row::Column::ActorId.eq(&group.actor_id))
-            .filter(session_row::Column::DeviceId.eq(&group.device_id))
             .one(&txn)
             .await?;
         let mut planner_live = false;
-        if group.source_admission == SourceAdmission::Open
-            && group.source_epoch == reservation.source_epoch
-            && now_ms < group.limits.deadline_ms
-            && let Some(live) = live
-        {
+        if let Some(live) = live {
             let held =
                 PersistedAgentSession::decode_json(&live.state_json).map_err(|_| invalid())?;
             planner_live = held.turn_state.is_active()
@@ -311,23 +308,7 @@ impl SubAgentStore {
                     .await
                     .is_ok();
             }
-            if reservation.task_id.is_none() {
-                planner_live &= held.agent_role.is_main()
-                    && !held.main_stopped
-                    && group.can_interpret(held.input_revision, held.control_revision);
-            } else if let Some(task_id) = &reservation.task_id {
-                let task = run_row::Entity::find()
-                    .filter(run_row::Column::TaskId.eq(task_id))
-                    .filter(run_row::Column::GroupId.eq(&group.group_id))
-                    .filter(run_row::Column::ActorId.eq(&group.actor_id))
-                    .filter(run_row::Column::DeviceId.eq(&group.device_id))
-                    .one(&txn)
-                    .await?
-                    .ok_or_else(|| invalid())?;
-                let run = decode_run(&task)?;
-                planner_live &=
-                    run.validate_session(&held).is_ok() && run.require_current(run.fence()).is_ok();
-            }
+            planner_live &= ledger_current_on(&txn, reservation, &held).await?;
         }
         if planner_live {
             return Ok(false);
@@ -336,7 +317,12 @@ impl SubAgentStore {
             &txn,
             reservation,
             Some(Default::default()),
-            reservation.source_goal_upper.map(|_| Default::default()),
+            match &reservation.ledger {
+                CallLedger::Source {
+                    source_goal_upper, ..
+                } => source_goal_upper.map(|_| Default::default()),
+                CallLedger::SubAgent { .. } => None,
+            },
             now_ms,
         )
         .await?;

@@ -44,18 +44,14 @@ pub(super) async fn capture_on(
     if frozen.as_ref() != original_binding {
         return Err(invalid());
     }
+    let fence = &frozen.origin.turn_fence;
+    let parent = crate::agent_subagent_store::root_of_on(txn, &fence.conversation_id).await?;
     if !matches!(
         frozen.origin.tool_name.as_str(),
         "send_gmail_message" | "send_slack_message"
-    ) || frozen.origin.turn_fence.delegation.is_some()
+    ) || parent.is_some()
     {
-        let fence = &frozen.origin.turn_fence;
-        let root = fence
-            .delegation
-            .as_ref()
-            .map_or(fence.conversation_id.as_str(), |value| {
-                value.root_conversation_id.as_str()
-            });
+        let root = parent.as_deref().unwrap_or(fence.conversation_id.as_str());
         if let Some(scope) =
             crate::agent_data_store::native_scope_on(txn, &fence.actor_id, &fence.device_id, root)
                 .await?

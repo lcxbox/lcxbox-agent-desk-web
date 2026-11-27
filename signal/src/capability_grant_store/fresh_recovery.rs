@@ -23,11 +23,11 @@ pub(crate) async fn restore_completed_calls(
     let rows = agent_action_item::Entity::find()
         .filter(agent_action_item::Column::ConversationId.eq(&session.conversation_id))
         .order_by_asc(agent_action_item::Column::Id)
-        .limit(desk_diagnose_core::subagent::facts::MAX_ACTION_FACTS as u64 + 1)
+        .limit(desk_diagnose_core::action_facts::MAX_ACTION_FACTS as u64 + 1)
         .lock_exclusive()
         .all(txn)
         .await?;
-    if rows.len() > desk_diagnose_core::subagent::facts::MAX_ACTION_FACTS {
+    if rows.len() > desk_diagnose_core::action_facts::MAX_ACTION_FACTS {
         return Err(invalid());
     }
     if rows.iter().any(|row| {
@@ -265,11 +265,7 @@ async fn restore_computer_results_on(
         }
         next.execution_state.remove(&original.receipt.action);
     }
-    if !next.unclosed_tool_call_ids().is_empty()
-        || next.execution_state.is_running()
-        || next.execution_state.interrupted()
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(next.unclosed_tool_call_ids().is_empty()
+        && !next.execution_state.is_running()
+        && !next.execution_state.interrupted())
 }

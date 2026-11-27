@@ -1,355 +1,416 @@
-//! Claims use agent_session's existing lease; task rows have no executor lease.
+//! Start a subagent turn from its mailbox, under the child conversation's
+//! lease. Claiming appends the entries as the subagent's input in the same
+//! transaction, so a crash after the claim replays the same input.
 use super::*;
-use desk_agent_protocol::data_lineage::DestinationIdentity;
+use desk_agent_data_store::subagent_store;
+use desk_diagnose_core::input_read_context::ReadContextSelection;
 use desk_diagnose_core::{
     seam::ClaimTurnParams,
     session::TriggerOrigin,
-    subagent::{creation::TaskCreationEnvelope, state::PlanningFence},
+    subagent::{
+        mailbox::{self, MailboxContent, MailboxDirection},
+        wait::{WaitStatus, WaitTarget},
+    },
 };
+use sea_orm::Set;
 
 #[derive(Debug, Clone)]
-pub struct ClaimedSubAgentTurn {
+pub struct ClaimedMailboxTurn {
     pub session: PersistedAgentSession,
-    pub creation: TaskCreationEnvelope,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SubAgentClaimBlock {
-    NotReady,
-    SourcePaused,
-    RecoveryRequired,
-    DeadlineReached,
+pub enum MailboxClaimOutcome {
+    Claimed(Box<ClaimedMailboxTurn>),
+    /// Nothing to start now: no entries, or the subagent is busy, waiting
+    /// or deleted.
+    Idle,
 }
 
-pub enum SubAgentClaimOutcome {
-    Claimed(Box<ClaimedSubAgentTurn>),
-    Blocked(SubAgentClaimBlock),
+/// A turn the host starts for subagents: a subagent's next mailbox turn, or
+/// a main conversation woken by its subagents' updates.
+#[derive(Debug, Clone)]
+pub enum SubAgentTurn {
+    Child {
+        session: Box<PersistedAgentSession>,
+        /// Whether the device the subagent waits for is online.
+        device_ready: bool,
+        /// The read selection its main agent sent with the input.
+        read_context: Option<Box<ReadContextSelection>>,
+    },
+    MainWake {
+        session: Box<PersistedAgentSession>,
+    },
+}
+
+impl SubAgentTurn {
+    pub fn session(&self) -> &PersistedAgentSession {
+        match self {
+            Self::Child { session, .. } | Self::MainWake { session } => session,
+        }
+    }
+
+    pub fn origin(&self) -> TriggerOrigin {
+        match self {
+            Self::Child { .. } => TriggerOrigin::SubAgentMailbox,
+            Self::MainWake { .. } => TriggerOrigin::SubAgentCompletion,
+        }
+    }
+}
+
+/// A subagent that may have a turn to start.
+#[derive(Debug, Clone)]
+pub struct MailboxCandidate {
+    pub row_id: i64,
+    pub session: Box<PersistedAgentSession>,
+    pub has_input: bool,
+    /// The device id its device wait names, if it waits for one.
+    pub waiting_device: Option<String>,
+    pub read_context: Option<Box<ReadContextSelection>>,
 }
 
 impl SubAgentStore {
-    /// Params are authored by the ordinary owner/device runtime after PDP and
-    /// model preflight. The child never inherits a main input's selected scopes.
-    pub async fn claim_child(
+    /// Live subagents after `after_id` that have unclaimed input or wait for
+    /// a device; idle ones are skipped without a write.
+    pub async fn mailbox_candidates(
+        &self,
+        after_id: i64,
+        limit: u64,
+    ) -> Result<(Vec<MailboxCandidate>, Option<i64>), DbErr> {
+        use desk_agent_data_store::entity::agent_subagent as subagent;
+        use sea_orm::QuerySelect;
+        let rows = subagent::Entity::find()
+            .filter(subagent::Column::Id.gt(after_id))
+            .filter(subagent::Column::DeletedAtMs.is_null())
+            .order_by_asc(subagent::Column::Id)
+            .limit(limit)
+            .all(&self.db)
+            .await?;
+        let next = (rows.len() as u64 == limit).then(|| rows.last().map_or(0, |row| row.id));
+        let mut candidates = Vec::new();
+        for row in rows {
+            let session = tools::child_session_on(&self.db, &row).await?;
+            let has_input = !subagent_store::pending_on(
+                &self.db,
+                MailboxDirection::ToSubAgent,
+                &row.subagent_id,
+                1,
+            )
+            .await
+            .map_err(store_error)?
+            .is_empty();
+            let waiting_device = match session.subagent_wait.as_ref().map(|wait| &wait.target) {
+                Some(WaitTarget::Device { target_ref }) => session
+                    .admitted_agent_request_targets()
+                    .and_then(|targets| {
+                        targets.iter().find(|target| {
+                            target.reference == *target_ref || target.device_id == *target_ref
+                        })
+                    })
+                    .map(|target| target.device_id.clone())
+                    .or_else(|| Some(String::new())),
+                _ => None,
+            };
+            if !has_input && waiting_device.is_none() {
+                continue;
+            }
+            let read_context =
+                subagent_store::latest_read_context_on(&self.db, &row.subagent_id, true)
+                    .await
+                    .map_err(store_error)?
+                    .map(|(selection, _)| Box::new(selection));
+            candidates.push(MailboxCandidate {
+                row_id: row.id,
+                session,
+                has_input,
+                waiting_device,
+                read_context,
+            });
+        }
+        Ok((candidates, next))
+    }
+
+    /// Claim the subagent's next turn: its unclaimed entries, or the end of
+    /// its device wait (`device_ready` says whether that device is online).
+    pub async fn claim_mailbox_turn(
         &self,
         params: &ClaimTurnParams,
-        task_id: &str,
-        expected: PlanningFence,
-        model_destination: &DestinationIdentity,
-    ) -> Result<SubAgentClaimOutcome, DbErr> {
+        device_ready: bool,
+    ) -> Result<MailboxClaimOutcome, DbErr> {
         if params.trigger_origin != TriggerOrigin::SubAgentMailbox
             || !desk_diagnose_core::subagent::valid_id(&params.turn_id)
-            || !desk_diagnose_core::subagent::valid_id(task_id)
         {
             return Err(invalid());
         }
         let now = desk_utils::datetime::parse_rfc3339(&params.now)
             .map(desk_agent_data_store::datetime::to_database)
             .map_err(|_| invalid())?;
-        // A selector read determines lock order only. Authority is re-read after
-        // owner, root and child control locks (or the SQLite writer lock).
-        let selected = desk_diagnose_core::future::boxed(|| async {
-            run_row::Entity::find()
-                .filter(run_row::Column::TaskId.eq(task_id))
-                .filter(run_row::Column::ChildConversationId.eq(&params.conversation_id))
-                .filter(run_row::Column::ActorId.eq(&params.actor_id))
-                .filter(run_row::Column::DeviceId.eq(&params.device_id))
-                .one(&self.db)
-                .await
-        })
-        .await?
-        .ok_or_else(|| invalid())?;
+        let now_ms = now.timestamp_millis();
         let txn = desk_diagnose_core::future::boxed(|| async {
             crate::db::begin_write(&self.db, session_row::Entity).await
         })
         .await?;
-
-        let owner = desk_diagnose_core::future::boxed(|| async {
-            parent_on(
-                &txn,
-                &selected.root_conversation_id,
-                &params.actor_id,
-                &params.device_id,
-            )
+        let row = session_row::Entity::find()
+            .filter(session_row::Column::ConversationId.eq(&params.conversation_id))
+            .filter(session_row::Column::ActorId.eq(&params.actor_id))
+            .filter(session_row::Column::DeviceId.eq(&params.device_id))
+            .one(&txn)
+            .await?
+            .ok_or_else(invalid)?;
+        let mut session =
+            PersistedAgentSession::decode_json(&row.state_json).map_err(|_| invalid())?;
+        let identity = session.agent_role.subagent().cloned().ok_or_else(invalid)?;
+        let Some(subagent) = subagent_store::by_child_on(&txn, &session.conversation_id)
             .await
-        })
-        .await?;
-        let owner_targets = owner.agent_request_targets().map(<[_]>::to_vec);
-        let history = desk_diagnose_core::future::boxed(|| {
-            crate::agent_data_store::native_scope_on(
-                &txn,
-                &params.actor_id,
-                &params.device_id,
-                &selected.root_conversation_id,
-            )
-        })
-        .await?;
-        let row = desk_diagnose_core::future::boxed(|| async {
-            run_row::Entity::find()
-                .filter(run_row::Column::TaskId.eq(task_id))
-                .filter(run_row::Column::RootConversationId.eq(&selected.root_conversation_id))
-                .filter(run_row::Column::ChildConversationId.eq(&params.conversation_id))
-                .filter(run_row::Column::ActorId.eq(&params.actor_id))
-                .filter(run_row::Column::DeviceId.eq(&params.device_id))
-                .one(&txn)
-                .await
-        })
-        .await?
-        .ok_or_else(|| invalid())?;
-        let mut run = decode_run(&row)?;
-        let source = desk_diagnose_core::future::boxed(|| async {
-            group_row::Entity::find()
-                .filter(group_row::Column::GroupId.eq(&run.binding.group_id))
-                .filter(group_row::Column::RootConversationId.eq(&run.binding.root_conversation_id))
-                .filter(group_row::Column::ActorId.eq(&params.actor_id))
-                .filter(group_row::Column::DeviceId.eq(&params.device_id))
-                .one(&txn)
-                .await
-        })
-        .await?
-        .ok_or_else(|| invalid())?;
-        let group = current_group_on(&txn, &source).await?;
-        let creation: TaskCreationEnvelope =
-            serde_json::from_str(&row.creation_envelope_json).map_err(|_| invalid())?;
-        creation
-            .validate_task(&run.binding)
-            .map_err(|_| invalid())?;
-        if creation.source != decode_creation(&source)?
-            || !desk_diagnose_core::model_egress::same_gateway(
-                model_destination,
-                &creation.source.model_destination,
-            )
-            || group.source != run.binding.source
-            || group.source_epoch != run.binding.source_epoch
-            || run.fence() != expected
-            || group.source_admission == SourceAdmission::Closed
+            .map_err(store_error)?
+            .filter(|subagent| {
+                subagent.deleted_at_ms.is_none() && subagent.subagent_id == identity.subagent_id
+            })
+        else {
+            return Ok(MailboxClaimOutcome::Idle);
+        };
+        if session.version != row.version
+            || !session.turn_state.can_claim()
+            || row.lease_deadline.is_some_and(|deadline| deadline > now)
+            || session.terminal_permission_request_id.is_some()
+            || session.decision_pause.is_some()
+            || session
+                .owner_question
+                .as_ref()
+                .is_some_and(|question| question.open)
+            || !session.pending_auto_triggers.is_empty()
+            || !session.unclosed_tool_call_ids().is_empty()
+            || !root_source_live_on(&txn, &identity.root_conversation_id, &session.actor_id).await?
         {
+            return Ok(MailboxClaimOutcome::Idle);
+        }
+        let root = parent_on(
+            &txn,
+            &identity.root_conversation_id,
+            &session.actor_id,
+            &session.device_id,
+        )
+        .await?;
+        let main_targets = root
+            .admitted_agent_request_targets()
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        let targets =
+            subagent_store::effective_targets(&subagent, &main_targets).map_err(store_error)?;
+        session
+            .refresh_subagent_targets(&targets)
+            .map_err(|_| invalid())?;
+        // A device wait ends once its device is online or no longer one of
+        // the subagent's; new entries wait for it.
+        let wait_status = match session.subagent_wait.as_ref().map(|wait| &wait.target) {
+            Some(WaitTarget::Device { target_ref }) => {
+                let device = targets
+                    .iter()
+                    .find(|target| {
+                        target.reference == *target_ref || target.device_id == *target_ref
+                    })
+                    .map(|target| target.device_id.clone());
+                let current = match &device {
+                    Some(device) => desk_agent_data_store::device_roster::permits_current_target(
+                        &txn, &session, device,
+                    )
+                    .await
+                    .map_err(store_error)?,
+                    None => false,
+                };
+                if !current {
+                    Some(WaitStatus::Unavailable)
+                } else if device_ready {
+                    Some(WaitStatus::Ready)
+                } else {
+                    return Ok(MailboxClaimOutcome::Idle);
+                }
+            }
+            Some(WaitTarget::Updates { .. }) => return Err(invalid()),
+            None => None,
+        };
+        let pending = subagent_store::pending_on(
+            &txn,
+            MailboxDirection::ToSubAgent,
+            &subagent.subagent_id,
+            desk_diagnose_core::subagent::MAX_CLAIMED_ENTRIES as u64,
+        )
+        .await
+        .map_err(store_error)?;
+        let claimed = subagent_store::claimed_entries_on(&txn, &pending)
+            .await
+            .map_err(store_error)?;
+        let entries = mailbox::page(&claimed);
+        if entries.is_empty() && wait_status.is_none() {
+            return Ok(MailboxClaimOutcome::Idle);
+        }
+        if let Some(status) = wait_status {
+            desk_diagnose_core::subagent::wait::resolve(&mut session, status)
+                .map_err(|_| invalid())?;
+        }
+        // New entries start a new activation with a fresh quota; the end of
+        // a device wait alone continues the current one.
+        if !entries.is_empty() {
+            let limits = crate::subagent_policy::read(&txn)
+                .await
+                .map_err(|_| invalid())?
+                .limits;
+            subagent_store::begin_activation_on(&txn, &subagent, limits, now_ms)
+                .await
+                .map_err(store_error)?;
+            session.begin_subagent_activation().map_err(|_| invalid())?;
+            // Each activation reads the owner's data the main conversation's
+            // current source may use.
+            let seed = match &root.delegation_group_id {
+                Some(group_id) => group_row::Entity::find()
+                    .filter(group_row::Column::GroupId.eq(group_id))
+                    .filter(group_row::Column::RootConversationId.eq(&root.conversation_id))
+                    .one(&txn)
+                    .await?
+                    .map(|row| decode_creation(&row))
+                    .transpose()?
+                    .and_then(|creation| creation.agent_seed),
+                None => None,
+            };
+            desk_diagnose_core::ai_agent::delegated_retrieval::DelegatedAgentSeed::bind(
+                seed.as_deref(),
+                &mut session,
+            )
+            .map_err(|_| invalid())?;
+        }
+        session
+            .begin_turn(
+                &params.turn_id,
+                params.request_id.clone(),
+                params.connection_id.clone(),
+                params.policy_revision,
+                params.current_pdp_scope.clone(),
+                &params.now,
+            )
+            .map_err(|_| invalid())?;
+        session.adopt_trigger(TriggerOrigin::SubAgentMailbox, &params.turn_id);
+        if let Some(first) = entries.first() {
+            session.conversation.push(
+                mailbox::subagent_input(
+                    &mailbox::claim_message_id(&session.conversation_id, first.id),
+                    &params.turn_id,
+                    entries,
+                )
+                .map_err(|_| invalid())?,
+            );
+            subagent_store::consume_on(&txn, &pending[..entries.len()], &params.turn_id, now_ms)
+                .await
+                .map_err(store_error)?;
+        }
+        let version = row.version.checked_add(1).ok_or_else(invalid)?;
+        session.version = version;
+        let changed = session_row::Entity::update_many()
+            .set(session_row::ActiveModel {
+                state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
+                version: Set(version),
+                lease_token: Set(i64::try_from(session.lease_token).map_err(|_| invalid())?),
+                lease_deadline: Set(Some(
+                    now + desk_agent_data_store::datetime::database_interval(
+                        jiff::SignedDuration::from_secs(90),
+                    ),
+                )),
+                updated_at: Set(now),
+                ..Default::default()
+            })
+            .filter(session_row::Column::Id.eq(row.id))
+            .filter(session_row::Column::Version.eq(row.version))
+            .filter(session_row::Column::LeaseToken.eq(row.lease_token))
+            .exec(&txn)
+            .await?;
+        if changed.rows_affected != 1 {
             return Err(invalid());
         }
-        if run.state.is_terminal() || run.state == SubAgentState::Cancelling {
-            return Ok(SubAgentClaimOutcome::Blocked(SubAgentClaimBlock::NotReady));
-        }
-        if group.source_admission == SourceAdmission::Paused || run.source_paused {
-            return Ok(SubAgentClaimOutcome::Blocked(
-                SubAgentClaimBlock::SourcePaused,
-            ));
-        }
-        desk_diagnose_core::future::boxed(|| async {
-            super::scheduled_source::current_scheduled_source_on(&txn, &source).await
-        })
-        .await?;
-        if !desk_diagnose_core::future::boxed(|| super::candidates::is_worker_head_on(&txn, &row))
-            .await?
-        {
-            return Ok(SubAgentClaimOutcome::Blocked(SubAgentClaimBlock::NotReady));
-        }
-        desk_diagnose_core::future::send_phase(|| async {
-            let session_row = desk_diagnose_core::future::boxed(|| async {
-                session_row::Entity::find()
-                    .filter(session_row::Column::ConversationId.eq(&params.conversation_id))
-                    .filter(session_row::Column::ActorId.eq(&params.actor_id))
-                    .filter(session_row::Column::DeviceId.eq(&params.device_id))
-                    .one(&txn)
-                    .await
-            })
-            .await?
-            .ok_or_else(|| invalid())?;
-            let mut session = PersistedAgentSession::decode_json(&session_row.state_json)
-                .map_err(|_| invalid())?;
-            run.validate_session(&session).map_err(|_| invalid())?;
-            match crate::issue_connections::check_work_on(
-                &txn,
-                &session,
-                false,
-                jiff::Timestamp::now().as_millisecond(),
-            )
-            .await
-            {
-                Ok(()) => {}
-                Err(desk_agent_data_store::AgentStoreError::Inaccessible) => {
-                    return Ok(SubAgentClaimOutcome::Blocked(
-                        SubAgentClaimBlock::SourcePaused,
-                    ));
-                }
-                Err(_) => return Err(invalid()),
-            }
-
-            if session.version != session_row.version
-                || i64::try_from(session.lease_token).ok() != Some(session_row.lease_token)
-                || session.response_locale != creation.response_locale
-                || session.delegated_owner_requirement.as_deref()
-                    != Some(&creation.source.owner_requirement)
-            {
-                return Err(invalid());
-            }
-            if now.timestamp_millis() >= run.binding.deadline_ms
-                || now.timestamp_millis() >= group.limits.deadline_ms
-            {
-                run.fail("delegation_deadline_reached", &params.now)
-                    .map_err(|_| invalid())?;
-                desk_diagnose_core::future::boxed(|| async {
-                    replace_run_on(&txn, &row, &run, now.timestamp_millis()).await
-                })
-                .await?;
-                let permission_ends = desk_diagnose_core::future::boxed(|| async {
-                    synchronize_control_on(&txn, &run, now.timestamp_millis(), true).await
-                })
-                .await?;
-                desk_diagnose_core::future::boxed(|| async {
-                    append_state_event_on(&txn, &group, &run, now.timestamp_millis()).await
-                })
-                .await?;
-                if let Some(history) = &history {
-                    desk_diagnose_core::future::boxed(|| history.capture_on(&txn)).await?;
-                }
-                desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
-                permission_ends.submit(
-                    now.timestamp_millis(),
-                    crate::model_metrics::runtime::submit,
-                );
-                return Ok(SubAgentClaimOutcome::Blocked(
-                    SubAgentClaimBlock::DeadlineReached,
-                ));
-            }
-            if session.turn_state.is_active()
-                || run.state != SubAgentState::Queued
-                || !run.dependencies.is_empty()
-            {
-                return Ok(SubAgentClaimOutcome::Blocked(SubAgentClaimBlock::NotReady));
-            }
-            // Explicit adjustment/resume may leave original receipt reconciliation
-            // work behind. It cannot be replaced by another planning turn.
-            if !session.unclosed_tool_call_ids().is_empty()
-                || !session.execution_state.states().is_empty()
-            {
-                return Ok(SubAgentClaimOutcome::Blocked(
-                    SubAgentClaimBlock::RecoveryRequired,
-                ));
-            }
-            let charged = group
-                .budget
-                .charged
-                .checked_add(group.budget.outstanding)
-                .map_err(|_| invalid())?;
-            let child_charged = group
-                .budget
-                .child_charged
-                .checked_add(group.budget.child_outstanding)
-                .map_err(|_| invalid())?;
-            if !group.limits.total.has_model_capacity(charged)
-                || !group
-                    .limits
-                    .child_ceiling()
-                    .has_model_capacity(child_charged)
-            {
-                return Err(invalid());
-            }
-            if desk_diagnose_core::future::boxed(|| async {
-                super::source_context::child_pending_decision_on(&txn, &session).await
-            })
-            .await?
-                || session
-                    .permission_requests
-                    .iter()
-                    .any(|request| !request.state.is_terminal())
-                || session
-                    .pending_auto_triggers
-                    .iter()
-                    .any(|trigger| trigger.chain_id == session.chain_id)
-            {
-                return Ok(SubAgentClaimOutcome::Blocked(SubAgentClaimBlock::NotReady));
-            }
-            if row.workbench_id.is_some() && row.workbench_claimed_at_ms.is_none() {
-                let policy =
-                    desk_diagnose_core::future::boxed(|| crate::subagent_policy::read(&txn))
-                        .await?;
-                if !desk_diagnose_core::future::boxed(|| {
-                    desk_agent_data_store::worker_request::workbench_has_slot_on(
-                        &txn,
-                        &row,
-                        policy.limits.max_unfinished_per_root,
-                    )
-                })
-                .await?
-                {
-                    return Ok(SubAgentClaimOutcome::Blocked(SubAgentClaimBlock::NotReady));
-                }
-            }
-            session
-                .lease_token
-                .checked_add(1)
-                .filter(|value| *value <= i64::MAX as u64)
-                .ok_or_else(|| invalid())?;
-            // The child starts each turn with its owner's current devices.
-            if let Some(targets) = &owner_targets
-                && session
-                    .refresh_subagent_targets(targets)
-                    .map_err(|_| invalid())?
-            {
-                run.binding.targets.clone_from(targets);
-            }
-            session
-                .begin_turn(
-                    &params.turn_id,
-                    params.request_id.clone(),
-                    params.connection_id.clone(),
-                    params.policy_revision,
-                    params.current_pdp_scope.clone(),
-                    &params.now,
-                )
-                .map_err(|_| invalid())?;
-            session.adopt_trigger(TriggerOrigin::SubAgentMailbox, &params.turn_id);
-            run.claim_planning(expected, now.timestamp_millis(), &params.now)
-                .map_err(|_| invalid())?;
-            desk_diagnose_core::future::boxed(|| async {
-                replace_run_on(&txn, &row, &run, now.timestamp_millis()).await
-            })
-            .await?;
-            let version = session_row
-                .version
-                .checked_add(1)
-                .ok_or_else(|| invalid())?;
-            session.version = version;
-            let changed = desk_diagnose_core::future::boxed(|| async {
-                session_row::Entity::update_many()
-                        .set(session_row::ActiveModel {
-                            state_json: Set(session
-                                .encode_json_for_storage()
-                                .map_err(|_| invalid())?),
-                            version: Set(version),
-                            lease_token: Set(
-                                i64::try_from(session.lease_token).map_err(|_| invalid())?
-                            ),
-                            lease_deadline: Set(Some(
-                                now + desk_agent_data_store::datetime::database_interval(
-                                    jiff::SignedDuration::from_secs(90),
-                                ),
-                            )),
-                            updated_at: Set(now),
-
-                            ..Default::default()
-                        })
-                        .filter(session_row::Column::Id.eq(session_row.id))
-                        .filter(session_row::Column::Version.eq(session_row.version))
-                        .filter(session_row::Column::LeaseToken.eq(session_row.lease_token))
-                        .exec(&txn)
-                        .await
-            })
-            .await?;
-            if changed.rows_affected != 1 {
-                return Err(invalid());
-            }
-            desk_diagnose_core::future::boxed(|| async {
-                append_state_event_on(&txn, &group, &run, now.timestamp_millis()).await
-            })
-            .await?;
-            if let Some(history) = &history {
-                desk_diagnose_core::future::boxed(|| history.capture_on(&txn)).await?;
-            }
-            desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
-            Ok(SubAgentClaimOutcome::Claimed(Box::new(
-                ClaimedSubAgentTurn { session, creation },
-            )))
-        })
-        .await
+        desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
+        Ok(MailboxClaimOutcome::Claimed(Box::new(ClaimedMailboxTurn {
+            session,
+        })))
     }
+
+    /// After a subagent turn ends: when it stopped with unfinished tasks and
+    /// waits for nothing, or ran out of quota, tell the main agent once for
+    /// this activation. The host never continues a subagent on its own.
+    pub async fn notice_after_turn(
+        &self,
+        child_conversation_id: &str,
+        quota_exhausted: bool,
+    ) -> Result<(), DbErr> {
+        let txn = crate::db::begin_write(&self.db, session_row::Entity).await?;
+        let Some(subagent) = subagent_store::by_child_on(&txn, child_conversation_id)
+            .await
+            .map_err(store_error)?
+            .filter(|subagent| subagent.deleted_at_ms.is_none())
+        else {
+            return Ok(());
+        };
+        let session = tools::child_session_on(&txn, &subagent).await?;
+        let unfinished = subagent_store::unfinished_count_on(&txn, &subagent.subagent_id)
+            .await
+            .map_err(store_error)?;
+        let pending_input = !subagent_store::pending_on(
+            &txn,
+            MailboxDirection::ToSubAgent,
+            &subagent.subagent_id,
+            1,
+        )
+        .await
+        .map_err(store_error)?
+        .is_empty();
+        let waiting = session.turn_state.is_active()
+            || session.subagent_wait.is_some()
+            || session.terminal_permission_request_id.is_some()
+            || session.decision_pause.is_some()
+            || session
+                .owner_question
+                .as_ref()
+                .is_some_and(|question| question.open)
+            || !session.pending_auto_triggers.is_empty();
+        if unfinished == 0 || pending_input || (waiting && !quota_exhausted) {
+            return Ok(());
+        }
+        let unfinished_tasks = u32::try_from(unfinished).unwrap_or(u32::MAX);
+        let (key, content) = if quota_exhausted {
+            (
+                format!("quota:{}:{}", subagent.subagent_id, subagent.activation),
+                MailboxContent::QuotaExhausted { unfinished_tasks },
+            )
+        } else {
+            (
+                format!("stalled:{}:{}", subagent.subagent_id, subagent.activation),
+                MailboxContent::Stalled { unfinished_tasks },
+            )
+        };
+        subagent_store::notify_main_on(
+            &txn,
+            &subagent,
+            &key,
+            content,
+            desk_agent_data_store::datetime::utc_now().timestamp_millis(),
+        )
+        .await
+        .map_err(store_error)?;
+        txn.commit().await
+    }
+}
+
+/// The read selection of a subagent session's current input and when it
+/// was sent; none for a main conversation.
+pub(crate) async fn task_context_on<C: ConnectionTrait>(
+    db: &C,
+    session: &PersistedAgentSession,
+) -> Result<Option<(Option<ReadContextSelection>, sea_orm::prelude::DateTimeUtc)>, DbErr> {
+    let Some(identity) = session.agent_role.subagent() else {
+        return Ok(None);
+    };
+    let found = subagent_store::latest_read_context_on(db, &identity.subagent_id, false)
+        .await
+        .map_err(store_error)?;
+    let at = found.as_ref().map_or(0, |(_, at)| *at);
+    Ok(Some((
+        found.map(|(selection, _)| selection),
+        sea_orm::prelude::DateTimeUtc::from_timestamp_millis(at).ok_or_else(invalid)?,
+    )))
 }

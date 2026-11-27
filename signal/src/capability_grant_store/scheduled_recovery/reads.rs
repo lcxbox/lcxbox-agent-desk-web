@@ -50,14 +50,14 @@ pub(super) async fn close_untracked_on(
             }
             continue;
         }
-        if session.agent_role.binding().is_some() && !open.contains(&call.id) {
+        if session.agent_role.subagent().is_some() && !open.contains(&call.id) {
             if !matched.insert(call.id) {
                 return Err(invalid());
             }
             continue;
         }
         let capability = registry.capability_for_tool(&call.name);
-        let internal = session.agent_role.binding().is_some()
+        let internal = session.agent_role.subagent().is_some()
             && matches!(
                 call.name.as_str(),
                 "list_capabilities" | "describe_tools" | "list_scheduled_tasks"
@@ -73,7 +73,7 @@ pub(super) async fn close_untracked_on(
         });
         // Children may close an unavailable mutation result only as unknown
         // evidence. Completion facts retain it as incomplete; no replay occurs.
-        let unavailable_mutation = session.agent_role.binding().is_some()
+        let unavailable_mutation = session.agent_role.subagent().is_some()
             && capability.is_some_and(|capability| capability.wire.effect.is_side_effecting());
         if (!internal && !readable && !unavailable_mutation)
             || session

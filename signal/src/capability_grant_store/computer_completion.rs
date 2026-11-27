@@ -94,7 +94,6 @@ pub(crate) struct OriginalResult {
     pub receipt: ActionResultReceipt,
     pub outcome: CapabilityDispatchOutcome,
     pub native_result: desk_agent_protocol::computer_use::ComputerActionResultClass,
-    pub native_verified: bool,
 }
 
 impl OriginalResult {
@@ -274,9 +273,6 @@ pub(super) fn terminal_result(
         receipt: terminal.receipt,
         outcome: terminal.projection.outcome,
         native_result: terminal.observation.native.result,
-        native_verified: desk_diagnose_core::subagent::facts::computer_verified(
-            &terminal.observation.native,
-        ),
     }))
 }
 

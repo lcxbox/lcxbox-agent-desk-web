@@ -6,9 +6,8 @@ use crate::entity::{
     agent_action_item, agent_exec_task, agent_goal_run as goal_row, agent_run_event, agent_session,
 };
 use desk_agent_data_store::schedule::session::{
-    ActionClass, ActionFilter, ActionView, LockError, NativeDisposition, OrgMode,
-    ScheduleHostStores, ScheduleLocks, SessionGuard, SessionKey, SessionPatch, SessionRow,
-    SessionRows, TouchColumn,
+    ActionClass, ActionFilter, ActionView, LockError, OrgMode, ScheduleHostStores, ScheduleLocks,
+    SessionGuard, SessionKey, SessionPatch, SessionRow, SessionRows, TouchColumn,
 };
 use desk_diagnose_core::{
     file_scope::transaction::{self, FileScopeReceipt},
@@ -423,33 +422,6 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
         Ok(())
     }
 
-    async fn scheduled_native(
-        &self,
-        txn: &DatabaseTransaction,
-        group: &crate::entity::agent_delegation_group::Model,
-    ) -> Result<NativeDisposition, DbErr> {
-        use crate::agent_subagent_store::ScheduledNativeDisposition as Native;
-        Ok(
-            match desk_diagnose_core::future::send_phase(|| {
-                crate::agent_subagent_store::scheduled_native_on(txn, group)
-            })
-            .await?
-            {
-                Native::Settled => NativeDisposition::Settled,
-                Native::Pending => NativeDisposition::Pending,
-                Native::Unknown => NativeDisposition::Unknown,
-            },
-        )
-    }
-
-    async fn required_children_complete(
-        &self,
-        txn: &DatabaseTransaction,
-        session: &PersistedAgentSession,
-    ) -> Result<bool, DbErr> {
-        crate::agent_subagent_store::required_children_complete_on(txn, session).await
-    }
-
     async fn verify_fresh_wait_request(
         &self,
         txn: &DatabaseTransaction,
@@ -468,66 +440,6 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
         row: &crate::entity::agent_delegation_group::Model,
     ) -> Result<desk_diagnose_core::subagent::creation::CreationEnvelope, DbErr> {
         crate::agent_subagent_store::decode_creation(row)
-    }
-
-    async fn prepare_notification(
-        &self,
-        txn: &DatabaseTransaction,
-        session: &mut PersistedAgentSession,
-    ) -> Result<bool, DbErr> {
-        crate::agent_subagent_store::prepare_notification_on(txn, session).await
-    }
-
-    async fn ready_notification_source(
-        &self,
-        txn: &DatabaseTransaction,
-        session: &PersistedAgentSession,
-    ) -> Result<
-        Option<(
-            desk_diagnose_core::subagent::group::DelegationGroup,
-            desk_diagnose_core::subagent::creation::CreationEnvelope,
-        )>,
-        DbErr,
-    > {
-        crate::agent_subagent_store::ready_notification_source_on(txn, session).await
-    }
-
-    async fn ready_wait_source(
-        &self,
-        txn: &DatabaseTransaction,
-        session: &PersistedAgentSession,
-    ) -> Result<
-        Option<(
-            desk_diagnose_core::subagent::wait::ParentWait,
-            desk_diagnose_core::subagent::group::DelegationGroup,
-            desk_diagnose_core::subagent::creation::CreationEnvelope,
-        )>,
-        DbErr,
-    > {
-        crate::agent_subagent_store::ready_wait_source_on(txn, session).await
-    }
-
-    async fn mark_notification_attempt(
-        &self,
-        txn: &DatabaseTransaction,
-        session: &PersistedAgentSession,
-    ) -> Result<(), DbErr> {
-        crate::agent_subagent_store::mark_notification_attempt_on(txn, session).await
-    }
-
-    async fn close_scheduled_group(
-        &self,
-        txn: &DatabaseTransaction,
-        row: &crate::entity::agent_delegation_group::Model,
-        now_ms: i64,
-    ) -> Result<
-        (
-            usize,
-            desk_diagnose_core::model_observability::permission::PendingEnds,
-        ),
-        DbErr,
-    > {
-        crate::agent_subagent_store::close_scheduled_group_on(txn, row, now_ms).await
     }
 
     async fn directory_receipt(

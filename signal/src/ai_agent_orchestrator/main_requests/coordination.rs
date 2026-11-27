@@ -4,73 +4,11 @@ use super::*;
 use crate::config::connection::DatabaseTransaction;
 use desk_agent_data_store::{
     AgentStoreError,
-    main_request::coordination::{self, Batch, ReportReadScope, Reservation},
+    main_request::coordination::{self, Batch, Reservation},
 };
 use desk_diagnose_core::request_devices::RequestDevice;
 use desk_diagnose_core::{chat::ModelTurn, seam::ModelRequest};
 use sea_orm::sea_query::Expr;
-
-use crate::agent_subagent_store::notification::{
-    batch_report_context_on, batch_report_read_scope_on,
-};
-use std::collections::BTreeMap;
-
-async fn report_candidates_on(
-    db: &DatabaseTransaction,
-    session: &PersistedAgentSession,
-    head: &agent_main_request::Model,
-    now_ms: i64,
-) -> Result<Vec<coordination::ReportCandidate>, AgentError> {
-    let Some(workbench) = session.agent_role.workbench_id() else {
-        return Ok(Vec::new());
-    };
-    let frozen = FrozenRequestInput::decode(head).map_err(|error| error.into_agent_error())?;
-    let mut reports = Vec::new();
-    for row in desk_agent_data_store::worker_report::batch_candidates_on(
-        db,
-        workbench,
-        &session.actor_id,
-        now_ms,
-    )
-    .await
-    .map_err(storage)?
-    {
-        if let Some(scope) =
-            batch_report_read_scope_on(db, &row, workbench, &frozen.destination, now_ms)
-                .await
-                .map_err(storage)?
-        {
-            reports.push(coordination::ReportCandidate {
-                row,
-                work_version: scope.work_version,
-            });
-        }
-    }
-    Ok(reports)
-}
-
-async fn current_report_scopes(
-    db: &impl sea_orm::ConnectionTrait,
-    batch: &Batch,
-    workbench: &str,
-    now_ms: i64,
-) -> Result<BTreeMap<i64, ReportReadScope>, AgentError> {
-    let mut current = BTreeMap::new();
-    for report in batch.reports() {
-        if coordination::leased_report_on(db, report, now_ms)
-            .await
-            .map_err(|error| error.into_agent_error())?
-            && let Some(scope) =
-                batch_report_read_scope_on(db, &report.row, workbench, &batch.destination, now_ms)
-                    .await
-                    .map_err(storage)?
-            && scope.work_version == report.work_version
-        {
-            current.insert(report.row.id, scope);
-        }
-    }
-    Ok(current)
-}
 
 pub(super) async fn close_unclaimed(
     db: &DatabaseConnection,
@@ -200,19 +138,11 @@ impl SignalMainRequestExecutor {
             return Ok(Reservation::Unbatched);
         }
         let now_ms = jiff::Timestamp::now().as_millisecond();
-        let reports = report_candidates_on(&txn, &session, head, now_ms).await?;
         let disabled_skills = crate::agent_skills::disabled_bundled(&txn).await;
-        let reservation = coordination::reserve(
-            &txn,
-            &mut session,
-            head,
-            now_ms,
-            reports,
-            &disabled_skills,
-            claim,
-        )
-        .await
-        .map_err(|error| error.into_agent_error())?;
+        let reservation =
+            coordination::reserve(&txn, &mut session, head, now_ms, &disabled_skills, claim)
+                .await
+                .map_err(|error| error.into_agent_error())?;
         if matches!(reservation, Reservation::Reserved(_)) {
             store_session(&txn, &row, &mut session).await?;
             txn.commit().await.map_err(storage)?;
@@ -242,11 +172,7 @@ impl SignalMainRequestExecutor {
         if self.gate.is_enabled()
             && !agent_run_event_store::main_requests::slot_held(&txn, &session).await?
         {
-            let current = current_report_scopes(&txn, batch, &head.conversation_id, now_ms)
-                .await?
-                .into_keys()
-                .collect();
-            coordination::settle(&txn, batch, turn, now_ms, &current)
+            coordination::settle(&txn, batch, turn, now_ms)
                 .await
                 .map_err(|error| error.into_agent_error())?;
         }
@@ -288,17 +214,6 @@ impl SignalMainRequestExecutor {
                 &self.db,
                 request,
                 async || self.check_batch(head, batch).await,
-                async |row, scope, selector, byte_limit| {
-                    batch_report_context_on(
-                        &self.db,
-                        row,
-                        scope,
-                        selector,
-                        &batch.destination,
-                        byte_limit,
-                    )
-                    .await
-                },
                 coordination::RequestReadPorts {
                     devices: async |row: &agent_main_request::Model, input: &FrozenRequestInput| {
                         self.pending_devices(row, input).await
@@ -341,7 +256,7 @@ impl SignalMainRequestExecutor {
         &self,
         head: &agent_main_request::Model,
         batch: &Batch,
-    ) -> Result<BTreeMap<i64, ReportReadScope>, AgentError> {
+    ) -> Result<(), AgentError> {
         let snapshot = agent_session::Entity::find()
             .filter(agent_session::Column::ConversationId.eq(&head.conversation_id))
             .filter(agent_session::Column::ActorId.eq(&head.actor_id))
@@ -356,17 +271,7 @@ impl SignalMainRequestExecutor {
         {
             return Err(unavailable());
         }
-        let reports = current_report_scopes(
-            &self.db,
-            batch,
-            &head.conversation_id,
-            jiff::Timestamp::now().as_millisecond(),
-        )
-        .await?;
-        if reports.len() != batch.reports().len() {
-            return Err(unavailable());
-        }
-        Ok(reports)
+        Ok(())
     }
 }
 

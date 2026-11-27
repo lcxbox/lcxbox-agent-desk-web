@@ -1,23 +1,59 @@
-//! Recoverable owner controls; opaque child IDs never provide authority.
+//! Owner controls of a conversation's subagents. The main conversation's
+//! snapshot lists them; ids never provide authority by themselves.
 use super::*;
 
-#[utoipa::path(tag = TAG, summary = "List a bounded page of this conversation's subagents",
+/// Resolve the owner's main conversation of a subagent request.
+async fn owner_root(
+    connection_map: &web::Data<SharedConnectionMap>,
+    actor_id: &str,
+    connection: &str,
+    session: Option<&str>,
+    conversation: Option<&str>,
+) -> Result<Option<(String, String)>, DeskSignalError> {
+    recovery::resolve(
+        &SignalAgentSessionStore::new(crate::db::get_db().clone()),
+        connection_map,
+        actor_id,
+        connection,
+        session,
+        conversation,
+    )
+    .await
+}
+
+/// A rejected control: its storage text when the model-safe rules wrote
+/// one, otherwise a generic precondition failure.
+fn control_failed(error: sea_orm::DbErr, fallback: &'static str) -> DeskSignalError {
+    match crate::agent_subagent_store::model_error(&error) {
+        Some(desk_agent_data_store::subagent_store::UNKNOWN_SUBAGENT) => {
+            DeskSignalError::new_custom_error(
+                DeskErrorCode::AI_AGENT_SUBAGENT_DELETED,
+                "The subagent was deleted",
+            )
+        }
+        Some(message) => {
+            DeskSignalError::new_custom_error(DeskErrorCode::PRECONDITION_FAILED, message)
+        }
+        None => DeskSignalError::new_custom_error(DeskErrorCode::PRECONDITION_FAILED, fallback),
+    }
+}
+
+#[utoipa::path(tag = TAG, summary = "List a subagent's tasks, newest first",
     params(
         ("connection" = String, Query, description = "Original target connection"),
         ("conversation" = Option<String>, Query, description = "Client conversation intent"),
         ("session" = Option<String>, Query, description = "Opaque original main session"),
+        ("subagent_id" = String, Query),
         ("cursor" = Option<String>, Query, description = "Exclusive opaque page cursor"),
-        ("limit" = Option<u32>, Query, description = "Page size, 1 through 20"),
-    ), responses((status = 200, body = RestResponse<AiAgentSubAgentPage>)))]
-#[get("/my/ai-agent-session/subagents")]
-pub async fn list_ai_agent_subagents(
+        ("limit" = Option<u32>, Query, description = "Page size, 1 through 50"),
+    ), responses((status = 200, body = RestResponse<AiAgentSubAgentTaskPage>)))]
+#[get("/my/ai-agent-session/subagents/tasks")]
+pub async fn list_ai_agent_subagent_tasks(
     connection_map: web::Data<SharedConnectionMap>,
-    query: web::Query<AiAgentSubAgentsQuery>,
+    query: web::Query<AiAgentSubAgentTasksQuery>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    let db = crate::db::get_db();
     let actor_id = SINGLE_ACCOUNT_USER_ID.to_string();
-    let Some((root, device_id)) = recovery::resolve(
-        &SignalAgentSessionStore::new(db.clone()),
+    let Some((root, device_id)) = owner_root(
         &connection_map,
         &actor_id,
         &query.connection,
@@ -28,116 +64,32 @@ pub async fn list_ai_agent_subagents(
     else {
         return Ok(not_accessible());
     };
-    let page = crate::agent_subagent_store::SubAgentStore::new(db.clone())
-        .list_for_owner(
+    let page = crate::agent_subagent_store::SubAgentStore::new(crate::db::get_db().clone())
+        .tasks_for_owner(
             &root,
             &actor_id,
             &device_id,
-            query.cursor.as_deref(),
-            query.limit.unwrap_or(10),
+            &query.subagent_id,
+            query.cursor.clone(),
+            query.limit,
         )
         .await
-        .map_err(|_| {
-            DeskSignalError::new_custom_error(
-                DeskErrorCode::PRECONDITION_FAILED,
-                "Subagent list is unavailable; refresh and retry",
-            )
+        .map_err(|error| {
+            control_failed(error, "Subagent tasks are unavailable; refresh and retry")
         })?;
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(page)))
 }
 
-#[utoipa::path(tag = TAG, summary = "Read the authoritative status of one subagent",
-    params(
-        ("connection" = String, Query), ("conversation" = Option<String>, Query),
-        ("session" = Option<String>, Query), ("task_id" = String, Query),
-    ), responses((status = 200, body = RestResponse<AiAgentSubAgentSummary>)))]
-#[get("/my/ai-agent-session/subagents/status")]
-pub async fn get_ai_agent_subagent_status(
+#[utoipa::path(tag = TAG, summary = "Cancel one of a subagent's tasks",
+    request_body = AiAgentSubAgentTaskCancelBody,
+    responses((status = 200, body = RestResponse<AiAgentSubAgentTask>)))]
+#[post("/my/ai-agent-session/subagents/tasks/cancel")]
+pub async fn cancel_ai_agent_subagent_task(
     connection_map: web::Data<SharedConnectionMap>,
-    query: web::Query<AiAgentSubAgentQuery>,
+    body: web::Json<AiAgentSubAgentTaskCancelBody>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    let db = crate::db::get_db();
     let actor_id = SINGLE_ACCOUNT_USER_ID.to_string();
-    let Some((root, device_id)) = recovery::resolve(
-        &SignalAgentSessionStore::new(db.clone()),
-        &connection_map,
-        &actor_id,
-        &query.connection,
-        query.session.as_deref(),
-        query.conversation.as_deref(),
-    )
-    .await?
-    else {
-        return Ok(not_accessible());
-    };
-    let task = crate::agent_subagent_store::SubAgentStore::new(db.clone())
-        .status_for_owner(&root, &actor_id, &device_id, &query.task_id)
-        .await
-        .map_err(|_| {
-            DeskSignalError::new_custom_error(
-                DeskErrorCode::PERMISSION_ERROR,
-                "Subagent not found or not accessible",
-            )
-        })?;
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(task)))
-}
-
-#[utoipa::path(tag = TAG, summary = "Read the Worker request, recent reports and any open question",
-    params(
-        ("connection" = String, Query), ("conversation" = Option<String>, Query),
-        ("session" = Option<String>, Query), ("task_id" = String, Query),
-        ("before_report_seq" = Option<u64>, Query),
-    ), responses((status = 200, body = RestResponse<AiAgentSubAgentResult>)))]
-#[get("/my/ai-agent-session/subagents/result")]
-pub async fn read_ai_agent_subagent_result(
-    connection_map: web::Data<SharedConnectionMap>,
-    query: web::Query<AiAgentSubAgentQuery>,
-) -> Result<HttpResponse, DeskSignalError> {
-    let db = crate::db::get_db();
-    let actor_id = SINGLE_ACCOUNT_USER_ID.to_string();
-    let Some((root, device_id)) = recovery::resolve(
-        &SignalAgentSessionStore::new(db.clone()),
-        &connection_map,
-        &actor_id,
-        &query.connection,
-        query.session.as_deref(),
-        query.conversation.as_deref(),
-    )
-    .await?
-    else {
-        return Ok(not_accessible());
-    };
-    let result = crate::agent_subagent_store::SubAgentStore::new(db.clone())
-        .result_for_owner(
-            &root,
-            &actor_id,
-            &device_id,
-            &query.task_id,
-            query.before_report_seq,
-        )
-        .await
-        .map_err(|_| {
-            DeskSignalError::new_custom_error(
-                DeskErrorCode::PERMISSION_ERROR,
-                "Subagent not found or not accessible",
-            )
-        })?;
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(result)))
-}
-
-#[utoipa::path(tag = TAG, summary = "Cancel or adjust a Worker request or answer its open question",
-    request_body = AiAgentSubAgentControlBody,
-    responses((status = 200, body = RestResponse<AiAgentSubAgentSummary>)))]
-#[post("/my/ai-agent-session/subagents/control")]
-pub async fn control_ai_agent_subagent(
-    connection_map: web::Data<SharedConnectionMap>,
-
-    body: web::Json<AiAgentSubAgentControlBody>,
-) -> Result<HttpResponse, DeskSignalError> {
-    let db = crate::db::get_db();
-    let actor_id = SINGLE_ACCOUNT_USER_ID.to_string();
-    let Some((root, device_id)) = recovery::resolve(
-        &SignalAgentSessionStore::new(db.clone()),
+    let Some((root, device_id)) = owner_root(
         &connection_map,
         &actor_id,
         &body.connection,
@@ -148,34 +100,65 @@ pub async fn control_ai_agent_subagent(
     else {
         return Ok(not_accessible());
     };
-    let outcome = crate::agent_subagent_store::SubAgentStore::new(db.clone())
-        .control_for_owner(&root, &actor_id, &device_id, &body.control)
+    let task = crate::agent_subagent_store::SubAgentStore::new(crate::db::get_db().clone())
+        .cancel_task_for_owner(
+            &root,
+            &actor_id,
+            &device_id,
+            &body.subagent_id,
+            &body.task_id,
+            body.expected_revision,
+        )
         .await
-        .map_err(|_| {
-            DeskSignalError::new_custom_error(
-                DeskErrorCode::PRECONDITION_FAILED,
-                "Subagent control changed or its source expired; refresh and retry",
-            )
-        })?;
-    if let Some(request) = &outcome.cancel_request_id {
-        crate::ai_agent_orchestrator::cancellation::cancel(SINGLE_ACCOUNT_USER_ID, request);
-    }
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(outcome.task)))
+        .map_err(|error| control_failed(error, "The task changed; refresh and retry"))?;
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(task)))
 }
 
-#[utoipa::path(tag = TAG, summary = "Mark displayed subagent notifications as read in the owner UI",
-    request_body = AiAgentSubAgentReadBody, responses((status = 200, body = RestResponse<bool>)))]
+#[utoipa::path(tag = TAG, summary = "Delete a subagent",
+    request_body = AiAgentSubAgentDeleteBody,
+    responses((status = 200, body = RestResponse<bool>)))]
+#[post("/my/ai-agent-session/subagents/delete")]
+pub async fn delete_ai_agent_subagent(
+    connection_map: web::Data<SharedConnectionMap>,
+    body: web::Json<AiAgentSubAgentDeleteBody>,
+) -> Result<HttpResponse, DeskSignalError> {
+    let actor_id = SINGLE_ACCOUNT_USER_ID.to_string();
+    let Some((root, device_id)) = owner_root(
+        &connection_map,
+        &actor_id,
+        &body.connection,
+        body.session.as_deref(),
+        body.conversation.as_deref(),
+    )
+    .await?
+    else {
+        return Ok(not_accessible());
+    };
+    crate::agent_subagent_store::SubAgentStore::new(crate::db::get_db().clone())
+        .delete_for_owner(
+            &root,
+            &actor_id,
+            &device_id,
+            &body.subagent_id,
+            body.expected_version,
+        )
+        .await
+        .map_err(|error| control_failed(error, "The subagent changed; refresh and retry"))?;
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(true)))
+}
+
+#[utoipa::path(tag = TAG, summary = "Mark a subagent's ended tasks read up to what was displayed",
+    request_body = AiAgentSubAgentReadBody,
+    responses((status = 200, body = RestResponse<AiAgentSubAgentSummary>)))]
 #[post("/my/ai-agent-session/subagents/read")]
 pub async fn mark_ai_agent_subagent_read(
     connection_map: web::Data<SharedConnectionMap>,
     body: web::Json<AiAgentSubAgentReadBody>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    let actor = SINGLE_ACCOUNT_USER_ID.to_string();
-    let db = crate::db::get_db();
-    let Some((root, device)) = recovery::resolve(
-        &SignalAgentSessionStore::new(db.clone()),
+    let actor_id = SINGLE_ACCOUNT_USER_ID.to_string();
+    let Some((root, device_id)) = owner_root(
         &connection_map,
-        &actor,
+        &actor_id,
         &body.connection,
         body.session.as_deref(),
         body.conversation.as_deref(),
@@ -184,20 +167,15 @@ pub async fn mark_ai_agent_subagent_read(
     else {
         return Ok(not_accessible());
     };
-    let changed = crate::agent_subagent_store::SubAgentStore::new(db.clone())
-        .mark_ui_read_for_owner(
+    let summary = crate::agent_subagent_store::SubAgentStore::new(crate::db::get_db().clone())
+        .mark_read_for_owner(
             &root,
-            &actor,
-            &device,
-            &body.task_id,
-            body.through_state_revision,
+            &actor_id,
+            &device_id,
+            &body.subagent_id,
+            body.through_seq,
         )
         .await
-        .map_err(|_| {
-            DeskSignalError::new_custom_error(
-                DeskErrorCode::PERMISSION_ERROR,
-                "Subagent notification not found or not accessible",
-            )
-        })?;
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(changed)))
+        .map_err(|error| control_failed(error, "Subagent not found or not accessible"))?;
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(summary)))
 }

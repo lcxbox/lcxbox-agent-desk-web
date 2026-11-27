@@ -400,71 +400,79 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
 
     use crate::controller::ai_agent_session::issue_subscriptions::set_enabled;
     use desk_agent_data_store::{
-        entity::agent_subagent_run, issue_authority::settings::WriteResult,
+        entity::{agent_delegation_group, agent_subagent_task},
+        issue_authority::settings::WriteResult,
     };
-    use desk_agent_protocol::ai_agent::{
-        issue_subscription::{IssueSourceAccess, IssueSubscriptionEnable},
-        subagent::SubAgentState,
+    use desk_agent_protocol::ai_agent::issue_subscription::{
+        IssueSourceAccess, IssueSubscriptionEnable,
     };
     use desk_diagnose_core::{
         chat::{ChatMessage, ToolCall},
-        subagent::{
-            projection,
-            tools::{SPAWN, SpawnRequest},
-        },
+        model_observability::tool::ToolObservation,
+        subagent::{projection, tools},
     };
-    let worker_request = SpawnRequest {
-        worker_id: None,
-        name: "Issue worker".into(),
-        task: "Analyze the current issue".into(),
-        acceptance_criteria: vec!["Report the analysis".into()],
-        required_for_completion: true,
-    };
-    let spawn_call = ToolCall {
-        id: "create-issue-worker".into(),
-        name: SPAWN.into(),
-        arguments_json: serde_json::to_string(&worker_request).unwrap(),
-    };
+    // The issue work creates a subagent and assigns it the analysis.
     let requirement_label = input.message.data_envelope.clone().unwrap();
-    let mut caller = ChatMessage::agent_tool_calls(
-        "subscribed-spawn",
-        "Delegate issue analysis",
-        vec![spawn_call.to_ref()],
-    );
-    caller.turn_id = held.current_turn_id.clone();
-    caller.data_envelope = Some(
-        projection::envelope(
-            &caller.message_id,
-            &caller.text,
-            "model-output",
-            std::slice::from_ref(&requirement_label),
-        )
-        .unwrap(),
-    );
-    held.conversation.push(caller);
-    crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
-        .save(&mut held)
-        .await
-        .unwrap();
-    let worker = crate::agent_subagent_store::SubAgentStore::new(db.clone())
-        .spawn_for_turn(&held, &spawn_call, &worker_request)
-        .await
-        .unwrap();
-    let mut result = ChatMessage::tool_result(
-        "subscribed-worker-created",
-        &spawn_call.id,
-        "Issue worker created",
-    );
-    result.data_envelope = Some(
-        projection::envelope(
-            &result.message_id,
-            &result.text,
-            "subagent_spawn",
-            &[requirement_label],
-        )
-        .unwrap(),
-    );
-    held.conversation.push(result);
+    let subagents = crate::agent_subagent_store::SubAgentStore::new(db.clone());
+    let run_tool = async |held: &mut PersistedAgentSession,
+                          id: &str,
+                          name: &str,
+                          arguments: serde_json::Value| {
+        let call = ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments_json: arguments.to_string(),
+        };
+        let mut caller = ChatMessage::agent_tool_calls(
+            format!("caller-{id}"),
+            "Use the subagent tool",
+            vec![call.to_ref()],
+        );
+        caller.turn_id = held.current_turn_id.clone();
+        caller.data_envelope = Some(
+            projection::envelope(
+                &caller.message_id,
+                &caller.text,
+                "model-output",
+                std::slice::from_ref(&requirement_label),
+            )
+            .unwrap(),
+        );
+        held.conversation.push(caller);
+        crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
+            .save(held)
+            .await
+            .unwrap();
+        let operation = tools::parse_observed(held, &call, &ToolObservation::default()).unwrap();
+        subagents
+            .execute_tool(
+                held,
+                &call,
+                operation,
+                &format!("result-{id}"),
+                &ToolObservation::default(),
+            )
+            .await
+            .unwrap()
+            .payload
+    };
+    let created = run_tool(
+        &mut held,
+        "create-issue-subagent",
+        tools::CREATE,
+        serde_json::json!({"name":"Issue analyst","instructions":"Analyze issues"}),
+    )
+    .await;
+    let subagent_id = created["subagent_id"].as_str().unwrap().to_owned();
+    let assigned = run_tool(
+        &mut held,
+        "assign-issue-task",
+        tools::ASSIGN,
+        serde_json::json!({"subagent_id":subagent_id,"title":"Issue analysis",
+            "details":"Analyze the current issue","acceptance_criteria":["Report the analysis"]}),
+    )
+    .await;
+    let task_id = assigned["task_id"].as_str().unwrap().to_owned();
     // Save and settle a real native permission request before polling the
     // next comment. Attachment must leave the entire waiting session intact.
     use desk_diagnose_core::{
@@ -586,17 +594,26 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
             .source_access,
         IssueSourceAccess::Paused
     );
-    let worker_row = || async {
-        agent_subagent_run::Entity::find()
-            .filter(agent_subagent_run::Column::TaskId.eq(&worker.task_id))
+    let task_row = || async {
+        agent_subagent_task::Entity::find()
+            .filter(agent_subagent_task::Column::TaskId.eq(&task_id))
             .one(&db)
             .await
             .unwrap()
             .unwrap()
     };
-    let paused_worker = worker_row().await;
-    assert_eq!(paused_worker.state, SubAgentState::WaitingSource.as_str());
-    assert_eq!(paused_worker.input_revision, worker.input_revision as i64);
+    let source = || async {
+        agent_delegation_group::Entity::find()
+            .filter(agent_delegation_group::Column::GroupId.eq(&task_row().await.group_id))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .source_admission
+    };
+    // A paused subscription pauses the work's source; the task waits.
+    assert_eq!(source().await, "paused");
+    assert_eq!(task_row().await.state, "todo");
     let work = desk_agent_data_store::workbench::tasks::list_on(
         &db,
         ACTOR,
@@ -613,10 +630,7 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
         Some(admitted.execution_root_id.as_str())
     );
     assert_eq!(work.issue_number, Some(4));
-    assert_eq!(
-        work.worker_states,
-        vec![SubAgentState::WaitingSource.as_str()]
-    );
+    assert_eq!(work.task_states, vec!["todo".to_owned()]);
     let grant_context = PermissionGrantIssuanceContext {
         surface: desk_agent_protocol::capability_provider::ProductSurface::OssPersonalOwner,
         registry: &registry,
@@ -693,9 +707,8 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
             .source_access,
         IssueSourceAccess::Open
     );
-    let reopened_worker = worker_row().await;
-    assert_eq!(reopened_worker.state, SubAgentState::Queued.as_str());
-    assert!(reopened_worker.source_epoch > paused_worker.source_epoch);
+    assert_eq!(source().await, "open");
+    assert_eq!(task_row().await.state, "todo");
     let resumed = permission.claim_turn(claim).await.unwrap();
     assert_eq!(resumed.input_revision, held.input_revision);
     assert_eq!(resumed.chain_id, held.chain_id);
@@ -731,7 +744,8 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
         .stop_for_owner(&admitted.execution_root_id, ACTOR, "", &stop)
         .await
         .unwrap();
-    assert_eq!(outcome.result.stopped_subagents[0].task_id, worker.task_id);
+    assert_eq!(outcome.result.stopped_subagents, vec![subagent_id.clone()]);
+    assert_eq!(task_row().await.state, "cancelled");
     let row = desk_agent_data_store::entity::agent_issue_admission::Entity::find()
         .filter(
             desk_agent_data_store::entity::agent_issue_admission::Column::RequestId

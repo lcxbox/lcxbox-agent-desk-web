@@ -154,8 +154,8 @@ async fn persist_source_group_inner(
     )>,
 ) -> Result<(), DbErr> {
     let (db, session, creation, goal, now_ms) = *inputs;
-    let build_group = |duration| {
-        creation.new_group(now_ms, goal, duration).map_err(|error| {
+    let build_group = || {
+        creation.new_group(goal).map_err(|error| {
             DbErr::Custom(format!("initialize delegation group: {}", error.message))
         })
     };
@@ -169,23 +169,14 @@ async fn persist_source_group_inner(
             return Err(invalid());
         }
         let existing = current_group_on(db, &existing).await?;
-        build_group(existing.max_task_duration_minutes)?;
+        build_group()?;
         if !existing.can_interpret(session.input_revision, session.control_revision) {
             return Err(invalid());
         }
         session.delegation_group_id = Some(existing.group_id);
         return Ok(());
     }
-    let policy = crate::subagent_policy::read(db).await?;
-    let mut group = build_group(policy.limits.max_task_duration_minutes)?;
-    if let Some(admission) =
-        desk_agent_data_store::issue_authority::authorized_session_on(db, session, false, now_ms)
-            .await
-            .map_err(|_| invalid())?
-        && let Some(deadline) = admission.expires_at_ms
-    {
-        group.limits.deadline_ms = group.limits.deadline_ms.min(deadline);
-    }
+    let group = build_group()?;
     let (source_schedule_id, source_occurrence_id) = match &group.source {
         DelegationSource::ScheduledOccurrence {
             schedule_id,
@@ -217,7 +208,6 @@ async fn persist_source_group_inner(
             serde_json::to_string(&creation.model_destination).map_err(|_| invalid())?
         ),
         version: Set(1),
-        deadline_ms: Set(group.limits.deadline_ms),
         created_at: Set(now_ms),
         updated_at: Set(now_ms),
         ..Default::default()
