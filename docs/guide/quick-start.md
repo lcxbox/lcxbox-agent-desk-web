@@ -22,7 +22,7 @@ There are three ways to get LCXBOX Agent Desk running. Pick the one that matches
    - **Windows / Linux** — unpack the zip and launch `lcxbox-agent-desk-tauri`. The archive holds that executable plus `lcxbox-agent-desk-server` and a `static/` directory (the web console assets); **keep all three side by side**.
    - **macOS** — open the `.dmg` and drag **LCXBOX Agent Desk** into Applications, then launch it.
 
-3. The shell opens the console in its own window and finishes setup there. From another machine on the network the same console is at `http://<host-address>:8081`. The wizard creates the admin account, optionally connects a manager, and configures inbound security and telemetry. After that, control the device from the same LAN — or from anywhere that can reach its public IP.
+3. The shell opens the console in its own window and finishes setup there. From another machine on the network the same console is at `http://<host-address>:8081`. The wizard creates the admin account, optionally connects a manager, and configures inbound security, whether the AI may run commands on this device (on by default in the wizard), and telemetry. After that, control the device from the same LAN — or from anywhere that can reach its public IP.
 
 ::: tip No public IP, but the device can reach the internet?
 In the wizard's connection step — or the **Outbound Connection** settings page afterwards — set the manager domain to the public server `lcxbox.app` and paste an API token created in its console. It handles signaling and NAT traversal, and control ends then reach the device through `https://lcxbox.app`.
