@@ -211,6 +211,32 @@ pub(super) async fn handle_edge_exec_request_inbound(
         return Ok(());
     }
 
+    // A command without approval runs only as the owner's own
+    // non-interactive action; the re-classification below rechecks the
+    // exemption on this device's plan.
+    if matches!(
+        payload.plan().authorization,
+        desk_agent_protocol::exec::ExecAuthorization::ApprovalExemption(_)
+    ) && (carrier_id.as_ref().is_some_and(|id| !id.is_empty())
+        || authz.exec_admission_policy
+            != desk_agent_protocol::authz::ExecAdmissionPolicy::OwnerInteractive
+        || authz.actor.user_id.is_none())
+    {
+        send_edge_execution_completed(
+            &ctx.outbound_tx,
+            &request_id,
+            EdgeExecDisposition::RejectedBeforeDispatch {
+                error: agent_error(
+                    AgentErrorKind::PermissionDenied,
+                    "pep_rejected:approval_exemption_not_authorized",
+                    false,
+                    true,
+                ),
+            },
+        );
+        return Ok(());
+    }
+
     let templates = ctx.command_templates.snapshot();
     let effective_blocklist = ctx.command_blocklist.snapshot();
     let EdgeExecRequestPayload::Agentic {

@@ -16,6 +16,8 @@
 //! rebound on reconnect; the **turn routing** fields (connection / request /
 //! turn id) are transient and rebind each turn.
 
+#[cfg(test)]
+mod command_exemption_tests;
 mod envelope_probe;
 mod executions;
 pub mod management;
@@ -35,7 +37,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 47;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 48;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -752,6 +754,11 @@ pub struct PersistedAgentSession {
     /// rationale. This projection lets the loop distinguish a partial denial
     /// from an unrelated approval in the same batch.
     pub permission_decisions: Vec<crate::dynamic_run::PermissionDecisionProjection>,
+    /// Exemption decisions of command calls that run without approval. Each
+    /// is written before its call's dispatch save and belongs to a still
+    /// unclosed call; storage drops it in the save that records the result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub command_exemptions: Vec<crate::command_confirmation::CommandExemption>,
 
     /// Lease fencing token. Rotated on every claim (and on lease takeover during
     /// recovery), it identifies the *current* turn owner. A [`SessionSeam::save`]
@@ -1006,6 +1013,16 @@ impl PersistedAgentSession {
             .invalidated
             .retain(|id| sources.contains(id));
         projection.enforce_replay_storage_limits();
+        // A call's exemption record leaves storage with the save that records
+        // the call's result.
+        if !projection.command_exemptions.is_empty() {
+            let open = unclosed_tool_call_ids(&projection.conversation);
+            let exemptions = std::mem::take(&mut projection.command_exemptions);
+            projection.command_exemptions = exemptions
+                .into_iter()
+                .filter(|record| projection.exemption_is_open(record, &open))
+                .collect();
+        }
         crate::image_input::strip_session_images(&mut projection.conversation);
         crate::visual_evidence::strip_previews(&mut projection.visual_evidence);
         serde_json::to_string(&projection)
@@ -1396,6 +1413,21 @@ impl PersistedAgentSession {
                 "too many pending auto triggers".into(),
             ));
         }
+        if !session.command_exemptions.is_empty() {
+            let open = unclosed_tool_call_ids(&session.conversation);
+            let mut keys = std::collections::BTreeSet::new();
+            for record in &session.command_exemptions {
+                if !keys.insert((
+                    record.issuing_message_id.as_str(),
+                    record.tool_call_id.as_str(),
+                )) || !session.exemption_is_open(record, &open)
+                {
+                    return Err(SessionDecodeError::InvalidDynamicRun(
+                        "command exemption is duplicated or has no open call".into(),
+                    ));
+                }
+            }
+        }
         if version == 0 {
             session.conversation_schema_version = CONVERSATION_SCHEMA_VERSION;
             session.model_context_state = ModelContextState::default();
@@ -1575,6 +1607,7 @@ impl PersistedAgentSession {
             task_status_projection: None,
             permission_requests: Vec::new(),
             permission_decisions: Vec::new(),
+            command_exemptions: Vec::new(),
             lease_token: 0,
             current_turn_steps: 0,
             current_turn_tokens: TokenUsage::default(),
@@ -3615,6 +3648,66 @@ impl PersistedAgentSession {
 }
 
 impl PersistedAgentSession {
+    /// The assistant message that issued tool call `call_id`: the latest one
+    /// carrying it.
+    pub fn issuing_message_id(&self, call_id: &str) -> Option<&str> {
+        self.conversation
+            .iter()
+            .rev()
+            .find(|message| {
+                message.role == ChatRole::Assistant
+                    && message.tool_calls.iter().any(|call| call.id == call_id)
+            })
+            .map(|message| message.message_id.as_str())
+    }
+
+    /// The exemption record of command call `call_id` as issued by its
+    /// current issuing message.
+    pub fn command_exemption(
+        &self,
+        call_id: &str,
+    ) -> Option<&crate::command_confirmation::CommandExemption> {
+        let issuing = self.issuing_message_id(call_id)?;
+        self.command_exemptions
+            .iter()
+            .find(|record| record.tool_call_id == call_id && record.issuing_message_id == issuing)
+    }
+
+    /// Record that command call `call_id` runs without approval. Repeating
+    /// the record of the same call keeps the first one.
+    pub fn record_command_exemption(
+        &mut self,
+        call_id: &str,
+        exemption: desk_agent_protocol::exec::ApprovalExemption,
+        confirmation: &crate::command_confirmation::CommandConfirmation,
+    ) {
+        if self.command_exemption(call_id).is_some() {
+            return;
+        }
+        let Some(issuing) = self.issuing_message_id(call_id) else {
+            return;
+        };
+        self.command_exemptions
+            .push(crate::command_confirmation::CommandExemption {
+                issuing_message_id: issuing.to_owned(),
+                tool_call_id: call_id.to_owned(),
+                exemption,
+                confirmation: confirmation.clone(),
+            });
+    }
+
+    /// Whether `record` belongs to a command call of its issuing message that
+    /// has no result yet. `open` holds the conversation's unanswered call ids.
+    fn exemption_is_open(
+        &self,
+        record: &crate::command_confirmation::CommandExemption,
+        open: &[String],
+    ) -> bool {
+        open.contains(&record.tool_call_id)
+            && self.issuing_message_id(&record.tool_call_id)
+                == Some(record.issuing_message_id.as_str())
+    }
+
     /// Label only the runtime's exact interrupted-call placeholders. Never
     /// assign export authority to arbitrary unlabeled historical content.
     pub fn repair_recovery_result_labels(

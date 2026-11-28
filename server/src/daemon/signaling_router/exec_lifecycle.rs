@@ -1092,6 +1092,14 @@ pub(super) fn validate_agentic_edge_exec(
     if !plan_matches_draft(plan, &expected) {
         return Some("pep_rejected:agentic_reclassify_drift".to_string());
     }
+    // An exempt plan must be exempt for the same reason on this device's own
+    // classification.
+    if let desk_agent_protocol::exec::ExecAuthorization::ApprovalExemption(exemption) =
+        plan.authorization
+        && desk_diagnose_core::exec_classify::approval_exemption(&expected) != Some(exemption)
+    {
+        return Some("pep_rejected:approval_exemption_not_applicable".to_string());
+    }
 
     None
 }

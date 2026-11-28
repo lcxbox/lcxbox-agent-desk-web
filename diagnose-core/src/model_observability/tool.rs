@@ -229,9 +229,9 @@ impl ToolBatch {
             tool.stages.insert(
                 Stage::Permission,
                 match outcome {
-                    PermissionOutcome::Approved | PermissionOutcome::Narrowed => {
-                        StageOutcome::Passed
-                    }
+                    PermissionOutcome::Approved
+                    | PermissionOutcome::Exempt
+                    | PermissionOutcome::Narrowed => StageOutcome::Passed,
                     PermissionOutcome::Denied
                     | PermissionOutcome::Revoked
                     | PermissionOutcome::PolicyRejected => StageOutcome::Failed,

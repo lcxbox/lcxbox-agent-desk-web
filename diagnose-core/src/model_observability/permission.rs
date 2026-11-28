@@ -31,6 +31,21 @@ pub fn state_outcome(
     }
 }
 
+/// The permission outcome of a command plan sent under `authorization`, the
+/// mapping of its consumed grant's source: an approval exemption reports
+/// `Exempt`, every approval-backed source `Approved`.
+pub fn authorized(
+    authorization: &desk_agent_protocol::exec::ExecAuthorization,
+) -> PermissionOutcome {
+    use desk_agent_protocol::exec::ExecAuthorization;
+    match authorization {
+        ExecAuthorization::ApprovalExemption(_) => PermissionOutcome::Exempt,
+        ExecAuthorization::PerAction
+        | ExecAuthorization::AiReviewed
+        | ExecAuthorization::OwnerNoReview(_) => PermissionOutcome::Approved,
+    }
+}
+
 pub fn decision_outcome(event: &PermissionDecidedEvent) -> PermissionOutcome {
     let actor = event.decision_source.actor();
     state_outcome(event.resulting_state, Some(actor))
@@ -59,7 +74,9 @@ fn submit_outcome(
     mut submit: impl FnMut(ObservationEvent),
 ) {
     let stage = match outcome {
-        PermissionOutcome::Approved | PermissionOutcome::Narrowed => StageOutcome::Passed,
+        PermissionOutcome::Approved | PermissionOutcome::Exempt | PermissionOutcome::Narrowed => {
+            StageOutcome::Passed
+        }
         PermissionOutcome::Denied
         | PermissionOutcome::PolicyRejected
         | PermissionOutcome::Revoked => StageOutcome::Failed,

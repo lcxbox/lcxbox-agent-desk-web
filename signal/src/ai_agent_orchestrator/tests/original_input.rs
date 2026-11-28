@@ -1920,6 +1920,317 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
     }
 }
 
+#[actix_web::test]
+async fn a_template_command_runs_exempt_under_ai_review() {
+    run_exempt_command(desk_agent_protocol::ai_agent::approval_mode::AgentApprovalMode::AiReview)
+        .await;
+}
+
+#[actix_web::test]
+async fn a_template_command_runs_exempt_under_manual_review() {
+    run_exempt_command(desk_agent_protocol::ai_agent::approval_mode::AgentApprovalMode::Manual)
+        .await;
+}
+
+#[actix_web::test]
+async fn a_template_command_runs_exempt_under_no_review() {
+    run_exempt_command(desk_agent_protocol::ai_agent::approval_mode::AgentApprovalMode::NoReview)
+        .await;
+}
+
+/// A built-in template command on the selected device runs directly in every
+/// approval mode: no permission request, no pause, and the device receives
+/// the exemption as its authorization. Storage holds the call's own
+/// exemption grant and, once the result is saved, no exemption record.
+async fn run_exempt_command(mode: desk_agent_protocol::ai_agent::approval_mode::AgentApprovalMode) {
+    use desk_agent_protocol::ai_agent::approval_mode::{
+        AgentApprovalMode, UpdateAgentApprovalMode,
+    };
+    use desk_agent_protocol::capability_grant::{CapabilityGrant, CapabilityGrantIssuer};
+    use desk_agent_protocol::exec::ApprovalExemption;
+    use desk_agent_protocol::{Capability, computer_use::*};
+    use desk_signal_facade::model::os::OperationSystemEnum;
+    use serde_json::{Value, json};
+
+    static DEVICE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _fixture = DEVICE_FIXTURE.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    crate::ai_agent_gate::enable_test_host();
+    crate::model_provider::save(
+        &db,
+        crate::model_provider::ModelProviderConfig {
+            wire_protocol: Some(
+                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+            ),
+            model: Some("exempt-command-fixture".into()),
+            base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            api_key: Some("test-only-key".into()),
+            max_context_bytes: Some(131_072),
+            exec_enabled: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let connections = web::Data::new(SharedConnectionMap::new_oss());
+    let now = desk_agent_data_store::datetime::utc_now();
+    let id = "exempt-selected";
+    crate::device_code_store::get_or_create(&db, id)
+        .await
+        .unwrap();
+    let peer = register_request_device(&connections, id, id, OperationSystemEnum::Linux).await;
+    let cache = crate::computer_use_readiness::global_computer_use_readiness_cache();
+    cache.remove_connection(&format!("live-{id}"));
+    cache
+        .update(
+            &format!("live-{id}"),
+            ComputerUseReadiness {
+                schema_version: COMPUTER_USE_SCHEMA_VERSION,
+                revision: 1,
+                observed_at: now.to_rfc3339(),
+                expires_at: (now
+                    + desk_agent_data_store::datetime::database_interval(
+                        jiff::SignedDuration::from_mins(2),
+                    ))
+                .to_rfc3339(),
+                server_api_version: 1,
+                os: "linux".into(),
+                interactive_user_home: None,
+                exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
+                exec_identity: desk_agent_protocol::exec::ExecIdentity {
+                    elevated: false,
+                    system: false,
+                    root: false,
+                },
+                interactive_session_incarnation: "desktop:worker".into(),
+                local_ceiling_revision: 1,
+                unattended_command_execution: mode == AgentApprovalMode::NoReview,
+                capabilities: vec![ComputerUseCapabilityReadiness {
+                    capability: Capability::ShellExecConfirmed,
+                    adapter: ComputerUseAdapterRef {
+                        kind: ComputerUseAdapterKind::Terminal,
+                        version: "1".into(),
+                    },
+                    supported: true,
+                    ready: true,
+                    reason: None,
+                }],
+                context_references: vec![],
+            },
+            desk_agent_data_store::datetime::from_database(now).unwrap(),
+        )
+        .unwrap();
+    let intent = "exempt-command-conversation";
+    let owner = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID;
+    let actor = owner.to_string();
+    let run = derive_agent_conversation_key(&actor, AgentConversationScope::Personal, intent);
+    let model_db = db.clone();
+    let model_run = run.clone();
+    let model_actor = actor.clone();
+    let model = actix_web::rt::spawn(async move {
+        capture_one_openai_request_with_reply(&listener, |_| {
+            memory_sse(
+                json!({"tool_calls":[{"index":0,"id":"template-call","type":"function","function":{
+                    "name":"exec_command","arguments":json!({
+                    "target_ref":"exempt-selected","shell":"bash","command":"docker ps","timeout_ms":1000
+                    }).to_string()
+                }}]}),
+                "tool_calls",
+            )
+        })
+        .await;
+        if mode != AgentApprovalMode::AiReview {
+            assert!(
+                crate::agent_approval_store::save_preference(
+                    &model_db,
+                    &model_actor,
+                    UpdateAgentApprovalMode {
+                        session: model_run,
+                        expected_revision: 1,
+                        mode,
+                        no_review_confirmation_id: (mode == AgentApprovalMode::NoReview)
+                            .then(|| "fixture-owner-confirmation".into()),
+                    },
+                )
+                .await
+                .unwrap()
+                .is_some()
+            );
+        }
+        capture_one_openai_request_with_reply(&listener, |body| {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            assert!(
+                request["messages"].to_string().contains("EXEMPT_RECEIPT"),
+                "{request}"
+            );
+            memory_sse(json!({"content":"Listed the containers."}), "stop")
+        })
+        .await;
+    });
+    let roster = crate::controller::ai_agent_session::update_roster(
+        &db,
+        &crate::controller::ai_agent_session::AiAgentDeviceRosterBody {
+            conversation: intent.into(),
+            expected_revision: 0,
+            target_refs: vec![id.into()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(roster.revision, 1);
+    let ask = AiAgentAsk {
+        question: "List the containers on this device".into(),
+        client_message_id: "exempt-command-input".into(),
+        conversation_id: Some(intent.into()),
+        client_timezone: "UTC".into(),
+        target_refs: vec![id.into()],
+        ..Default::default()
+    };
+    let device_db = db.clone();
+    let device_connections = connections.clone();
+    tokio::time::timeout(SCENARIO_TIMEOUT, async {
+        tokio::join!(
+            run_turn(
+                connections.clone(),
+                db.clone(),
+                "exempt-command-transport".into(),
+                "owner-browser".into(),
+                String::new(),
+                owner,
+                String::new(),
+                ask,
+            ),
+            respond_to_exempt_command(&device_connections, device_db, peer),
+            async { model.await.unwrap() },
+        );
+    })
+    .await
+    .unwrap();
+    let snapshot = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
+        .read_snapshot_for_subject(&run, &actor, "")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        snapshot.permission_requests.is_empty(),
+        "{:?}",
+        snapshot.permission_requests
+    );
+    let tasks = crate::entity::agent_exec_task::Entity::find()
+        .all(&db)
+        .await
+        .unwrap();
+    let [task] = tasks.as_slice() else {
+        panic!("expected one exempt command")
+    };
+    assert_eq!(task.status, crate::agent_exec_store::STATUS_DONE);
+    let grants = crate::entity::agent_capability_grant::Entity::find()
+        .all(&db)
+        .await
+        .unwrap();
+    let [grant] = grants.as_slice() else {
+        panic!("expected the call's own exemption grant")
+    };
+    let issued: CapabilityGrant = serde_json::from_str(&grant.issued_payload_json).unwrap();
+    assert_eq!(
+        issued.issued_by,
+        CapabilityGrantIssuer::ApprovalExemption(ApprovalExemption::CommandTemplate)
+    );
+    assert_eq!(issued.remaining_uses, 1);
+    assert_eq!(grant.remaining_uses, 0);
+    // Reopened from storage: the result is saved and the record is gone.
+    let row = crate::entity::agent_session::Entity::find()
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let session =
+        desk_diagnose_core::session::PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    assert!(session.command_exemptions.is_empty());
+    assert!(session.permission_requests.is_empty());
+    assert!(
+        session
+            .conversation
+            .iter()
+            .any(
+                |message| message.tool_call_id.as_deref() == Some("template-call")
+                    && message.text.contains("EXEMPT_RECEIPT")
+            )
+    );
+}
+
+async fn respond_to_exempt_command(
+    connections: &SharedConnectionMap,
+    db: crate::config::connection::DatabaseConnection,
+    peer: actix_web::HttpResponse,
+) {
+    use desk_agent_protocol::edge_exec::{
+        EdgeExecDisposition, EdgeExecRequestPayload, EdgeExecResultPayload,
+    };
+    use desk_agent_protocol::exec::{ApprovalExemption, ExecAuthorization};
+    use desk_agent_protocol::{AgentOutcome, ExecOutput, ExecOutputStreams, OperationOutput};
+    use desk_signal_facade::service::EdgeExecObserver;
+
+    let frame = receive_device_frame(peer).await;
+    assert_eq!(frame.signaling_type, SignalingType::ExecuteEdgePlan);
+    let payload: serde_json::Value = frame.get_data().unwrap();
+    let request: EdgeExecRequestPayload = serde_json::from_value(payload["inner"].clone()).unwrap();
+    let EdgeExecRequestPayload::Agentic { plan, .. } = request;
+    assert_eq!(plan.program, "docker");
+    assert_eq!(plan.template_id, "docker_ps");
+    assert_eq!(
+        plan.authorization,
+        ExecAuthorization::ApprovalExemption(ApprovalExemption::CommandTemplate)
+    );
+    // The device sees the exemption grant as its approval id.
+    assert!(plan.approval_id.0.starts_with("exempt-call-"));
+    let payload = EdgeExecResultPayload {
+        request_id: frame.request_id.clone(),
+        disposition: EdgeExecDisposition::Executed {
+            outcome: AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
+                started: true,
+                termination_signal: None,
+                failure: None,
+                diagnostics: vec![],
+                exit_code: Some(0),
+                duration_ms: 1,
+                redactions: vec![],
+                streams: ExecOutputStreams::Split {
+                    stdout: "EXEMPT_RECEIPT".into(),
+                    stderr: String::new(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                },
+                file_changes: None,
+            })),
+        },
+    };
+    let frame = SignalingModel::new(
+        &frame.request_id,
+        SignalingType::EdgeExecutionCompleted,
+        None,
+        None,
+        Some(serde_json::to_value(payload).unwrap()),
+        None,
+    );
+    let source = connections
+        .read()
+        .await
+        .current_oss_server("exempt-selected")
+        .unwrap()
+        .clone();
+    crate::agent_exec::SignalEdgeExecObserver::new(
+        crate::agent_exec::global_agent_exec_pending(),
+        db,
+    )
+    .on_edge_exec_result(&source, &frame)
+    .await;
+}
+
 async fn assert_permission_resume_frames(
     peer: actix_web::HttpResponse,
     session: &str,
@@ -4326,6 +4637,7 @@ async fn production_input_entry_freezes_objects_and_rejects_changed_retry_withou
 
 mod activation_failure;
 mod attachment_baseline;
+mod command_exemption;
 mod retention;
 
 mod schedule_input;

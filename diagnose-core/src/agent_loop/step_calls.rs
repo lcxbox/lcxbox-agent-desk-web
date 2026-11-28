@@ -155,6 +155,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                         parent_envelope,
                         issuing_message_id: response_message_id,
                         planning: None,
+                        command_policy: None,
                     },
                     &mut state.mint,
                     &mut state.exact_mismatch_hinted,
@@ -477,6 +478,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             parent_envelope,
                             issuing_message_id: response_message_id,
                             planning: Some(&planning),
+                            command_policy: None,
                         },
                         &mut state.mint,
                         &tool_batch.input(call_index),
@@ -768,6 +770,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             parent_envelope,
                             issuing_message_id: response_message_id,
                             planning: Some(&planning),
+                            command_policy: None,
                         },
                         &mut state.mint,
                         &mut state.exact_mismatch_hinted,
@@ -797,12 +800,12 @@ pub(super) async fn run<M: FnMut() -> String>(
                 {
                     return Ok(Some(outcome));
                 }
-                if let Some(input_mismatch) = grant_required {
+                if let Some(required) = grant_required {
                     return permission_proposal::grant_required(
                         deps,
                         session,
                         call,
-                        input_mismatch,
+                        required.input_mismatch,
                         &mut state.exact_mismatch_hinted,
                         permission_proposal::ProposalContext {
                             authority: authority.as_ref(),
@@ -814,6 +817,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             parent_envelope,
                             issuing_message_id: response_message_id,
                             planning: Some(&planning),
+                            command_policy: required.command_policy.as_deref(),
                         },
                         &mut state.mint,
                         &tool_observation,

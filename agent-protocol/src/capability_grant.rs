@@ -51,6 +51,9 @@ pub enum CapabilityGrantIssuer {
     ScheduledRun(TaskGrantProvenance),
     AiApproval(AiApprovalGrantProvenance),
     OwnerNoReview(NoReviewGrantProvenance),
+    /// Issued in the dispatch transaction for one exact command call that
+    /// needs no approval; usable only by that call's own deterministic id.
+    ApprovalExemption(crate::exec::ApprovalExemption),
 }
 
 #[derive(
@@ -226,16 +229,29 @@ impl CapabilityGrant {
             CapabilityGrantIssuer::AiApproval(parent) => parent.validate()?,
             CapabilityGrantIssuer::OwnerNoReview(parent) => {
                 parent.validate()?;
-                if self.tool_name != "exec_command"
-                    || self.effect != CapabilityEffect::ExecuteCommand
-                    || self.use_policy != CapabilityGrantUsePolicy::OneShotExact
-                    || !self.export_destinations.is_empty()
-                {
-                    return Err(CapabilityGrantError::InvalidLimitOrRevision);
-                }
+                self.validate_exact_command()?;
             }
+            // The device-less and one-shot checks below complete the limit to
+            // one use of one exact command on one device.
+            CapabilityGrantIssuer::ApprovalExemption(_) => self.validate_exact_command()?,
             CapabilityGrantIssuer::PolicyAuto | CapabilityGrantIssuer::UserDecision => {}
         }
+        self.validate_fields()
+    }
+
+    /// A command grant without export authority.
+    fn validate_exact_command(&self) -> Result<(), CapabilityGrantError> {
+        if self.tool_name != "exec_command"
+            || self.effect != CapabilityEffect::ExecuteCommand
+            || self.use_policy != CapabilityGrantUsePolicy::OneShotExact
+            || !self.export_destinations.is_empty()
+        {
+            return Err(CapabilityGrantError::InvalidLimitOrRevision);
+        }
+        Ok(())
+    }
+
+    fn validate_fields(&self) -> Result<(), CapabilityGrantError> {
         for (field, value) in [
             ("grant_id", self.grant_id.as_str()),
             ("actor_id", self.actor_id.as_str()),
@@ -526,6 +542,9 @@ mod task_tests {
             CapabilityGrantIssuer::UserDecision,
             CapabilityGrantIssuer::ScheduledRun(parent()),
             CapabilityGrantIssuer::AiApproval(ai_parent()),
+            CapabilityGrantIssuer::ApprovalExemption(
+                crate::exec::ApprovalExemption::CommandTemplate,
+            ),
         ] {
             let bytes = wincode::config::serialize(&issuer, cfg).unwrap();
             let decoded: CapabilityGrantIssuer = wincode::config::deserialize(&bytes, cfg).unwrap();
@@ -539,5 +558,80 @@ mod task_tests {
             serde_json::to_string(&CapabilityGrantIssuer::UserDecision).unwrap(),
             "\"user_decision\""
         );
+        let exempt = CapabilityGrantIssuer::ApprovalExemption(
+            crate::exec::ApprovalExemption::CommandTemplate,
+        );
+        let json = serde_json::to_string(&exempt).unwrap();
+        assert_eq!(json, r#"{"approval_exemption":"command_template"}"#);
+        assert_eq!(
+            serde_json::from_str::<CapabilityGrantIssuer>(&json).unwrap(),
+            exempt
+        );
+    }
+
+    fn exemption_grant() -> CapabilityGrant {
+        CapabilityGrant {
+            schema_version: CAPABILITY_GRANT_SCHEMA_VERSION,
+            grant_id: "grant-1".into(),
+            actor_id: "1".into(),
+            run_id: "run-1".into(),
+            input_revision: 1,
+            surface: ProductSurface::OssPersonalOwner,
+            target_device_id: "device-1".into(),
+            target_session_id: Some("host:session-1".into()),
+            provider_id: "system.command".into(),
+            capability_id: "system.command.exec".into(),
+            tool_name: "exec_command".into(),
+            tool_schema_version: 1,
+            effect: CapabilityEffect::ExecuteCommand,
+            risk_tier: CapabilityRiskTier::R3,
+            resource_scope: vec![format!("command_input:sha256:{}", "a".repeat(64))],
+            operation_scope: vec!["exec_command".into()],
+            export_destinations: Vec::new(),
+            allowed_envelope_ids: Vec::new(),
+            use_policy: CapabilityGrantUsePolicy::OneShotExact,
+            canonical_input_digest_sha256: Some("a".repeat(64)),
+            issued_by: CapabilityGrantIssuer::ApprovalExemption(
+                crate::exec::ApprovalExemption::CommandTemplate,
+            ),
+            issued_at_unix_ms: 1,
+            expires_at_unix_ms: 2,
+            remaining_uses: 1,
+            limits: CapabilityGrantLimits {
+                max_bytes_per_call: 1,
+                max_items_per_call: 1,
+                max_calls: 1,
+            },
+            policy_revision: 1,
+            readiness_revision: 1,
+            revoked_at_unix_ms: None,
+            revoked_reason: None,
+        }
+    }
+
+    #[test]
+    fn exemption_grant_is_one_exact_command_on_one_device_without_export() {
+        exemption_grant().validate().unwrap();
+        let mut bad = exemption_grant();
+        bad.tool_name = "read_file".into();
+        assert!(bad.validate().is_err());
+        bad = exemption_grant();
+        bad.effect = CapabilityEffect::ReadDevice;
+        assert!(bad.validate().is_err());
+        bad = exemption_grant();
+        bad.use_policy = CapabilityGrantUsePolicy::Reusable;
+        assert!(bad.validate().is_err());
+        bad = exemption_grant();
+        bad.remaining_uses = 2;
+        bad.limits.max_calls = 2;
+        assert!(bad.validate().is_err());
+        bad = exemption_grant();
+        bad.target_device_id.clear();
+        assert!(bad.validate().is_err());
+        bad = exemption_grant();
+        bad.export_destinations = vec![crate::data_lineage::DestinationIdentity::WebResearch {
+            connector_id: "connector-1".into(),
+        }];
+        assert!(bad.validate().is_err());
     }
 }

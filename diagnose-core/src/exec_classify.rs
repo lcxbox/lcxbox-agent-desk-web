@@ -28,8 +28,8 @@ use desk_agent_protocol::authz::ExecAdmissionPolicy;
 use desk_agent_protocol::command_blocklist::{BlocklistRule, blocklist_match};
 use desk_agent_protocol::command_template::SyncedCommandTemplate;
 use desk_agent_protocol::exec::{
-    CommandClassification, ExecContainmentSnapshot, ExecDecision, ExecEffect, ExecExecutionBasis,
-    ExecIoMode, ExecPlanDraft, ExecSandboxMode, ExecShellKind,
+    ApprovalExemption, CommandClassification, ExecContainmentSnapshot, ExecDecision, ExecEffect,
+    ExecExecutionBasis, ExecIoMode, ExecPlanDraft, ExecSandboxMode, ExecShellKind,
 };
 use desk_agent_protocol::exec_policy::{
     build_exact_argv_draft_with_io_mode, builtin_blocklist, fingerprint_with_io_mode,
@@ -37,7 +37,6 @@ use desk_agent_protocol::exec_policy::{
 use desk_agent_protocol::{ExecInput, ExecTarget, RiskLevel};
 
 pub use desk_agent_protocol::exec_policy::ExecLimits;
-pub use templates::{CommandForm, command_forms};
 
 /// Maximum UTF-8 byte length accepted for an owner-confirmed free-form command.
 pub const MAX_FREEFORM_COMMAND_BYTES: usize = 16 * 1024;
@@ -64,6 +63,30 @@ impl ClassifyOutcome {
             ))
         })
     }
+}
+
+/// Template id prefix of an interactive elevation plan; the rest of the id
+/// names the inner template.
+const INTERACTIVE_ELEVATION_TEMPLATE_PREFIX: &str = "interactive_elevation:";
+
+/// Why an exact plan needs no per-call approval, or `None` when it follows the
+/// session's approval mode. The center judges the plan it prepared and the
+/// device judges its own re-classified plan with this same function, so the
+/// rule reads only facts both sides hold: the execution basis, template id,
+/// `io_mode`, working directory, write roots and sandbox mode.
+///
+/// A template command qualifies unless it is an interactive elevation, needs
+/// a PTY, names a working directory (which changes what a state-changing
+/// template acts on), or has write roots while running outside the sandbox.
+pub fn approval_exemption(plan: &ExecPlanDraft) -> Option<ApprovalExemption> {
+    (plan.execution_basis == ExecExecutionBasis::Template
+        && !plan
+            .template_id
+            .starts_with(INTERACTIVE_ELEVATION_TEMPLATE_PREFIX)
+        && !plan.io_mode.is_pty()
+        && plan.cwd.is_none()
+        && (plan.snapshot_roots.is_empty() || plan.sandbox_mode == ExecSandboxMode::Sandboxed))
+        .then_some(ApprovalExemption::CommandTemplate)
 }
 
 /// Classify an exec request against the built-in whitelist templates only, using
@@ -506,7 +529,10 @@ fn classify_interactive_elevation(
         &input.snapshot_roots,
         input.sandbox_mode,
     );
-    let template_id = format!("interactive_elevation:{}", inner_draft.template_id);
+    let template_id = format!(
+        "{INTERACTIVE_ELEVATION_TEMPLATE_PREFIX}{}",
+        inner_draft.template_id
+    );
     let draft = ExecPlanDraft {
         program,
         argv,
@@ -620,7 +646,7 @@ mod tests {
             text.as_str(),
             "Blocked: interactive elevation command is empty"
         );
-        let plan = classify_command(&shell_input("Restart-Service -Name Spooler"));
+        let plan = classify_command(&shell_input("Get-Service -Name Spooler"));
         assert!(plan.draft.is_some());
         assert!(plan.rejection().is_none());
     }
@@ -667,11 +693,30 @@ mod tests {
     }
 
     #[test]
-    fn mutating_match_requires_confirmation_and_confirmed_capability_effect() {
-        let out = classify_command(&shell_input("Restart-Service -Name Spooler"));
+    fn state_changing_command_is_free_form_with_confirmed_capability_effect() {
+        // Built-in templates are read-only: a service restart is not a
+        // template and runs only as an owner-approved free-form command.
+        let template_only = classify_command(&shell_input("Restart-Service -Name Spooler"));
+        assert_eq!(
+            template_only.classification.decision,
+            ExecDecision::NotExecutable
+        );
+        assert!(template_only.draft.is_none());
+        let out = classify_command_with_policy(
+            &shell_input("Restart-Service -Name Spooler"),
+            &[],
+            builtin_blocklist(),
+            ExecAdmissionPolicy::OwnerInteractive,
+        );
         assert_eq!(out.classification.decision, ExecDecision::ConfirmRequired);
-        assert_eq!(out.classification.risk, RiskLevel::High);
+        assert_eq!(out.classification.risk, RiskLevel::Critical);
         assert_eq!(out.classification.effect, Some(ExecEffect::Mutating));
+        assert_eq!(out.classification.matched_template, None);
+        let draft = out.draft.as_ref().expect("free-form draft");
+        assert_eq!(
+            draft.execution_basis,
+            ExecExecutionBasis::OwnerBlocklistOnly
+        );
         // The frozen capability mapping turns a mutating effect into the
         // confirmed-exec capability.
         assert_eq!(
@@ -1065,10 +1110,7 @@ mod tests {
             path: "/repo".into(),
         }];
         for (command, policy) in [
-            (
-                "Restart-Service -Name Spooler",
-                ExecAdmissionPolicy::TemplateOnly,
-            ),
+            ("docker logs web1", ExecAdmissionPolicy::TemplateOnly),
             ("net stop spooler", ExecAdmissionPolicy::TemplateOnly),
             ("Remove-Item ./build", ExecAdmissionPolicy::OwnerInteractive),
         ] {

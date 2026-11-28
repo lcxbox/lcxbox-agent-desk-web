@@ -159,9 +159,13 @@ fn emit(submit: &mut impl FnMut(ObservationEvent), event: ObservationEvent) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| submit(event)));
 }
 
+/// The command plan left the center under the grant that authorized it;
+/// `permission` comes from that grant's source
+/// ([`super::permission::authorized`]).
 pub fn command_dispatch(
     alias: ObservationAlias,
     started_at: i64,
+    permission: PermissionOutcome,
     mut submit: impl FnMut(ObservationEvent),
 ) {
     emit(
@@ -176,7 +180,7 @@ pub fn command_dispatch(
                 (Stage::Permission, StageOutcome::Passed),
                 (Stage::Dispatch, StageOutcome::Passed),
             ]),
-            PermissionOutcome::Approved,
+            permission,
             Some(InputConclusion::Accepted),
             InputIssue::None,
         ),
@@ -899,8 +903,13 @@ mod tests {
         command_dispatch(
             ObservationAlias::command_work("77").unwrap(),
             1_000,
+            PermissionOutcome::Exempt,
             |event| events.push(event),
         );
+        assert!(matches!(
+            &events[0].payload,
+            ObservationPayload::Tool(tool) if tool.permission == PermissionOutcome::Exempt
+        ));
         assert!(matches!(
             &events[1].payload,
             ObservationPayload::Operation(OperationSnapshot {

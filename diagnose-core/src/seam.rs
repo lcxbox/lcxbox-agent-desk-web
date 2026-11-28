@@ -1109,12 +1109,17 @@ pub trait ToolSeam {
         }
     }
 
+    /// Run a selected-device command call under `authority`, the approval
+    /// or exemption the loop resolved for it with `policy`. An exempt call is
+    /// already recorded in the saved session; the runtime issues its one-shot
+    /// grant in the dispatch transaction.
     async fn execute_selected_command(
         &self,
         call: &ToolCall,
         ctx: &ExecContext,
         version: Option<&crate::action_version::ActionVersion>,
         _policy: &crate::command_confirmation::CommandPolicyContext,
+        _authority: &crate::command_confirmation::CommandAuthority,
     ) -> ExecCompletion {
         self.confirm_and_exec_versioned(call, ctx, version).await
     }

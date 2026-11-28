@@ -1108,13 +1108,29 @@ impl SignalAiAgentTools {
         session: &desk_diagnose_core::session::PersistedAgentSession,
         work_id: i64,
     ) {
+        self.observe_ready_as(
+            call,
+            session,
+            work_id,
+            desk_diagnose_core::model_observability::PermissionOutcome::Approved,
+        );
+    }
+
+    /// Report a prepared call whose consumed grant authorizes it as
+    /// `permission`.
+    fn observe_ready_as(
+        &self,
+        call: &ToolCall,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
+        work_id: i64,
+        permission: desk_diagnose_core::model_observability::PermissionOutcome,
+    ) {
         use desk_diagnose_core::model_observability::{
-            InputIssue, ObservationAlias, ObservationEvent, ObservationPhase, PermissionOutcome,
-            Stage, StageOutcome,
+            InputIssue, ObservationAlias, ObservationEvent, ObservationPhase, Stage, StageOutcome,
         };
         let observation = self.observed(call);
         observation.stage(Stage::Preflight, StageOutcome::Passed);
-        observation.permission(PermissionOutcome::Approved);
+        observation.permission(permission);
         if let Some(alias) = ObservationAlias::provider_work(&work_id.to_string()) {
             observation.bind(alias.clone());
             if let Some(source) =
@@ -1137,7 +1153,7 @@ impl SignalAiAgentTools {
                         (Stage::Preflight, StageOutcome::Passed),
                         (Stage::Permission, StageOutcome::Passed),
                     ]),
-                    PermissionOutcome::Approved,
+                    permission,
                     None,
                     InputIssue::None,
                 ));
@@ -1872,6 +1888,7 @@ impl SignalAiAgentTools {
                 generation: 1,
                 canonical_input_json: &canonical_input_json,
                 call: current,
+                exemption: None,
             }
         };
         let preparation = desk_diagnose_core::future::boxed(|| async {
@@ -2186,16 +2203,22 @@ impl SignalAiAgentTools {
         &'a self,
         call: &'a ToolCall,
         ctx: &'a ExecContext,
+        authority: Option<&'a desk_diagnose_core::command_confirmation::CommandAuthority>,
     ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<ExecOutcome, AgentError>> + 'a>>
     {
-        Box::pin(self.authorize_and_execute_command_inner(call, ctx))
+        Box::pin(self.authorize_and_execute_command_inner(call, ctx, authority))
     }
 
+    /// Execute a command call under `authority`, the approval or exemption
+    /// the selected-device loop resolved; without one, the call needs an
+    /// approved request for its exact input.
     async fn authorize_and_execute_command_inner(
         &self,
         call: &ToolCall,
         ctx: &ExecContext,
+        authority: Option<&desk_diagnose_core::command_confirmation::CommandAuthority>,
     ) -> Result<ExecOutcome, AgentError> {
+        use desk_diagnose_core::command_confirmation::CommandAuthority;
         if call.name != desk_diagnose_core::exec_tools::EXEC_TOOL_NAME {
             return Err(error(
                 AgentErrorKind::UnsupportedCapability,
@@ -2221,13 +2244,23 @@ impl SignalAiAgentTools {
         )?;
         let canonical_input_digest_sha256 =
             format!("{:x}", Sha256::digest(canonical_input_json.as_bytes()));
-        let (permission_id, confirmation) =
-            desk_diagnose_core::command_confirmation::CommandConfirmation::approved_request_for_call(
-                &session,
-                &self.target_device_id,
-                &canonical_input_json,
-            )?;
-        let confirmation = confirmation.clone();
+        let authority = match authority {
+            Some(authority) => authority.clone(),
+            None => {
+                let (request_id, confirmation) =
+                    desk_diagnose_core::command_confirmation::CommandConfirmation::approved_request_for_call(
+                        &session,
+                        &self.target_device_id,
+                        &canonical_input_json,
+                    )?;
+                CommandAuthority::Approved {
+                    request_id: request_id.into(),
+                    confirmation: Box::new(confirmation.clone()),
+                }
+            }
+        };
+        let confirmation = authority.confirmation().clone();
+        let exemption = authority.exemption();
         let now_unix_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| {
             error(
                 AgentErrorKind::Internal,
@@ -2278,15 +2311,16 @@ impl SignalAiAgentTools {
         let operation_scope = vec![desk_diagnose_core::exec_tools::EXEC_TOOL_NAME.into()];
         // An interactive command runs under the id its approved permission
         // derived: the owner's carrier was prepared and consumed for that id.
-        let server_call_id = confirmation
-            .interactive_request_id(&session.conversation_id, permission_id)
-            .unwrap_or_else(|| {
-                desk_diagnose_core::native_ids::background_action(
-                    &self.run_id,
-                    &self.turn_id,
-                    &call.id,
-                )
-            });
+        // An exempt command is never interactive.
+        let server_call_id = match &authority {
+            CommandAuthority::Approved { request_id, .. } => {
+                confirmation.interactive_request_id(&session.conversation_id, request_id)
+            }
+            CommandAuthority::Exempt { .. } => None,
+        }
+        .unwrap_or_else(|| {
+            desk_diagnose_core::native_ids::background_action(&self.run_id, &self.turn_id, &call.id)
+        });
         let call_authority = CapabilityGrantCall {
             actor_id: &self.actor_id,
             run_id: &self.run_id,
@@ -2312,7 +2346,7 @@ impl SignalAiAgentTools {
             now_unix_ms,
         };
         let store = SignalCapabilityGrantStore::new(self.db.clone());
-        let grant_id = if let Some(existing) = desk_diagnose_core::future::boxed(|| async {
+        let prepared_grant_id = desk_diagnose_core::future::boxed(|| async {
             store.prepared_grant_id(&server_call_id).await
         })
         .await
@@ -2323,8 +2357,48 @@ impl SignalAiAgentTools {
                 false,
                 false,
             )
-        })? {
+        })?;
+        // A first execution freezes the result origin and export context
+        // before anything is reserved, so a failed capture leaves no use
+        // consumed and no dispatch intent.
+        let capture_origin = || {
+            let origin =
+                desk_diagnose_core::action_result::ActionResultOrigin::capture_confirmed_command(
+                    &self.provider_registry,
+                    &session,
+                    &confirmation,
+                    call,
+                    now_unix_ms,
+                )?;
+            let completion_context = origin
+                .command_completion
+                .as_ref()
+                .ok_or_else(completion::invalid)?;
+            let model_export = self
+                .model_egress_policy
+                .as_ref()
+                .map(|policy| {
+                    crate::capability_grant_store::computer_export::ComputerExportContext::capture_command(
+                        policy,
+                        &session,
+                        completion_context,
+                    )
+                })
+                .transpose()
+                .map_err(|_| completion::invalid())?;
+            Ok::<_, AgentError>((origin, model_export))
+        };
+        let captured = if prepared_grant_id.is_none() {
+            Some(capture_origin()?)
+        } else {
+            None
+        };
+        let exemption_grant_id =
+            crate::capability_grant_store::exemption_grant::identity(&self.run_id, &server_call_id);
+        let grant_id = if let Some(existing) = prepared_grant_id {
             existing
+        } else if exemption.is_some() {
+            exemption_grant_id.clone()
         } else if session.trigger_origin
             == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
         {
@@ -2376,6 +2450,13 @@ impl SignalAiAgentTools {
             generation: 1,
             canonical_input_json: &canonical_input_json,
             call: call_authority.clone(),
+            exemption,
+        };
+        // The consumed grant names the call's authority source.
+        let permission = if grant_id == exemption_grant_id {
+            desk_diagnose_core::model_observability::PermissionOutcome::Exempt
+        } else {
+            desk_diagnose_core::model_observability::PermissionOutcome::Approved
         };
         let _prepared = desk_diagnose_core::future::boxed(|| async {
             store
@@ -2393,7 +2474,7 @@ impl SignalAiAgentTools {
         })?;
         let _prepared = match _prepared {
             crate::capability_grant_store::CapabilityPreparation::Ready(work) => {
-                self.observe_ready(call, &session, work.work_id);
+                self.observe_ready_as(call, &session, work.work_id, permission);
                 work
             }
             crate::capability_grant_store::CapabilityPreparation::PermissionRequired(request) => {
@@ -2439,30 +2520,10 @@ impl SignalAiAgentTools {
                 ));
             }
         };
-        let origin =
-            desk_diagnose_core::action_result::ActionResultOrigin::capture_confirmed_command(
-                &self.provider_registry,
-                &session,
-                &self.target_device_id,
-                call,
-                now_unix_ms,
-            )?;
-        let completion_context = origin
-            .command_completion
-            .as_ref()
-            .ok_or_else(completion::invalid)?;
-        let model_export = self
-        .model_egress_policy
-        .as_ref()
-        .map(|policy| {
-            crate::capability_grant_store::computer_export::ComputerExportContext::capture_command(
-                policy,
-                &session,
-                completion_context,
-            )
-        })
-        .transpose()
-        .map_err(|_| completion::invalid())?;
+        let (origin, model_export) = match captured {
+            Some(captured) => captured,
+            None => capture_origin()?,
+        };
         match desk_diagnose_core::future::boxed(|| async {
             store
                 .claim_command_dispatch(
@@ -3634,6 +3695,7 @@ impl SignalAiAgentTools {
                 generation: 1,
                 canonical_input_json: &canonical_input_json,
                 call: call_authority.clone(),
+                exemption: None,
             };
             let prepared = desk_diagnose_core::future::boxed(|| async {
                 store
@@ -4526,6 +4588,7 @@ impl SignalAiAgentTools {
             generation: 1,
             canonical_input_json: &canonical_input_json,
             call: call_authority.clone(),
+            exemption: None,
         };
         let prepared = desk_diagnose_core::future::boxed(|| async {
             store
@@ -5290,6 +5353,7 @@ impl SignalAiAgentTools {
                     generation: 1,
                     canonical_input_json: &canonical_input_json,
                     call: call_authority.clone(),
+                    exemption: None,
                 };
                 let prepared = desk_diagnose_core::future::boxed(|| async {
                     store
@@ -6001,6 +6065,7 @@ impl SignalAiAgentTools {
             generation: 1,
             canonical_input_json: &canonical_input_json,
             call: call_authority.clone(),
+            exemption: None,
         };
         let prepared = desk_diagnose_core::future::boxed(|| async {
             store
@@ -6925,10 +6990,11 @@ impl ToolSeam for SignalAiAgentTools {
         ctx: &ExecContext,
         _version: Option<&desk_diagnose_core::action_version::ActionVersion>,
         policy: &desk_diagnose_core::command_confirmation::CommandPolicyContext,
+        authority: &desk_diagnose_core::command_confirmation::CommandAuthority,
     ) -> desk_diagnose_core::seam::ExecCompletion {
         desk_diagnose_core::seam::ExecCompletion {
             outcome: desk_diagnose_core::future::boxed(|| {
-                self.execute_request_device_command(call, ctx, policy)
+                self.execute_request_device_command(call, ctx, policy, authority)
             })
             .await,
             version_advance: None,
@@ -7173,7 +7239,7 @@ impl ToolSeam for SignalAiAgentTools {
             return self.execute_selected_action(call, ctx).await;
         }
         if call.name == desk_diagnose_core::exec_tools::EXEC_TOOL_NAME {
-            return self.authorize_and_execute_command(call, ctx).await;
+            return self.authorize_and_execute_command(call, ctx, None).await;
         }
         if matches!(
             call.name.as_str(),

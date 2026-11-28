@@ -233,6 +233,7 @@ impl SignalAiAgentTools {
         call: &ToolCall,
         ctx: &ExecContext,
         policy: &desk_diagnose_core::command_confirmation::CommandPolicyContext,
+        authority: &desk_diagnose_core::command_confirmation::CommandAuthority,
     ) -> Result<ExecOutcome, AgentError> {
         let held = ctx
             .agent_turn_fence
@@ -258,7 +259,9 @@ impl SignalAiAgentTools {
             policy.max_runtime_ms,
         );
         scoped.observe_tool_input(call, self.observed(call));
-        scoped.authorize_and_execute_command(call, ctx).await
+        scoped
+            .authorize_and_execute_command(call, ctx, Some(authority))
+            .await
     }
 
     pub(super) async fn execute_selected_action(

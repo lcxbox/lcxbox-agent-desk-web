@@ -1,7 +1,7 @@
 use super::*;
 use desk_diagnose_core::session::{ExecutionState, TriggerOrigin};
 
-pub(super) mod integration;
+pub(in crate::capability_grant_store::tests) mod integration;
 
 // These tests exercise the transaction-local projection. Schedule lease and
 // occurrence checks remain the responsibility of the enclosing store tests.

@@ -391,7 +391,7 @@ async fn confirmed_command_reuses_original_input_and_pre_worker_denial_is_not_an
     store.persist(&[original,ObservationEvent::link_alias(work,command.clone(),NOW+100)],NOW+100).await.unwrap();
     store.aggregate(NOW+100).await.unwrap();
     let mut events=Vec::new();
-    command_dispatch(command.clone(),NOW+1_000,|event|events.push(event));
+    command_dispatch(command.clone(),NOW+1_000,PermissionOutcome::Approved,|event|events.push(event));
     let denial=EdgeExecDisposition::RejectedBeforeDispatch {
         error:EdgeExecDisposition::safe_error(AgentErrorKind::PermissionDenied,"private daemon policy",false),
     };
@@ -444,6 +444,40 @@ async fn replayed_association_and_permission_are_idempotent_without_hiding_chang
 }
 
 #[tokio::test]
+async fn an_exempt_command_stays_exempt_through_dispatch_and_out_of_order_reports() {
+    use desk_diagnose_core::model_observability::operations::{command_dispatch,command_executed};
+    use desk_agent_protocol::{AgentOutcome,OperationOutput,ExecOutput,ExecOutputStreams};
+    let store=fixture_store(NOW-DAY).await;
+    let source=ObservationAlias::source_message("exempt-message",0).unwrap();
+    let work=ObservationAlias::command_work("exempt-77").unwrap();
+    store.persist(&[bound_tool(source.clone())],NOW+100).await.unwrap(); store.aggregate(NOW+100).await.unwrap();
+    let report=|at,permission|ObservationEvent::deferred_tool(work.clone(),ObservationPhase::Stage,0,at,
+        BTreeMap::from([(Stage::Permission,StageOutcome::Passed)]),permission,None,InputIssue::None);
+    // Preparation reports the consumed exemption grant, then the send does.
+    let mut events=vec![ObservationEvent::link_alias(source,work.clone(),NOW+200),report(NOW+200,PermissionOutcome::Exempt)];
+    command_dispatch(work.clone(),NOW+1_000,PermissionOutcome::Exempt,|event|events.push(event));
+    // A late waiting report and a generic approval replay change nothing.
+    events.push(report(NOW+1_500,PermissionOutcome::Waiting));
+    events.push(report(NOW+1_600,PermissionOutcome::Approved));
+    // The dispatched operation counts once it has a native result.
+    let native=AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
+        started:true,exit_code:Some(0),termination_signal:None,failure:None,diagnostics:vec![],
+        streams:ExecOutputStreams::Split { stdout:"private stdout".into(),stderr:String::new(),stdout_truncated:false,stderr_truncated:false },
+        duration_ms:25,redactions:vec![],file_changes:None,
+    }));
+    command_executed(work.clone(),NOW+1_700,&native,|event|events.push(event));
+    store.persist(&events,NOW+2_000).await.unwrap();
+    assert_eq!(store.aggregate(NOW+2_000).await.unwrap().discarded,0);
+    let summary=store.overview(&query(NOW-HOUR,NOW+HOUR),NOW+HOUR).await.unwrap().summary;
+    assert_eq!(count(&summary,Count::Tools),Some("1"));
+    assert_eq!(count(&summary,Count::PermissionExempt),Some("1"));
+    assert_eq!(count(&summary,Count::PermissionApproved).unwrap_or("0"),"0");
+    assert_eq!(count(&summary,Count::PermissionWaiting).unwrap_or("0"),"0");
+    assert_eq!(count(&summary,Count::OperationsDispatched),Some("1"));
+    assert_resource_accounting(&store).await;
+}
+
+#[tokio::test]
 async fn command_attempts_keep_one_input_and_do_not_turn_unsent_work_into_an_operation() {
     use desk_diagnose_core::model_observability::operations::{command_dispatch,command_completion,command_not_sent,command_executed,command_route_indeterminate};
     use desk_agent_protocol::{AgentOutcome,AgentErrorKind,OperationOutput,ExecOutput,ExecOutputStreams,edge_exec::EdgeExecDisposition};
@@ -458,7 +492,7 @@ async fn command_attempts_keep_one_input_and_do_not_turn_unsent_work_into_an_ope
         ObservationEvent::link_alias(work,later.clone(),NOW+100)];
     let failure=EdgeExecDisposition::safe_error(AgentErrorKind::SessionUnavailable,"private moved connection",true);
     command_not_sent(unsent.clone(),NOW+200,&failure,|event|events.push(event));
-    command_dispatch(sent.clone(),NOW+1_000,|event|events.push(event));
+    command_dispatch(sent.clone(),NOW+1_000,PermissionOutcome::Approved,|event|events.push(event));
     command_completion(sent.clone(),NOW+2_000,&EdgeExecDisposition::ExecutionStateUnknown { reason:"private disconnect".into() },|event|events.push(event));
     let native=AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
         started:true,exit_code:Some(0),termination_signal:None,failure:None,diagnostics:vec![],
@@ -467,7 +501,7 @@ async fn command_attempts_keep_one_input_and_do_not_turn_unsent_work_into_an_ope
     }));
     command_executed(sent.clone(),NOW+3_000,&native,|event|events.push(event));
     command_route_indeterminate(sent.clone(),NOW+3_001,|event|events.push(event));
-    command_dispatch(later.clone(),NOW+4_000,|event|events.push(event));
+    command_dispatch(later.clone(),NOW+4_000,PermissionOutcome::Approved,|event|events.push(event));
     command_executed(later.clone(),NOW+5_000,&native,|event|events.push(event));
     store.persist(&events,NOW+5_001).await.unwrap();
     let aggregate=store.aggregate(NOW+5_001).await.unwrap();

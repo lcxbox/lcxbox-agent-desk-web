@@ -731,17 +731,46 @@ pub enum ExecAuthorization {
     PerAction,
     AiReviewed,
     OwnerNoReview(crate::capability_grant::NoReviewGrantProvenance),
+    /// The command needs no per-call approval for the stated reason; the
+    /// device rechecks that reason on its own re-classified plan.
+    ApprovalExemption(ApprovalExemption),
 }
 
 impl From<crate::capability_grant::CapabilityGrantIssuer> for ExecAuthorization {
     fn from(issuer: crate::capability_grant::CapabilityGrantIssuer) -> Self {
         use crate::capability_grant::CapabilityGrantIssuer;
         match issuer {
+            CapabilityGrantIssuer::PolicyAuto
+            | CapabilityGrantIssuer::UserDecision
+            | CapabilityGrantIssuer::ScheduledRun(_) => Self::PerAction,
             CapabilityGrantIssuer::AiApproval(_) => Self::AiReviewed,
             CapabilityGrantIssuer::OwnerNoReview(authority) => Self::OwnerNoReview(authority),
-            _ => Self::PerAction,
+            CapabilityGrantIssuer::ApprovalExemption(exemption) => {
+                Self::ApprovalExemption(exemption)
+            }
         }
     }
+}
+
+/// Why a command runs without a per-call approval. The center and the device
+/// derive it from the exact plan with the same shared judgement.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    SchemaWrite,
+    SchemaRead,
+    ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalExemption {
+    /// The plan matches a built-in or platform command template.
+    CommandTemplate,
 }
 
 #[derive(
@@ -866,6 +895,42 @@ mod tests {
 
     fn unbounded_config() -> Configuration<true, PREALLOCATION_SIZE_LIMIT_DISABLED> {
         Configuration::new()
+    }
+
+    #[test]
+    fn approval_exemption_round_trips_and_maps_from_its_grant_issuer() {
+        use crate::capability_grant::CapabilityGrantIssuer;
+        let exemption = ApprovalExemption::CommandTemplate;
+        assert_eq!(
+            serde_json::to_string(&exemption).unwrap(),
+            "\"command_template\""
+        );
+        let authorization = ExecAuthorization::ApprovalExemption(exemption);
+        let json = serde_json::to_string(&authorization).unwrap();
+        assert_eq!(json, r#"{"approval_exemption":"command_template"}"#);
+        assert_eq!(
+            serde_json::from_str::<ExecAuthorization>(&json).unwrap(),
+            authorization
+        );
+        let cfg = Configuration::default();
+        let bytes = wincode::config::serialize(&authorization, cfg).unwrap();
+        assert_eq!(
+            wincode::config::deserialize::<ExecAuthorization, _>(&bytes, cfg).unwrap(),
+            authorization
+        );
+        assert_eq!(
+            ExecAuthorization::from(CapabilityGrantIssuer::ApprovalExemption(exemption)),
+            authorization
+        );
+        for issuer in [
+            CapabilityGrantIssuer::PolicyAuto,
+            CapabilityGrantIssuer::UserDecision,
+        ] {
+            assert_eq!(
+                ExecAuthorization::from(issuer),
+                ExecAuthorization::PerAction
+            );
+        }
     }
 
     fn readonly_classification() -> CommandClassification {

@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 mod background_receipts;
 mod command_completion;
+mod command_exemption;
 mod conversation_title;
 mod delegation_budget;
 mod egress;

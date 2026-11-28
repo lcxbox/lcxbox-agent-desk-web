@@ -642,6 +642,8 @@ impl SignalAgentTools {
     ) -> Result<SignalDispatch, AgentError> {
         let target = self.connection(&self.target_connection_id).await?;
         let request_id = plan.execution_generation.clone();
+        let permission =
+            desk_diagnose_core::model_observability::permission::authorized(&plan.authorization);
         let exec_store = crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone());
         let deadline = desk_agent_data_store::datetime::utc_now()
             + desk_agent_data_store::datetime::database_interval(
@@ -762,6 +764,7 @@ impl SignalAgentTools {
             desk_diagnose_core::model_observability::operations::command_dispatch(
                 alias,
                 dispatch_started_at,
+                permission,
                 crate::model_metrics::runtime::submit,
             );
         }
