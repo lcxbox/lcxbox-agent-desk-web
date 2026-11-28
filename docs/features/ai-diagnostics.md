@@ -194,6 +194,8 @@ The sidebar **AI Agent** entry opens an overview with **AI Agent attention** and
 - **Manual approval** sends each request to the device owner. Interactive terminal commands always require the owner.
 - **No review** can authorize new, eligible non-interactive commands in work you assign, including its goals, conversation resumes, scheduled tasks you create or approve, and their subagents. The current host and device policies must both allow unattended execution. Read the warning and confirm again before enabling it. Instructions embedded in a web page, issue, file, or log can still induce unintended changes or data loss, including a request to run a command outside the [command sandbox](#command-sandbox). Work triggered by an issue subscription and scheduled tasks approved by the approval AI never use no review; their device actions use AI review or manual approval according to the current setting and model availability.
 
+Commands that match a command template run directly in every approval mode; see [Template commands](#template-commands).
+
 The Agent and its subagents continue to use each request's original source and operation limits, with devices following the main conversation's current selection. Enabling no review affects new eligible proposals. Already dispatched actions continue under their original receipts. Scheduled tasks use their own authorization. Permission history identifies whether the owner, the approval model, or the conversation setting authorized a command.
 
 While a review runs, ordinary permission requests show review progress. Interactive terminal commands and requests requiring revalidation retain owner controls. Approval records retain the most recent reviewer fault. Truncated, empty or malformed reviews cannot approve an operation.
@@ -278,7 +280,7 @@ The standalone agent fills the available page area without an outer title or sub
 
 The conversation header contains **Conversation history** and **New conversation**. There is no separate connection status row. The icon before the conversation title is green when signaling is connected, amber while connecting, and gray when the agent is disabled. Hover for its status explanation; screen readers can also read it. Hover over the conversation title to see the selected target name. History lists the 100 most recent conversations for the current device; select one to restore and continue it. You can browse the list during a task or request, but switch only after it finishes. Empty conversations use only the input placeholder, without a duplicate explanatory paragraph.
 
-In addition to manual control, LCXBOX Agent Desk lets AI models **read and analyze** device state and, when the authenticated owner explicitly approves a command, act on the diagnosis.
+In addition to manual control, LCXBOX Agent Desk lets AI models **read and analyze** device state and act on the diagnosis through vetted template commands or other commands once approved.
 
 ::: info Under a shared access code
 When you connect by an [access code](/guide/access-codes) rather than as the owner, the session is capability-scoped. Device-side AI, including owner free-form command admission, is available only to the device owner.
@@ -286,7 +288,7 @@ When you connect by an [access code](/guide/access-codes) rather than as the own
 
 ## How It Works
 
-AI is orchestrated by the **central signaling server** (the "central brain"). The device is a **thin edge** that supplies read-only evidence on request; owner-confirmed commands return through a separate, sealed execution path. When a user asks a question during a session (e.g. *"Why is this system slow?"*), the central server drives a strict pipeline:
+AI is orchestrated by the **central signaling server** (the "central brain"). The device is a **thin edge** that supplies read-only evidence on request; template commands and approved commands return through a separate, sealed execution path. When a user asks a question during a session (e.g. *"Why is this system slow?"*), the central server drives a strict pipeline:
 
 ![AI diagnostics and approved execution flow](/architecture/ai-diagnostics.svg)
 
@@ -294,7 +296,7 @@ AI is orchestrated by the **central signaling server** (the "central brain"). Th
 2. The edge **collects and redacts** the evidence locally — redaction **fails closed**, and raw screenshot bytes are stripped before anything leaves the host.
 3. The central brain **calls the model** (only after the edge's redaction succeeds).
 4. The central brain runs a multi-turn tool loop and streams the answer back to the browser.
-5. If the model requests `exec_command`, the loop parks. The browser shows the complete shell, command, working directory, timeout, and server-authoritative risk; only an explicit approval resumes dispatch.
+5. If the model requests `exec_command`, a command that matches a [template](#template-commands) is dispatched directly; for any other command the loop parks. The browser shows the complete shell, command, working directory, timeout, and server-authoritative risk; only an explicit approval resumes dispatch.
 
 The diagnosis panel has explicit resize handles: drag its left edge to change
 the width, its bottom edge to change the height, or its lower-left corner to
@@ -315,6 +317,20 @@ Before approving, review the target, complete arguments, working directory, and 
 Windows supports explicit executable paths and packaged application IDs. Ordinary user privileges are the default; the launcher fails when elevation is required instead of invoking UAC. A console program such as cmd.exe or PowerShell opens its own window. When the desktop app or DeskServer itself runs as administrator, an application launched with ordinary privileges runs with a token reduced from that process: it is not elevated, but drives mapped in your ordinary sign-in session are not visible to it, UAC file and registry virtualization does not apply, and a program that asks for the highest available privileges (such as Registry Editor) starts without elevation instead of failing. An account without an unelevated token (for example with UAC turned off) cannot launch applications with ordinary privileges; request an administrator launch instead. Explicit administrator launch applies only to executables and requires an already available elevated token for the same user. Administrator group membership alone does not guarantee that the current host can obtain it. A third-party application can still request elevation after it starts. macOS uses application bundles; Linux uses executables and an available systemd user session. Administrator launch is unsupported on macOS/Linux. The working directory is optional and is unsupported for macOS bundles and Windows packaged applications.
 
 An accepted launch does not prove that a window or page is ready. If the outcome is unknown, observe the application or process before attempting another launch. If a browser still needs extension setup, open the conversation's setup notice and follow the dedicated setup page.
+
+## Template commands {#template-commands}
+
+A command that matches a command template runs directly: no approval card and no AI review, in manual approval, AI review and no review alike, and also in conversations started from issues and other sources, in subagents and in conversation resumes. The tool card shows the command running and then its result. The open-source signal uses the built-in templates, which are all read-only: `Get-Service`, `Get-Process` and `Get-NetTCPConnection -LocalPort` on Windows, plus `docker ps`, `docker logs` and `docker inspect`. With Manager, the templates configured by platform administrators also apply.
+
+These template commands still need approval according to the conversation's approval mode:
+
+- commands that need elevation or an interactive terminal;
+- commands for which the agent specified a working directory;
+- commands that would write to folders approved for this conversation on that device but would not run in the [command sandbox](#command-sandbox), because the agent set `sandbox=false` or the device cannot use the sandbox. The built-in templates are read-only and never fall into this case.
+
+A template command that runs directly uses the execution process's default working directory. When one step contains both template commands and other commands, the template commands run and the approval cards cover only the other commands. While commands are turned off centrally or on the device, template commands do not run either. Changes such as restarting a service or ending a process are not built-in templates; they need approval as commands outside the template catalog, described below.
+
+Instructions in web pages, issues, files and logs can lead the agent to run a template command. Templates are vetted in advance and fixed in form, so such content can affect only when they run.
 
 ## AI Agent Exact Command Grants
 
@@ -452,7 +468,7 @@ To remove all labels of your account at once, click **Revoke sandbox labels** un
 - **Thin Edge** — the device never runs model inference or holds provider credentials; it only collects and redacts evidence when the central brain asks.
 - **Read-Only Data Collection** — system info, processes, ports, logs, and optional screenshots, gated locally by the edge collection policy. A screenshot is offered only to a model declared image-capable; the original image is kept only while the active turn needs it, then replaced by bounded text metadata instead of being retained in conversation history.
 - **Model Agnostic** — compatible with both OpenAI-compatible and Anthropic endpoints, configured centrally.
-- **Commands Off Until Allowed** — each device starts with AI commands off, so the model only proposes fixes. The setup wizard turns them on; every command still needs approval.
+- **Commands Off Until Allowed** — each device starts with AI commands off, so the model only proposes fixes. The setup wizard turns them on; commands that match a command template then run directly, and every other command still needs approval.
 - **Owner-Confirmed Actions** — while commands are allowed, the authenticated owner may approve an off-template PowerShell, pwsh, bash, or sh command. It is always shown as **Critical** and only the effective blocklist is claimed to have been checked.
 - **Target-Verified Shells** — the Desk Server runs a bounded, side-effect-free probe for the executor-supported interpreters when it connects. The model's `exec_command.shell` schema lists only the verified intersection and marks the first entry as preferred. If a model still requests another shell, it receives `unsupported_exec_shell` with the current available list and may retry without opening an approval.
 - **No Autonomous Approval** — the model may request a command, but it cannot approve its own request. Automation and MCP paths remain template-only or non-executable, and access-code sessions cannot use device-side AI.
