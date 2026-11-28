@@ -176,6 +176,9 @@ pub enum GrantMismatch {
     TaskAuthorization,
     ApprovalDelegation,
     NoReviewAuthorization,
+    /// An approval-exemption grant used outside its own call's exact match,
+    /// or another grant presented as one.
+    ApprovalExemption,
     Revoked,
     NotYetValid,
     Expired,
@@ -201,7 +204,7 @@ pub fn match_capability_grant(
     grant: &CapabilityGrant,
     call: &CapabilityGrantCall<'_>,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, true, None, None, None)
+    match_capability_grant_inner(grant, call, true, None, None, None, false)
 }
 
 /// An active exact grant exists for this tool, but with different arguments.
@@ -337,8 +340,11 @@ pub fn is_capability_grant_candidate_for_use(
         CapabilityGrantIssuer::PolicyAuto | CapabilityGrantIssuer::UserDecision => {
             (None, None, None)
         }
+        // Usable only by the call it was issued for, through its own id.
+        CapabilityGrantIssuer::ApprovalExemption(_) => return false,
     };
-    match_capability_grant_inner(grant, call, consumes_use, task, approval, no_review).is_ok()
+    match_capability_grant_inner(grant, call, consumes_use, task, approval, no_review, false)
+        .is_ok()
 }
 
 /// Revalidate a call that already owns a durable reservation. The reservation
@@ -348,7 +354,7 @@ pub fn match_reserved_capability_grant(
     grant: &CapabilityGrant,
     call: &CapabilityGrantCall<'_>,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, false, None, None, None)
+    match_capability_grant_inner(grant, call, false, None, None, None, false)
 }
 
 /// The expected binding must come from current authoritative task/authorization rows
@@ -359,7 +365,7 @@ pub fn match_task_capability_grant(
     call: &CapabilityGrantCall<'_>,
     current: &TaskGrantProvenance,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, true, Some(current), None, None)
+    match_capability_grant_inner(grant, call, true, Some(current), None, None, false)
 }
 
 pub fn match_reserved_task_capability_grant(
@@ -367,7 +373,7 @@ pub fn match_reserved_task_capability_grant(
     call: &CapabilityGrantCall<'_>,
     current: &TaskGrantProvenance,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, false, Some(current), None, None)
+    match_capability_grant_inner(grant, call, false, Some(current), None, None, false)
 }
 
 /// The caller must derive this binding from the current delegation and review
@@ -377,7 +383,7 @@ pub fn match_ai_capability_grant(
     call: &CapabilityGrantCall<'_>,
     current: &AiApprovalGrantProvenance,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, true, None, Some(current), None)
+    match_capability_grant_inner(grant, call, true, None, Some(current), None, false)
 }
 
 pub fn match_reserved_ai_capability_grant(
@@ -385,7 +391,18 @@ pub fn match_reserved_ai_capability_grant(
     call: &CapabilityGrantCall<'_>,
     current: &AiApprovalGrantProvenance,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, false, None, Some(current), None)
+    match_capability_grant_inner(grant, call, false, None, Some(current), None, false)
+}
+
+/// Match the approval-exemption grant the dispatch transaction issued for this
+/// exact call. The caller selects the grant by the call's deterministic id; a
+/// generic candidate scan never offers it.
+pub fn match_exemption_command_grant(
+    grant: &CapabilityGrant,
+    call: &CapabilityGrantCall<'_>,
+    reserved: bool,
+) -> Result<(), GrantMismatch> {
+    match_capability_grant_inner(grant, call, !reserved, None, None, None, true)
 }
 
 pub fn match_no_review_command_grant(
@@ -394,7 +411,7 @@ pub fn match_no_review_command_grant(
     current: &NoReviewGrantProvenance,
     reserved: bool,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, !reserved, None, None, Some(current))
+    match_capability_grant_inner(grant, call, !reserved, None, None, Some(current), false)
 }
 
 fn match_capability_grant_inner(
@@ -404,8 +421,12 @@ fn match_capability_grant_inner(
     current_task: Option<&TaskGrantProvenance>,
     current_approval: Option<&AiApprovalGrantProvenance>,
     current_no_review: Option<&NoReviewGrantProvenance>,
+    exemption: bool,
 ) -> Result<(), GrantMismatch> {
     grant.validate().map_err(|_| GrantMismatch::InvalidGrant)?;
+    if matches!(grant.issued_by, CapabilityGrantIssuer::ApprovalExemption(_)) != exemption {
+        return Err(GrantMismatch::ApprovalExemption);
+    }
     if let CapabilityGrantIssuer::OwnerNoReview(parent) = &grant.issued_by {
         if current_no_review != Some(parent) || current_task.is_some() || current_approval.is_some()
         {
@@ -416,6 +437,11 @@ fn match_capability_grant_inner(
     }
     match &grant.issued_by {
         CapabilityGrantIssuer::OwnerNoReview(_) => {}
+        CapabilityGrantIssuer::ApprovalExemption(_) => {
+            if current_task.is_some() || current_approval.is_some() {
+                return Err(GrantMismatch::ApprovalExemption);
+            }
+        }
         CapabilityGrantIssuer::ScheduledRun(parent) => {
             if current_task != Some(parent) || current_approval.is_some() {
                 return Err(GrantMismatch::TaskAuthorization);
@@ -569,6 +595,69 @@ mod tests {
         assert!(!is_capability_grant_candidate_for_use(
             &spent, &current, false
         ));
+    }
+
+    #[test]
+    fn an_exemption_grant_matches_only_through_its_own_call() {
+        let resources = vec!["root:selected".into()];
+        let operations = vec!["create_new".into()];
+        let envelopes = vec!["envelope-1".into()];
+        let canonical = digest('a');
+        let current = call(&resources, &operations, &envelopes, &canonical);
+        let command = |mut grant: CapabilityGrant| {
+            grant.tool_name = "exec_command".into();
+            grant.effect = CapabilityEffect::ExecuteCommand;
+            grant
+        };
+        let mut current = current;
+        current.tool_name = "exec_command";
+        current.effect = CapabilityEffect::ExecuteCommand;
+        let mut exempt = command(grant());
+        exempt.issued_by = CapabilityGrantIssuer::ApprovalExemption(
+            desk_agent_protocol::exec::ApprovalExemption::CommandTemplate,
+        );
+        // A generic scan never offers it, even to an identical call.
+        assert!(!is_capability_grant_candidate(&exempt, &current));
+        assert!(!is_capability_grant_candidate_for_use(
+            &exempt, &current, false
+        ));
+        assert!(matches!(
+            select_grant(
+                std::slice::from_ref(&exempt),
+                &current,
+                crate::session::TriggerOrigin::User
+            ),
+            GrantSelection::Required { .. }
+        ));
+        assert_eq!(
+            match_capability_grant(&exempt, &current),
+            Err(GrantMismatch::ApprovalExemption)
+        );
+        assert_eq!(
+            match_reserved_capability_grant(&exempt, &current),
+            Err(GrantMismatch::ApprovalExemption)
+        );
+        // Its own call matches it exactly, reserved or not.
+        assert_eq!(
+            match_exemption_command_grant(&exempt, &current, false),
+            Ok(())
+        );
+        assert_eq!(
+            match_exemption_command_grant(&exempt, &current, true),
+            Ok(())
+        );
+        let other = digest('b');
+        let mut different = current.clone();
+        different.canonical_input_digest_sha256 = &other;
+        assert_eq!(
+            match_exemption_command_grant(&exempt, &different, false),
+            Err(GrantMismatch::CanonicalInput)
+        );
+        // An approval-backed grant is never matched as an exemption.
+        assert_eq!(
+            match_exemption_command_grant(&command(grant()), &current, false),
+            Err(GrantMismatch::ApprovalExemption)
+        );
     }
 
     fn grant() -> CapabilityGrant {

@@ -41,6 +41,7 @@ closed_enum!(Count {
     InputUnknown,
     PermissionWaiting,
     PermissionApproved,
+    PermissionExempt,
     PermissionNarrowed,
     PermissionDenied,
     PermissionRevoked,
@@ -414,6 +415,7 @@ pub fn contribution(payload: &ObservationPayload, include_token_totals: bool) ->
             match tool.permission {
                 PermissionOutcome::Waiting => c.add(Count::PermissionWaiting, 1),
                 PermissionOutcome::Approved => c.add(Count::PermissionApproved, 1),
+                PermissionOutcome::Exempt => c.add(Count::PermissionExempt, 1),
                 PermissionOutcome::Narrowed => c.add(Count::PermissionNarrowed, 1),
                 PermissionOutcome::Denied => c.add(Count::PermissionDenied, 1),
                 PermissionOutcome::Revoked => c.add(Count::PermissionRevoked, 1),
@@ -941,9 +943,13 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
                     | PermissionOutcome::Cancelled
             ) && matches!(
                 new.permission,
-                PermissionOutcome::Approved | PermissionOutcome::Narrowed
+                PermissionOutcome::Approved | PermissionOutcome::Narrowed | PermissionOutcome::Exempt
             ) || old.permission == PermissionOutcome::Narrowed
-                && new.permission == PermissionOutcome::Approved;
+                && new.permission == PermissionOutcome::Approved
+                // An exempt call has no decision; a generic approval report
+                // never replaces its source.
+                || old.permission == PermissionOutcome::Exempt
+                    && new.permission == PermissionOutcome::Approved;
             for (stage, result) in &new.stages {
                 if let Some(previous) = old.stages.get(stage)
                     && matches!(previous, StageOutcome::Passed | StageOutcome::Failed)
@@ -989,6 +995,7 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
                 && !(matches!(
                     old.permission,
                     PermissionOutcome::Approved
+                        | PermissionOutcome::Exempt
                         | PermissionOutcome::Narrowed
                         | PermissionOutcome::Denied
                         | PermissionOutcome::Revoked
@@ -1457,6 +1464,7 @@ mod tests {
         let cases = [
             (PermissionOutcome::Waiting, Count::PermissionWaiting),
             (PermissionOutcome::Approved, Count::PermissionApproved),
+            (PermissionOutcome::Exempt, Count::PermissionExempt),
             (PermissionOutcome::Narrowed, Count::PermissionNarrowed),
             (PermissionOutcome::Denied, Count::PermissionDenied),
             (PermissionOutcome::Revoked, Count::PermissionRevoked),
@@ -1504,6 +1512,8 @@ mod tests {
     #[test]
     fn terminal_permission_replaces_waiting_and_replayed_snapshots_cannot_widen_it() {
         for (permission, key) in [
+            // An exempt call has no decision to replay over.
+            (PermissionOutcome::Exempt, Count::PermissionExempt),
             (PermissionOutcome::Narrowed, Count::PermissionNarrowed),
             (PermissionOutcome::Denied, Count::PermissionDenied),
             (PermissionOutcome::Revoked, Count::PermissionRevoked),

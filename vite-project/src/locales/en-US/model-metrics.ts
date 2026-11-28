@@ -648,6 +648,7 @@ export default {
     "modelMetrics.count.input_unknown": "Input Unknown",
     "modelMetrics.count.permission_waiting": "Permission Waiting",
     "modelMetrics.count.permission_approved": "Permission Approved",
+    "modelMetrics.count.permission_exempt": "Permission Exempt",
     "modelMetrics.count.permission_narrowed": "Permission narrowed",
     "modelMetrics.count.permission_denied": "Permission denied by owner",
     "modelMetrics.count.permission_revoked": "Permission revoked",

@@ -3,7 +3,7 @@ mod background;
 mod cancellation;
 mod completion;
 mod recovery;
-mod scheduled_recovery;
+pub(in crate::capability_grant_store::tests) mod scheduled_recovery;
 mod wire;
 use crate::capability_grant_store::computer_binding::{
     AcceptanceOutcome, ComputerAcceptance, ComputerBinding,
@@ -263,6 +263,7 @@ impl Fixture {
             generation: 1,
             canonical_input_json: evaluated.canonical_input_json(),
             call: authority.clone(),
+            exemption: None,
         };
         let prepared = store.prepare(request()).await.unwrap();
         let dispatch_id = if prepared_only {

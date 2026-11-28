@@ -2534,12 +2534,17 @@ impl ToolSeam for DeviceCommandPolicy {
     }
 }
 
-/// The device case on an AI Agent turn with request devices: the step pauses
-/// at a selected-device screen read, and the later `exec_command`, which has
-/// no approved confirmation, is requested in the same group, alone in its
-/// own request and for the same device.
-#[tokio::test]
-async fn a1_in_request_device_mode_pre_requests_screen_and_command() {
+/// Plan the approval group of a step pausing at a selected-device screen read
+/// with a later `exec_command` running `command`; the later call is planned
+/// under a policy with the platform `templates`.
+async fn plan_screen_then_command(
+    command: &str,
+    templates: Vec<desk_agent_protocol::command_template::SyncedCommandTemplate>,
+) -> (
+    PersistedAgentSession,
+    crate::dynamic_run::PermissionRequest,
+    Vec<crate::agent_loop::permission_group::Member>,
+) {
     let mut session = PersistedAgentSession::new(
         "run",
         "owner",
@@ -2638,7 +2643,7 @@ async fn a1_in_request_device_mode_pre_requests_screen_and_command() {
             id: "command".into(),
             name: "exec_command".into(),
             arguments_json: serde_json::json!({
-                "target_ref": "a", "shell": "bash", "command": "echo fixture", "timeout_ms": 1000
+                "target_ref": "a", "shell": "bash", "command": command, "timeout_ms": 1000
             })
             .to_string(),
         },
@@ -2672,7 +2677,10 @@ async fn a1_in_request_device_mode_pre_requests_screen_and_command() {
         turns: RefCell::new(Default::default()),
         requests: Rc::new(RefCell::new(vec![])),
     };
-    let tools = DeviceCommandPolicy(policy);
+    // The later call is planned under the policy current at planning time.
+    let mut planning_policy = policy;
+    planning_policy.operator_templates = templates;
+    let tools = DeviceCommandPolicy(planning_policy);
     let clock = || "2026-11-06T00:00:00Z".to_string();
     let mut deps = deps(&store, &model, &tools, &owned_exposed, &clock);
     deps.provider_registry = Some(&providers);
@@ -2700,11 +2708,23 @@ async fn a1_in_request_device_mode_pre_requests_screen_and_command() {
             parent_envelope: None,
             issuing_message_id: "step",
             planning: Some(&planning),
+            command_policy: None,
         },
         &planning,
         "2026-11-06T00:00:00Z",
     )
     .await;
+    (session, screen_request, members)
+}
+
+/// The device case on an AI Agent turn with request devices: the step pauses
+/// at a selected-device screen read, and the later `exec_command`, which has
+/// no approved confirmation, is requested in the same group, alone in its
+/// own request and for the same device.
+#[tokio::test]
+async fn a1_in_request_device_mode_pre_requests_screen_and_command() {
+    let (session, screen_request, members) =
+        plan_screen_then_command("echo fixture", Vec::new()).await;
     let [member] = members.as_slice() else {
         panic!("the command is requested with the screen read")
     };
@@ -2716,4 +2736,22 @@ async fn a1_in_request_device_mode_pre_requests_screen_and_command() {
         crate::permission_grant::permission_device_id(&session, &member.request),
         crate::permission_grant::permission_device_id(&session, &screen_request)
     );
+}
+
+/// A later command that needs no approval gets no card in the group; it stays
+/// among the held calls and runs exempt when the step continues. Its final
+/// plan decides: here the platform template appears only in the policy the
+/// group planning reads.
+#[tokio::test]
+async fn a_later_template_command_gets_no_group_card() {
+    let (_, _, members) = plan_screen_then_command("docker ps", Vec::new()).await;
+    assert!(members.is_empty(), "a built-in template is exempt");
+    let echo = desk_agent_protocol::command_template::SyncedCommandTemplate {
+        template_id: "echo_fixture".into(),
+        argv: vec!["echo".into(), "fixture".into()],
+        effect: desk_agent_protocol::exec::ExecEffect::ReadOnly,
+        containment: Default::default(),
+    };
+    let (_, _, members) = plan_screen_then_command("echo fixture", vec![echo]).await;
+    assert!(members.is_empty(), "a platform template is exempt");
 }

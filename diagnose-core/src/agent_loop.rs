@@ -3825,6 +3825,14 @@ fn resolve_word_report_web_source_envelope<'a>(
     Ok(Some(result_envelope))
 }
 
+/// A mutating call that needs a call-time proposal.
+pub(crate) struct GrantRequired {
+    /// The call differs from the input an earlier approval named.
+    pub input_mismatch: bool,
+    /// The command policy the call was judged under, reused by the proposal.
+    pub command_policy: Option<Box<crate::command_confirmation::CommandPolicyContext>>,
+}
+
 /// Run one validated mutating tool call: approval + execution via the seam, then
 /// translate its terminal [`ExecOutcome`] into the conversation + execution state.
 ///
@@ -3841,7 +3849,7 @@ async fn run_mutating<F: FnMut() -> String>(
     remaining_calls: &[crate::chat::ToolCall],
     mint: &mut F,
     halted: &mut Option<crate::model_content::ModelContent>,
-    grant_required: &mut Option<bool>,
+    grant_required: &mut Option<GrantRequired>,
     sink: &mut dyn TurnSink,
     observation: &crate::model_observability::tool::ToolObservation,
 ) -> Result<Option<LoopOutcome>, AgentError> {
@@ -3895,23 +3903,29 @@ async fn run_mutating<F: FnMut() -> String>(
         && crate::request_devices::selected_command_turn(session)
     {
         match crate::future::boxed(|| {
-            crate::request_devices::resolve_approved_command(deps.tools, session, call)
+            crate::request_devices::resolve_command(deps.tools, session, call)
         })
         .await
         {
-            Ok(policy) => Some(policy),
-            // A command without its own approval becomes a call-time proposal;
-            // the planner validates the target and command for it.
-            Err(_) if session.trigger_origin.uses_call_time_approval() => {
-                *grant_required = Some(false);
+            Ok(resolved) => Some(resolved),
+            // A command without its own approval or exemption becomes a
+            // call-time proposal; the planner validates the target and
+            // command for it under the policy the call was judged with.
+            Err(unresolved)
+                if !unresolved.recorded && session.trigger_origin.uses_call_time_approval() =>
+            {
+                *grant_required = Some(GrantRequired {
+                    input_mismatch: false,
+                    command_policy: unresolved.policy.map(Box::new),
+                });
                 return Ok(None);
             }
-            Err(error) => {
+            Err(unresolved) => {
                 observation
                     .permission(crate::model_observability::PermissionOutcome::PolicyRejected);
                 // The recheck compares the call with the stored approval and
                 // the host's current policy; every model-safe error is fixed text.
-                let content = crate::model_content::ToolError::validation(&error)
+                let content = crate::model_content::ToolError::validation(&unresolved.error)
                     .describe(call, issuing_label(session, call).as_ref());
                 append_mutating_result(
                     deps,
@@ -3932,7 +3946,7 @@ async fn run_mutating<F: FnMut() -> String>(
         None
     };
     let device = match selected.as_ref() {
-        Some(policy) => policy.target_device_id.clone(),
+        Some((policy, _)) => policy.target_device_id.clone(),
         None => crate::request_devices::selected_action_device(session, call)?
             .unwrap_or_else(|| session.device_id.clone()),
     };
@@ -3953,16 +3967,41 @@ async fn run_mutating<F: FnMut() -> String>(
     };
 
     // Persist "awaiting approval" before the wait so the pending decision is
-    // observable across instances; restore Running once the seam returns.
+    // observable across instances; restore Running once the seam returns. The
+    // state is also the action-version fence of an exempt call, which only
+    // shows as started.
     session.turn_state = TurnState::AwaitingApproval;
+    let exempt = match &selected {
+        Some((
+            _,
+            crate::command_confirmation::CommandAuthority::Exempt {
+                confirmation,
+                exemption,
+            },
+        )) => {
+            // Record the exemption only for a call the fence still accepts;
+            // otherwise the capture below rejects the call as before.
+            if crate::action_version::ActionVersion::capture_for_device(session, &call.id, &device)
+                .is_ok()
+            {
+                session.record_command_exemption(&call.id, *exemption, confirmation);
+            }
+            true
+        }
+        _ => false,
+    };
     deps.session_seam.save(session).await?;
-    sink.on_awaiting_approval(&call.name, &call.id, &call.arguments_json);
+    if exempt {
+        sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
+    } else {
+        sink.on_awaiting_approval(&call.name, &call.id, &call.arguments_json);
+    }
     let version =
         crate::action_version::ActionVersion::capture_for_device(session, &call.id, &device)?;
     let completion = match &selected {
-        Some(policy) => {
+        Some((policy, authority)) => {
             deps.tools
-                .execute_selected_command(call, &ctx, version.as_ref(), policy)
+                .execute_selected_command(call, &ctx, version.as_ref(), policy, authority)
                 .await
         }
         None => {
@@ -4065,7 +4104,10 @@ async fn run_mutating<F: FnMut() -> String>(
         Ok(ExecOutcome::GrantRequired { input_mismatch }) => {
             // Nothing was reserved or dispatched; the caller owns the planning
             // context and turns this call into a call-time proposal.
-            *grant_required = Some(input_mismatch);
+            *grant_required = Some(GrantRequired {
+                input_mismatch,
+                command_policy: selected.map(|(policy, _)| Box::new(policy)),
+            });
         }
         Ok(ExecOutcome::PermissionRequired { request }) => {
             terminal_outcome = Some(

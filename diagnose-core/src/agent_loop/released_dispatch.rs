@@ -118,6 +118,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         parent_envelope: parent.as_ref(),
         issuing_message_id: &issuing_message_id,
         planning: None,
+        command_policy: None,
     };
     let mut halted = None;
     if let Some(call) = calls.iter().find(|call| call.id == released.tool_call_id)
@@ -534,6 +535,7 @@ mod tests {
             parent_envelope: None,
             issuing_message_id: "",
             planning: None,
+            command_policy: None,
         }
     }
 

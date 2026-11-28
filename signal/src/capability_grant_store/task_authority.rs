@@ -5,9 +5,9 @@ use desk_agent_protocol::capability_grant::{CapabilityGrant, CapabilityGrantIssu
 use desk_diagnose_core::{
     capability_grant::{
         CapabilityGrantCall, match_ai_capability_grant, match_capability_grant,
-        match_no_review_command_grant, match_reserved_ai_capability_grant,
-        match_reserved_capability_grant, match_reserved_task_capability_grant,
-        match_task_capability_grant,
+        match_exemption_command_grant, match_no_review_command_grant,
+        match_reserved_ai_capability_grant, match_reserved_capability_grant,
+        match_reserved_task_capability_grant, match_task_capability_grant,
     },
     session::{PersistedAgentSession, TriggerOrigin},
 };
@@ -82,6 +82,10 @@ pub(super) async fn match_current_on(
                 match_task_capability_grant(grant, call, current.provenance())
             }
             .map_err(|_| invalid())
+        } else if matches!(grant.issued_by, CapabilityGrantIssuer::ApprovalExemption(_)) {
+            // Selected only by its own call's deterministic id; the scope
+            // match is the call's exact match.
+            match_exemption_command_grant(grant, call, reserved).map_err(|_| invalid())
         } else if matches!(grant.issued_by, CapabilityGrantIssuer::OwnerNoReview(_)) {
             let session = session.ok_or_else(invalid)?;
             let current = desk_diagnose_core::future::boxed(|| async {

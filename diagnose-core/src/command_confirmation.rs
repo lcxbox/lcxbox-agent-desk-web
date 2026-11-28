@@ -4,14 +4,16 @@ use desk_agent_protocol::authz::ExecAdmissionPolicy;
 use desk_agent_protocol::command_blocklist::BlocklistRule;
 use desk_agent_protocol::command_template::SyncedCommandTemplate;
 use desk_agent_protocol::exec::{
-    COMMAND_PLAN_SCHEMA_VERSION, CommandDraft, CommandIoMode, ExecDecision, ExecEffect,
-    ExecPlanDraft, ExecSandboxMode, ExecSandboxNotice, ExecSnapshotNotice, ExecSnapshotRoot,
-    ExecSnapshotRootKind, ExecSnapshotRootLabel, MAX_EXEC_SNAPSHOT_ROOTS,
+    ApprovalExemption, COMMAND_PLAN_SCHEMA_VERSION, CommandDraft, CommandIoMode, ExecDecision,
+    ExecEffect, ExecPlanDraft, ExecSandboxMode, ExecSandboxNotice, ExecSnapshotNotice,
+    ExecSnapshotRoot, ExecSnapshotRootKind, ExecSnapshotRootLabel, MAX_EXEC_SNAPSHOT_ROOTS,
 };
 use desk_agent_protocol::{AgentError, AgentErrorKind, ExecInput, ExecTarget, RiskLevel};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+mod exemption_tests;
 mod sandbox;
 pub use sandbox::{DeviceExecSandbox, identity_name};
 
@@ -145,11 +147,16 @@ pub(crate) mod tests {
         assert!(sealed.plan.snapshot_roots.is_empty());
         assert!(sealed.validation_input.snapshot_roots.is_empty());
         assert!(sealed.snapshot.is_none());
-        // A mutating template and an off-template command are snapshotted.
-        for (shell, command) in [
-            ("powershell", "Restart-Service -Name Spooler"),
-            ("bash", "make fmt"),
-        ] {
+        // A mutating platform template and an off-template command are
+        // snapshotted.
+        let mut policy = policy;
+        policy.operator_templates = vec![SyncedCommandTemplate {
+            template_id: "net_stop".into(),
+            argv: vec!["net".into(), "stop".into(), "spooler".into()],
+            effect: ExecEffect::Mutating,
+            containment: Default::default(),
+        }];
+        for (shell, command) in [("bash", "net stop spooler"), ("bash", "make fmt")] {
             let sealed = policy
                 .prepare(&shell_input(shell, command, None), 1)
                 .unwrap();
@@ -166,18 +173,15 @@ pub(crate) mod tests {
         assert!(!none.unsandboxed());
         // Elevated PTY commands run as root and are never snapshotted.
         let elevated = policy
-            .prepare(
-                &input_with("sudo docker restart web1", CommandIoMode::Pty),
-                1,
-            )
+            .prepare(&input_with("sudo docker logs web1", CommandIoMode::Pty), 1)
             .unwrap();
         assert!(elevated.is_elevated());
         assert!(elevated.plan.snapshot_roots.is_empty());
-        // The same template without elevation is snapshotted.
+        // The same read-only template without elevation has no roots either.
         let plain = policy
-            .prepare(&shell_input("bash", "docker restart web1", None), 1)
+            .prepare(&shell_input("bash", "docker logs web1", None), 1)
             .unwrap();
-        assert_eq!(plain.plan.snapshot_roots.len(), 1);
+        assert!(plain.plan.snapshot_roots.is_empty());
     }
 
     #[test]
@@ -449,6 +453,117 @@ pub struct CommandConfirmation {
     /// How the command runs, the device facts that decided it and the
     /// execution identity; the card and the AI review read it from here.
     pub sandbox: ExecSandboxNotice,
+}
+
+/// A command call that runs without approval, recorded in the session before
+/// its dispatch save. A replay or another instance reuses the frozen
+/// confirmation instead of judging the call again, so a later template change
+/// cannot turn a dispatched call into a proposal. The record is dropped from
+/// storage once the call has a result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandExemption {
+    /// The assistant message that issued the call.
+    pub issuing_message_id: String,
+    pub tool_call_id: String,
+    pub exemption: ApprovalExemption,
+    pub confirmation: CommandConfirmation,
+}
+
+/// What authorizes one selected-device command call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandAuthority {
+    /// The owner or the AI reviewer approved this exact plan in `request_id`.
+    Approved {
+        request_id: String,
+        confirmation: Box<CommandConfirmation>,
+    },
+    /// The plan needs no approval for the stated reason.
+    Exempt {
+        confirmation: Box<CommandConfirmation>,
+        exemption: ApprovalExemption,
+    },
+}
+
+impl CommandAuthority {
+    pub fn confirmation(&self) -> &CommandConfirmation {
+        match self {
+            Self::Approved { confirmation, .. } | Self::Exempt { confirmation, .. } => confirmation,
+        }
+    }
+
+    pub fn exemption(&self) -> Option<ApprovalExemption> {
+        match self {
+            Self::Approved { .. } => None,
+            Self::Exempt { exemption, .. } => Some(*exemption),
+        }
+    }
+}
+
+/// The authority of one selected-device command call on `target_device_id`.
+///
+/// After the session-role and device-admission checks, an exemption record of
+/// this call wins and its frozen confirmation is used as is. Otherwise `fresh`
+/// prepares the exact plan under the current policy: a plan that
+/// [`crate::exec_classify::approval_exemption`] accepts is exempt without
+/// reading or consuming any approval. Any other plan needs an approved request
+/// for the exact input whose frozen confirmation equals the fresh plan.
+pub fn command_authority_for_call(
+    session: &crate::session::PersistedAgentSession,
+    call: &crate::chat::ToolCall,
+    target_device_id: &str,
+    canonical: &str,
+    fresh: impl FnOnce() -> Result<CommandConfirmation, AgentError>,
+) -> Result<CommandAuthority, AgentError> {
+    check_command_subject(session, target_device_id)?;
+    if let Some(record) = session.command_exemption(&call.id) {
+        if record.confirmation.target_device_id != target_device_id {
+            return Err(denied("command target is outside the admitted request"));
+        }
+        return Ok(CommandAuthority::Exempt {
+            confirmation: Box::new(record.confirmation.clone()),
+            exemption: record.exemption,
+        });
+    }
+    let fresh = fresh();
+    if let Ok(confirmation) = &fresh
+        && let Some(exemption) = crate::exec_classify::approval_exemption(&confirmation.plan)
+    {
+        return Ok(CommandAuthority::Exempt {
+            confirmation: Box::new(confirmation.clone()),
+            exemption,
+        });
+    }
+    let (request_id, approved) =
+        CommandConfirmation::approved_request_for_call(session, target_device_id, canonical)?;
+    if fresh? != *approved {
+        return Err(denied(
+            "the command plan, target or policy changed; request permission again",
+        ));
+    }
+    Ok(CommandAuthority::Approved {
+        request_id: request_id.into(),
+        confirmation: Box::new(approved.clone()),
+    })
+}
+
+/// The session may run device commands and admits the target device.
+fn check_command_subject(
+    session: &crate::session::PersistedAgentSession,
+    target_device_id: &str,
+) -> Result<(), AgentError> {
+    if !session
+        .agent_role
+        .allows_effect(crate::registry::ToolEffect::Mutating)
+    {
+        return Err(denied(
+            "the coordination session cannot execute device commands",
+        ));
+    }
+    if !session.admits_agent_device(target_device_id) {
+        return Err(denied("command target is outside the admitted request"));
+    }
+    Ok(())
 }
 
 /// A classified, executable plan and its effect.
@@ -787,17 +902,7 @@ impl CommandConfirmation {
         canonical: &str,
     ) -> Result<(&'a str, &'a Self), AgentError> {
         use crate::dynamic_run::PermissionRequestState;
-        if !session
-            .agent_role
-            .allows_effect(crate::registry::ToolEffect::Mutating)
-        {
-            return Err(denied(
-                "the coordination session cannot execute device commands",
-            ));
-        }
-        if !session.admits_agent_device(target_device_id) {
-            return Err(denied("command target is outside the admitted request"));
-        }
+        check_command_subject(session, target_device_id)?;
         let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
         session
             .permission_requests

@@ -648,6 +648,7 @@ export default {
     "modelMetrics.count.input_unknown": "入参结论未知",
     "modelMetrics.count.permission_waiting": "等待授权",
     "modelMetrics.count.permission_approved": "授权批准",
+    "modelMetrics.count.permission_exempt": "免审执行",
     "modelMetrics.count.permission_narrowed": "缩小范围后批准",
     "modelMetrics.count.permission_denied": "用户拒绝授权",
     "modelMetrics.count.permission_revoked": "授权撤销",

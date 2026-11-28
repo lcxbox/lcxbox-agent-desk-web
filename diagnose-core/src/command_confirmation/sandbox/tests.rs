@@ -66,7 +66,7 @@ fn readonly(sandbox: Option<bool>) -> String {
 fn elevated(sandbox: Option<bool>) -> String {
     draft_input(
         "bash",
-        "sudo docker restart web1",
+        "sudo docker logs web1",
         None,
         CommandIoMode::Pty,
         sandbox,

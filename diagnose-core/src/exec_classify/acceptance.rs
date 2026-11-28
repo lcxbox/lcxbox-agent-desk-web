@@ -12,7 +12,7 @@
 use desk_agent_protocol::exec::{ExecDecision, ExecEffect, ExecIoMode};
 use desk_agent_protocol::{Capability, ExecInput, ExecTarget, OperationInput, RiskLevel};
 
-use super::classify_command;
+use super::{classify_command, classify_command_with_policy};
 
 fn shell(command: &str) -> ExecInput {
     ExecInput {
@@ -104,7 +104,7 @@ fn acceptance_injection_corpus_never_executable() {
 }
 
 /// §10 — the exec capability mapping is frozen: a read-only template requires
-/// `shell.exec.readonly`, a mutating template `shell.exec.confirmed`. This is
+/// `shell.exec.readonly`, a mutating command `shell.exec.confirmed`. This is
 /// the permission point the daemon authorizes against.
 #[test]
 fn acceptance_capability_mapping_is_frozen() {
@@ -115,7 +115,13 @@ fn acceptance_capability_mapping_is_frozen() {
         Some(Capability::ShellExecReadonly)
     );
 
-    let mutating = classify_command(&shell("Restart-Service -Name Spooler")).classification;
+    let mutating = classify_command_with_policy(
+        &shell("Restart-Service -Name Spooler"),
+        &[],
+        desk_agent_protocol::exec_policy::builtin_blocklist(),
+        desk_agent_protocol::authz::ExecAdmissionPolicy::OwnerInteractive,
+    )
+    .classification;
     assert_eq!(mutating.effect, Some(ExecEffect::Mutating));
     assert_eq!(
         OperationInput::required_capability(&mutating),

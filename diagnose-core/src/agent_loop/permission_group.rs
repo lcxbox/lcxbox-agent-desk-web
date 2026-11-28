@@ -182,6 +182,11 @@ async fn plan_call(
             &call.id,
         ),
     );
+    // The pausing call's command policy is not this call's.
+    let context = permission_proposal::ProposalContext {
+        command_policy: None,
+        ..context
+    };
     let (request, _) = permission_proposal::build_request(
         deps,
         session,
@@ -193,6 +198,14 @@ async fn plan_call(
     )
     .await;
     let request = request.ok()?;
+    // A command whose final plan needs no approval runs without a card. It
+    // keeps its id and order among the held calls and runs exempt once the
+    // step continues.
+    if request.exact_command().is_some_and(|confirmation| {
+        crate::exec_classify::approval_exemption(&confirmation.plan).is_some()
+    }) {
+        return None;
+    }
     // An application scope binds to what earlier calls observed; it is
     // requested when the call runs, after them.
     if request.items.iter().any(|item| {

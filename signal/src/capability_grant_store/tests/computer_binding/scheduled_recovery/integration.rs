@@ -18,7 +18,7 @@ mod commands;
 /// Accept the original requirement through the native input ledger before
 /// claiming its owner turn. Fixtures cannot acquire agent data by changing
 /// an already accepted source's counters or by copying its scope labels.
-pub(in crate::capability_grant_store::tests::computer_binding) async fn owner_session(
+pub(in crate::capability_grant_store::tests) async fn owner_session(
     db: &DatabaseConnection,
     user: ChatMessage,
 ) -> PersistedAgentSession {
@@ -69,7 +69,7 @@ pub(in crate::capability_grant_store::tests::computer_binding) async fn owner_se
         .unwrap()
 }
 
-pub(in crate::capability_grant_store::tests::computer_binding) async fn claim_original(
+pub(in crate::capability_grant_store::tests) async fn claim_original(
     db: &DatabaseConnection,
     session: &mut PersistedAgentSession,
 ) {

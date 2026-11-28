@@ -18,6 +18,10 @@ pub(super) struct ProposalContext<'a> {
     /// Step-wide inputs to plan the step's approval group; `None` where no
     /// group may form.
     pub planning: Option<&'a permission_group::Planning<'a>>,
+    /// The command policy the direct call was already judged under; its
+    /// proposal prepares the card's plan with it. Never set for the step's
+    /// other calls.
+    pub command_policy: Option<&'a crate::command_confirmation::CommandPolicyContext>,
 }
 
 /// Result of a later call when the step stops at a pending request that an
@@ -601,12 +605,13 @@ pub(super) async fn build_request(
         selected_reads,
         step_inventory,
         permission_candidates,
+        command_policy,
         ..
     } = context;
     let request_id = request_id.to_owned();
     let created_at = created_at.to_owned();
     let selected_request = crate::future::boxed(|| {
-        crate::request_devices::plan_device_permission(
+        crate::request_devices::plan_device_permission_with(
             deps.tools,
             deps.provider_registry,
             authority.as_ref().map(|snapshot| snapshot.surface),
@@ -616,6 +621,7 @@ pub(super) async fn build_request(
             call,
             &request_id,
             &created_at,
+            command_policy,
         )
     })
     .await;

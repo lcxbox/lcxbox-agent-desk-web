@@ -191,6 +191,7 @@ closed_enum!(PermissionOutcome {
     NotReached,
     Waiting,
     Approved,
+    Exempt,
     Narrowed,
     Denied,
     Revoked,

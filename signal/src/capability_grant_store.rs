@@ -4,6 +4,7 @@ use crate::config::connection::DatabaseConnection;
 #[cfg(test)]
 use desk_agent_data_store::entity_table::EntityTableExt;
 mod concrete_review;
+pub(crate) mod exemption_grant;
 mod task_authority;
 pub(crate) mod task_grant;
 mod turn_status;
@@ -204,6 +205,9 @@ pub struct PrepareCapabilityCall<'a> {
     pub generation: u64,
     pub canonical_input_json: &'a str,
     pub call: CapabilityGrantCall<'a>,
+    /// Set for a command call that needs no approval: the preparation issues
+    /// the call's own one-shot grant (`grant_id`) before reserving it.
+    pub exemption: Option<desk_agent_protocol::exec::ApprovalExemption>,
 }
 
 pub enum CapabilityPreparation {
@@ -574,7 +578,13 @@ impl SignalCapabilityGrantStore {
         {
             let session = PersistedAgentSession::decode_json(&row.state_json)
                 .map_err(|error| DbErr::Custom(format!("invalid Provider session: {error:?}")))?;
-            if session.trigger_origin == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
+            if let Some(exemption) = request.exemption {
+                desk_diagnose_core::future::boxed(|| async {
+                    exemption_grant::issue_on(&txn, &session, &request, exemption).await
+                })
+                .await?;
+            } else if session.trigger_origin
+                == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
                 && let Some(candidate) = desk_diagnose_core::future::boxed(|| async {
                     task_grant::issue_on(&txn, &session, &request, registry).await
                 })
@@ -1841,25 +1851,30 @@ async fn validate_selected_dispatch(
     let supported = match request.call.tool_name {
         name if desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref()
             .capability_for_tool(name)
-            .is_some_and(desk_diagnose_core::request_devices::selected_action_descriptor) => {
-                desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref()
-                    .capability_for_tool(name)
-                    .is_some_and(|descriptor| {
-                        descriptor.wire.effect == request.call.effect
-                            && desk_diagnose_core::request_devices::permits_selected_action(session, descriptor)
-                    })
-            },
+            .is_some_and(desk_diagnose_core::request_devices::selected_action_descriptor) =>
+        {
+            desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref()
+                .capability_for_tool(name)
+                .is_some_and(|descriptor| {
+                    descriptor.wire.effect == request.call.effect
+                        && desk_diagnose_core::request_devices::permits_selected_action(
+                            session, descriptor,
+                        )
+                })
+        }
         name if desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref()
             .capability_for_tool(name)
-            .is_some_and(desk_diagnose_core::request_devices::selected_read_descriptor) => {
-                matches!(request.call.risk_tier, CapabilityRiskTier::R0 | CapabilityRiskTier::R1)
-            },
+            .is_some_and(desk_diagnose_core::request_devices::selected_read_descriptor) =>
+        {
+            matches!(
+                request.call.risk_tier,
+                CapabilityRiskTier::R0 | CapabilityRiskTier::R1
+            )
+        }
         desk_diagnose_core::command_confirmation::COMMAND_TOOL => {
             request.call.risk_tier == CapabilityRiskTier::R3
                 && session.allows_new_mutation()
-                && desk_diagnose_core::command_confirmation::CommandConfirmation::approved_request_for_call(
-                    session, request.call.target_device_id, request.canonical_input_json,
-                ).is_ok()
+                && command_authority_current_on(txn, request, session).await?
         }
         _ => false,
     };
@@ -1900,6 +1915,36 @@ async fn validate_selected_dispatch(
         return Err(unavailable());
     }
     Ok(())
+}
+
+/// The reserved command grant still authorizes this call: an exemption grant
+/// only as the call's own deterministic grant, any other grant only with a
+/// current approved request for the exact input.
+async fn command_authority_current_on(
+    txn: &crate::config::connection::DatabaseTransaction,
+    request: &PrepareCapabilityCall<'_>,
+    session: &PersistedAgentSession,
+) -> Result<bool, DbErr> {
+    let grant = agent_capability_grant::Entity::find()
+        .filter(agent_capability_grant::Column::GrantId.eq(request.grant_id))
+        .one(txn)
+        .await?
+        .map(|row| decode_grant(&row))
+        .transpose()?;
+    Ok(match grant.map(|grant| grant.issued_by) {
+        Some(desk_agent_protocol::capability_grant::CapabilityGrantIssuer::ApprovalExemption(_)) => {
+            request.grant_id == exemption_grant::identity(request.call.run_id, request.call_id)
+        }
+        Some(_) => {
+            desk_diagnose_core::command_confirmation::CommandConfirmation::approved_request_for_call(
+                session,
+                request.call.target_device_id,
+                request.canonical_input_json,
+            )
+            .is_ok()
+        }
+        None => false,
+    })
 }
 
 async fn release_before_intent<C: sea_orm::ConnectionTrait + crate::config::ConfigConnection>(
@@ -2182,6 +2227,7 @@ pub(crate) fn validate_completion(completion: &CapabilityDispatchCompletion) -> 
 #[cfg(test)]
 mod tests {
     mod computer_binding;
+    mod exemption;
     mod observed;
     mod office_directory;
     mod scheduled_admission;
@@ -2441,6 +2487,7 @@ mod tests {
                 readiness_revision: 9,
                 now_unix_ms: 500,
             },
+            exemption: None,
         }
     }
 

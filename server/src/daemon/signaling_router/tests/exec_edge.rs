@@ -887,6 +887,189 @@ pub(super) async fn unattended_command_requires_the_device_switch_and_owner_admi
     }
 }
 
+/// An approval-exempt plan runs only as the owner's non-interactive action
+/// and only when this device's own classification yields the same exemption.
+/// Every rejection reaches the worker with nothing.
+#[tokio::test]
+pub(super) async fn an_exempt_plan_is_rechecked_on_the_local_classification() {
+    use desk_agent_protocol::authz::ExecAdmissionPolicy;
+    use desk_agent_protocol::exec::{ApprovalExemption, ExecAuthorization, ExecIoMode};
+    let exempt = ExecAuthorization::ApprovalExemption(ApprovalExemption::CommandTemplate);
+    let kubectl = SyncedCommandTemplate {
+        template_id: "list_pods".into(),
+        argv: vec!["kubectl".into(), "get".into(), "pods".into()],
+        effect: ExecEffect::ReadOnly,
+        containment: Default::default(),
+    };
+    let template = agentic_input("Get-Service -Name Spooler", None, 5_000);
+    let with_cwd = agentic_input("Get-Service -Name Spooler", Some("C:/work"), 5_000);
+    let free = agentic_input("Get-ChildItem C:\\", None, 5_000);
+    let platform = agentic_input("kubectl get pods", None, 5_000);
+    let mut pty = agentic_input("docker ps", None, 5_000);
+    pty.target = desk_agent_protocol::ExecTarget::Shell {
+        shell: "bash".into(),
+    };
+    pty.io_mode = ExecIoMode::Pty {
+        initial_rows: 24,
+        initial_cols: 80,
+    };
+    let mut elevated = pty.clone();
+    elevated.command = "sudo docker ps".into();
+    // Name, validation input, central templates, admission, actor, rejection.
+    type Case<'a> = (
+        &'a str,
+        &'a desk_agent_protocol::ExecInput,
+        &'a [SyncedCommandTemplate],
+        ExecAdmissionPolicy,
+        Option<i32>,
+        Option<&'a str>,
+    );
+    let cases: [Case; 9] = [
+        (
+            "accepted",
+            &template,
+            &[],
+            ExecAdmissionPolicy::OwnerInteractive,
+            Some(1),
+            None,
+        ),
+        (
+            "free-form",
+            &free,
+            &[],
+            ExecAdmissionPolicy::OwnerInteractive,
+            Some(1),
+            Some("pep_rejected:approval_exemption_not_applicable"),
+        ),
+        (
+            "cwd",
+            &with_cwd,
+            &[],
+            ExecAdmissionPolicy::OwnerInteractive,
+            Some(1),
+            Some("pep_rejected:approval_exemption_not_applicable"),
+        ),
+        (
+            "template-only",
+            &template,
+            &[],
+            ExecAdmissionPolicy::TemplateOnly,
+            Some(1),
+            Some("pep_rejected:approval_exemption_not_authorized"),
+        ),
+        (
+            "no-user",
+            &template,
+            &[],
+            ExecAdmissionPolicy::OwnerInteractive,
+            None,
+            Some("pep_rejected:approval_exemption_not_authorized"),
+        ),
+        // The center saw a platform template the device does not have.
+        (
+            "local-template",
+            &platform,
+            std::slice::from_ref(&kubectl),
+            ExecAdmissionPolicy::OwnerInteractive,
+            Some(1),
+            Some("pep_rejected:agentic_reclassify_drift"),
+        ),
+        (
+            "pty",
+            &pty,
+            &[],
+            ExecAdmissionPolicy::OwnerInteractive,
+            Some(1),
+            Some("pep_rejected:approval_exemption_not_authorized"),
+        ),
+        (
+            "elevated",
+            &elevated,
+            &[],
+            ExecAdmissionPolicy::OwnerInteractive,
+            Some(1),
+            Some("pep_rejected:approval_exemption_not_authorized"),
+        ),
+        (
+            "platform",
+            &platform,
+            std::slice::from_ref(&kubectl),
+            ExecAdmissionPolicy::OwnerInteractive,
+            Some(1),
+            None,
+        ),
+    ];
+    for (name, input, central_templates, admission, user, rejection) in cases {
+        let (mut ctx, mut rx, mut ipc_rx) = make_ctx_with_attached_supervisor().await;
+        ctx.exec_supported = true;
+        ctx.settings.write().await.ai_policy.exec_enabled = true;
+        if name == "platform" {
+            ctx.command_templates.replace(
+                vec![kubectl.clone()],
+                desk_agent_protocol::command_template::COMMAND_TEMPLATE_SYNC_EPOCH,
+                Some(1),
+            );
+        }
+        let mut authz = authz_block(
+            vec![Capability::ShellExecConfirmed],
+            vec!["shell.plan"],
+            desk_agent_protocol::RiskLevel::Critical,
+        );
+        authz.exec_admission_policy = admission;
+        authz.actor.user_id = user;
+        ctx.inbound_authz = Some(authz);
+        let draft = desk_diagnose_core::exec_classify::classify_command_with_policy(
+            input,
+            central_templates,
+            desk_agent_protocol::exec_policy::builtin_blocklist(),
+            ExecAdmissionPolicy::OwnerInteractive,
+        )
+        .draft
+        .expect("the center seals an executable plan");
+        let mut plan = ExecPlan::from_draft(
+            ExecRequestId("exempt-task".into()),
+            "exempt-command",
+            ApprovalId("exempt-grant".into()),
+            draft,
+        );
+        plan.authorization = exempt.clone();
+        let payload = EdgeExecRequestPayload::Agentic {
+            plan: plan.clone(),
+            validation_input: input.clone(),
+            session_connection_id: None,
+            // A PTY plan brings the owner's carrier, which an exemption never uses.
+            carrier_id: input.io_mode.is_pty().then(|| "carrier-1".into()),
+        };
+        let frame = SignalingModel::new(
+            "exempt-command",
+            SignalingType::ExecuteEdgePlan,
+            None,
+            None,
+            Some(serde_json::to_value(&payload).unwrap()),
+            None,
+        );
+        handle_edge_exec_request_inbound(&ctx, &frame)
+            .await
+            .unwrap();
+        match rejection {
+            None => assert!(
+                matches!(ipc_rx.try_recv().unwrap(), ServiceToWorker::ExecPlan(sent)
+                    if sent.plan.authorization == exempt),
+                "{name}"
+            ),
+            Some(code) => {
+                assert!(ipc_rx.try_recv().is_err(), "{name}");
+                assert!(
+                    matches!(read_edge_result(&mut rx).disposition,
+                        EdgeExecDisposition::RejectedBeforeDispatch { error }
+                        if error.message == code),
+                    "{name}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 pub(super) async fn agentic_plan_is_rejected_when_local_runtime_ceiling_tightens() {
     let (mut ctx, mut rx) = make_ctx_with_rx().await;

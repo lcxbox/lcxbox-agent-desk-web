@@ -37,47 +37,75 @@ pub struct ActionResultOrigin {
 }
 
 impl ActionResultOrigin {
-    /// An approved exact command produces new device data. Freeze its result
-    /// window at dispatch, independently of the model proposal's cache TTL.
-    /// Dispatch still requires the caller's live one-shot grant reservation.
+    /// An exact command produces new device data. Freeze its result window
+    /// at dispatch, independently of the model proposal's cache TTL.
+    /// `confirmation` is the plan the host verified for this call; the
+    /// original assistant call, found by its id, must name the same device
+    /// and native input. Dispatch still requires the caller's live one-shot
+    /// grant reservation.
     pub fn capture_confirmed_command(
         registry: &ProviderRegistry,
         session: &PersistedAgentSession,
-        target_device_id: &str,
+        confirmation: &crate::command_confirmation::CommandConfirmation,
         call: &ToolCall,
         now_unix_ms: u64,
     ) -> Result<Self, AgentError> {
         if call.name != crate::command_confirmation::COMMAND_TOOL {
             return Err(invalid());
         }
-        let (_, canonical) =
-            crate::request_devices::command_input(call, session.has_admitted_agent_input())?;
-        let (_, confirmation) =
-            crate::command_confirmation::CommandConfirmation::approved_request_for_call(
-                session,
-                target_device_id,
-                &canonical,
-            )?;
-        let parent = session
+        let target_device_id = confirmation.target_device_id.as_str();
+        let message = session
             .conversation
             .iter()
             .rev()
             .find(|message| {
                 message.role == ChatRole::Assistant
-                    && message.tool_calls.iter().any(|candidate| {
-                        candidate.id == call.id
-                            && candidate.name == call.name
-                            && crate::ui_model_ids::same_call_input_with_references(
-                                &call.name,
-                                &candidate.arguments_json,
-                                &call.arguments_json,
-                                Some(&session.ui_references),
-                                &crate::result_model_ids::locators(&session.conversation),
-                            )
-                    })
+                    && message
+                        .tool_calls
+                        .iter()
+                        .any(|candidate| candidate.id == call.id && candidate.name == call.name)
             })
-            .and_then(|message| message.data_envelope.as_ref())
             .ok_or_else(invalid)?;
+        let original = message
+            .tool_calls
+            .iter()
+            .find(|candidate| candidate.id == call.id)
+            .ok_or_else(invalid)?;
+        // A single-target session may omit `target_ref`; the original call
+        // then resolves to the only admitted device.
+        let mut arguments: serde_json::Value =
+            serde_json::from_str(&original.arguments_json).map_err(|_| invalid())?;
+        let reference = arguments
+            .as_object_mut()
+            .ok_or_else(invalid)?
+            .remove("target_ref");
+        let device = if session.has_admitted_agent_input() {
+            let explicit = match &reference {
+                Some(value) => Some(
+                    session
+                        .agent_request_device(value.as_str().ok_or_else(invalid)?)
+                        .ok_or_else(invalid)?
+                        .device_id
+                        .as_str(),
+                ),
+                None => None,
+            };
+            session
+                .resolve_agent_action_device(explicit, None)
+                .map_err(|_| invalid())?
+        } else if reference.is_none() {
+            session.device_id.as_str()
+        } else {
+            return Err(invalid());
+        };
+        if device != target_device_id {
+            return Err(invalid());
+        }
+        let canonical =
+            crate::permission_tools::canonical_tool_permission_input_json(&call.name, arguments)
+                .map_err(|_| invalid())?;
+        confirmation.validate(&canonical)?;
+        let parent = message.data_envelope.as_ref().ok_or_else(invalid)?;
         if crate::model_egress::envelope_expires_by(parent, now_unix_ms) {
             return Err(invalid());
         }
@@ -90,7 +118,8 @@ impl ActionResultOrigin {
             now_unix_ms,
             confirmation.plan.timeout_ms,
         )?;
-        let mut origin = Self::capture_for_device(registry, session, target_device_id, call)?;
+        let mut origin =
+            Self::capture_with_parent(registry, session, target_device_id, call, parent)?;
         origin.retention.expires_at_unix_ms = Some(completion.expires_at_unix_ms);
         origin.command_completion = Some(completion);
         origin.validate()?;
@@ -115,9 +144,6 @@ impl ActionResultOrigin {
     ) -> Result<Self, AgentError> {
         let capability = registry
             .capability_for_tool(&call.name)
-            .ok_or_else(invalid)?;
-        let provider = registry
-            .provider_for_capability(&capability.wire.capability_id)
             .ok_or_else(invalid)?;
         let selected = session.has_admitted_agent_input()
             && crate::request_devices::selected_action_descriptor(capability);
@@ -165,6 +191,23 @@ impl ActionResultOrigin {
                     })
             })
             .and_then(|message| message.data_envelope.as_ref())
+            .ok_or_else(invalid)?;
+        Self::capture_with_parent(registry, session, target_device_id, call, parent)
+    }
+
+    /// Freeze the origin of `call` issued under the `parent` envelope.
+    fn capture_with_parent(
+        registry: &ProviderRegistry,
+        session: &PersistedAgentSession,
+        target_device_id: &str,
+        call: &ToolCall,
+        parent: &DataEnvelope,
+    ) -> Result<Self, AgentError> {
+        let capability = registry
+            .capability_for_tool(&call.name)
+            .ok_or_else(invalid)?;
+        let provider = registry
+            .provider_for_capability(&capability.wire.capability_id)
             .ok_or_else(invalid)?;
         let mut source = crate::model_message_labels::composed_envelope(
             &crate::model_content::ModelContent::builder()
@@ -538,7 +581,6 @@ mod tests {
 
     #[test]
     fn confirmed_command_freezes_new_result_window_without_extending_proposal() {
-        use crate::dynamic_run::{GrantRequestItem, PermissionRequest, PermissionRequestState};
         let (mut session, mut call) = prepared();
         let mut policy = crate::command_confirmation::test_policy();
         policy.actor_id = session.actor_id.clone();
@@ -563,56 +605,48 @@ mod tests {
         }];
         let old_envelope = proposal.data_envelope.clone();
         let registry = crate::ai_agent::ai_agent_provider_registry();
+        // The host passes the plan it verified; no approval record is read.
+        let origin = ActionResultOrigin::capture_confirmed_command(
+            &registry,
+            &session,
+            &confirmation,
+            &call,
+            1000,
+        )
+        .unwrap();
+        // A plan for different input or another device is refused.
+        let mut other_input = policy
+            .prepare(
+                &crate::permission_tools::canonical_tool_permission_input_json(
+                    &call.name,
+                    serde_json::json!({"schema_version":2,"shell":"bash","command":"du -d 2 /tmp","timeout_ms":600000}),
+                )
+                .unwrap(),
+                session.input_revision,
+            )
+            .unwrap();
         assert!(
             ActionResultOrigin::capture_confirmed_command(
                 &registry,
                 &session,
-                &session.device_id,
+                &other_input,
                 &call,
                 1000,
             )
             .is_err()
         );
-        session.permission_requests.push(PermissionRequest {
-            input_source: None,
-            schema_version: crate::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION,
-            request_id: "approval".into(),
-            input_revision: 1,
-            state: PermissionRequestState::Approved,
-            created_at: "now".into(),
-            items: vec![GrantRequestItem {
-                command_confirmation: Some(confirmation.clone()),
-                selected_device_target: None,
-                launch_confirmation: None,
-                item_id: "command".into(),
-                provider_id: "file.workspace".into(),
-                tool_name: call.name.clone(),
-                expected_effect: registry
-                    .capability_for_tool(&call.name)
-                    .unwrap()
-                    .wire
-                    .effect,
-                resource_scope: confirmation.resource_scope().unwrap(),
-                operation_scope: vec![call.name.clone()],
-                export_destinations: vec![],
-                canonical_input_json: Some(call.arguments_json.clone()),
-                canonical_input_digest_sha256: Some(
-                    confirmation.canonical_input_digest_sha256.clone(),
-                ),
-                suggested_ttl_seconds: 300,
-                suggested_max_uses: 1,
-                reason: "approved".into(),
-            }],
-            group: None,
-        });
-        let origin = ActionResultOrigin::capture_confirmed_command(
-            &registry,
-            &session,
-            &session.device_id,
-            &call,
-            1000,
-        )
-        .unwrap();
+        other_input = confirmation.clone();
+        other_input.target_device_id = "other".into();
+        assert!(
+            ActionResultOrigin::capture_confirmed_command(
+                &registry,
+                &session,
+                &other_input,
+                &call,
+                1000,
+            )
+            .is_err()
+        );
         let mut personal = session.clone();
         let approved_target = std::mem::take(&mut personal.device_id);
         personal
@@ -620,27 +654,54 @@ mod tests {
             .unwrap();
         let mut selected_call = call.clone();
         let mut args: serde_json::Value = serde_json::from_str(&call.arguments_json).unwrap();
-        args["target_ref"] = serde_json::json!("public-device-ref");
+        args["target_ref"] = serde_json::json!(approved_target);
         selected_call.arguments_json = args.to_string();
         personal.conversation.last_mut().unwrap().tool_calls[0].arguments_json =
             selected_call.arguments_json.clone();
         let selected = ActionResultOrigin::capture_confirmed_command(
             &registry,
             &personal,
-            &approved_target,
+            &confirmation,
             &selected_call,
             1000,
         )
         .unwrap();
         assert_eq!(selected.turn_fence, origin.turn_fence);
         assert_eq!(selected.source_object_id, origin.source_object_id);
+        let mut elsewhere = confirmation.clone();
+        elsewhere.target_device_id = "other".into();
         assert!(
             ActionResultOrigin::capture_confirmed_command(
                 &registry,
                 &personal,
-                "other",
+                &elsewhere,
                 &selected_call,
                 1000
+            )
+            .is_err()
+        );
+        // With one admitted device the model may omit target_ref; the
+        // executor adds it to the call, the session keeps the original.
+        let mut single = session.clone();
+        let only = std::mem::take(&mut single.device_id);
+        single.bind_agent_request_targets(vec![only]).unwrap();
+        let omitted = ActionResultOrigin::capture_confirmed_command(
+            &registry,
+            &single,
+            &confirmation,
+            &selected_call,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(omitted.source_object_id, origin.source_object_id);
+        // An expired issuing envelope still refuses the capture.
+        assert!(
+            ActionResultOrigin::capture_confirmed_command(
+                &registry,
+                &session,
+                &confirmation,
+                &call,
+                u64::MAX,
             )
             .is_err()
         );
