@@ -19,7 +19,7 @@ hero:
 features:
   - icon: 🤖
     title: AI-Native by Design
-    details: A built-in AI agent reads device state and may propose commands. Owner-only commands run only after an explicit per-command confirmation; the server remains the sole authority on permissions and risk.
+    details: A built-in AI agent reads device state and runs commands. Vetted read-only template commands run directly, and other commands run only after approval; the server remains the sole authority on permissions and risk.
     link: /features/ai-diagnostics
     linkText: AI Diagnostics
   - icon: 🔌
