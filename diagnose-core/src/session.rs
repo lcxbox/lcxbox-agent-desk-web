@@ -35,7 +35,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 46;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 47;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -510,8 +510,7 @@ impl TriggerOrigin {
 /// the identity the reacted-check matches on and the dedup key. `chain_id` ties
 /// the entry to the automation chain that was current when the command was
 /// dispatched, so a later user turn that starts a fresh chain can be told this
-/// entry is stale. `resolution_org_id` pins the org context for re-evaluating
-/// authorization off-connection when the executor claims the turn.
+/// entry is stale.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingWorkTrigger {
     pub work_id: i64,
@@ -521,8 +520,6 @@ pub struct PendingWorkTrigger {
     pub tool_call_id: String,
     pub event_id: String,
     pub chain_id: String,
-    #[serde(default)]
-    pub resolution_org_id: Option<i64>,
     /// When the entry was enqueued (RFC3339 UTC). The earliest `since` across the
     /// set is denormalized into an indexed column so the executor can find sessions
     /// with pending work without scanning every session's JSON.
@@ -5803,7 +5800,6 @@ mod tests {
             tool_call_id: "call-1".into(),
             event_id: event_id.into(),
             chain_id: "chain-1".into(),
-            resolution_org_id: Some(3),
             since: since.into(),
         }
     }

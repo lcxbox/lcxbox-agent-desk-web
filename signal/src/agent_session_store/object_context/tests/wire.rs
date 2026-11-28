@@ -91,6 +91,7 @@ async fn object_wire_replays_first_receipts_after_reconnect_and_model_removal() 
                                 model: (ConnectionModel {
                                     device_id: None,
                                     owner_node_id: None,
+                                    requester_is_owner: false,
                                     ..model
                                 })
                                 .into(),
@@ -156,7 +157,7 @@ async fn object_wire_replays_first_receipts_after_reconnect_and_model_removal() 
                                             SignalingType::UpdateAiAgentObjectContext
                                         );
                                         assert!(matches!(
-                                            authorizer.authorize(&actor, &map, &frame).await,
+                                            authorizer.authorize(&actor, &map, &frame, None).await,
                                             ControlFrameOutcome::Handled
                                         ));
                                     }
@@ -309,7 +310,7 @@ async fn object_wire_replays_first_receipts_after_reconnect_and_model_removal() 
     // Refused like the manager refuses it: an error ack that echoes the
     // correlation fields, so the browser settles the update.
     assert!(matches!(
-        authorizer.authorize(&anonymous, &map, &frame).await,
+        authorizer.authorize(&anonymous, &map, &frame, None).await,
         ControlFrameOutcome::Handled
     ));
     let reply = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())

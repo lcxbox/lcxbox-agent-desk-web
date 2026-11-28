@@ -249,7 +249,6 @@ impl SignalCapabilityGrantStore {
                     tool_call_id: original.original_call_id,
                     event_id: original.work.completion_event_id,
                     chain_id: session.chain_id.clone(),
-                    resolution_org_id: None,
                     since: now.to_rfc3339(),
                 });
             }

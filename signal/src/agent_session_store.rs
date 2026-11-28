@@ -1362,7 +1362,6 @@ impl SignalAgentSessionStore {
                     tool_call_id: tool_call_id.to_string(),
                     event_id: event_id.to_string(),
                     chain_id: session.chain_id.clone(),
-                    resolution_org_id: None,
                     since: now.to_string(),
                 });
             }
@@ -4019,7 +4018,6 @@ mod tests {
             tool_call_id: "matrix-background-call".into(),
             event_id: "matrix-background-event".into(),
             chain_id: "matrix-old-chain".into(),
-            resolution_org_id: None,
             since: "2026-09-03T00:00:01Z".into(),
         }];
         session.execution_state = ExecutionState::OutcomeUnknown {
@@ -5789,7 +5787,6 @@ mod tests {
             tool_call_id: format!("call-{event}"),
             event_id: event.into(),
             chain_id: chain.into(),
-            resolution_org_id: None,
             since: "2026-09-03T00:00:01Z".into(),
         };
         session.pending_auto_triggers = vec![

@@ -4169,7 +4169,6 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
                 tool_call_id: "background-call".into(),
                 event_id: "background-event".into(),
                 chain_id: "old-chain".into(),
-                resolution_org_id: None,
                 since: "2026-09-03T00:00:02Z".into(),
             });
         session
@@ -4751,7 +4750,6 @@ async fn reacting_to_a_completion_clears_its_pending_trigger() {
         tool_call_id: "c1".into(),
         event_id: "done-1".into(),
         chain_id: "chain".into(),
-        resolution_org_id: None,
         since: "t0".into(),
     });
     seeded.add_pending_auto_trigger(PendingAutoTrigger {
@@ -4761,7 +4759,6 @@ async fn reacting_to_a_completion_clears_its_pending_trigger() {
         tool_call_id: "c2".into(),
         event_id: "done-absent".into(),
         chain_id: "chain".into(),
-        resolution_org_id: None,
         since: "t0".into(),
     });
     *sess.inner.borrow_mut() = Some(seeded);
@@ -4815,7 +4812,6 @@ async fn generic_work_completion_resume_runs_against_the_existing_tail_without_a
         tool_call_id: "c1".into(),
         event_id: "done-1".into(),
         chain_id: "chain".into(),
-        resolution_org_id: None,
         since: "t0".into(),
     });
     let convo_len = seeded.conversation.len();

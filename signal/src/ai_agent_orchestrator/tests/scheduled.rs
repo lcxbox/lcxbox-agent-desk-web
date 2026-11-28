@@ -325,6 +325,7 @@ async fn exercise_with_restart(
                 model: (ConnectionModel {
                     device_id: None,
                     owner_node_id: None,
+                    requester_is_owner: false,
                     ..model
                 })
                 .into(),

@@ -12,6 +12,7 @@ import {
     SIGNALING_TYPE_CODE_GENERATE_TERMINAL_COMPLETIONS,
     SIGNALING_TYPE_CODE_TERMINAL_COMPLETIONS_GENERATED,
 } from '../desk/constants';
+import { deskErrorCodeEnum } from '@/services/types';
 
 // `sendMessage` returns the wire request_id the hook keys its result on.
 const sendMessage = vi.fn(() => 'req-1');
@@ -138,6 +139,29 @@ describe('useTerminalComplete', () => {
         act(() => vi.advanceTimersByTime(100));
         expect(sendMessage).toHaveBeenCalledTimes(1);
         expect((sendMessage.mock.calls[0][1] as { prefix: string }).prefix).toBe('systemctl ');
+    });
+
+    it('stops waiting when the active ask is refused', () => {
+        const { result, feed } = renderComplete();
+        act(() => result.current.requestCompletion('systemctl ', ctx));
+        act(() => vi.advanceTimersByTime(100));
+        feed({
+            request_id: 'req-1',
+            signaling_type: SIGNALING_TYPE_CODE_TERMINAL_COMPLETIONS_GENERATED,
+            signaling_data: null,
+            response_state: { error_code: deskErrorCodeEnum.PERMISSION_ERROR, message: 'not permitted by policy' },
+        });
+        // The refused ask is no longer pending: a late result for it is ignored.
+        feed(
+            resultFrame({
+                request_id: 'req-1',
+                completions: [
+                    { completion: 'status nginx', note: 'status', risk: 'low', decision: 'not_executable' },
+                ],
+            }),
+        );
+        expect(result.current.best).toBeNull();
+        expect(result.current.completionPrefix).toBe('');
     });
 
     it('applies a matching result and exposes the first non-blocked candidate', () => {

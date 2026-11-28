@@ -25,7 +25,6 @@ pub(super) fn confirm_exec_model(request_id: &str, command: &str) -> SignalingMo
             input: OperationInput::Exec(input),
         },
         reason: None,
-        org_id: None,
     };
     SignalingModel::new(
         request_id,

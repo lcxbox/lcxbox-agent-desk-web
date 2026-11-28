@@ -174,7 +174,6 @@ async fn reconcile_inner_on(
                 tool_call_id: call.id.clone(),
                 event_id: task.event_id.clone(),
                 chain_id: session.chain_id.clone(),
-                resolution_org_id: None,
                 since: timestamp(now_ms)?.to_rfc3339(),
             });
         }

@@ -70,6 +70,7 @@ pub(crate) async fn owner_host(
         model: ConnectionModel {
             device_id: None,
             owner_node_id: None,
+            requester_is_owner: false,
             ..model
         }
         .into(),

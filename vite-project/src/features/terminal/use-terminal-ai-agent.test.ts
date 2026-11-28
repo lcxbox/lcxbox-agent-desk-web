@@ -8,6 +8,7 @@ import {
     SIGNALING_TYPE_CODE_TERMINAL_AI_AGENT_UPDATED,
     SIGNALING_TYPE_CODE_CANCEL_TERMINAL_AI_AGENT,
 } from '../desk/constants';
+import { deskErrorCodeEnum } from '@/services/types';
 
 // `sendMessage` returns the wire request_id the hook keys aggregation on.
 const sendMessage = vi.fn(() => 'req-1');
@@ -196,6 +197,26 @@ describe('useTerminalAiAgent', () => {
 
         feed(eventFrame({ request_id: 'other', seq: 0, kind: 'error', error: { kind: 'Internal', message: 'nope', retryable: false, safe_for_model: true } }));
         expect(result.current.state.phase).toBe('running');
+    });
+
+    it('ends the run on a refusal envelope for the active ask', () => {
+        const { result, feed } = renderAgent();
+        act(() => result.current.ask({ mode: 'how_to', question: 'q', context: ctx }));
+        const refusal = (requestId: string, signalingType = SIGNALING_TYPE_CODE_TERMINAL_AI_AGENT_UPDATED) => ({
+            request_id: requestId,
+            signaling_type: signalingType,
+            signaling_data: null,
+            response_state: { error_code: deskErrorCodeEnum.PERMISSION_ERROR, message: 'not permitted by policy' },
+        });
+        // Another request's refusal, or another response type, leaves it running.
+        feed(refusal('other'));
+        feed(refusal('req-1', SIGNALING_TYPE_CODE_ASK_TERMINAL_AI_AGENT));
+        expect(result.current.state.phase).toBe('running');
+
+        feed(refusal('req-1'));
+        expect(result.current.state.phase).toBe('error');
+        expect(result.current.state.error).toBe('not permitted by policy');
+        expect(result.current.state.errorCode).toBe(deskErrorCodeEnum.PERMISSION_ERROR);
     });
 
     it('surfaces a terminal error frame', () => {

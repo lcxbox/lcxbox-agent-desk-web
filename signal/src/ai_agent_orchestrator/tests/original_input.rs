@@ -1271,6 +1271,7 @@ pub(super) async fn register_request_device(
                 }),
                 device_id: Some(id.into()),
                 owner_node_id: None,
+                requester_is_owner: false,
             }),
             client_id: Some(id.into()),
             session: Arc::new(tokio::sync::RwLock::new(socket)),

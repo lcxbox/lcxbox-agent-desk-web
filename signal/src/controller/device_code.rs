@@ -584,6 +584,7 @@ mod tests {
                 ai_agent_settings: None,
                 device_id: Some("client".into()),
                 owner_node_id: None,
+                requester_is_owner: false,
             }),
             client_id: Some("client".into()),
             session: Arc::new(tokio::sync::RwLock::new(session)),

@@ -112,7 +112,9 @@ pub async fn open_terminal_session(
         desk_server_version::SERVER_API_VERSION,
         None,
     )
-    .await?;
+    .await?
+    // The socket carries only terminal input for the device it was opened on.
+    .with_terminal_target(to_connection_id.clone());
 
     // Build the StartTerminal frame, then stamp it with the caller's capability
     // ceiling exactly like a RequestRemoteAccess (owner -> no ceiling, redeemed code ->

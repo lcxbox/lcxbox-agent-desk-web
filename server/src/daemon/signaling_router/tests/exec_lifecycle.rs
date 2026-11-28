@@ -678,7 +678,6 @@ pub(super) async fn invoke_agent_capability_plane_permanently_rejects_exec() {
             input: OperationInput::Exec(input),
         },
         reason: None,
-        org_id: None,
     };
     let model = SignalingModel::new(
         "r1",
@@ -757,7 +756,6 @@ pub(super) async fn confirm_exec_device_switch_caps_manager_authorization() {
             }),
         },
         reason: None,
-        org_id: None,
     };
     let model = SignalingModel::new(
         "r-exec",

@@ -222,15 +222,6 @@ pub struct ConfirmExecData {
     pub operation: AgentOperation,
     /// Free-text "why" from the control end; flows into the audit event.
     pub reason: Option<String>,
-    /// Manager-only org context hint: the id of the organization the operator is
-    /// acting within. NON-authoritative — the manager validates the operator's
-    /// membership in this org AND the org's device-access grant to the target
-    /// device before trusting it, then adjudicates the exec against that single
-    /// org's policy and command templates. The open-source single-instance
-    /// desk-server has no org concept and **ignores** this field; `None` (the
-    /// default, sent by every non-manager client) is the personal view.
-    #[serde(default)]
-    pub org_id: Option<i32>,
 }
 
 /// Server → control end (`ExecPreview`): the classification result the
@@ -732,19 +723,14 @@ impl ExecPlanDraft {
 /// run a command twice. Callers must supply both explicitly — never derive one
 /// from the other.
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ExecAuthorization {
+    #[default]
     PerAction,
     AiReviewed,
     OwnerNoReview(crate::capability_grant::NoReviewGrantProvenance),
-}
-
-impl Default for ExecAuthorization {
-    fn default() -> Self {
-        Self::PerAction
-    }
 }
 
 impl From<crate::capability_grant::CapabilityGrantIssuer> for ExecAuthorization {

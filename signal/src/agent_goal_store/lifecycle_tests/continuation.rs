@@ -143,7 +143,6 @@ async fn deliver_fixture(
             tool_call_id: format!("call-{}", action.action_request_id),
             event_id: event_id.clone(),
             chain_id: session.chain_id.clone(),
-            resolution_org_id: None,
             since: now.to_rfc3339(),
         })
     );

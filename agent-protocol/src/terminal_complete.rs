@@ -69,15 +69,15 @@ pub struct TerminalCompleteAsk {
     /// server to pick its default model.
     #[serde(default)]
     pub model_id: Option<i32>,
-    /// Manager-only org context hint: the id of the organization the operator is
-    /// acting within (the org view of the model selector). NON-authoritative — the
-    /// manager validates the operator's membership in this org AND the org's
-    /// device-access grant to the target device before trusting it, and only then
-    /// resolves the model against the org catalog; a hint that fails either check
-    /// is dropped and the request falls back to the personal view. The open-source
-    /// single-instance desk-server has no org concept and **ignores** this field;
-    /// `None` (the default, sent by older control ends and every non-manager
-    /// client) is the personal view.
+    /// Manager-only billing hint: the organization whose model catalog and usage
+    /// account the operator selected (the org view of the model selector). It is a
+    /// billing hint only and grants no authority: the operator must already own
+    /// the target device. The manager uses the org only when the operator is a
+    /// member AND the device is granted to that org; otherwise the request is
+    /// billed to the operator personally. The open-source single-instance
+    /// desk-server has no org concept and **ignores** this field; `None` (the
+    /// default, sent by older control ends and every non-manager client) is the
+    /// personal view.
     #[serde(default)]
     pub org_id: Option<i32>,
 }
