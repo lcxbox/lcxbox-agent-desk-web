@@ -61,6 +61,10 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
     const target = useOptionalDeviceTarget();
     const assertCurrent = target?.assertCurrent;
     const refreshTarget = target?.refresh;
+    // AI works only on the requester's own device. The target detail says whether
+    // the requester owns it (a UI hint; the server enforces ownership); access-code
+    // sessions have no detail and never show AI entries.
+    const aiAvailable = target?.connection?.requester_is_owner === true;
     const { t } = useTranslation()
     const terminalRef = useRef<HTMLDivElement>(null)
     const [isConnected, setIsConnected] = useState(false)
@@ -98,7 +102,6 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
         deviceId,
         subscribe,
         sendMessage,
-        orgId,
     })
     // The manager-selected completion model, or null when the selector is hidden
     // (open-source signal) — then no `model_id` rides the completion ask.
@@ -120,7 +123,8 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
     // AI command completion (ghost text). A local toggle lets the operator silence
     // it; when on, the layered logic is L1 instant (recent-command history) plus a
     // debounced L2 AI ask. The accepted suffix is filled (never auto-run).
-    const [completionEnabled, setCompletionEnabled] = useState(true)
+    const [completionToggle, setCompletionEnabled] = useState(true)
+    const completionEnabled = completionToggle && aiAvailable
     const completionEnabledRef = useRef(completionEnabled)
     completionEnabledRef.current = completionEnabled
     const historyRef = useRef<string[]>([])
@@ -612,7 +616,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
             />
             <div className="relative flex-1 flex flex-col overflow-hidden">
                 <div className="absolute top-2 right-4 z-10 flex gap-2">
-                    <Button
+                    {aiAvailable && <Button
                         variant="secondary"
                         size="sm"
                         className="opacity-50 hover:opacity-100 transition-opacity"
@@ -628,8 +632,8 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                         {agentContext.added
                             ? t('pages.deskTerminal.agent.added')
                             : t('pages.deskTerminal.agent.add')}
-                    </Button>
-                    {agentContext.personalAvailable && <Button
+                    </Button>}
+                    {aiAvailable && agentContext.personalAvailable && <Button
                         variant="secondary"
                         size="sm"
                         disabled={!agentObjectRef || agentContext.pending}
@@ -638,7 +642,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     >
                         {t('pages.deskTerminal.agent.addPersonal')}
                     </Button>}
-                    <Button
+                    {aiAvailable && <Button
                         variant="secondary"
                         size="sm"
                         className={`transition-opacity ${completionEnabled ? 'opacity-90' : 'opacity-40'} hover:opacity-100`}
@@ -655,8 +659,8 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     >
                         <AiAgentIcon className="h-4 w-4 mr-2" />
                         {t('pages.deskTerminal.completion.title')}
-                    </Button>
-                    <Button
+                    </Button>}
+                    {aiAvailable && <Button
                         variant="secondary"
                         size="sm"
                         className="opacity-50 hover:opacity-100 transition-opacity"
@@ -664,7 +668,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     >
                         <AiAgentIcon className="h-4 w-4 mr-2" />
                         {t('pages.deskTerminal.agent.title')}
-                    </Button>
+                    </Button>}
                     <Button
                         variant="secondary"
                         size="sm"
@@ -727,7 +731,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     </div>
                 )}
             </div>
-            {showAgent && (
+            {aiAvailable && showAgent && (
                 <TerminalAiAgentPanel
                     state={agent.state}
                     onAsk={askAgent}

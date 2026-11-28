@@ -4,6 +4,7 @@ import { appendBrowserPeerReport } from '@/features/desk/browser-peer-report';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { onPageFrozen } from '@/lib/page-lifecycle';
 import { v4 } from 'uuid';
+import { deskErrorCodeEnum } from '@/services/types';
 import {
     SIGNALING_TYPE_CODE_HEARTBEAT_ACKNOWLEDGED,
     SIGNALING_TYPE_CODE_SEND_HEARTBEAT,
@@ -20,6 +21,18 @@ export type SignalingMessage = {
         message?: string | null;
     } | null;
 };
+
+/** The business failure a response envelope carries, or null when it succeeded
+ *  or carries no response state. A refused request is answered with its
+ *  declared response type, its original `request_id` and this failure, often
+ *  without any payload. */
+export function signalingFailure(
+    message: SignalingMessage,
+): { code: number; message: string | null } | null {
+    const state = message.response_state;
+    if (!state || state.error_code === deskErrorCodeEnum.SUCCESS) return null;
+    return { code: state.error_code, message: state.message ?? null };
+}
 
 /** A handler invoked synchronously for every inbound non-heartbeat
  *  signaling message, in arrival order. Registered via `subscribe`. */

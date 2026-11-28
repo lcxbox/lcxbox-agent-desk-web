@@ -62,11 +62,18 @@ pub(crate) async fn device_connection<C: ConnectionTrait>(
     connection_response(Err(code))
 }
 
+/// The owner middleware admits only the single-account owner to this endpoint, so
+/// the served copy marks the requester as the device owner. The shared connection
+/// registry model is never modified.
 fn connection_response(result: Result<Arc<ConnectionModel>, DeskErrorCode>) -> HttpResponse {
     let mut response = HttpResponse::Ok();
     response.insert_header(("cache-control", "no-store"));
     match result {
-        Ok(model) => response.json(RestResponse::succeed_with_data(model.as_ref().clone())),
+        Ok(model) => {
+            let mut served = model.as_ref().clone();
+            served.requester_is_owner = true;
+            response.json(RestResponse::succeed_with_data(served))
+        }
         Err(code) => response.json(RestResponse::failed(
             code,
             match code {

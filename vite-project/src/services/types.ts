@@ -6818,6 +6818,11 @@ export type ConnectionModel = {
      * @type object
     */
     peer: PeerInfo;
+    /**
+     * @description Whether the requesting user owns this device; a UI hint only, grants no\nauthority. Hosts set it only on the copy served to that requester, never\non the shared connection registry.
+     * @type boolean | undefined
+    */
+    requester_is_owner?: boolean;
     version_info?: (null | VersionInfo);
 };
 
@@ -14284,6 +14289,11 @@ export type RestResponseConnectionModel = {
          * @type object
         */
         peer: PeerInfo;
+        /**
+         * @description Whether the requesting user owns this device; a UI hint only, grants no\nauthority. Hosts set it only on the copy served to that requester, never\non the shared connection registry.
+         * @type boolean | undefined
+        */
+        requester_is_owner?: boolean;
         version_info?: (null | VersionInfo);
     };
     /**
@@ -17806,6 +17816,11 @@ export type RestResponseVecConnectionModel = {
          * @type object
         */
         peer: PeerInfo;
+        /**
+         * @description Whether the requesting user owns this device; a UI hint only, grants no\nauthority. Hosts set it only on the copy served to that requester, never\non the shared connection registry.
+         * @type boolean | undefined
+        */
+        requester_is_owner?: boolean;
         version_info?: (null | VersionInfo);
     }[];
     /**

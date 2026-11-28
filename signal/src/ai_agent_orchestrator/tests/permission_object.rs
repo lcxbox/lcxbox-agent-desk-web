@@ -259,6 +259,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                                 model: (ConnectionModel {
                                     device_id: None,
                                     owner_node_id: None,
+                                    requester_is_owner: false,
                                     ..model
                                 })
                                 .into(),

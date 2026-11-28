@@ -5,7 +5,7 @@ import {
     SIGNALING_TYPE_CODE_AI_AGENT_OBJECT_CONTEXT_UPDATED,
     SIGNALING_TYPE_CODE_UPDATE_AI_AGENT_OBJECT_CONTEXT,
 } from '@/features/desk/constants';
-import type { SignalingSubscriber } from '@/features/desk/use-desk-signaling';
+import { signalingFailure, type SignalingSubscriber } from '@/features/desk/use-desk-signaling';
 
 export type AgentTerminalObjectRef = {
     token: string;
@@ -46,10 +46,13 @@ export function useAiAgentTerminalContext({ deskId, personalScope, subscribe, se
         if (timer.current !== null) window.clearTimeout(timer.current);
         timer.current = null;
         requestId.current = null;
-        const ack = message.signaling_data as { error?: string | null };
+        // A refused update is answered with the envelope failure and no ack.
+        const ack = message.signaling_data as { error?: string | null } | null;
+        const failure = signalingFailure(message);
+        const error = ack?.error ?? (failure || !ack ? failure?.message ?? 'failed' : null);
         setPending(false);
-        setAdded(!ack.error);
-        setError(ack.error ?? null);
+        setAdded(!error);
+        setError(error);
     }), [subscribe]);
 
     useEffect(() => () => {

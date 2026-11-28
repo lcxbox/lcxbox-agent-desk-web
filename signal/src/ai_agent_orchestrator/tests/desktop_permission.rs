@@ -297,6 +297,7 @@ async fn run_desktop_history_case(
                                 model: (ConnectionModel {
                                     device_id: Some("device".into()),
                                     owner_node_id: None,
+                                    requester_is_owner: false,
                                     ..model
                                 })
                                 .into(),

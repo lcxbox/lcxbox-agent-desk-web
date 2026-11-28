@@ -6,6 +6,7 @@ import {
     SIGNALING_TYPE_CODE_UPDATE_AI_AGENT_OBJECT_CONTEXT,
 } from '@/features/desk/constants';
 import type { SignalingSubscriber } from '@/features/desk/use-desk-signaling';
+import { deskErrorCodeEnum } from '@/services/types';
 
 import { useAiAgentTerminalContext } from './use-ai-agent-terminal-context';
 
@@ -67,6 +68,37 @@ describe('useAiAgentTerminalContext', () => {
         await waitFor(() => expect(result.current.pending).toBe(false));
         expect(result.current.added).toBe(true);
         expect(result.current.error).toBeNull();
+    });
+
+    it('ends the wait when its update is refused without an ack', async () => {
+        let subscriber: SignalingSubscriber | null = null;
+        const { result } = renderHook(() => useAiAgentTerminalContext({
+            deskId: 'desk-1',
+            subscribe: (handler) => {
+                subscriber = handler;
+                return () => { subscriber = null; };
+            },
+            sendMessage: vi.fn(() => 'refused-request'),
+        }));
+        act(() => {
+            result.current.attach({
+                token: 'opaque', snapshot_id: 'current', object_kind: 'terminal_output',
+                expires_at: '2030-01-01T00:00:00Z',
+            });
+        });
+        expect(result.current.pending).toBe(true);
+        const refusal = (requestId: string) => ({
+            request_id: requestId,
+            signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_OBJECT_CONTEXT_UPDATED,
+            signaling_data: null,
+            response_state: { error_code: deskErrorCodeEnum.PERMISSION_ERROR, message: 'not permitted by policy' },
+        });
+        act(() => subscriber?.(refusal('other-request')));
+        expect(result.current.pending).toBe(true);
+        act(() => subscriber?.(refusal('refused-request')));
+        await waitFor(() => expect(result.current.pending).toBe(false));
+        expect(result.current.added).toBe(false);
+        expect(result.current.error).toBe('not permitted by policy');
     });
 
     it('sends the terminal reference from this device to the current multi-device chat', () => {

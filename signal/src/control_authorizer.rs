@@ -34,7 +34,10 @@ use desk_agent_protocol::{AgentScope, Capability, RiskLevel};
 use desk_signal_facade::model::auth_context::{AuthContext, AuthKind};
 use desk_signal_facade::model::connection::{ConnectionState, SharedConnectionMap};
 use desk_signal_facade::model::signal::{RemoteDeskTypeEnum, SignalingModel, SignalingType};
-use desk_signal_facade::service::{ControlFrameAuthorizer, ControlFrameOutcome};
+use desk_signal_facade::service::{
+    ControlFrameAuthorizer, ControlFrameOutcome, RemoteAccessAdmissionAuthorizer,
+    RemoteAccessAdmissionOutcome, admit_remote_access,
+};
 use desk_utils::error::DeskErrorCode;
 
 use crate::model_provider;
@@ -53,6 +56,8 @@ pub const SINGLE_ACCOUNT_TOKEN_ID: i32 = 1;
 /// manager's `AUTHZ_TTL_SECS`; doubles as the wrapper replay window the edge
 /// enforces via `expires_at`.
 const AUTHZ_TTL_SECS: i64 = 300;
+/// The uniform refusal for an actor that does not own the target device.
+const NOT_PERMITTED: &str = "not permitted by policy";
 /// The orchestrator-layer permission gating AI Agent.
 const AI_AGENT_GRANT: &str = "ai.agent";
 /// The orchestrator-layer permission gating the Terminal AI Agent / completion.
@@ -422,8 +427,29 @@ impl ControlFrameAuthorizer for SignalControlAuthorizer {
         actor: &'a ConnectionState,
         connection_map: &'a SharedConnectionMap,
         model: &'a SignalingModel,
+        remote_access: Option<&'a dyn RemoteAccessAdmissionAuthorizer>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ControlFrameOutcome> + Send + 'a>> {
         Box::pin(async move {
+            // Owner gate first: only the cookie-authenticated single account owns
+            // the devices it reaches. An access-code session gets the same
+            // permission error for every AI frame, before the feature switch or
+            // the device lock could reveal anything about the target.
+            let Some(actor_user_id) = actor_user_id(&actor.auth_context) else {
+                return self
+                    .reject_frame(
+                        actor,
+                        model,
+                        DeskErrorCode::PERMISSION_ERROR,
+                        NOT_PERMITTED.into(),
+                    )
+                    .await;
+            };
+            // The owner is still bound by the target device's remote-access lock.
+            if let RemoteAccessAdmissionOutcome::Reject { code, message } =
+                admit_remote_access(remote_access, actor, connection_map, model).await
+            {
+                return self.reject_frame(actor, model, code, message).await;
+            }
             if model.signaling_type == SignalingType::ManageFileRecovery {
                 return ControlFrameOutcome::Reject {
                     code: DeskErrorCode::PERMISSION_ERROR,
@@ -484,19 +510,6 @@ impl ControlFrameAuthorizer for SignalControlAuthorizer {
                 }
                 return ControlFrameOutcome::Forward(model.clone());
             }
-
-            // Actor must be a cookie-authenticated control end (the single
-            // account); the server resolves this, the control end cannot fake it.
-            let Some(actor_user_id) = actor_user_id(&actor.auth_context) else {
-                return self
-                    .reject_frame(
-                        actor,
-                        model,
-                        DeskErrorCode::PERMISSION_ERROR,
-                        "AI frames require an authenticated operator".into(),
-                    )
-                    .await;
-            };
 
             if model.signaling_type == SignalingType::AskAiAgent && model.to_connection_id.is_none()
             {
@@ -844,7 +857,6 @@ mod tests {
                 }),
             },
             reason: Some("operator promoted a agent suggestion".to_string()),
-            org_id: None,
         })
         .unwrap();
         SignalingModel::new(
@@ -1164,6 +1176,214 @@ mod tests {
                 .granted
                 .contains(&Capability::DesktopInputFallbackConfirmed)
         );
+    }
+
+    mod owner_gate {
+        use super::*;
+        use actix_web::{FromRequest, body::MessageBody, test::TestRequest};
+        use desk_signal_facade::model::peer::{PeerInfo, SignalingPeer};
+        use desk_signal_facade::service::is_control_authorizer_frame;
+        use std::pin::Pin;
+        use std::sync::{Arc, Mutex};
+
+        const AI_FRAMES: [SignalingType; 19] = [
+            SignalingType::InvokeAgentCapability,
+            SignalingType::AskTerminalAiAgent,
+            SignalingType::CancelTerminalAiAgent,
+            SignalingType::GenerateTerminalCompletions,
+            SignalingType::PreviewExecution,
+            SignalingType::ControlExecution,
+            SignalingType::ResolveExecution,
+            SignalingType::DispatchComputerAction,
+            SignalingType::CancelComputerAction,
+            SignalingType::QueryComputerActionState,
+            SignalingType::AskAiAgent,
+            SignalingType::CancelAiAgent,
+            SignalingType::GetAiAgentCapabilities,
+            SignalingType::UpdateAiAgentContext,
+            SignalingType::UpdateAiAgentObjectContext,
+            SignalingType::SelectAiAgentSession,
+            SignalingType::RequestDocumentPreviewPage,
+            SignalingType::ManageScheduledTasks,
+            SignalingType::ManageFileRecovery,
+        ];
+
+        #[derive(Default)]
+        struct Locked {
+            calls: Mutex<usize>,
+        }
+
+        impl RemoteAccessAdmissionAuthorizer for Locked {
+            fn authorize<'a>(
+                &'a self,
+                _source: &'a ConnectionState,
+                _connections: &'a SharedConnectionMap,
+                _model: &'a SignalingModel,
+            ) -> Pin<Box<dyn std::future::Future<Output = RemoteAccessAdmissionOutcome> + Send + 'a>>
+            {
+                Box::pin(async move {
+                    *self.calls.lock().unwrap() += 1;
+                    RemoteAccessAdmissionOutcome::Reject {
+                        code: DeskErrorCode::REMOTE_ACCESS_LOCKED,
+                        message: "Remote access is locked by the host".into(),
+                    }
+                })
+            }
+        }
+
+        async fn actor(
+            map: &web::Data<SharedConnectionMap>,
+            auth_context: AuthContext,
+        ) -> (actix_web::body::BoxBody, ConnectionState) {
+            let req = TestRequest::get()
+                .insert_header(("upgrade", "websocket"))
+                .insert_header(("connection", "upgrade"))
+                .insert_header(("sec-websocket-version", "13"))
+                .insert_header(("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="))
+                .to_http_request();
+            let payload = web::Payload::from_request(&req, &mut actix_web::dev::Payload::None)
+                .await
+                .unwrap();
+            let (response, session, _) = actix_ws::handle(&req, payload).unwrap();
+            let (client_id, model) = SignalingPeer {
+                version_info: None,
+                peer: PeerInfo {
+                    remote_desk_type: RemoteDeskTypeEnum::Browser,
+                    operation_system: Default::default(),
+                    display_name: None,
+                },
+                server: None,
+            }
+            .into_connection_model("controller".into(), None);
+            let state = ConnectionState {
+                lifecycle: Default::default(),
+                client_id,
+                model: model.into(),
+                session: Arc::new(tokio::sync::RwLock::new(session)),
+                terminal_connection_ids: Default::default(),
+                request_callback_map: Default::default(),
+                device_code: None,
+                auth_context,
+            };
+            map.write().await.insert("controller".into(), state.clone());
+            (response.into_body(), state)
+        }
+
+        async fn next_text(body: &mut actix_web::body::BoxBody) -> Option<String> {
+            let bytes = tokio::time::timeout(
+                std::time::Duration::from_millis(200),
+                futures_util::future::poll_fn(|cx| Pin::new(&mut *body).poll_next(cx)),
+            )
+            .await
+            .ok()??
+            .ok()?;
+            let offset = match bytes[1] & 0x7f {
+                126 => 4,
+                127 => 10,
+                _ => 2,
+            };
+            Some(String::from_utf8(bytes[offset..].to_vec()).unwrap())
+        }
+
+        async fn authorizer(map: &web::Data<SharedConnectionMap>) -> SignalControlAuthorizer {
+            let db = crate::config::test_support::Database::connect("sqlite::memory:")
+                .await
+                .unwrap();
+            // The AI Agent switch is off: an owner-gate refusal must win over it.
+            SignalControlAuthorizer::new(
+                db,
+                map.clone(),
+                Arc::new(crate::ai_agent_gate::AiAgentGate::new(
+                    desk_agent_protocol::ai_agent::AiAgentSettings {
+                        revision: 1,
+                        enabled: false,
+                    },
+                )),
+            )
+        }
+
+        fn frame(signaling_type: SignalingType) -> SignalingModel {
+            SignalingModel::new(
+                "code-session-request",
+                signaling_type,
+                None,
+                Some("host".into()),
+                Some(serde_json::json!({})),
+                None,
+            )
+        }
+
+        #[actix_web::test]
+        async fn an_access_code_session_gets_a_permission_error_for_every_ai_frame() {
+            let map = web::Data::new(SharedConnectionMap::new());
+            let (mut body, actor) = actor(&map, AuthContext::code_session("principal")).await;
+            let authorizer = authorizer(&map).await;
+            let locked = Locked::default();
+            for signaling_type in AI_FRAMES {
+                assert!(is_control_authorizer_frame(signaling_type));
+                let model = frame(signaling_type);
+                match authorizer
+                    .authorize(&actor, &map, &model, Some(&locked))
+                    .await
+                {
+                    ControlFrameOutcome::Reject { code, message } => {
+                        assert_eq!(code, DeskErrorCode::PERMISSION_ERROR, "{signaling_type:?}");
+                        assert_eq!(message, NOT_PERMITTED);
+                    }
+                    // Requests with a typed failure payload are answered
+                    // directly with that payload.
+                    ControlFrameOutcome::Handled => {
+                        let reply = next_text(&mut body).await.unwrap();
+                        let reply_model: SignalingModel = serde_json::from_str(&reply).unwrap();
+                        assert_eq!(reply_model.request_id, "code-session-request");
+                        assert_eq!(
+                            Some(reply_model.signaling_type),
+                            desk_signal_facade::service::response_type_for_request(signaling_type)
+                        );
+                        assert!(reply.contains(NOT_PERMITTED), "{signaling_type:?}: {reply}");
+                        assert!(!reply.contains("disabled"), "{signaling_type:?}: {reply}");
+                    }
+                    ControlFrameOutcome::Forward(_) => {
+                        panic!("{signaling_type:?} was forwarded for a code session")
+                    }
+                }
+            }
+            // The lock state is never consulted for a non-owner.
+            assert_eq!(*locked.calls.lock().unwrap(), 0);
+        }
+
+        #[actix_web::test]
+        async fn the_owner_is_still_bound_by_the_device_lock() {
+            let map = web::Data::new(SharedConnectionMap::new());
+            let (_body, actor) = actor(
+                &map,
+                AuthContext::cookie(SINGLE_ACCOUNT_USER_ID, RemoteDeskTypeEnum::Browser),
+            )
+            .await;
+            let authorizer = authorizer(&map).await;
+            let locked = Locked::default();
+            for signaling_type in [
+                SignalingType::PreviewExecution,
+                SignalingType::ResolveExecution,
+                SignalingType::ControlExecution,
+            ] {
+                assert!(matches!(
+                    authorizer
+                        .authorize(&actor, &map, &frame(signaling_type), Some(&locked))
+                        .await,
+                    ControlFrameOutcome::Reject { code, .. }
+                        if code == DeskErrorCode::REMOTE_ACCESS_LOCKED
+                ));
+            }
+            assert_eq!(*locked.calls.lock().unwrap(), 3);
+            // Without a lock admission the owner's resolve relays to the host.
+            assert!(matches!(
+                authorizer
+                    .authorize(&actor, &map, &frame(SignalingType::ResolveExecution), None)
+                    .await,
+                ControlFrameOutcome::Forward(_)
+            ));
+        }
     }
 
     #[test]

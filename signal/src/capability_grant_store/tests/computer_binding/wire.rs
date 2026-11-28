@@ -104,6 +104,7 @@ async fn real_socket_observer_rejects_wrong_subject_and_frame_then_commits_origi
                                 model: (ConnectionModel {
                                     device_id: None,
                                     owner_node_id: None,
+                                    requester_is_owner: false,
                                     ..model
                                 })
                                 .into(),

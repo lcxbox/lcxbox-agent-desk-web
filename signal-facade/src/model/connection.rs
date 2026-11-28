@@ -27,6 +27,11 @@ pub struct ConnectionModel {
     /// cross-instance routing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_node_id: Option<String>,
+    /// Whether the requesting user owns this device; a UI hint only, grants no
+    /// authority. Hosts set it only on the copy served to that requester, never
+    /// on the shared connection registry.
+    #[serde(default)]
+    pub requester_is_owner: bool,
 }
 
 /// Selector for which connections a `FetchConnections` request wants.
@@ -511,6 +516,7 @@ mod tests {
             ai_agent_settings: None,
             device_id: None,
             owner_node_id: None,
+            requester_is_owner: false,
         };
         let json = serde_json::to_string(&model).unwrap();
         assert!(!json.contains("device_id"));
@@ -535,6 +541,7 @@ mod tests {
             ai_agent_settings: None,
             device_id: Some("11111111-1111-4111-8111-111111111111".into()),
             owner_node_id: Some("node-a".into()),
+            requester_is_owner: false,
         };
         let json = serde_json::to_string(&model).unwrap();
         let back: ConnectionModel = serde_json::from_str(&json).unwrap();

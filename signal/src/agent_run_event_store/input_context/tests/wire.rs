@@ -128,6 +128,7 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
                                     model: (ConnectionModel {
                                         device_id: None,
                                         owner_node_id: None,
+                                        requester_is_owner: false,
                                         ..model
                                     })
                                     .into(),

@@ -145,9 +145,17 @@ async fn offline_unknown_deleted_and_unavailable_directory_have_distinct_results
         desk_utils::error::DeskErrorCode::SYSTEM_ERROR.code()
     );
     // The online path depends only on the already-published identity index.
+    let served = body(device_connection(&db, &map, &lifecycle, "online").await).await;
+    assert_eq!(served["code"], 0);
+    // Only the copy served to the owner carries the owner hint; the shared
+    // registry model that code-session projections read stays unmarked.
+    assert_eq!(served["data"]["requester_is_owner"], true);
     assert_eq!(
-        body(device_connection(&db, &map, &lifecycle, "online").await).await["code"],
-        0
+        map.read()
+            .await
+            .current_oss_server("online")
+            .map(|state| state.model.requester_is_owner),
+        Some(false)
     );
     assert!(lifecycle.slots.lock().unwrap().is_empty());
 }

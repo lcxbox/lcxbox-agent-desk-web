@@ -121,7 +121,6 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
                 tool_call_id: format!("call-{index}"),
                 event_id: event,
                 chain_id: session.chain_id.clone(),
-                resolution_org_id: None,
                 since: "now".into(),
             });
     }
@@ -309,7 +308,6 @@ async fn work_continuation_keeps_history_and_tools_and_drains_seen_results() {
             tool_call_id: "call-1".into(),
             event_id: "completed-1".into(),
             chain_id: session.chain_id.clone(),
-            resolution_org_id: None,
             since: "now".into(),
         });
     *sess.inner.borrow_mut() = Some(session);

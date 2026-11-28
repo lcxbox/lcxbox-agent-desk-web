@@ -361,20 +361,72 @@ pub enum ControlFrameOutcome {
     Handled,
 }
 
-/// Authorizes (and optionally wraps) the control-end AI frames
-/// (`AgentRequest` / `Diagnose` / `ConfirmExec`) during relay. The manager
-/// implements this as the central policy decision point: it resolves the actor
-/// (the sending `actor` connection) and the target host (looked up in
-/// `connection_map`), evaluates the policy matrix, and wraps the frame in an
-/// `AuthorizedControlPayload`. The signal server leaves this unset (no central
-/// PDP), so frames relay unwrapped.
+/// The control-end AI frames the signaling handler routes through
+/// [`ControlFrameAuthorizer`]. Membership is decided by signaling type alone, never
+/// by `response_state`, so a frame cannot leave the authorizer path by carrying a
+/// response state. Kept in lock-step with the handler's authorizer dispatch arm.
+pub fn is_control_authorizer_frame(t: SignalingType) -> bool {
+    matches!(
+        t,
+        SignalingType::InvokeAgentCapability
+            | SignalingType::AskTerminalAiAgent
+            | SignalingType::CancelTerminalAiAgent
+            | SignalingType::GenerateTerminalCompletions
+            | SignalingType::PreviewExecution
+            | SignalingType::ControlExecution
+            | SignalingType::ResolveExecution
+            | SignalingType::DispatchComputerAction
+            | SignalingType::CancelComputerAction
+            | SignalingType::QueryComputerActionState
+            | SignalingType::AskAiAgent
+            | SignalingType::CancelAiAgent
+            | SignalingType::GetAiAgentCapabilities
+            | SignalingType::UpdateAiAgentContext
+            | SignalingType::UpdateAiAgentObjectContext
+            | SignalingType::SelectAiAgentSession
+            | SignalingType::RequestDocumentPreviewPage
+            | SignalingType::ManageScheduledTasks
+            | SignalingType::ManageFileRecovery
+    )
+}
+
+/// Authorizes (and optionally wraps) the control-end AI frames listed by
+/// [`is_control_authorizer_frame`] during relay. Each host implements it as its
+/// central policy decision point: it resolves the actor (the sending `actor`
+/// connection) and the target host (looked up in `connection_map`), requires the
+/// actor to own the target device, then applies the device remote-access lock
+/// and wraps the frame in an `AuthorizedControlPayload`.
+///
+/// The handler does not run its generic lock pre-check for these frames when an
+/// authorizer is installed. It passes its lock admission as `remote_access`
+/// instead, so the authorizer decides ownership before the lock and a non-owner
+/// never learns the lock state; see [`admit_remote_access`].
+///
+/// A `Reject` for a request-type frame is answered with the request's registered
+/// response type, the original `request_id` and the reject code; a `Reject` for a
+/// command-type frame is dropped and logged.
 pub trait ControlFrameAuthorizer: Send + Sync {
     fn authorize<'a>(
         &'a self,
         actor: &'a ConnectionState,
         connection_map: &'a SharedConnectionMap,
         model: &'a SignalingModel,
+        remote_access: Option<&'a dyn RemoteAccessAdmissionAuthorizer>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ControlFrameOutcome> + Send + 'a>>;
+}
+
+/// Run the handler's remote-access lock admission for one frame from inside a
+/// [`ControlFrameAuthorizer`]. A handler without a lock admission allows.
+pub async fn admit_remote_access(
+    remote_access: Option<&dyn RemoteAccessAdmissionAuthorizer>,
+    actor: &ConnectionState,
+    connection_map: &SharedConnectionMap,
+    model: &SignalingModel,
+) -> RemoteAccessAdmissionOutcome {
+    match remote_access {
+        Some(admission) => admission.authorize(actor, connection_map, model).await,
+        None => RemoteAccessAdmissionOutcome::Allow,
+    }
 }
 
 // ====== AccessGrantAuthorizer (RequestRemoteAccess capability-ceiling stamp) ======

@@ -70,6 +70,7 @@ async fn controller_replays_before_readiness_and_rejects_changed_target_without_
             model: (ConnectionModel {
                 device_id: None,
                 owner_node_id: None,
+                requester_is_owner: false,
                 ..model
             })
             .into(),

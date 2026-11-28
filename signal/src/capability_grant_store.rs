@@ -2769,7 +2769,6 @@ mod tests {
                 tool_call_id: finished.tool_call_id.clone(),
                 event_id: finished.event_id.clone(),
                 chain_id: session.chain_id.clone(),
-                resolution_org_id: None,
                 since: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
             });
         assert_eq!(

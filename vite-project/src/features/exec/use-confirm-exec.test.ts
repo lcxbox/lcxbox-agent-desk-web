@@ -18,6 +18,7 @@ import {
     SIGNALING_TYPE_CODE_EXECUTION_STATE_REPORTED,
     SIGNALING_TYPE_CODE_RESOLVE_EXECUTION,
 } from '../desk/constants';
+import { deskErrorCodeEnum } from '@/services/types';
 
 let nextId = 0;
 const sendMessage = vi.fn(() => `req-${++nextId}`);
@@ -67,6 +68,18 @@ function resultFrame(payload: ExecResultPayload): SignalingMessage {
     };
 }
 
+function refusal(signalingType: number, requestId: string): SignalingMessage {
+    return {
+        request_id: requestId,
+        signaling_type: signalingType,
+        signaling_data: null,
+        response_state: {
+            error_code: deskErrorCodeEnum.PERMISSION_ERROR,
+            message: 'not permitted by policy',
+        },
+    };
+}
+
 function executablePreview(): ExecPreview {
     return {
         exec_request_id: 'exec-1',
@@ -85,7 +98,7 @@ function executablePreview(): ExecPreview {
     };
 }
 
-function render(orgId?: number, acceptUnsolicitedPreviews = false) {
+function render(acceptUnsolicitedPreviews = false) {
     // Controllable signaling subscription: `feed` synchronously delivers a
     // message to the hook's registered handler, mirroring the real lossless
     // fan-out. Call sites already wrap `feed` in `act(...)`.
@@ -100,7 +113,6 @@ function render(orgId?: number, acceptUnsolicitedPreviews = false) {
         deskId: 'desk-1',
         subscribe,
         sendMessage,
-        orgId,
         acceptUnsolicitedPreviews,
     };
     const hook = renderHook((p: typeof props) => useConfirmExec(p), { initialProps: props });
@@ -116,7 +128,7 @@ describe('useConfirmExec', () => {
         act(() => disabled.feed(previewFrame('agent-preview', executablePreview())));
         expect(disabled.hook.result.current.entries).toEqual({});
 
-        const enabled = render(undefined, true);
+        const enabled = render(true);
         act(() => enabled.feed({
             ...previewFrame('agent-preview', executablePreview()),
             to_connection_id: 'browser-connection-1',
@@ -162,20 +174,60 @@ describe('useConfirmExec', () => {
         expect(payload.operation.input.params.sandbox_mode).toBe('unrestricted');
     });
 
-    it('carries the org hint in the ConfirmExec payload when set, and omits it otherwise', () => {
-        // Org view: org_id rides the wire so a non-owner is adjudicated against it.
-        const org = render(9);
-        act(() => org.hook.result.current.requestPreview(0, input));
-        const orgPayload = sendMessage.mock.calls[0][1] as { org_id?: number };
-        expect(orgPayload.org_id).toBe(9);
+    it('never carries an organization in the ConfirmExec payload', () => {
+        const { hook } = render();
+        act(() => hook.result.current.requestPreview(0, input));
+        const payload = sendMessage.mock.calls[0][1] as Record<string, unknown>;
+        expect(Object.keys(payload).sort()).toEqual(['operation', 'reason']);
+    });
 
-        // Personal view: no org_id, so the open-source server and personal subject
-        // behave identically.
-        sendMessage.mockClear();
-        const personal = render();
-        act(() => personal.hook.result.current.requestPreview(0, input));
-        const personalPayload = sendMessage.mock.calls[0][1] as { org_id?: number };
-        expect(personalPayload.org_id).toBeUndefined();
+    it('ends the preview wait on a refusal for its pending request', () => {
+        const { hook, feed } = render();
+        act(() => hook.result.current.requestPreview(0, input));
+        // A refusal for another request leaves the row waiting.
+        act(() => feed(refusal(SIGNALING_TYPE_CODE_EXECUTION_PREVIEW_GENERATED, 'req-other')));
+        expect(hook.result.current.entries[0].phase).toBe('previewing');
+        // A refusal of a different response type with the same id does too.
+        act(() => feed(refusal(SIGNALING_TYPE_CODE_EXECUTION_COMPLETED, 'req-1')));
+        expect(hook.result.current.entries[0].phase).toBe('previewing');
+
+        act(() => feed(refusal(SIGNALING_TYPE_CODE_EXECUTION_PREVIEW_GENERATED, 'req-1')));
+        expect(hook.result.current.entries[0].phase).toBe('error');
+        expect(hook.result.current.entries[0].error).toBe('not permitted by policy');
+    });
+
+    it('ends the dispatch wait on a refusal of the approval', () => {
+        const { hook, feed } = render();
+        act(() => hook.result.current.requestPreview(0, input));
+        act(() => feed(previewFrame('req-1', executablePreview())));
+        act(() => hook.result.current.approve(0));
+        const generation = hook.result.current.entries[0].executionGeneration as string;
+        expect(hook.result.current.entries[0].phase).toBe('dispatching');
+
+        act(() => feed(refusal(SIGNALING_TYPE_CODE_EXECUTION_COMPLETED, generation)));
+        expect(hook.result.current.entries[0].phase).toBe('error');
+        expect(hook.result.current.entries[0].error).toBe('not permitted by policy');
+        // The row no longer routes a late result for its execution.
+        act(() => feed(resultFrame({
+            exec_request_id: 'exec-1',
+            outcome: { status: 'err', data: { kind: 'internal', message: 'late', retryable: false, safe_for_model: true } },
+        })));
+        expect(hook.result.current.entries[0].error).toBe('not permitted by policy');
+    });
+
+    it('withdraws a stop request when the control frame is refused', () => {
+        const { hook, feed } = render();
+        act(() => hook.result.current.requestPreview(0, input));
+        act(() => feed(previewFrame('req-1', executablePreview())));
+        act(() => hook.result.current.approve(0));
+        act(() => hook.result.current.cancel(0));
+        expect(hook.result.current.entries[0].cancelRequested).toBe(true);
+        const controlRequest = sendMessage.mock.results.at(-1)?.value as string;
+
+        act(() => feed(refusal(SIGNALING_TYPE_CODE_EXECUTION_STATE_REPORTED, controlRequest)));
+        expect(hook.result.current.entries[0].cancelRequested).toBe(false);
+        expect(hook.result.current.entries[0].error).toBe('not permitted by policy');
+        expect(hook.result.current.entries[0].phase).toBe('dispatching');
     });
 
     it('marks a non-executable (blocked) preview as an error with the reason', () => {

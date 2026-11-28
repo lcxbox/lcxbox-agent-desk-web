@@ -96,6 +96,7 @@ async fn browser_wire_case_inner() {
                                 model: (ConnectionModel {
                                     device_id: None,
                                     owner_node_id: None,
+                                    requester_is_owner: false,
                                     ..model
                                 })
                                 .into(),

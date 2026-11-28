@@ -3,7 +3,11 @@ import {
     SIGNALING_TYPE_CODE_GENERATE_TERMINAL_COMPLETIONS,
     SIGNALING_TYPE_CODE_TERMINAL_COMPLETIONS_GENERATED,
 } from '../desk/constants';
-import type { SignalingMessage, SignalingSubscriber } from '../desk/use-desk-signaling';
+import {
+    signalingFailure,
+    type SignalingMessage,
+    type SignalingSubscriber,
+} from '../desk/use-desk-signaling';
 import type { ExecDecision, RiskLevel, AgentError } from './use-terminal-ai-agent';
 import type { AiProvenance } from '@/components/ai-generated-mark';
 
@@ -205,6 +209,15 @@ export function useTerminalComplete({
         const handle = (message: SignalingMessage) => {
             if (message.signaling_type !== SIGNALING_TYPE_CODE_TERMINAL_COMPLETIONS_GENERATED) return;
             const result = message.signaling_data as TerminalCompleteResult | null;
+            // A refused ask is answered without a result: stop waiting, stay quiet.
+            if (!result && signalingFailure(message) && message.request_id
+                && message.request_id === activeRequestRef.current) {
+                activeRequestRef.current = null;
+                setCompletions([]);
+                setCompletionPrefix('');
+                setProvenance(null);
+                return;
+            }
             if (!result || result.request_id !== activeRequestRef.current) return;
             activeRequestRef.current = null;
             if (result.error) {

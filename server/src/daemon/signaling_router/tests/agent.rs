@@ -157,7 +157,6 @@ async fn ai_agent_switch_rejects_new_capability_work_before_dispatch() {
             }),
         },
         reason: None,
-        org_id: None,
     })
     .unwrap();
 
@@ -227,7 +226,6 @@ async fn invoke_agent_capability_valid_forwards_with_server_injected_fields() {
             }),
         },
         reason: Some("diagnose cpu".to_string()),
-        org_id: None,
     };
     let raw = serde_json::to_value(&req).unwrap();
     handle_invoke_agent_capability_inbound(&ctx, &invoke_agent_capability_model(raw))
@@ -272,7 +270,6 @@ async fn invoke_agent_capability_without_local_gateway_proceeds_to_authorization
             }),
         },
         reason: None,
-        org_id: None,
     };
     let raw = serde_json::to_value(&req).unwrap();
     handle_invoke_agent_capability_inbound(&ctx, &invoke_agent_capability_model(raw))

@@ -8,7 +8,11 @@ import {
     SIGNALING_TYPE_CODE_EXECUTION_STATE_REPORTED,
     SIGNALING_TYPE_CODE_RESOLVE_EXECUTION,
 } from '../desk/constants';
-import type { SignalingMessage, SignalingSubscriber } from '../desk/use-desk-signaling';
+import {
+    signalingFailure,
+    type SignalingMessage,
+    type SignalingSubscriber,
+} from '../desk/use-desk-signaling';
 import {
     ExecPtyClient,
     type PtyCarrierPhase,
@@ -213,13 +217,6 @@ type UseConfirmExecProps = {
         connectionId?: string,
         requestId?: string,
     ) => string;
-    /** Manager-only active-organization hint. Set only in the console's org view;
-     *  omitted (undefined) by the personal view and the open-source control end, so
-     *  no `org_id` rides the wire and the request resolves against the personal
-     *  subject. The manager validates it (membership + the org's device-access
-     *  grant) before adjudicating the exec against that single org, and a non-owner
-     *  must carry it — the server otherwise denies with a generic permission error. */
-    orgId?: number;
     /** Stable manager device handle used only to route the short-lived carrier. */
     deviceId?: string;
     /** Accept server-originated previews that were not initiated by requestPreview.
@@ -240,7 +237,6 @@ export function useConfirmExec({
     deskId,
     subscribe,
     sendMessage,
-    orgId,
     deviceId,
     acceptUnsolicitedPreviews = false,
 }: UseConfirmExecProps) {
@@ -254,6 +250,9 @@ export function useConfirmExec({
     // Map execution generation -> row index, so the host's lifecycle frames and
     // state replies land on the row that asked for that one dispatch.
     const generationToRow = useRef<Record<string, number>>({});
+    // Map an in-flight ExecControl request_id -> row index, so a refused cancel or
+    // state query settles the row that asked for it.
+    const controlReqToRow = useRef<Record<string, number>>({});
     const ptyClients = useRef(new Map<number, ExecPtyClient>());
     const nextServerRow = useRef(-1);
 
@@ -280,10 +279,6 @@ export function useConfirmExec({
                     },
                 },
                 reason: input.reason,
-                // Manager-only org hint; undefined omits it from the wire so the
-                // open-source single-instance desk-server (which ignores it) and the
-                // personal view behave identically.
-                org_id: orgId ?? undefined,
             };
             const requestId = sendMessage(SIGNALING_TYPE_CODE_PREVIEW_EXECUTION, data, deskId);
             previewReqToRow.current[requestId] = rowIndex;
@@ -304,7 +299,7 @@ export function useConfirmExec({
                 },
             }));
         },
-        [deskId, sendMessage, orgId],
+        [deskId, sendMessage],
     );
 
     const approve = useCallback(
@@ -448,7 +443,9 @@ export function useConfirmExec({
                 action: 'cancel',
                 requested_by: 'control-end',
             };
-            sendMessage(SIGNALING_TYPE_CODE_CONTROL_EXECUTION, payload, deskId);
+            controlReqToRow.current[
+                sendMessage(SIGNALING_TYPE_CODE_CONTROL_EXECUTION, payload, deskId)
+            ] = rowIndex;
             // The row is not moved to a finished phase: a stop that was asked for
             // is not a stop that happened, and only the host's own result says
             // whether — and how far — the command ran.
@@ -469,7 +466,9 @@ export function useConfirmExec({
                 execution_generation: entry.executionGeneration,
                 action: 'query_state',
             };
-            sendMessage(SIGNALING_TYPE_CODE_CONTROL_EXECUTION, payload, deskId);
+            controlReqToRow.current[
+                sendMessage(SIGNALING_TYPE_CODE_CONTROL_EXECUTION, payload, deskId)
+            ] = rowIndex;
         },
         [deskId, entries, sendMessage],
     );
@@ -496,6 +495,13 @@ export function useConfirmExec({
         // ExecResult is delivered in order, so two frames arriving in one
         // tick can no longer coalesce away.
         const handle = (message: SignalingMessage) => {
+            // A refused request carries no payload: settle the row whose pending
+            // request it answers instead of waiting for a frame that never comes.
+            const failure = signalingFailure(message);
+            if (failure && !message.signaling_data && message.request_id) {
+                refuse(message.signaling_type, message.request_id, failure.message ?? 'Request refused');
+                return;
+            }
             if (message.signaling_type === SIGNALING_TYPE_CODE_EXECUTION_PREVIEW_GENERATED) {
                 const preview = message.signaling_data as ExecPreview | null;
                 const reqId = message.request_id;
@@ -562,6 +568,7 @@ export function useConfirmExec({
 
             if (message.signaling_type === SIGNALING_TYPE_CODE_EXECUTION_STATE_REPORTED) {
                 const payload = message.signaling_data as ExecStateReplyPayload | null;
+                if (message.request_id) delete controlReqToRow.current[message.request_id];
                 if (!payload) return;
                 const rowIndex = generationToRow.current[payload.execution_generation];
                 if (rowIndex === undefined) return;
@@ -612,6 +619,48 @@ export function useConfirmExec({
                 delete execIdToRow.current[payload.exec_request_id];
                 settle(rowIndex, payload.outcome);
             }
+        };
+        // Stop routing every frame of a row whose request was refused.
+        const forgetRow = (rowIndex: number) => {
+            ptyClients.current.get(rowIndex)?.dispose();
+            ptyClients.current.delete(rowIndex);
+            for (const map of [execIdToRow.current, generationToRow.current, controlReqToRow.current]) {
+                for (const [key, row] of Object.entries(map)) {
+                    if (row === rowIndex) delete map[key];
+                }
+            }
+        };
+        // End the wait of the pending request a refusal answers, matched by its
+        // expected response type and request id. Unrelated refusals are ignored.
+        const refuse = (signalingType: number, requestId: string, error: string) => {
+            if (signalingType === SIGNALING_TYPE_CODE_EXECUTION_STATE_REPORTED) {
+                const rowIndex = controlReqToRow.current[requestId];
+                if (rowIndex === undefined) return;
+                delete controlReqToRow.current[requestId];
+                // A refused cancel or query does not say anything about the
+                // command itself; only the stop request is withdrawn.
+                setEntries((prev) => {
+                    const entry = prev[rowIndex];
+                    if (!entry) return prev;
+                    return { ...prev, [rowIndex]: { ...entry, cancelRequested: false, error } };
+                });
+                return;
+            }
+            let rowIndex: number | undefined;
+            if (signalingType === SIGNALING_TYPE_CODE_EXECUTION_PREVIEW_GENERATED) {
+                rowIndex = previewReqToRow.current[requestId];
+                delete previewReqToRow.current[requestId];
+            } else if (signalingType === SIGNALING_TYPE_CODE_EXECUTION_COMPLETED) {
+                rowIndex = generationToRow.current[requestId];
+            }
+            if (rowIndex === undefined) return;
+            const row = rowIndex;
+            forgetRow(row);
+            setEntries((prev) => {
+                const entry = prev[row];
+                if (!entry || entry.phase === 'done') return prev;
+                return { ...prev, [row]: { ...entry, phase: 'error', error } };
+            });
         };
         // Settle a row from its outcome, delivered live or replayed from the
         // host's terminal state report; whichever arrives first wins.

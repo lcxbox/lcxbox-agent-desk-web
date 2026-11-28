@@ -177,6 +177,7 @@ impl SignalingPeer {
             ai_agent_settings,
             device_id: client_id.clone(),
             owner_node_id: None,
+            requester_is_owner: false,
         };
         (client_id, model)
     }

@@ -7,7 +7,11 @@ import {
     SIGNALING_TYPE_CODE_CANCEL_TERMINAL_AI_AGENT,
 } from '../desk/constants';
 import type { AiProvenance } from '@/components/ai-generated-mark';
-import type { SignalingMessage, SignalingSubscriber } from '../desk/use-desk-signaling';
+import {
+    signalingFailure,
+    type SignalingMessage,
+    type SignalingSubscriber,
+} from '../desk/use-desk-signaling';
 
 // Wire types — mirror `desk_agent_protocol::terminal_ai_agent`. They ride the
 // `TerminalAiAgent{Ask,Event,Cancel}` signaling types as `signaling_data`; like
@@ -308,6 +312,21 @@ export function useTerminalAiAgent({
         const handle = (message: SignalingMessage) => {
             if (message.signaling_type !== SIGNALING_TYPE_CODE_TERMINAL_AI_AGENT_UPDATED) return;
             const event = message.signaling_data as TerminalAiAgentEvent | null;
+            // A refused ask is answered without an event: end the run it answers.
+            const failure = signalingFailure(message);
+            if (!event && failure && message.request_id
+                && message.request_id === activeRequestRef.current) {
+                activeRequestRef.current = null;
+                setState((prev) => ({
+                    ...prev,
+                    phase: 'error',
+                    partialText: '',
+                    error: failure.message ?? 'agent failed',
+                    errorCode: failure.code,
+                    retractionReason: null,
+                }));
+                return;
+            }
             if (!event || event.request_id !== activeRequestRef.current) return;
             // Ignore stale / replayed frames.
             if (event.seq <= lastSeqRef.current) return;

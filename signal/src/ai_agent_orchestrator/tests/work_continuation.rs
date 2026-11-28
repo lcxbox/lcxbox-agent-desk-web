@@ -104,6 +104,7 @@ async fn finished_command_continues_with_history_and_tools_then_drains_its_trigg
             model: (ConnectionModel {
                 device_id: None,
                 owner_node_id: None,
+                requester_is_owner: false,
                 ..model
             })
             .into(),

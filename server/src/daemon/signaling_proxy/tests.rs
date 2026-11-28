@@ -1158,7 +1158,6 @@ fn wrapped_confirm_exec_model(request_id: &str, audience: &str) -> SignalingMode
                 }),
             },
             reason: Some("operator promoted a agent suggestion".to_string()),
-            org_id: None,
         },
         authz: block(request_id, audience),
     };

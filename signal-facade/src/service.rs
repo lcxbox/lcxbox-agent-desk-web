@@ -172,6 +172,20 @@ pub(crate) fn is_owner_plane_management_frame(t: SignalingType) -> bool {
     )
 }
 
+/// Client-inbound frames a dedicated terminal socket accepts: a local
+/// heartbeat (no target) and terminal input / resize addressed to the device
+/// connection resolved at the terminal handshake. Everything else, including
+/// every AI frame, is refused on that socket.
+pub(crate) fn terminal_socket_accepts(model: &SignalingModel, target_connection_id: &str) -> bool {
+    match model.signaling_type {
+        SignalingType::SendHeartbeat => model.to_connection_id.is_none(),
+        SignalingType::SendTerminalInput | SignalingType::ResizeTerminal => {
+            model.to_connection_id.as_deref() == Some(target_connection_id)
+        }
+        _ => false,
+    }
+}
+
 mod contracts;
 pub use contracts::*;
 
@@ -250,6 +264,10 @@ pub struct SignalingHandler<U: SignalingUser> {
     /// instance via the connection-location registry); `None` in the signal server,
     /// where a local miss is a genuine "connection not found" (single instance).
     pub peer_relay: Option<Arc<dyn PeerFrameRelay>>,
+    /// Device connection resolved at a dedicated terminal socket's handshake.
+    /// `Some` marks this handler as a terminal socket: it then accepts only the
+    /// frames allowed by [`terminal_socket_accepts`] and refuses the rest.
+    pub terminal_target_connection_id: Option<String>,
 }
 
 impl<U: SignalingUser> Drop for SignalingHandler<U> {
@@ -481,6 +499,7 @@ impl<U: SignalingUser> SignalingHandler<U> {
             host_remote_access_controller: None,
             fetch_connections_resolver: None,
             peer_relay: None,
+            terminal_target_connection_id: None,
         })
     }
 
@@ -618,6 +637,54 @@ impl<U: SignalingUser> SignalingHandler<U> {
     pub fn with_peer_relay(mut self, relay: Arc<dyn PeerFrameRelay>) -> Self {
         self.peer_relay = Some(relay);
         self
+    }
+
+    /// Mark this handler as a dedicated terminal socket bound to the device
+    /// connection resolved at its handshake. Client-inbound frames are then
+    /// limited to a local heartbeat and terminal input / resize addressed to
+    /// `target_connection_id`; every other frame, including all AI frames, is
+    /// refused with a business error and never forwarded. Frames the host writes
+    /// itself (start, close, output) do not pass through this check.
+    pub fn with_terminal_target(mut self, target_connection_id: String) -> Self {
+        self.terminal_target_connection_id = Some(target_connection_id);
+        self
+    }
+
+    /// Refuse one inbound frame. A request is answered with its registered
+    /// response type, its original `request_id` and `code`, so the sender settles
+    /// its pending request; any other frame has no response and is dropped.
+    async fn refuse_inbound(
+        &self,
+        model: &SignalingModel,
+        code: DeskErrorCode,
+        message: &str,
+    ) -> Result<MessageControl, DeskSignalFacadeError> {
+        let response_type = (contracts::signaling_role(model.signaling_type)
+            == contracts::SignalingRole::Request)
+            .then(|| contracts::response_type_for_request(model.signaling_type))
+            .flatten();
+        match response_type {
+            Some(response_type) => {
+                let reply = SignalingModel::error(
+                    &model.request_id,
+                    response_type,
+                    None,
+                    None,
+                    code,
+                    message,
+                )?;
+                self.connection_state
+                    .send_response(model.to_connection_id.clone(), &reply)
+                    .await?;
+            }
+            None => log::warn!(
+                "Dropping refused {} from connection {}: error_code={}",
+                model.signaling_type,
+                self.connection_state.model.connection_id,
+                code.code()
+            ),
+        }
+        Ok(MessageControl::Continue)
     }
 
     /// Forward a signaling message to target peer
@@ -759,6 +826,17 @@ impl<U: SignalingUser> SignalingHandler<U> {
         self.connection_state.ensure_active()?;
         log::debug!("Received signaling text: {} bytes", text.len());
         let signaling_model = serde_json::from_str::<SignalingModel>(&text)?;
+        if let Some(target) = self.terminal_target_connection_id.as_deref()
+            && !terminal_socket_accepts(&signaling_model, target)
+        {
+            return self
+                .refuse_inbound(
+                    &signaling_model,
+                    DeskErrorCode::PERMISSION_ERROR,
+                    "terminal connections carry only terminal input",
+                )
+                .await;
+        }
         if self.connection_state.auth_context.auth_kind
             == crate::model::auth_context::AuthKind::CookieAuth
             && contracts::signaling_role(signaling_model.signaling_type)
@@ -769,7 +847,13 @@ impl<U: SignalingUser> SignalingHandler<U> {
                 "browser connections cannot originate response-only signaling types",
             );
         }
-        if signaling_model.is_request()
+        // Frames routed to an installed control authorizer are lock-checked by
+        // that authorizer after it decides ownership; every other frame keeps
+        // the generic pre-check here.
+        let lock_checked_by_authorizer = self.control_authorizer.is_some()
+            && is_control_authorizer_frame(signaling_model.signaling_type);
+        if !lock_checked_by_authorizer
+            && signaling_model.is_request()
             && remote_access_frame_requires_unlocked(signaling_model.signaling_type)
             && let Some(authorizer) = self.remote_access_admission_authorizer.clone()
         {
@@ -1290,10 +1374,11 @@ impl<U: SignalingUser> SignalingHandler<U> {
                 }
             }
 
-            // AI control-end → host request frames. In the manager these pass
-            // through the central policy decision point, which authorizes and
-            // wraps them in an `AuthorizedControlPayload`; in the signal server
-            // (no authorizer) they relay unwrapped, exactly like before.
+            // AI control-end → host request frames (`is_control_authorizer_frame`).
+            // With a control authorizer installed they pass through the host's
+            // central policy decision point, which checks ownership, then the
+            // remote-access lock, then authorizes and wraps them in an
+            // `AuthorizedControlPayload`; without one they relay unwrapped.
             //
             // `DiagnoseCancel` is included so the manager can run it centrally:
             // diagnosis is orchestrated on the manager (thin-edge model), so a
@@ -1329,12 +1414,17 @@ impl<U: SignalingUser> SignalingHandler<U> {
             | SignalingType::ManageFileRecovery => {
                 let to_forward = if let Some(authorizer) = self.control_authorizer.clone() {
                     match authorizer
-                        .authorize(&self.connection_state, &self.connection_map, &signaling_model)
+                        .authorize(
+                            &self.connection_state,
+                            &self.connection_map,
+                            &signaling_model,
+                            self.remote_access_admission_authorizer.as_deref(),
+                        )
                         .await
                     {
                         ControlFrameOutcome::Forward(m) => m,
                         ControlFrameOutcome::Reject { code, message } => {
-                            return DeskSignalFacadeError::custom_error(code, &message);
+                            return self.refuse_inbound(&signaling_model, code, &message).await;
                         }
                         // The authorizer ran the frame itself (manager-side
                         // orchestration); nothing is relayed to the host.

@@ -74,6 +74,7 @@ async fn live_wire_replays_first_receipts_and_returns_correlated_rejections() {
                                 model: (ConnectionModel {
                                     device_id: None,
                                     owner_node_id: None,
+                                    requester_is_owner: false,
                                     ..model
                                 })
                                 .into(),
@@ -141,7 +142,7 @@ async fn live_wire_replays_first_receipts_and_returns_correlated_rejections() {
                                                 | SignalingType::AskAiAgent
                                         ));
                                         assert!(matches!(
-                                            authorizer.authorize(&actor, &map, &frame).await,
+                                            authorizer.authorize(&actor, &map, &frame, None).await,
                                             ControlFrameOutcome::Handled
                                         ));
                                     }
@@ -336,7 +337,7 @@ async fn live_wire_replays_first_receipts_and_returns_correlated_rejections() {
         None,
     );
     assert!(matches!(
-        authorizer.authorize(&anonymous, &map, &frame).await,
+        authorizer.authorize(&anonymous, &map, &frame, None).await,
         ControlFrameOutcome::Handled
     ));
     let reply = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())

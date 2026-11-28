@@ -94,6 +94,7 @@ async fn original_stop_socket_retries_only_stop_after_ack_loss_and_rejects_recon
                                 model: (ConnectionModel {
                                     device_id: None,
                                     owner_node_id: None,
+                                    requester_is_owner: false,
                                     ..model
                                 })
                                 .into(),
