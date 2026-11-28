@@ -837,7 +837,7 @@ pub fn start_completion_publisher(db: DatabaseConnection) {
 
 #[cfg(test)]
 mod tests {
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
     use desk_diagnose_core::seam::{ClaimTurnParams, SessionSeam};
     use desk_diagnose_core::session::{ExecutionState, TriggerOrigin, TurnState};
 
@@ -980,7 +980,6 @@ mod tests {
                 policy_revision: 0,
                 current_pdp_scope: AgentScope {
                     granted: vec![],
-                    mode: ExecutionMode::ReadOnly,
                     expires_at: Some("2020-01-01T00:00:00Z".into()),
                     policy_name: None,
                 },

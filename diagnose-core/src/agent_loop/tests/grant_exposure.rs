@@ -299,7 +299,6 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
         "missing_grant",
         "offline",
         "scope",
-        "mode",
     ] {
         let (mut initial, providers, mut snapshot) = crate::grant_disclosure::tests::fixture();
         let action_name = if blocked == "mixed" {
@@ -312,7 +311,6 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
         crate::tool_exposure::retain_candidates(&providers, &mut registry, &[]);
         let mut scope = AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ConfirmEachAction,
             expires_at: None,
             policy_name: None,
         };
@@ -325,9 +323,6 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
         );
         if blocked == "scope" {
             scope.granted.clear();
-        }
-        if blocked == "mode" {
-            scope.mode = ExecutionMode::ReadOnly;
         }
         initial.scope_snapshot = scope.clone();
         initial.latest_input_seq = 1;
@@ -591,7 +586,6 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
         .unwrap();
     let mut claim = claim();
     claim.device_id.clear();
-    claim.current_pdp_scope.mode = ExecutionMode::ConfirmEachAction;
     claim
         .current_pdp_scope
         .granted
@@ -2553,7 +2547,6 @@ async fn a1_in_request_device_mode_pre_requests_screen_and_command() {
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ConfirmEachAction,
             expires_at: None,
             policy_name: None,
         },

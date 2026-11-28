@@ -92,7 +92,6 @@ mod tests {
     use super::*;
     use crate::session::PersistedAgentSession;
     use desk_agent_protocol::AgentScope;
-    use desk_agent_protocol::ExecutionMode;
 
     #[test]
     fn metadata_survives_retired_fields_without_restoring_execution() {
@@ -103,7 +102,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ConfirmEachAction,
                 expires_at: None,
                 policy_name: None,
             },

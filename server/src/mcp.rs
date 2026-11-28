@@ -17,9 +17,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use desk_agent_protocol::{
     ActorRef, ActorType, AgentEnvelope, AgentError, AgentErrorKind, AgentOperation, AgentScope,
-    AuditMeta, CallerRef, CallerType, Capability, ContextKind, DeviceAgent, ExecutionMode,
-    OperationInput, OperationOutput, ProtocolVersion, ReadContextInput, ReadContextOutput,
-    RequestId, TargetRef,
+    AuditMeta, CallerRef, CallerType, Capability, ContextKind, DeviceAgent, OperationInput,
+    OperationOutput, ProtocolVersion, ReadContextInput, ReadContextOutput, RequestId, TargetRef,
 };
 use desk_mcp_server::{McpPolicy, McpServer, ReadContextProvider, serve_stdio};
 
@@ -124,7 +123,6 @@ fn build_read_envelope(cap: Capability, input: OperationInput) -> AgentEnvelope 
         },
         scope: AgentScope {
             granted: vec![cap],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -242,7 +240,6 @@ mod tests {
             kind: ContextKind::ProcessList(Default::default()),
         });
         let envelope = build_read_envelope(Capability::ProcessList, input);
-        assert_eq!(envelope.scope.mode, ExecutionMode::ReadOnly);
         assert_eq!(envelope.scope.granted, vec![Capability::ProcessList]);
         assert_eq!(envelope.actor.actor_type, ActorType::System);
     }

@@ -17,7 +17,7 @@ use desk_agent_protocol::data_lineage::{
     ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance, RetentionBoundary,
 };
 use desk_agent_protocol::provenance::AiProvenance;
-use desk_agent_protocol::{AgentError, AgentErrorKind, AgentScope, ExecutionMode};
+use desk_agent_protocol::{AgentError, AgentErrorKind, AgentScope};
 use desk_diagnose_core::agent_loop::{
     LoopDeps, LoopOutcome, resume_agent_turn_after_permission, run_agent_turn,
     run_preclaimed_goal_slice,
@@ -2041,7 +2041,6 @@ async fn prepare_composed_turn(
                                             PERSONAL_AGENT_POLICY_REVISION,
                                             AgentScope {
                                                 granted: Vec::new(),
-                                                mode: ExecutionMode::ReadOnly,
                                                 expires_at: None,
                                                 policy_name: None,
                                             },
@@ -2915,21 +2914,9 @@ async fn prepare_composed_turn(
                             {
                                 granted.push(desk_agent_protocol::Capability::ShellExecReadonly);
                             }
-                            let mutation_enabled =
-                                desk_diagnose_core::tool_exposure::scope_has_mutation(
-                                    &provider_registry,
-                                    &granted,
-                                );
+                            config.apply_command_switch(&mut granted);
                             let scope = AgentScope {
                                 granted,
-                                // Even a provider configured for confirmed exec is hard-clamped here.
-                                mode: if mutation_enabled {
-                                    config
-                                        .execution_mode
-                                        .restrict_to(ExecutionMode::ConfirmEachAction)
-                                } else {
-                                    ExecutionMode::ReadOnly
-                                },
                                 expires_at: original_read_context
                                     .as_ref()
                                     .and_then(|selection| selection.expires_at.clone()),
@@ -4628,7 +4615,6 @@ expected_revision: 0, summary_max_output_tokens: 4096, strategy: desk_signal_fac
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

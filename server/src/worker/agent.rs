@@ -778,8 +778,8 @@ mod tests {
     use desk_agent_protocol::computer_use::DesktopSessionInspectParams;
     use desk_agent_protocol::{
         ActorRef, ActorType, AgentOperation, AgentScope, AuditMeta, CallerRef, CallerType,
-        Capability, ExecInput, ExecTarget, ExecutionMode, ProtocolVersion, ReadContextInput,
-        RequestId, ScreenCaptureParams, SystemInfoParams, TargetRef,
+        Capability, ExecInput, ExecTarget, ProtocolVersion, ReadContextInput, RequestId,
+        ScreenCaptureParams, SystemInfoParams, TargetRef,
     };
 
     use crate::model::settings::{Settings, SharedSettings};
@@ -802,7 +802,6 @@ mod tests {
             },
             scope: AgentScope {
                 granted: vec![Capability::SystemInfo, Capability::ProcessList],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

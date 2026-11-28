@@ -147,7 +147,7 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desk_agent_protocol::{AgentScope, ExecutionMode, ai_agent::AiAgentAsk};
+    use desk_agent_protocol::{AgentScope, ai_agent::AiAgentAsk};
     use desk_diagnose_core::{dynamic_run::AgentInputTarget, session::AgentSessionSurface};
     use sea_orm::{Database, Schema, SchemaBuilder};
 
@@ -167,7 +167,6 @@ mod tests {
             1,
             AgentScope {
                 granted: Vec::new(),
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

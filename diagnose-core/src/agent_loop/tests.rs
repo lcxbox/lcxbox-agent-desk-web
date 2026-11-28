@@ -13,7 +13,7 @@ use crate::seam::{NullTurnSink, ToolRunOutput, TurnSink, WaitOutcome};
 use crate::session::PersistedAgentSession;
 use async_trait::async_trait;
 use desk_agent_protocol::data_lineage::DataProvenance;
-use desk_agent_protocol::{AgentScope, Capability, ExecutionMode};
+use desk_agent_protocol::{AgentScope, Capability};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -324,7 +324,6 @@ fn selected_object_lineage_keeps_explicit_sources_without_later_context_expansio
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -1052,7 +1051,6 @@ fn read_tool(name: &str, cap: Capability) -> RegisteredTool {
 fn scope() -> AgentScope {
     AgentScope {
         granted: vec![Capability::SystemInfo, Capability::LogRecent],
-        mode: ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     }
@@ -1402,7 +1400,6 @@ async fn targetless_agent_answers_without_advertising_device_tools() {
     let mut claim = claim();
     claim.device_id.clear();
     claim.current_pdp_scope.granted.clear();
-    claim.current_pdp_scope.mode = ExecutionMode::ReadOnly;
     let mut session = PersistedAgentSession::new(
         &claim.conversation_id,
         &claim.actor_id,
@@ -1768,7 +1765,6 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
                     .required_device_capability
                     .expect("system info requires a device capability"),
             ],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -1832,7 +1828,6 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
         ClaimTurnParams {
             current_pdp_scope: AgentScope {
                 granted: vec![Capability::SystemInfo],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -3420,7 +3415,6 @@ async fn next_model_step_exposes_targeting_after_screenshot() {
             Capability::DesktopUiInspect,
             Capability::AgentActionPreview,
         ],
-        mode: ExecutionMode::ConfirmEachAction,
         expires_at: None,
         policy_name: None,
     };
@@ -3631,7 +3625,6 @@ async fn step_budget_circuit_breaks() {
             Capability::LogRecent,
             Capability::NetworkPorts,
         ],
-        mode: ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };
@@ -3688,7 +3681,6 @@ async fn tight_step_budget_circuit_breaks_at_two() {
             Capability::LogRecent,
             Capability::NetworkPorts,
         ],
-        mode: ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };
@@ -4096,7 +4088,6 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
     granted.dedup();
     let broad_scope = AgentScope {
         granted,
-        mode: ExecutionMode::ConfirmEachAction,
         expires_at: None,
         policy_name: None,
     };
@@ -4443,7 +4434,6 @@ fn mutating_tool(name: &str, cap: Capability) -> RegisteredTool {
 fn exec_scope() -> AgentScope {
     AgentScope {
         granted: vec![Capability::ShellExecConfirmed, Capability::SystemInfo],
-        mode: ExecutionMode::ConfirmEachAction,
         expires_at: None,
         policy_name: None,
     }

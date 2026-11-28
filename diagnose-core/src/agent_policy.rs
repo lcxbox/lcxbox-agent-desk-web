@@ -14,7 +14,7 @@ use crate::{
     session::{AgentSessionSurface, PersistedAgentSession, TriggerOrigin},
 };
 use desk_agent_protocol::{
-    AgentError, AgentErrorKind, AgentScope, Capability, ExecutionMode, ai_agent::AiAgentAsk,
+    AgentError, AgentErrorKind, AgentScope, Capability, ai_agent::AiAgentAsk,
 };
 
 pub const PERSONAL_AGENT_POLICY_REVISION: i64 = 1;
@@ -222,13 +222,12 @@ pub fn validate_personal_input_scope<'a>(
 }
 
 fn is_targetless_scope(scope: &AgentScope) -> bool {
-    scope.mode == ExecutionMode::ReadOnly
-        && scope.granted.iter().all(|capability| {
-            matches!(
-                capability,
-                Capability::WebResearchFetch | Capability::WebResearchSearch
-            )
-        })
+    scope.granted.iter().all(|capability| {
+        matches!(
+            capability,
+            Capability::WebResearchFetch | Capability::WebResearchSearch
+        )
+    })
 }
 
 pub fn permits_permission_request(
@@ -559,7 +558,7 @@ pub fn validate_decision_resume_claim(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
 
     #[test]
     fn a_decision_resume_claims_only_the_paused_input() {
@@ -610,7 +609,6 @@ mod tests {
     fn targetless_scope() -> AgentScope {
         AgentScope {
             granted: vec![desk_agent_protocol::Capability::WebResearchFetch],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         }
@@ -664,7 +662,7 @@ mod tests {
             Ok(TargetlessSubject::Child)
         );
         let mut device_scope = scope.clone();
-        device_scope.mode = ExecutionMode::ConfirmEachAction;
+        device_scope.granted.push(Capability::ShellExecConfirmed);
         assert!(
             validate_targetless_turn("owner", &child, None, &device_scope, PermissionResume)
                 .is_err()
@@ -727,7 +725,7 @@ mod tests {
         }
         claim.trigger_origin = TriggerOrigin::ExecCompletion;
         let mut device_scope = targetless_scope();
-        device_scope.mode = ExecutionMode::ConfirmEachAction;
+        device_scope.granted.push(Capability::ShellExecConfirmed);
         claim.current_pdp_scope = device_scope;
         assert!(validate_child_work_claim(&session, &claim).is_err());
         claim.current_pdp_scope = targetless_scope();
@@ -798,7 +796,6 @@ mod tests {
         request.state = PermissionRequestState::Approved;
         let scope = AgentScope {
             granted: vec![desk_agent_protocol::Capability::WebResearchFetch],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         };
@@ -895,7 +892,6 @@ mod tests {
             0,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -936,7 +932,6 @@ mod tests {
             policy_revision: PERSONAL_AGENT_POLICY_REVISION,
             current_pdp_scope: AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

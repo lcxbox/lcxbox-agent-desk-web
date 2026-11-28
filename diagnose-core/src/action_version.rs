@@ -134,7 +134,7 @@ mod tests {
         chat::{ChatMessage, ToolCallRef},
         session::AgentSessionSurface,
     };
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
 
     pub(super) fn session() -> PersistedAgentSession {
         let mut session = PersistedAgentSession::new(
@@ -144,7 +144,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

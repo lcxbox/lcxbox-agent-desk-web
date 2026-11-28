@@ -428,7 +428,6 @@ async fn run_permission_compaction_case(mutation: u8) {
     let descriptor = providers.capability_for_tool("launch_application").unwrap();
     let registry = vec![descriptor.registered_tool()];
     let mut scope = initial.scope_snapshot.clone();
-    scope.mode = ExecutionMode::ConfirmEachAction;
     crate::tool_exposure::extend_candidate_scope(
         &providers,
         &registry,

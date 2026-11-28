@@ -2,7 +2,7 @@ use super::*;
 use crate::chat::{ChatMessage, ToolCallRef};
 use crate::goal::{GoalLimits, GoalModelBinding};
 use crate::session::TurnState;
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 
 fn fixture() -> (
     PersistedAgentSession,
@@ -26,7 +26,6 @@ fn fixture() -> (
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ConfirmEachAction,
             expires_at: None,
             policy_name: None,
         },

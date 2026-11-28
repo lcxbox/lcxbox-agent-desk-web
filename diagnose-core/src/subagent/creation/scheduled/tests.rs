@@ -10,7 +10,7 @@ use crate::{
     subagent::{DelegationSource, creation::CreationEnvelope},
 };
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode, data_lineage::DestinationIdentity, schedule::policy::TaskBudget,
+    AgentScope, data_lineage::DestinationIdentity, schedule::policy::TaskBudget,
 };
 
 const RUN: &str = "schedule-run-test";
@@ -82,7 +82,6 @@ fn fixture_with_tokens(
             policy_revision: crate::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
             scope: AgentScope {
                 granted: Vec::new(),
-                mode: ExecutionMode::SuggestOnly,
                 expires_at: None,
                 policy_name: None,
             },

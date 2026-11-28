@@ -46,7 +46,6 @@ pub(crate) async fn resolve_candidate(
         },
         scope: AgentScope {
             granted: vec![Capability::FileMetadataRead],
-            mode: ExecutionMode::ReadOnly,
             expires_at: Some(expiry.to_rfc3339()),
             policy_name: Some("agent-directory-selection".into()),
         },

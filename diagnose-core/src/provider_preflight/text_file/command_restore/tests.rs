@@ -163,14 +163,14 @@ fn call(args: serde_json::Value) -> ToolCall {
 fn preflight(
     session: &PersistedAgentSession,
     args: serde_json::Value,
-    mode: Option<ExecutionMode>,
+    commands_enabled: bool,
 ) -> Result<TextMutationPreflight, AgentError> {
     TextMutationPreflight::command_restore(
         session,
         &session.device_id,
         ProductSurface::OssPersonalOwner,
         &call(args),
-        mode,
+        commands_enabled,
         NOW,
     )
 }
@@ -187,7 +187,7 @@ fn a_granted_root_restores_every_protected_change_by_default() {
     let plan = preflight(
         &session,
         serde_json::json!({"command_result_call_id":"command-call"}),
-        None,
+        false,
     )
     .unwrap();
     assert_eq!(plan.target(), &root_directory());
@@ -219,7 +219,7 @@ fn a_granted_root_restores_every_protected_change_by_default() {
     let explicit = preflight(
         &session,
         serde_json::json!({"command_result_call_id":"command-call","root":0}),
-        None,
+        false,
     )
     .unwrap();
     assert_eq!(
@@ -244,7 +244,7 @@ fn paths_select_a_subset_of_protected_entries() {
     let plan = preflight(
         &session,
         serde_json::json!({"command_result_call_id":"command-call","paths":["old.txt","src/main.rs"]}),
-        None,
+        false,
     )
     .unwrap();
     let FilePatchAction::RestoreCommandChanges { entries, .. } = plan.action() else {
@@ -260,7 +260,7 @@ fn paths_select_a_subset_of_protected_entries() {
         preflight(
             &session,
             serde_json::json!({"command_result_call_id":"command-call"}),
-            None
+            false
         )
         .unwrap()
         .canonical_input_digest_sha256()
@@ -274,7 +274,7 @@ fn paths_select_a_subset_of_protected_entries() {
         let error = preflight(
             &session,
             serde_json::json!({"command_result_call_id":"command-call","paths":paths}),
-            None,
+            false,
         )
         .err()
         .expect("restore must be refused");
@@ -296,7 +296,7 @@ fn a_revoked_directory_approval_blocks_the_restore() {
     let error = preflight(
         &session,
         serde_json::json!({"command_result_call_id":"command-call"}),
-        Some(ExecutionMode::Automated),
+        true,
     )
     .err()
     .expect("restore must be refused");
@@ -304,20 +304,14 @@ fn a_revoked_directory_approval_blocks_the_restore() {
 }
 
 #[test]
-fn a_cwd_root_needs_an_execution_mode_that_admits_mutating_commands() {
+fn a_cwd_root_needs_a_command_policy_that_allows_commands() {
     let session = session_with_command(&[(cwd_root(), cwd_reference())]);
     let args = serde_json::json!({"command_result_call_id":"command-call"});
-    for mode in [
-        None,
-        Some(ExecutionMode::SuggestOnly),
-        Some(ExecutionMode::ReadOnly),
-    ] {
-        let error = preflight(&session, args.clone(), mode)
-            .err()
-            .expect("restore must be refused");
-        assert_eq!(error.kind, AgentErrorKind::PermissionDenied, "{mode:?}");
-    }
-    let plan = preflight(&session, args, Some(ExecutionMode::ConfirmEachAction)).unwrap();
+    let error = preflight(&session, args.clone(), false)
+        .err()
+        .expect("restore must be refused");
+    assert_eq!(error.kind, AgentErrorKind::PermissionDenied);
+    let plan = preflight(&session, args, true).unwrap();
     // The device-issued reference of the working directory is the target.
     assert_eq!(plan.target(), &cwd_reference());
     // Directory approvals play no part for a working-directory root.
@@ -331,7 +325,7 @@ fn a_cwd_root_needs_an_execution_mode_that_admits_mutating_commands() {
     preflight(
         &other,
         serde_json::json!({"command_result_call_id":"command-call"}),
-        Some(ExecutionMode::Automated),
+        true,
     )
     .unwrap();
 }
@@ -350,7 +344,7 @@ fn a_multi_root_command_is_restored_one_root_at_a_time() {
     let second = preflight(
         &session,
         serde_json::json!({"command_result_call_id":"command-call","root":1}),
-        None,
+        false,
     )
     .unwrap();
     assert_eq!(second.target(), &root_directory());
@@ -361,7 +355,7 @@ fn a_multi_root_command_is_restored_one_root_at_a_time() {
     let error = preflight(
         &session,
         serde_json::json!({"command_result_call_id":"command-call","root":2}),
-        None,
+        false,
     )
     .err()
     .expect("restore must be refused");
@@ -389,7 +383,7 @@ fn unprotected_or_unrelated_results_are_not_restore_sources() {
         let error = preflight(
             &session,
             serde_json::json!({"command_result_call_id":id}),
-            Some(ExecutionMode::Automated),
+            true,
         )
         .err()
         .expect("restore must be refused");
@@ -472,7 +466,7 @@ fn restore_receipts_are_validated_and_can_be_undone_again() {
     let plan = preflight(
         &session,
         serde_json::json!({"command_result_call_id":"command-call"}),
-        None,
+        false,
     )
     .unwrap();
     let FilePatchAction::RestoreCommandChanges { entries, .. } = plan.action() else {
@@ -501,7 +495,7 @@ fn restore_receipts_are_validated_and_can_be_undone_again() {
     let undo = preflight(
         &session,
         serde_json::json!({"command_result_call_id":"restore-call"}),
-        None,
+        false,
     )
     .unwrap();
     let FilePatchAction::RestoreCommandChanges {
@@ -659,7 +653,7 @@ fn a_restore_whose_receipt_could_exceed_the_report_limit_is_split() {
     let error = preflight(
         &session,
         serde_json::json!({"command_result_call_id":"command-call"}),
-        None,
+        false,
     )
     .err()
     .expect("the whole root cannot be restored in one call");
@@ -671,7 +665,7 @@ fn a_restore_whose_receipt_could_exceed_the_report_limit_is_split() {
     preflight(
         &session,
         serde_json::json!({"command_result_call_id":"command-call","paths":first_paths}),
-        None,
+        false,
     )
     .unwrap();
 }

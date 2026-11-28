@@ -6,7 +6,6 @@ pub(crate) use reuse::validate_provider_url;
 pub use reuse::{ApprovalModelReuseParams, reuse_ai_gateway};
 
 use crate::config::connection::DatabaseConnection;
-use desk_agent_protocol::ExecutionMode;
 use desk_agent_protocol::data_lineage::DestinationIdentity;
 use desk_diagnose_core::model_profile::{OutputLimitField, WireProtocol};
 use sea_orm::sea_query::OnConflict;
@@ -32,7 +31,7 @@ pub struct ApprovalModelConfig {
 impl Default for ApprovalModelConfig {
     fn default() -> Self {
         let gateway = ModelProviderConfig {
-            execution_mode: ExecutionMode::SuggestOnly,
+            exec_enabled: false,
             supports_image_input: false,
             max_context_bytes: Some(131_072),
             ..Default::default()

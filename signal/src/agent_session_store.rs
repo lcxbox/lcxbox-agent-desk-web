@@ -541,13 +541,11 @@ impl SignalAgentSessionStore {
                 PermissionDecisionAuthority::NoReview {
                     device_allows_unattended,
                 } => {
-                    let mode =
+                    let commands_enabled =
                         desk_diagnose_core::future::boxed(|| crate::model_provider::load(&txn))
                             .await
-                            .map_err(|_| {
-                                internal("unattended command host ceiling is unavailable")
-                            })?
-                            .execution_mode;
+                            .map_err(|_| internal("unattended command host switch is unavailable"))?
+                            .exec_enabled;
                     let device = permission_device_id(&session, &requested);
                     no_review_preference
                         .as_ref()
@@ -556,7 +554,7 @@ impl SignalAgentSessionStore {
                                 &session,
                                 &proposal,
                                 device,
-                                mode,
+                                commands_enabled,
                                 *device_allows_unattended,
                                 decision_event_id.clone(),
                             )
@@ -3790,6 +3788,7 @@ mod tests {
 
     use super::*;
     mod permission_receipts;
+    use desk_agent_protocol::AgentScope;
     use desk_agent_protocol::capability_grant::{CapabilityGrant, CapabilityGrantUsePolicy};
     use desk_agent_protocol::capability_provider::{CapabilityEffect, ProductSurface};
     use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
@@ -3797,7 +3796,6 @@ mod tests {
         ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance,
         DestinationIdentity, RetentionBoundary, Sensitivity,
     };
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
     use desk_diagnose_core::capability_availability::CapabilityAvailability;
     use desk_diagnose_core::context_attachment::{
         AttachmentBounds, AttachmentObjectRef, AttachmentStaleReason,
@@ -3873,7 +3871,6 @@ mod tests {
             policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
             current_pdp_scope: AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

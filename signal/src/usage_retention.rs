@@ -953,7 +953,7 @@ mod tests {
         active: bool,
         lease_deadline: Option<DateTimeUtc>,
     ) {
-        use desk_agent_protocol::{AgentScope, ExecutionMode};
+        use desk_agent_protocol::AgentScope;
         use desk_diagnose_core::session::PersistedAgentSession;
 
         let mut session = PersistedAgentSession::new(
@@ -963,7 +963,6 @@ mod tests {
             0,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

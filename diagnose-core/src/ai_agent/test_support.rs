@@ -3,7 +3,7 @@
 use super::{data_control::AgentDataSession, history::AgentRetrievalBudget};
 use crate::session::{AgentSessionSurface, PersistedAgentSession};
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode,
+    AgentScope,
     ai_agent::user_instructions::{AgentDataSettings, UserInstructions},
 };
 
@@ -15,7 +15,6 @@ pub(crate) fn personal_session(actor: &str, root: &str, device: &str) -> Persist
         1,
         AgentScope {
             granted: Vec::new(),
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

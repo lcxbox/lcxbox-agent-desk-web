@@ -56,10 +56,10 @@ pub(crate) async fn current(
     let readiness = crate::computer_use_readiness::global_computer_use_readiness_cache()
         .get_fresh(target_connection_id, jiff::Timestamp::now())
         .ok_or_else(denied)?;
-    let mode = crate::model_provider::load(db)
+    let commands_enabled = crate::model_provider::load(db)
         .await
         .map_err(|_| denied())?
-        .execution_mode;
+        .exec_enabled;
     Ok(CommandPolicyContext {
         directory_grants: TrustedDirectoryGrants::from_session(session, &device, now_unix_ms),
         actor_id: actor_id.into(),
@@ -70,7 +70,7 @@ pub(crate) async fn current(
         ),
         policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         admission_policy: ExecAdmissionPolicy::OwnerInteractive,
-        execution_mode: mode,
+        commands_enabled,
         max_risk: RiskLevel::Critical,
         available_shells: shells,
         max_runtime_ms,

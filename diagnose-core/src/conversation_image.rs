@@ -218,10 +218,9 @@ mod tests {
         use crate::{
             chat::ChatMessage, image_input::validate_image_data_url, session::AgentSessionSurface,
         };
-        use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::*};
+        use desk_agent_protocol::{AgentScope, data_lineage::*};
         let scope = AgentScope {
             granted: vec![],
-            mode: ExecutionMode::SuggestOnly,
             expires_at: None,
             policy_name: None,
         };

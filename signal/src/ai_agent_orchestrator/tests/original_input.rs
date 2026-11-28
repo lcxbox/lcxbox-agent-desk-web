@@ -108,7 +108,6 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
             PERSONAL_AGENT_POLICY_REVISION,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -551,7 +550,6 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
                             .required_capability
                     })
                     .collect(),
-                mode: ExecutionMode::ReadOnly,
                 expires_at: frozen.reads.expires_at.clone(),
                 policy_name: None,
             };
@@ -1347,11 +1345,7 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
             max_context_bytes: Some(131_072),
-            execution_mode: if no_review {
-                desk_agent_protocol::ExecutionMode::Automated
-            } else {
-                desk_agent_protocol::ExecutionMode::ConfirmEachAction
-            },
+            exec_enabled: true,
             ..Default::default()
         },
     )
@@ -1691,7 +1685,6 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
         };
         let scope = desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         };
@@ -1996,17 +1989,13 @@ async fn respond_to_selected_command(
     assert!(plan.snapshot_roots.is_empty());
     assert!(payload["authz"]["session_id"].is_null());
     assert!(payload["authz"].get("file_recovery_registration").is_none());
-    use desk_agent_protocol::{ExecutionMode, exec::ExecAuthorization};
+    use desk_agent_protocol::exec::ExecAuthorization;
     if no_review {
         let ExecAuthorization::OwnerNoReview(proof) = &plan.authorization else {
             panic!("expected an exact owner no-review proof");
         };
         assert_eq!(proof.confirmation_id, "fixture-owner-confirmation");
         assert_eq!(proof.mode_revision, 2);
-        assert_eq!(
-            payload["authz"]["scope"]["mode"],
-            serde_json::to_value(ExecutionMode::Automated).unwrap()
-        );
     } else {
         assert_eq!(plan.authorization, ExecAuthorization::PerAction);
     }

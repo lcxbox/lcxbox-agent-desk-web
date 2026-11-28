@@ -50,7 +50,7 @@ beforeEach(() => {
     h.revokeMutateAsync.mockClear()
     h.toast.mockClear()
     h.policyData = {
-        execution_mode: "confirm_each_action",
+        exec_enabled: true,
         max_concurrent_executions: 7,
         max_command_runtime_seconds: 600,
         exec_pty_enabled: true,
@@ -62,7 +62,7 @@ beforeEach(() => {
 })
 
 describe("AiPolicySettings", () => {
-    it("saves the Desk Server execution ceiling from its own form", async () => {
+    it("saves the Desk Server command switch from its own form", async () => {
         render(<AiPolicySettings />)
         await waitFor(() => expect(screen.getByDisplayValue("7")).toBeInTheDocument())
 
@@ -70,7 +70,7 @@ describe("AiPolicySettings", () => {
         await waitFor(() => expect(h.policyMutateAsync).toHaveBeenCalled())
 
         const payload = (h.policyMutateAsync.mock.calls[0][0] as { data: Record<string, unknown> }).data
-        expect(payload.execution_mode).toBe("confirm_each_action")
+        expect(payload.exec_enabled).toBe(true)
         expect(payload.max_concurrent_executions).toBe(7)
         expect(payload.exec_pty_enabled).toBe(true)
         expect(payload.interactive_elevation_enabled).toBe(false)
@@ -96,6 +96,19 @@ describe("AiPolicySettings", () => {
         await waitFor(() => expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({
             description: "Revoked 2 label(s); 1 still in use and will be revoked automatically.",
         })))
+    })
+
+    it("turns the device command switch off", async () => {
+        render(<AiPolicySettings />)
+        const commands = await screen.findByRole("switch", { name: "Allow AI to run commands" })
+        expect(commands).toBeChecked()
+
+        fireEvent.click(commands)
+        fireEvent.click(screen.getAllByText("Save Settings")[0])
+        await waitFor(() => expect(h.policyMutateAsync).toHaveBeenCalled())
+
+        const payload = (h.policyMutateAsync.mock.calls[0][0] as { data: Record<string, unknown> }).data
+        expect(payload.exec_enabled).toBe(false)
     })
 
     it("resets elevation when ordinary PTY is disabled", async () => {

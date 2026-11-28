@@ -230,11 +230,11 @@ describe("TerminalAiAgentPanel exec promotion", () => {
                 },
                 execRequestId: null,
                 output: null,
-                error: "AI command execution is disabled (suggest-only mode)",
+                error: "AI command execution is disabled on this device",
             },
         });
         renderPanel([suggestion()], exec);
-        expect(screen.getByText(/execution ceiling/i)).toBeInTheDocument();
+        expect(screen.getByText(/Allow AI to run commands/)).toBeInTheDocument();
     });
 
     it("lays the composer out below the conversation log (bottom-pinned input)", () => {

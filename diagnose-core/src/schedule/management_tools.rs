@@ -165,11 +165,10 @@ pub fn proposed_ids(session: &PersistedAgentSession) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::chat::ChatMessage;
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
     fn session() -> PersistedAgentSession {
         let scope = AgentScope {
             granted: vec![],
-            mode: ExecutionMode::SuggestOnly,
             expires_at: None,
             policy_name: None,
         };

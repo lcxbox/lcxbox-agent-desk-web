@@ -137,7 +137,7 @@ mod tests {
     use super::super::tests::enabled_fresh_task_on;
     use super::*;
     use crate::entity::{agent_session, agent_task_budget_reservation};
-    use desk_agent_protocol::{ExecutionMode, ai_agent::AiAgentSettings};
+    use desk_agent_protocol::ai_agent::AiAgentSettings;
     use desk_signal_facade::model::{
         auth_context::AuthContext,
         connection::{ConnectionModel, ConnectionState},
@@ -268,7 +268,6 @@ mod tests {
                         policy_revision: if failure == "policy" { 2 } else { 1 },
                         scope: AgentScope {
                             granted: vec![],
-                            mode: ExecutionMode::SuggestOnly,
                             expires_at: None,
                             policy_name: None,
                         },

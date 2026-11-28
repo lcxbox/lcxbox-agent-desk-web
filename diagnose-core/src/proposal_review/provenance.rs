@@ -511,7 +511,7 @@ pub(crate) mod tests {
         model_message_labels::{ServerResultSource, model_bound_user_message},
         proposal_review::{DecisionKind, DecisionPause},
     };
-    use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::DestinationIdentity};
+    use desk_agent_protocol::{AgentScope, data_lineage::DestinationIdentity};
     use std::collections::BTreeSet;
 
     pub(crate) fn destination(model: &str) -> DestinationIdentity {
@@ -539,7 +539,6 @@ pub(crate) mod tests {
             1,
             AgentScope {
                 granted: Vec::new(),
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

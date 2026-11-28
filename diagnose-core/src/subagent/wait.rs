@@ -184,7 +184,6 @@ mod tests {
     fn a_running_main_turn_stores_its_update_wait() {
         let scope = desk_agent_protocol::AgentScope {
             granted: Vec::new(),
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         };

@@ -1,7 +1,6 @@
 use super::*;
 use crate::approval_model_provider::{load, save_probe_if_current};
 use crate::model_provider::{ModelProbeObservation, ModelProviderConfig, ModelProviderUpdate};
-use desk_agent_protocol::ExecutionMode;
 use desk_diagnose_core::{
     approval_review::REQUIRED_APPROVAL_PROBES,
     model_profile::{OutputLimitField, WireProtocol},
@@ -99,7 +98,7 @@ async fn copies_credentials_and_profile_but_preserves_independent_approval_setti
             gateway.profile_schema_version,
             source().profile_schema_version
         );
-        assert_eq!(gateway.execution_mode, ExecutionMode::SuggestOnly);
+        assert!(!gateway.exec_enabled);
         assert!(!gateway.supports_image_input);
         assert_ne!(gateway.connection_revision, 41);
         assert_ne!(gateway.profile_revision, 17);

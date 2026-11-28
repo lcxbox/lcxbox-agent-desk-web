@@ -669,7 +669,7 @@ async fn goal_and_directory_receipts_resolve_production_sized_aliases_after_late
             (outcome,key)
         } else {
             let mut session=desk_diagnose_core::session::PersistedAgentSession::new(&run,"owner","device",1,
-                desk_agent_protocol::AgentScope { granted:vec![],mode:desk_agent_protocol::ExecutionMode::ReadOnly,expires_at:None,policy_name:None },
+                desk_agent_protocol::AgentScope { granted:vec![],expires_at:None,policy_name:None },
                 timestamp(NOW));
             session.adopt_client_metadata(Some("browser-run"),desk_diagnose_core::session::AgentSessionSurface::AiAgent);
             let subject=session.file_scope_subject("owner","device",&run).unwrap();

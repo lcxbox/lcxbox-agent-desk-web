@@ -160,8 +160,8 @@ mod tests {
     use super::*;
     use crate::{
         ActorRef, ActorType, AgentErrorKind, AgentOperation, AgentScope, CallerRef, CallerType,
-        Capability, ContextKind, ExecutionMode, OperationInput, ProtocolVersion, ReadContextInput,
-        RequestId, RiskLevel, SystemInfoParams, TargetRef,
+        Capability, ContextKind, OperationInput, ProtocolVersion, ReadContextInput, RequestId,
+        RiskLevel, SystemInfoParams, TargetRef,
     };
 
     fn sample_envelope() -> ReadonlyAgentEnvelope {
@@ -186,7 +186,6 @@ mod tests {
             },
             scope: AgentScope {
                 granted: vec![Capability::SystemInfo],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

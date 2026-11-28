@@ -81,7 +81,7 @@ pub(super) fn permission_resources(
             &target.device_id,
             surface,
             call,
-            TextMutationPreflight::command_restore_execution_mode(registry, &target.device_id),
+            TextMutationPreflight::command_restore_commands_enabled(registry, &target.device_id),
             now,
         )
         .map(|preflight| Some(preflight.resource_scope().to_vec()));

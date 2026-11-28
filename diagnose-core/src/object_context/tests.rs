@@ -1,5 +1,5 @@
 use super::*;
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 
 fn destination() -> DestinationIdentity {
     DestinationIdentity::Model {
@@ -81,7 +81,6 @@ fn session() -> PersistedAgentSession {
         0,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

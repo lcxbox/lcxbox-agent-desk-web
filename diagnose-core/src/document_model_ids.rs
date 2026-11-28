@@ -633,7 +633,7 @@ pub(crate) fn project_result_message(message: &mut ChatMessage) {
 mod tests {
     use super::*;
     use crate::file_scope::{DirectoryConsentSource, DirectoryProposal};
-    use desk_agent_protocol::{AgentScope, ExecutionMode, computer_use::ObjectKind};
+    use desk_agent_protocol::{AgentScope, computer_use::ObjectKind};
 
     #[test]
     fn preview_restores_exact_adapter_and_rejects_missing_or_model_supplied_metadata() {
@@ -714,7 +714,6 @@ mod tests {
             AgentScope {
                 granted: vec![],
                 expires_at: None,
-                mode: ExecutionMode::ReadOnly,
                 policy_name: None,
             },
             "2026-01-01T00:00:00Z",

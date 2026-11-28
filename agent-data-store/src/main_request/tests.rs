@@ -25,7 +25,6 @@ fn queued_receipts_show_only_owner_text() {
 fn a_failed_turn_no_longer_holds_the_input_slot_for_its_released_call() {
     let scope = desk_agent_protocol::AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };
@@ -58,7 +57,6 @@ fn released_pending_calls_hold_the_input_slot() {
     use desk_diagnose_core::chat::{ChatMessage, ToolCallRef};
     let scope = desk_agent_protocol::AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };

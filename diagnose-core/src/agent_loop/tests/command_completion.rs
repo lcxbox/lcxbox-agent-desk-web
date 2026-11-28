@@ -264,8 +264,7 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
 #[tokio::test]
 async fn work_continuation_keeps_history_and_tools_and_drains_seen_results() {
     let sess = MemSession::default();
-    let mut owner_scope = scope();
-    owner_scope.mode = ExecutionMode::ConfirmEachAction;
+    let owner_scope = scope();
     let mut session = PersistedAgentSession::new("conv", "actor", "device", 1, owner_scope, "now");
     session.surface = crate::session::AgentSessionSurface::AiAgent;
     session.input_revision = 1;
@@ -327,7 +326,6 @@ async fn work_continuation_keeps_history_and_tools_and_drains_seen_results() {
     let clock = || "2026-09-05T00:00:00Z".to_string();
     let mut continuation = claim();
     continuation.trigger_origin = crate::session::TriggerOrigin::WorkContinuation;
-    continuation.current_pdp_scope.mode = ExecutionMode::ConfirmEachAction;
     let bridge = crate::permission_resume::model_bound_work_completion_resume_message(
         "bridge".into(),
         destination,
@@ -410,8 +408,7 @@ impl ToolSeam for DenyingTools {
 #[tokio::test]
 async fn repeated_review_denials_stop_that_tool_until_the_owner_replies() {
     let sess = MemSession::default();
-    let mut owner_scope = scope();
-    owner_scope.mode = ExecutionMode::ConfirmEachAction;
+    let owner_scope = scope();
     let session = PersistedAgentSession::new("conv", "actor", "device", 1, owner_scope, "now");
     *sess.inner.borrow_mut() = Some(session);
     let model = ScriptModel {
@@ -436,8 +433,7 @@ async fn repeated_review_denials_stop_that_tool_until_the_owner_replies() {
         mutating_tool("other", Capability::SystemInfo),
     ];
     let clock = || "2026-09-05T00:00:00Z".to_string();
-    let mut start = claim();
-    start.current_pdp_scope.mode = ExecutionMode::ConfirmEachAction;
+    let start = claim();
     let outcome = run_agent_turn(
         &deps(&sess, &model, &tools, &registry, &clock),
         start,

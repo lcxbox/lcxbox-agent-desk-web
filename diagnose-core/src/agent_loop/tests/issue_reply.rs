@@ -225,7 +225,6 @@ async fn publication_uses_original_physical_budget_and_replay_skips_generation()
         let mut sink = Collector(output.clone());
         let mut input = claim();
         input.current_pdp_scope.granted.clear();
-        input.current_pdp_scope.mode = ExecutionMode::ReadOnly;
         let result = run_agent_turn(
             &deps,
             input,
@@ -317,7 +316,6 @@ fn publication_exposure_and_arguments_use_the_same_role_boundary() {
     assert!(tool.required_device_capability.is_none());
     let mut session = PersistedAgentSession::new("root", "owner", "", 1, scope(), "now");
     session.scope_snapshot.granted.clear();
-    session.scope_snapshot.mode = ExecutionMode::ReadOnly;
     assert!(
         crate::registry::lookup_for_session(
             std::slice::from_ref(&tool),

@@ -1,14 +1,13 @@
 use super::*;
 use crate::chat::{ChatMessage, ToolCallRef};
 use crate::session::{TriggerOrigin, TurnState};
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 
 const NOW: u64 = 1792049770485;
 
 fn scope() -> AgentScope {
     AgentScope {
         granted: vec![],
-        mode: ExecutionMode::ConfirmEachAction,
         expires_at: None,
         policy_name: None,
     }

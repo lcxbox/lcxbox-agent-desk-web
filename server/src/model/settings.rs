@@ -116,15 +116,15 @@ pub struct Settings {
     /// Virtual display (Windows IDD) settings
     #[serde(default)]
     pub virtual_display: VirtualDisplaySettings,
-    /// Edge-local AI execution policy: the local ceiling on how far a centrally
-    /// authorized AI action may go on this device. Model provider credentials
-    /// live on the central signaling brain, not here.
+    /// Edge-local AI execution policy: the local command switch and the limits
+    /// on the commands it lets through. Model provider credentials live on the
+    /// central signaling brain, not here.
     #[serde(default)]
     pub ai_policy: AiExecutionPolicy,
 
     /// Edge-side gate on what evidence may leave this host for an AI model
     /// (`allow_logs` / `allow_screen`). Separate from `ai_policy` so a thin edge
-    /// keeps the data-egress gate independently of the execution ceiling; applied
+    /// keeps the data-egress gate independently of the command switch; applied
     /// locally on every collection. Default fail-closed (both `false`).
     #[serde(default)]
     pub collection_policy: CollectionPolicySettings,

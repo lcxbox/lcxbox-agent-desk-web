@@ -63,7 +63,7 @@ pub struct FileRecoveryRegistration {
 pub struct AuthorizationBlock {
     /// Wire version; the daemon rejects unknown versions.
     pub version: u16,
-    /// Granted device capabilities + execution mode (frozen scope shape).
+    /// Granted device capabilities (frozen scope shape).
     pub scope: AgentScope,
     /// Allowed orchestrator-layer permissions (e.g. `ai.terminal_ai_agent`, `shell.plan`)
     /// that cannot be expressed in the closed `Capability` enum.
@@ -156,7 +156,6 @@ pub struct AuthorizedControlPayload<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ExecutionMode;
 
     fn block() -> AuthorizationBlock {
         AuthorizationBlock {
@@ -164,7 +163,6 @@ mod tests {
             version: AUTHORIZATION_BLOCK_VERSION,
             scope: AgentScope {
                 granted: Vec::new(),
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: Some("p1".to_string()),
             },

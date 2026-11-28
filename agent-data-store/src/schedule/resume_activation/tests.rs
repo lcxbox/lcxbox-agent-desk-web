@@ -8,7 +8,6 @@ use sea_orm::Database;
 fn scope() -> AgentScope {
     AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     }

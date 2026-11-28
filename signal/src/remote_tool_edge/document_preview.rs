@@ -48,7 +48,6 @@ pub(crate) async fn render_page(
         },
         scope: AgentScope {
             granted: vec![Capability::DocumentPreview],
-            mode: ExecutionMode::ReadOnly,
             expires_at: Some(expiry.to_rfc3339()),
             policy_name: Some("agent-document-preview-page".into()),
         },

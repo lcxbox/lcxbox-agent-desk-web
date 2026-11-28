@@ -108,7 +108,6 @@ mod tests {
                 policy_revision: crate::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
                 scope: AgentScope {
                     granted: vec![],
-                    mode: desk_agent_protocol::ExecutionMode::ReadOnly,
                     expires_at: None,
                     policy_name: None,
                 },

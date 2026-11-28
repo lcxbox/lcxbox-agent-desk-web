@@ -28,7 +28,6 @@ pub(in crate::capability_grant_store::tests::computer_binding) async fn owner_se
     let policy_revision = desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION;
     let scope = desk_agent_protocol::AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::SuggestOnly,
         expires_at: None,
         policy_name: None,
     };

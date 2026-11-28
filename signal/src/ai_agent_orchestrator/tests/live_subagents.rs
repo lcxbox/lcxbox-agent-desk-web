@@ -426,7 +426,6 @@ async fn personal_worker_web_request_scenario() {
         policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         current_pdp_scope: desk_agent_protocol::AgentScope {
             granted: vec![desk_agent_protocol::Capability::WebResearchFetch],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

@@ -724,7 +724,7 @@ mod tests {
     #[tokio::test]
     async fn source_is_resolved_against_real_subject_surface_and_input_revision() {
         use crate::entity::agent_session as session_row;
-        use desk_agent_protocol::{AgentScope, ExecutionMode};
+        use desk_agent_protocol::AgentScope;
         use desk_diagnose_core::{
             conversation_key::derive_conversation_key,
             session::{AgentSessionSurface, PersistedAgentSession},
@@ -743,7 +743,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::SuggestOnly,
                 expires_at: None,
                 policy_name: None,
             },

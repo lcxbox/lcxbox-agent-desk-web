@@ -11,9 +11,9 @@
 //! tool is exposed only at `ConfirmEachAction` or higher. The same matrix is used
 //! both to advertise tools to the model and to validate a tool call the model
 //! returns, so the two can never disagree. External issue publication uses
-//! separate host authority; device execution modes do not grant that authority.
+//! separate host authority; device command switches do not grant that authority.
 
-use desk_agent_protocol::{AgentScope, Capability, ExecutionMode};
+use desk_agent_protocol::{AgentScope, Capability};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ToolSpec;
@@ -120,50 +120,9 @@ impl RegisteredTool {
     }
 }
 
-/// Whether the execution mode permits a tool with this effect at all. Reads are
-/// allowed in every mode (including `SuggestOnly`); mutation needs an explicit
-/// confirm-or-higher mode.
-fn mode_allows_effect(mode: ExecutionMode, effect: ToolEffect) -> bool {
-    match effect {
-        // These tools do not use the device execution mode. Their own source,
-        // lifecycle and host authority gates still apply.
-        ToolEffect::ReadOnly
-        | ToolEffect::ActionPreview
-        | ToolEffect::ExternalRead
-        | ToolEffect::ExternalWrite
-        | ToolEffect::WaitTask
-        | ToolEffect::RunProjection
-        | ToolEffect::CapabilityDiscovery
-        | ToolEffect::ConversationHistory
-        | ToolEffect::AgentHistory
-        | ToolEffect::MemoryQuery
-        | ToolEffect::MemoryWrite
-        | ToolEffect::OwnerQuestion
-        | ToolEffect::DirectoryPlanning
-        | ToolEffect::SchedulePlanning
-        | ToolEffect::ScheduleQuery
-        | ToolEffect::GoalOpenPlanning
-        | ToolEffect::GoalControl
-        | ToolEffect::SubAgentPlanning
-        | ToolEffect::SubAgentControl
-        | ToolEffect::SubAgentQuery
-        | ToolEffect::SubAgentWait
-        | ToolEffect::SubAgentReport
-        | ToolEffect::SkillLoading
-        | ToolEffect::SkillAuthoring => true,
-        ToolEffect::Mutating => matches!(
-            mode,
-            ExecutionMode::ConfirmEachAction
-                | ExecutionMode::SessionApproved
-                | ExecutionMode::Automated
-        ),
-    }
-}
-
 /// Whether a single tool is exposed under the given scope, execution state, and
-/// trigger origin. Requires the granted capability, a mode that permits the
-/// effect, and — for a mutating tool — a turn origin that may start a new
-/// mutation (an automation turn
+/// trigger origin. Requires the granted capability and — for a mutating tool —
+/// a turn origin that may start a new mutation (an automation turn
 /// may not, so completions cannot self-trigger an unbounded execution chain).
 pub fn is_exposed(
     tool: &RegisteredTool,
@@ -291,9 +250,6 @@ pub fn exposure_block_reason(
     {
         return Some("missing_scope_capability");
     }
-    if !mode_allows_effect(scope.mode, tool.effect) {
-        return Some("execution_mode_disallows_effect");
-    }
     if tool.effect == ToolEffect::Mutating && !origin.allows_new_mutation() {
         return Some("trigger_origin_disallows_mutation");
     }
@@ -419,10 +375,9 @@ mod tests {
         }
     }
 
-    fn scope(granted: &[Capability], mode: ExecutionMode) -> AgentScope {
+    fn scope(granted: &[Capability]) -> AgentScope {
         AgentScope {
             granted: granted.to_vec(),
-            mode,
             expires_at: None,
             policy_name: None,
         }
@@ -437,11 +392,11 @@ mod tests {
     }
 
     /// Only tools whose required capability is granted are exposed; an ungranted
-    /// capability hides its tool regardless of mode.
+    /// capability hides its tool.
     #[test]
     fn exposure_requires_granted_capability() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo], ExecutionMode::ReadOnly);
+        let s = scope(&[Capability::SystemInfo]);
         let names: Vec<_> = exposed_tools(&reg, &s, &ExecutionState::None, TriggerOrigin::User)
             .iter()
             .map(|t| t.name().to_string())
@@ -449,52 +404,35 @@ mod tests {
         assert_eq!(names, vec!["sysinfo"]);
     }
 
-    /// Read tools are exposed in every mode (including SuggestOnly); mutating
-    /// tools are hidden below ConfirmEachAction.
+    /// A mutating tool is exposed exactly when its own capability is granted;
+    /// withholding the command capability leaves the other tools untouched.
     #[test]
-    fn read_exposed_everywhere_mutating_gated_by_mode() {
+    fn mutating_tool_exposure_follows_its_capability() {
         let reg = registry();
-        let granted = [Capability::SystemInfo, Capability::LogRecent];
-
-        for mode in [ExecutionMode::SuggestOnly, ExecutionMode::ReadOnly] {
-            let names: Vec<_> = exposed_tools(
+        let names = |granted: &[Capability]| -> Vec<String> {
+            exposed_tools(
                 &reg,
-                &scope(&granted, mode),
+                &scope(granted),
                 &ExecutionState::None,
                 TriggerOrigin::User,
             )
             .iter()
             .map(|t| t.name().to_string())
-            .collect();
-            assert!(names.contains(&"file_read".to_string()));
-            assert!(names.contains(&"sysinfo".to_string()));
-            assert!(
-                !names.contains(&"file_write".to_string()),
-                "mutating tool must be hidden in {mode:?}"
-            );
-        }
+            .collect()
+        };
 
-        // ConfirmEachAction exposes the mutating tool too.
-        let names: Vec<_> = exposed_tools(
-            &reg,
-            &scope(&granted, ExecutionMode::ConfirmEachAction),
-            &ExecutionState::None,
-            TriggerOrigin::User,
-        )
-        .iter()
-        .map(|t| t.name().to_string())
-        .collect();
-        assert!(names.contains(&"file_write".to_string()));
+        assert_eq!(names(&[Capability::SystemInfo]), vec!["sysinfo"]);
+        assert_eq!(
+            names(&[Capability::SystemInfo, Capability::LogRecent]),
+            vec!["file_read", "sysinfo", "file_write"]
+        );
     }
 
     /// A failed receipt does not revoke existing read or mutation permissions.
     #[test]
     fn outcome_unknown_keeps_authorized_mutations_and_reads() {
         let reg = registry();
-        let s = scope(
-            &[Capability::SystemInfo, Capability::LogRecent],
-            ExecutionMode::ConfirmEachAction,
-        );
+        let s = scope(&[Capability::SystemInfo, Capability::LogRecent]);
         let unknown = ExecutionState::OutcomeUnknown {
             action: crate::session::ActionIdentity::agent_exec(1, "x", "e"),
             placeholder_message_id: "p".into(),
@@ -515,8 +453,8 @@ mod tests {
     /// grant, and is hidden once there is nothing to wait on.
     #[test]
     fn wait_task_exposed_only_with_an_in_flight_task() {
-        // An empty scope (no capabilities, SuggestOnly) — the wait tool ignores it.
-        let s = scope(&[], ExecutionMode::SuggestOnly);
+        // An empty scope (no capabilities) — the wait tool ignores it.
+        let s = scope(&[]);
         let reg = vec![tool(
             "wait_for_task",
             Capability::SystemInfo,
@@ -546,7 +484,7 @@ mod tests {
     #[test]
     fn lookup_rejects_unexposed_tool() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo], ExecutionMode::ReadOnly);
+        let s = scope(&[Capability::SystemInfo]);
         assert!(
             lookup_exposed(
                 &reg,
@@ -579,10 +517,7 @@ mod tests {
     #[test]
     fn work_continuation_keeps_mutating_tools() {
         let reg = registry();
-        let s = scope(
-            &[Capability::SystemInfo, Capability::LogRecent],
-            ExecutionMode::ConfirmEachAction,
-        );
+        let s = scope(&[Capability::SystemInfo, Capability::LogRecent]);
         assert!(
             lookup_exposed(
                 &reg,
@@ -602,10 +537,7 @@ mod tests {
     #[test]
     fn automation_origin_hides_mutating_keeps_read() {
         let reg = registry();
-        let s = scope(
-            &[Capability::SystemInfo, Capability::LogRecent],
-            ExecutionMode::ConfirmEachAction,
-        );
+        let s = scope(&[Capability::SystemInfo, Capability::LogRecent]);
 
         // A user turn under the same scope/state does expose the mutating tool.
         assert!(

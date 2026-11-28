@@ -35,7 +35,6 @@ const PROFILE_PRESETS = ["standard", "deepseek", "anthropic_adaptive", "anthropi
 // The execution modes the confirm-execute flow supports. `session_approved` /
 // `automated` are frozen in the protocol but not selectable yet (the backend
 // rejects them), so they are intentionally omitted here.
-const EXECUTION_MODES = ["suggest_only", "read_only", "confirm_each_action", "automated"] as const
 const MAX_STEPS_MIN = 1
 const MAX_STEPS_MAX = 80
 const MAX_STEPS_DEFAULT = 40
@@ -70,7 +69,7 @@ const providerSchema = z.object({
     output_limit_field: z.string(),
     runtime_max_output_tokens: z.number().int().positive(),
     response_format: z.enum(RESPONSE_FORMATS),
-    execution_mode: z.enum(EXECUTION_MODES),
+    exec_enabled: z.boolean(),
     max_steps_per_turn: z
         .number()
         .int()
@@ -118,25 +117,6 @@ export function presetProfile(preset: (typeof PROFILE_PRESETS)[number]) {
 
 export function isProfilePresetSelectable(preset: (typeof PROFILE_PRESETS)[number]): boolean {
     return PROFILE_PRESETS.includes(preset)
-}
-
-// Render the central execution-grant choices.
-function ExecutionModeItems() {
-    const { t } = useTranslation()
-    return (
-        <>
-            <SelectItem value="suggest_only">{t("pages.executionMode.suggestOnly")}</SelectItem>
-            <SelectItem value="read_only">{t("pages.executionMode.readOnly")}</SelectItem>
-            <SelectItem value="confirm_each_action">{t("pages.executionMode.confirmEachAction")}</SelectItem>
-            <SelectItem value="automated">{t("pages.executionMode.automated")}</SelectItem>
-        </>
-    )
-}
-
-function normalizeExecutionMode(mode: string | undefined): (typeof EXECUTION_MODES)[number] {
-    return EXECUTION_MODES.includes(mode as (typeof EXECUTION_MODES)[number])
-        ? (mode as (typeof EXECUTION_MODES)[number])
-        : "confirm_each_action"
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -198,7 +178,7 @@ export function AiModelSettings() {
             output_limit_field: "max_tokens",
             runtime_max_output_tokens: DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS,
             response_format: "json_object",
-            execution_mode: "confirm_each_action",
+            exec_enabled: true,
             max_steps_per_turn: MAX_STEPS_DEFAULT,
             max_same_tool_calls_per_turn: SAME_TOOL_LIMIT_DEFAULT,
             exec_approval_timeout_secs: EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS,
@@ -229,7 +209,7 @@ export function AiModelSettings() {
                 output_limit_field: data.output_limit_field,
                 runtime_max_output_tokens: data.runtime_max_output_tokens,
                 response_format: rf,
-                execution_mode: normalizeExecutionMode(data.execution_mode),
+                exec_enabled: data.exec_enabled ?? true,
                 max_steps_per_turn: data.max_steps_per_turn ?? MAX_STEPS_DEFAULT,
                 max_same_tool_calls_per_turn:
                     data.max_same_tool_calls_per_turn ?? SAME_TOOL_LIMIT_DEFAULT,
@@ -267,7 +247,7 @@ export function AiModelSettings() {
             output_limit_field: values.output_limit_field,
             runtime_max_output_tokens: values.runtime_max_output_tokens,
             response_format: values.response_format,
-            execution_mode: values.execution_mode,
+            exec_enabled: values.exec_enabled,
             max_steps_per_turn: values.max_steps_per_turn,
             max_same_tool_calls_per_turn: values.max_same_tool_calls_per_turn,
             exec_approval_timeout_secs: values.exec_approval_timeout_secs,
@@ -714,28 +694,22 @@ export function AiModelSettings() {
 
                             <FormField
                                 control={form.control}
-                                name="execution_mode"
+                                name="exec_enabled"
                                 render={({ field }) => (
-                                    <FormItem>
-                                        <FormLabel>{t("pages.aiModel.settings.executionMode")}</FormLabel>
-                                        <Select
-                                            key={field.value || "execution-mode-empty"}
-                                            onValueChange={field.onChange}
-                                            defaultValue={field.value}
-                                        >
-                                            <FormControl>
-                                                <SelectTrigger>
-                                                    <SelectValue />
-                                                </SelectTrigger>
-                                            </FormControl>
-                                            <SelectContent>
-                                                <ExecutionModeItems />
-                                            </SelectContent>
-                                        </Select>
-                                        <FormDescription>
-                                            {t("pages.aiModel.settings.executionMode.description")}
-                                        </FormDescription>
-                                        <FormMessage />
+                                    <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3 shadow-sm">
+                                        <div className="space-y-0.5">
+                                            <FormLabel>{t("pages.aiModel.settings.execEnabled")}</FormLabel>
+                                            <FormDescription>
+                                                {t("pages.aiModel.settings.execEnabled.description")}
+                                            </FormDescription>
+                                        </div>
+                                        <FormControl>
+                                            <Switch
+                                                aria-label={t("pages.aiModel.settings.execEnabled")}
+                                                checked={field.value}
+                                                onCheckedChange={field.onChange}
+                                            />
+                                        </FormControl>
                                     </FormItem>
                                 )}
                             />

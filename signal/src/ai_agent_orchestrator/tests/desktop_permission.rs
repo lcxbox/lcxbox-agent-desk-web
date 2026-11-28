@@ -1450,7 +1450,7 @@ async fn seed_command_history(db: &crate::config::connection::DatabaseConnection
         target_session_id: "synthetic-host:session-1".into(),
         policy_revision: session.policy_revision,
         admission_policy: desk_agent_protocol::authz::ExecAdmissionPolicy::OwnerInteractive,
-        execution_mode: ExecutionMode::ConfirmEachAction,
+        commands_enabled: true,
         max_risk: desk_agent_protocol::RiskLevel::Critical,
         available_shells: vec!["bash".into()],
         max_runtime_ms: 60_000,

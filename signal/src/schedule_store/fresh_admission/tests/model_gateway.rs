@@ -79,7 +79,6 @@ async fn fresh_task_gateway_accounts_usage_and_rejects_invalid_authority() {
                     policy_revision: 1,
                     scope: AgentScope {
                         granted: vec![],
-                        mode: ExecutionMode::SuggestOnly,
                         expires_at: None,
                         policy_name: None,
                     },

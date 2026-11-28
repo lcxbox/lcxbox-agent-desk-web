@@ -119,6 +119,9 @@ export default function InitPage() {
     })
     const [telemetryConsent, setTelemetryConsent] = useState(true)
     const [hostAccessIndicatorEnabled, setHostAccessIndicatorEnabled] = useState(true)
+    // The device's AI command switch. The wizard offers it on; the stored
+    // default for a device set up any other way stays off.
+    const [aiExecEnabled, setAiExecEnabled] = useState(true)
     const [submitting, setSubmitting] = useState(false)
 
     const accountFieldsValid =
@@ -342,6 +345,7 @@ export default function InitPage() {
                     password,
                     telemetry_consent: telemetryConsent,
                     host_access_indicator_enabled: hostAccessIndicatorEnabled,
+                    ai_exec_enabled: aiExecEnabled,
                     manager_url: url || undefined,
                     manager_api_token: token || undefined,
                     security: buildSecurityPayload(security),
@@ -529,6 +533,18 @@ export default function InitPage() {
                                         </div>
                                     ))}
                                     <p className="text-xs text-muted-foreground pt-1">{t('pages.init.security.hint')}</p>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-4 rounded-xl border p-4">
+                                    <div className="space-y-1">
+                                        <Label htmlFor="ai-exec-enabled" className="text-sm font-semibold cursor-pointer">
+                                            {t('pages.init.aiExec.label')}
+                                        </Label>
+                                        <p className="text-xs text-muted-foreground leading-relaxed">
+                                            {t('pages.init.aiExec.description')}
+                                        </p>
+                                    </div>
+                                    <Switch id="ai-exec-enabled" checked={aiExecEnabled} onCheckedChange={setAiExecEnabled} />
                                 </div>
 
                                 <div className="flex flex-row items-start space-x-3 rounded-xl border p-4">

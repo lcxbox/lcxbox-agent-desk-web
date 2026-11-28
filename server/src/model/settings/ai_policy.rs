@@ -2,29 +2,16 @@
 //!
 //! AI model provider configuration (credentials, base URL, model name, output
 //! format) lives on the **central signaling brain**, not on this host. The edge
-//! keeps only [`AiExecutionPolicy`]: the local ceiling on how far a centrally
-//! authorized AI action may go on this device. It is a top-level field of
+//! keeps only [`AiExecutionPolicy`]: the local command switch and the limits on
+//! the commands it lets through. It is a top-level field of
 //! [`crate::model::settings::Settings`] and carries no secret, so there is no
 //! redaction boundary to maintain here (unlike the credentials it replaced).
 //!
-//! The mode is an upper bound: a central authorization's mode is narrowed by the
-//! local one via `restrict_to`, never widened (see the confirm-execution router).
+//! The switch is a local veto: while it is off, the device refuses every AI
+//! command whatever a central authorization grants.
 
-use desk_agent_protocol::ExecutionMode;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-
-/// Execution ceilings available to this settings surface. The confirmation flow
-/// still requires a valid action approval at every ceiling.
-fn is_m2_selectable(mode: ExecutionMode) -> bool {
-    matches!(
-        mode,
-        ExecutionMode::SuggestOnly
-            | ExecutionMode::ReadOnly
-            | ExecutionMode::ConfirmEachAction
-            | ExecutionMode::Automated
-    )
-}
 
 /// Default ceiling on commands running at once on this device. Low on purpose:
 /// AI-driven execution is interactive and approved one command at a time, so
@@ -34,7 +21,7 @@ pub const DEFAULT_MAX_CONCURRENT_EXECUTIONS: u32 = 4;
 
 /// Bounds accepted from the settings UI. At least one, or the device could never
 /// run anything and the setting would become an obscure way to disable execution
-/// entirely — refusing execution is what the execution mode is for. The upper
+/// entirely — refusing execution is what the command switch is for. The upper
 /// bound is a sanity rail, not a capability claim: the point of the ceiling is to
 /// stay well under what the machine can take.
 pub const MIN_MAX_CONCURRENT_EXECUTIONS: u32 = 1;
@@ -59,19 +46,16 @@ pub const MAX_WINDOWS_SANDBOX_LABEL_IDLE_MINUTES: u32 = 1440;
 /// Persisted edge-local AI execution policy.
 ///
 /// Holds no model credentials (those live on the central brain); the fields are
-/// the local execution ceiling and how much may run at once.
+/// the local command switch and how much may run at once.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AiExecutionPolicy {
-    /// How far the AI may go in acting on the device. Default `suggest_only`
-    /// (the AI only proposes commands). `read_only` permits only known read-only
-    /// templates. `confirm_each_action` permits confirmed execution, including a
-    /// trusted owner's blocklist-only command; every such command needs explicit
-    /// approval. `session_approved` additionally lets the first approval of a
-    /// template stand for the rest of the connection, but owner free-form remains
-    /// per-command. `automated` is not implemented and is refused. On a central
-    /// link this caps the centrally granted mode; it never widens it.
-    pub execution_mode: ExecutionMode,
+    /// Whether AI commands may run on this device. Off by default: the AI only
+    /// proposes commands. While on, every command still needs the approval its
+    /// conversation requires, and a conversation the owner set to run without
+    /// review may run eligible commands unattended. A central authorization
+    /// never overrides this switch.
+    pub exec_enabled: bool,
     /// How many commands may run concurrently on this device, across every
     /// caller.
     ///
@@ -85,8 +69,8 @@ pub struct AiExecutionPolicy {
     pub max_command_runtime_seconds: u32,
     /// Whether one-shot PTY execution is allowed on this device. This is a
     /// machine-wide local ceiling, independent of which signaling service the
-    /// host connects to. Defaults on; the normal execution-mode and exact
-    /// approval gates still apply.
+    /// host connects to. Defaults on; the command switch and exact approval
+    /// gates still apply.
     pub exec_pty_enabled: bool,
     /// Whether an otherwise-supported PTY may launch a bounded sudo/doas
     /// wrapper. Defaults off and is forced off whenever `exec_pty_enabled` is
@@ -101,7 +85,7 @@ pub struct AiExecutionPolicy {
 impl Default for AiExecutionPolicy {
     fn default() -> Self {
         Self {
-            execution_mode: ExecutionMode::default(),
+            exec_enabled: false,
             max_concurrent_executions: DEFAULT_MAX_CONCURRENT_EXECUTIONS,
             max_command_runtime_seconds: DEFAULT_MAX_COMMAND_RUNTIME_SECONDS,
             exec_pty_enabled: true,
@@ -119,7 +103,7 @@ impl AiExecutionPolicy {
         interactive_elevation_supported: bool,
     ) -> AiExecutionPolicyPublic {
         AiExecutionPolicyPublic {
-            execution_mode: self.execution_mode,
+            exec_enabled: self.exec_enabled,
             max_concurrent_executions: self.max_concurrent_executions,
             max_command_runtime_seconds: self.max_command_runtime_seconds,
             exec_pty_enabled: self.exec_pty_enabled,
@@ -131,14 +115,11 @@ impl AiExecutionPolicy {
         }
     }
 
-    /// Apply an update in place. `None` leaves the stored mode unchanged; a
-    /// not-yet-selectable mode (`session_approved` / `automated`) is ignored so
-    /// the persisted value stays in the usable set.
+    /// Apply an update in place. Each `None` field leaves the stored value
+    /// unchanged.
     pub fn apply_update(&mut self, update: AiExecutionPolicyUpdate) {
-        if let Some(execution_mode) = update.execution_mode
-            && is_m2_selectable(execution_mode)
-        {
-            self.execution_mode = execution_mode;
+        if let Some(exec_enabled) = update.exec_enabled {
+            self.exec_enabled = exec_enabled;
         }
         // Clamped rather than rejected: this is a safety rail, and a caller that
         // asks for more than the rail allows still gets a working device at the
@@ -184,7 +165,7 @@ impl AiExecutionPolicy {
 /// secret (the policy never held one).
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, Default)]
 pub struct AiExecutionPolicyPublic {
-    pub execution_mode: ExecutionMode,
+    pub exec_enabled: bool,
     /// How many commands may run on this device at once.
     pub max_concurrent_executions: u32,
     /// Total wall-time ceiling for one AI command, in seconds.
@@ -208,9 +189,8 @@ pub struct AiExecutionPolicyPublic {
 /// Update body for `POST /api/desk/settings/ai-policy`.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, Default)]
 pub struct AiExecutionPolicyUpdate {
-    /// `None` leaves the stored mode unchanged. A not-yet-selectable mode
-    /// (`session_approved` / `automated`) is ignored.
-    pub execution_mode: Option<ExecutionMode>,
+    /// `None` leaves the local command switch unchanged.
+    pub exec_enabled: Option<bool>,
     /// `None` leaves the stored ceiling unchanged. Out-of-range values are clamped
     /// into [`MIN_MAX_CONCURRENT_EXECUTIONS`]..=[`MAX_MAX_CONCURRENT_EXECUTIONS`].
     pub max_concurrent_executions: Option<u32>,
@@ -246,7 +226,7 @@ mod tests {
         });
         assert_eq!(policy.windows_sandbox_label_idle_minutes, 1440);
         // A config written before the field existed, or edited by hand.
-        let old: AiExecutionPolicy = toml::from_str("execution_mode = \"suggest_only\"").unwrap();
+        let old: AiExecutionPolicy = toml::from_str("exec_enabled = false").unwrap();
         assert_eq!(old.windows_sandbox_label_idle_minutes, 30);
         let edited = AiExecutionPolicy {
             windows_sandbox_label_idle_minutes: 0,
@@ -278,7 +258,6 @@ mod tests {
         let mut policy = AiExecutionPolicy::default();
 
         policy.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: None,
             max_concurrent_executions: Some(0),
             max_command_runtime_seconds: None,
             ..Default::default()
@@ -289,7 +268,6 @@ mod tests {
         );
 
         policy.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: None,
             max_concurrent_executions: Some(u32::MAX),
             max_command_runtime_seconds: None,
             ..Default::default()
@@ -300,7 +278,6 @@ mod tests {
         );
 
         policy.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: None,
             max_concurrent_executions: Some(8),
             max_command_runtime_seconds: None,
             ..Default::default()
@@ -308,32 +285,31 @@ mod tests {
         assert_eq!(policy.max_concurrent_executions, 8);
     }
 
-    /// An update that only changes the mode leaves the ceiling alone, and vice
+    /// An update that only changes the switch leaves the ceiling alone, and vice
     /// versa: the two fields are independently optional.
     #[test]
     fn each_field_can_be_updated_without_disturbing_the_other() {
         let mut policy = AiExecutionPolicy {
-            execution_mode: ExecutionMode::SuggestOnly,
+            exec_enabled: false,
             max_concurrent_executions: 9,
             max_command_runtime_seconds: DEFAULT_MAX_COMMAND_RUNTIME_SECONDS,
             ..Default::default()
         };
         policy.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: Some(ExecutionMode::ConfirmEachAction),
+            exec_enabled: Some(true),
             max_concurrent_executions: None,
             max_command_runtime_seconds: None,
             ..Default::default()
         });
         assert_eq!(policy.max_concurrent_executions, 9);
-        assert_eq!(policy.execution_mode, ExecutionMode::ConfirmEachAction);
+        assert!(policy.exec_enabled);
 
         policy.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: None,
             max_concurrent_executions: Some(3),
             max_command_runtime_seconds: None,
             ..Default::default()
         });
-        assert_eq!(policy.execution_mode, ExecutionMode::ConfirmEachAction);
+        assert!(policy.exec_enabled);
         assert_eq!(policy.max_concurrent_executions, 3);
     }
 
@@ -343,7 +319,6 @@ mod tests {
         assert_eq!(policy.max_command_runtime_seconds, 600);
 
         policy.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: None,
             max_concurrent_executions: None,
             max_command_runtime_seconds: Some(1),
             ..Default::default()
@@ -354,7 +329,6 @@ mod tests {
         );
 
         policy.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: None,
             max_concurrent_executions: None,
             max_command_runtime_seconds: Some(u32::MAX),
             ..Default::default()
@@ -365,77 +339,31 @@ mod tests {
         );
     }
 
-    /// Default execution mode is `suggest_only`, and a config written before the
-    /// field existed deserializes to it (via `#[serde(default)]`).
+    /// The command switch defaults off, also for a config written before the
+    /// field existed (via `#[serde(default)]`); an update changes it only when
+    /// given, and the public view reports it.
     #[test]
-    fn execution_mode_defaults_to_suggest_only() {
-        assert_eq!(
-            AiExecutionPolicy::default().execution_mode,
-            ExecutionMode::SuggestOnly
-        );
-        let s: AiExecutionPolicy = serde_json::from_str("{}").expect("empty config");
-        assert_eq!(s.execution_mode, ExecutionMode::SuggestOnly);
-    }
-
-    /// Update accepts the three selectable modes and ignores the
-    /// not-yet-selectable ones, so the persisted value never leaves the usable
-    /// set. `None` leaves the stored mode unchanged.
-    #[test]
-    fn update_execution_mode_rejects_non_selectable() {
-        let mut s = AiExecutionPolicy::default();
-
-        for mode in [
-            ExecutionMode::ReadOnly,
-            ExecutionMode::Automated,
-            ExecutionMode::ConfirmEachAction,
-            ExecutionMode::SuggestOnly,
-        ] {
-            s.apply_update(AiExecutionPolicyUpdate {
-                execution_mode: Some(mode),
-                max_concurrent_executions: None,
-                max_command_runtime_seconds: None,
-                ..Default::default()
-            });
-            assert_eq!(s.execution_mode, mode);
-        }
+    fn the_command_switch_defaults_off_and_updates_only_when_given() {
+        assert!(!AiExecutionPolicy::default().exec_enabled);
+        let mut s: AiExecutionPolicy = serde_json::from_str("{}").expect("empty config");
+        assert!(!s.exec_enabled);
 
         s.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: Some(ExecutionMode::ConfirmEachAction),
-            max_concurrent_executions: None,
-            max_command_runtime_seconds: None,
+            exec_enabled: Some(true),
             ..Default::default()
         });
-        s.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: Some(ExecutionMode::SessionApproved),
-            max_concurrent_executions: None,
-            max_command_runtime_seconds: None,
-            ..Default::default()
-        });
-        assert_eq!(
-            s.execution_mode,
-            ExecutionMode::ConfirmEachAction,
-            "session approval must not be persisted"
-        );
+        assert!(s.exec_enabled);
+        assert!(s.public_view(true, false).exec_enabled);
 
-        // None leaves the stored mode unchanged.
         s.apply_update(AiExecutionPolicyUpdate::default());
-        assert_eq!(s.execution_mode, ExecutionMode::ConfirmEachAction);
-    }
+        assert!(s.exec_enabled, "an omitted switch keeps the stored value");
 
-    /// The public view carries the execution mode (it is not a secret).
-    #[test]
-    fn public_view_reports_execution_mode() {
-        let mut s = AiExecutionPolicy::default();
         s.apply_update(AiExecutionPolicyUpdate {
-            execution_mode: Some(ExecutionMode::ConfirmEachAction),
-            max_concurrent_executions: None,
-            max_command_runtime_seconds: None,
+            exec_enabled: Some(false),
             ..Default::default()
         });
-        assert_eq!(
-            s.public_view(true, false).execution_mode,
-            ExecutionMode::ConfirmEachAction
-        );
+        assert!(!s.exec_enabled);
+        assert!(!s.public_view(true, false).exec_enabled);
     }
 
     #[test]

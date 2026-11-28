@@ -217,11 +217,11 @@ describe('useConfirmExec', () => {
             execution_basis: 'template',
             requires_confirmation: false,
             executable: false,
-            blocked_reason: 'AI command execution is disabled (suggest-only mode)',
+            blocked_reason: 'AI command execution is disabled on this device',
         };
         act(() => feed(previewFrame('req-1', preview)));
         expect(hook.result.current.entries[0].phase).toBe('error');
-        expect(hook.result.current.entries[0].error).toContain('suggest-only');
+        expect(hook.result.current.entries[0].error).toContain('disabled on this device');
     });
 
     it('approves and backfills the result by exec_request_id', () => {

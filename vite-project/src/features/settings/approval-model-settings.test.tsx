@@ -33,7 +33,7 @@ beforeEach(() => {
     gateway = {
         ...config, model: 'main-model', connection_revision: 41, profile_revision: 17,
         request_options: { reasoning_effort: 'high' }, runtime_max_output_tokens: 8192,
-        execution_mode: 'confirm_each_action', supports_image_input: true, response_format: 'json_object',
+        exec_enabled: true, supports_image_input: true, response_format: 'json_object',
         profile_schema_version: 2, max_steps_per_turn: 10, max_same_tool_calls_per_turn: 3,
         exec_approval_timeout_secs: 300,
     };

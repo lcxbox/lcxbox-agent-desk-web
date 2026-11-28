@@ -1,6 +1,6 @@
 use super::*;
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode,
+    AgentScope,
     data_lineage::{DestinationIdentity, Sensitivity},
 };
 use desk_diagnose_core::{
@@ -67,7 +67,6 @@ fn artifact_for_origin(
 ) -> FrozenIssueReply {
     let scope = AgentScope {
         granted: vec![],
-        mode: ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };

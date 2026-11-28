@@ -59,7 +59,6 @@ async fn approve_held_command(policy_changed: bool) {
         policy_revision: 1,
         scope: AgentScope {
             granted: vec![],
-            mode: ExecutionMode::SuggestOnly,
             expires_at: None,
             policy_name: None,
         },

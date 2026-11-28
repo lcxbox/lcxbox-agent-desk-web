@@ -1,6 +1,6 @@
 use super::*;
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode,
+    AgentScope,
     ai_agent::owner_question::{OwnerAnswer, OwnerQuestionAction, OwnerQuestionResult},
 };
 use desk_diagnose_core::{
@@ -23,7 +23,6 @@ async fn owner_question_deadline_and_late_answer_commit_one_timeout_and_resume()
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

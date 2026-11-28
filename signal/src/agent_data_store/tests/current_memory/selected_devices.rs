@@ -6,7 +6,7 @@ use crate::{
     agent_session_store::SignalAgentSessionStore,
     entity::host_remote_access_state,
 };
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 use desk_diagnose_core::{
     agent_policy::PERSONAL_AGENT_POLICY_REVISION,
     conversation_key::{AgentConversationScope, derive_agent_conversation_key},
@@ -54,7 +54,6 @@ async fn personal_input_selects_current_facts_by_device_and_rechecks_before_mode
     let run = derive_agent_conversation_key("1", AgentConversationScope::Personal, client_id);
     let scope = AgentScope {
         granted: vec![],
-        mode: ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };

@@ -18,7 +18,6 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useToast } from "@/hooks/use-toast"
 import { FileRecoverySettings } from './file-recovery-settings';
@@ -26,7 +25,6 @@ import { ComputerUseApplicationPolicySettings } from './computer-use-application
 import { ComputerUseCommunicationPolicySettings } from './computer-use-communication-policy';
 import { ComputerUseSwitchesSettings } from './computer-use-switches';
 
-const EXECUTION_MODES = ["suggest_only", "read_only", "confirm_each_action", "automated"] as const
 const MIN_CONCURRENT_EXECUTIONS = 1
 const MAX_CONCURRENT_EXECUTIONS = 64
 const MIN_COMMAND_RUNTIME_SECONDS = 10
@@ -36,7 +34,7 @@ const MAX_LABEL_IDLE_MINUTES = 1440
 const DEFAULT_LABEL_IDLE_MINUTES = 30
 
 const policySchema = z.object({
-    execution_mode: z.enum(EXECUTION_MODES),
+    exec_enabled: z.boolean(),
     max_concurrent_executions: z
         .number()
         .int()
@@ -65,30 +63,12 @@ const collectionPolicySchema = z.object({
 
 type CollectionPolicyFormValues = z.infer<typeof collectionPolicySchema>
 
-function normalizeExecutionMode(mode: string | undefined): (typeof EXECUTION_MODES)[number] {
-    return EXECUTION_MODES.includes(mode as (typeof EXECUTION_MODES)[number])
-        ? (mode as (typeof EXECUTION_MODES)[number])
-        : "suggest_only"
-}
-
-function ExecutionModeItems() {
-    const { t } = useTranslation()
-    return (
-        <>
-            <SelectItem value="suggest_only">{t("pages.executionMode.suggestOnly")}</SelectItem>
-            <SelectItem value="read_only">{t("pages.executionMode.readOnly")}</SelectItem>
-            <SelectItem value="confirm_each_action">{t("pages.executionMode.confirmEachAction")}</SelectItem>
-            <SelectItem value="automated">{t("pages.executionMode.automated")}</SelectItem>
-        </>
-    )
-}
-
 export function AiPolicySettings() {
     const { t } = useTranslation()
     const { toast } = useToast()
 
-    // Both policies are enforced by the Desk Server on this device. The central
-    // Signal grant can only narrow the resulting permissions, never widen them.
+    // Both policies are enforced by the Desk Server on this device. A central
+    // grant cannot override them.
     const { data: policyResponse, isLoading: isPolicyLoading, refetch: refetchPolicy } = useQueryAiPolicySettings()
     const { mutateAsync: updatePolicy, isPending: isPolicyUpdating } = useUpdateAiPolicySettings()
     const { data: collectionResponse, isLoading: isCollectionLoading, refetch: refetchCollection } = useQueryCollectionPolicySettings()
@@ -100,7 +80,7 @@ export function AiPolicySettings() {
     const policyForm = useForm<PolicyFormValues>({
         resolver: zodResolver(policySchema),
         defaultValues: {
-            execution_mode: "suggest_only",
+            exec_enabled: false,
             max_concurrent_executions: 4,
             max_command_runtime_seconds: 600,
             exec_pty_enabled: true,
@@ -116,7 +96,7 @@ export function AiPolicySettings() {
     useEffect(() => {
         if (policyResponse?.data && !isPolicyLoading && !policyForm.formState.isDirty) {
             policyForm.reset({
-                execution_mode: normalizeExecutionMode(policyResponse.data.execution_mode),
+                exec_enabled: policyResponse.data.exec_enabled ?? false,
                 max_concurrent_executions:
                     policyResponse.data.max_concurrent_executions ?? 4,
                 max_command_runtime_seconds:
@@ -144,7 +124,7 @@ export function AiPolicySettings() {
     const onSubmitPolicy = async (values: PolicyFormValues) => {
         let saved = false
         const payload: AiExecutionPolicyUpdate = {
-            execution_mode: values.execution_mode,
+            exec_enabled: values.exec_enabled,
             max_concurrent_executions: values.max_concurrent_executions,
             max_command_runtime_seconds: values.max_command_runtime_seconds,
             exec_pty_enabled: values.exec_pty_enabled,
@@ -298,28 +278,22 @@ export function AiPolicySettings() {
                         <form onSubmit={policyForm.handleSubmit(onSubmitPolicy)} className="space-y-4">
                             <FormField
                                 control={policyForm.control}
-                                name="execution_mode"
+                                name="exec_enabled"
                                 render={({ field }) => (
-                                    <FormItem>
-                                        <FormLabel>{t("pages.aiPolicy.executionMode")}</FormLabel>
-                                        <Select
-                                            key={field.value || "ceiling-empty"}
-                                            onValueChange={field.onChange}
-                                            defaultValue={field.value}
-                                        >
-                                            <FormControl>
-                                                <SelectTrigger>
-                                                    <SelectValue />
-                                                </SelectTrigger>
-                                            </FormControl>
-                                            <SelectContent>
-                                                <ExecutionModeItems />
-                                            </SelectContent>
-                                        </Select>
-                                        <FormDescription>
-                                            {t("pages.aiPolicy.executionMode.description")}
-                                        </FormDescription>
-                                        <FormMessage />
+                                    <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3 shadow-sm">
+                                        <div className="space-y-0.5">
+                                            <FormLabel>{t("pages.aiPolicy.execEnabled")}</FormLabel>
+                                            <FormDescription>
+                                                {t("pages.aiPolicy.execEnabled.description")}
+                                            </FormDescription>
+                                        </div>
+                                        <FormControl>
+                                            <Switch
+                                                aria-label={t("pages.aiPolicy.execEnabled")}
+                                                checked={field.value}
+                                                onCheckedChange={field.onChange}
+                                            />
+                                        </FormControl>
                                     </FormItem>
                                 )}
                             />

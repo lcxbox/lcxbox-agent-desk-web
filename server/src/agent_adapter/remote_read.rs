@@ -365,8 +365,8 @@ mod tests {
     use crate::model::settings::Settings;
     use desk_agent_protocol::{
         ActorRef, ActorType, AgentOperation, AgentScope, AuditMeta, CallerRef, CallerType,
-        ContextKind, ExecutionMode, LogRecentParams, OperationInput, ProtocolVersion,
-        ReadContextInput, RequestId, SystemInfoParams, TargetRef,
+        ContextKind, LogRecentParams, OperationInput, ProtocolVersion, ReadContextInput, RequestId,
+        SystemInfoParams, TargetRef,
     };
     use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
     use std::io::Cursor;
@@ -396,7 +396,6 @@ mod tests {
             },
             scope: AgentScope {
                 granted: vec![granted],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

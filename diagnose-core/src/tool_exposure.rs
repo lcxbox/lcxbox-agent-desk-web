@@ -95,7 +95,7 @@ mod tests {
         registry::exposed_tools,
         session::{ExecutionState, TriggerOrigin},
     };
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
 
     #[test]
     fn every_registered_tool_has_a_consistent_candidate_and_scope_projection() {
@@ -140,7 +140,6 @@ mod tests {
                 }
                 let mut scope = AgentScope {
                     granted: vec![],
-                    mode: ExecutionMode::ConfirmEachAction,
                     expires_at: None,
                     policy_name: None,
                 };

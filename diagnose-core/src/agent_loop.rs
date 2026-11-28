@@ -3938,7 +3938,6 @@ async fn run_mutating<F: FnMut() -> String>(
     };
     let mut scope = session.scope_snapshot.clone();
     if selected.is_some() {
-        scope.mode = desk_agent_protocol::ExecutionMode::ConfirmEachAction;
         scope.granted = vec![desk_agent_protocol::Capability::ShellExecConfirmed];
     }
     let ctx = ExecContext {

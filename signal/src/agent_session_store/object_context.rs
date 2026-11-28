@@ -2,7 +2,6 @@
 
 use super::*;
 use desk_agent_protocol::{
-    ExecutionMode,
     ai_agent::{AiAgentObjectContextOperation, AiAgentObjectContextUpdate},
     data_lineage::DestinationIdentity,
 };
@@ -201,7 +200,6 @@ impl SignalAgentSessionStore {
                         0,
                         AgentScope {
                             granted: vec![],
-                            mode: ExecutionMode::ReadOnly,
                             expires_at: None,
                             policy_name: None,
                         },

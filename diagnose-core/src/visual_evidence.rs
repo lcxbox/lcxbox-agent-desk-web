@@ -312,7 +312,7 @@ mod tests {
         session::{AgentSessionSurface, PersistedAgentSession},
     };
     use desk_agent_protocol::{
-        AgentScope, ExecutionMode,
+        AgentScope,
         data_lineage::{
             DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance, RetentionBoundary,
             Sensitivity,
@@ -322,7 +322,6 @@ mod tests {
     fn session_with_observation() -> PersistedAgentSession {
         let scope = AgentScope {
             granted: Vec::new(),
-            mode: ExecutionMode::SuggestOnly,
             expires_at: None,
             policy_name: None,
         };

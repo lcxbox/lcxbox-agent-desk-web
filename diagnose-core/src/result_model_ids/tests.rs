@@ -1,7 +1,7 @@
 use super::*;
 use crate::{chat::ToolCall, session::PersistedAgentSession};
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode,
+    AgentScope,
     computer_use::{FileContentReadOutput, ObjectKind, ObjectRef},
     data_lineage::{ContentRef, DestinationIdentity},
 };
@@ -412,7 +412,6 @@ fn short_ids_are_independent_of_process_state_and_context_projection() {
         AgentScope {
             granted: vec![],
             expires_at: None,
-            mode: ExecutionMode::ReadOnly,
             policy_name: None,
         },
         "2026-01-01T00:00:00Z",

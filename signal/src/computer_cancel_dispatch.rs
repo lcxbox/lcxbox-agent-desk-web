@@ -6,7 +6,7 @@ use crate::capability_grant_store::{
 };
 use crate::config::connection::DatabaseConnection;
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode, RiskLevel,
+    AgentScope, RiskLevel,
     authz::{
         AUTHORIZATION_BLOCK_VERSION, AuthorizationBlock, AuthorizedControlPayload, AuthzActor,
         AuthzDevice, ExecAdmissionPolicy,
@@ -120,7 +120,6 @@ fn stop_frame(candidate: &CancelCandidate) -> Result<SignalingModel, DbErr> {
             exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,
             scope: AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: Some("oss-provider-stop".into()),
             },

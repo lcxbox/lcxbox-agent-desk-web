@@ -372,7 +372,6 @@ async fn native_source_binding_checks_the_executor_and_stop_all_is_principal_sco
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -447,7 +446,6 @@ async fn publication_preparation_uses_the_immutable_issue_snapshot_and_no_worker
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

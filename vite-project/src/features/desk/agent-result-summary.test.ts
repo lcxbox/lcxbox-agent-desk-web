@@ -122,8 +122,8 @@ describe('tool result summaries', () => {
 
     it('explains a command the device refused before running it', async () => {
         const zhT = await translator('zh-CN');
-        expect(resultSummaryMessage(zhT, 'execution error: pep_rejected:owner_interactive_mode_disabled'))
-            .toBe('设备拒绝执行：设备的执行上限为“仅建议”，只能给出命令、不能执行。可在设备的“本地执行上限”中调整。');
+        expect(resultSummaryMessage(zhT, 'execution error: pep_rejected:execution_disabled'))
+            .toBe('设备拒绝执行：设备关闭了 AI 命令执行，只能给出命令、不能执行。可在设备的“本地 AI 策略”中开启。');
         expect(resultSummaryMessage(zhT, 'tool error: execution error: pep_rejected:blocklist'))
             .toBe('设备拒绝执行：命令命中了设备的命令黑名单。');
         expect(resultSummaryMessage(zhT, 'execution error: pep_rejected:malformed_plan'))

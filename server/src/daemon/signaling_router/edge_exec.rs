@@ -168,20 +168,33 @@ pub(super) async fn handle_edge_exec_request_inbound(
         return Ok(());
     }
 
-    // Owner free-form is an interactive-only admission. The central grant and
-    // the host's current local execution mode are both authoritative; either can
-    // tighten to ReadOnly/SuggestOnly after the preview, which must shut this
-    // dispatch down before worker handoff.
+    // The device's command switch is read at dispatch, so turning it off after
+    // a preview or approval still stops the command before worker handoff.
     let local_policy = ctx.settings.read().await.ai_policy.clone();
-    let effective_mode = { authz.scope.mode.restrict_to(local_policy.execution_mode) };
+    if !local_policy.exec_enabled {
+        send_edge_execution_completed(
+            &ctx.outbound_tx,
+            &request_id,
+            EdgeExecDisposition::RejectedBeforeDispatch {
+                error: agent_error(
+                    AgentErrorKind::PermissionDenied,
+                    "pep_rejected:execution_disabled",
+                    false,
+                    true,
+                ),
+            },
+        );
+        return Ok(());
+    }
+    // Unattended execution is an owner-interactive admission for a
+    // non-interactive command.
     if let desk_agent_protocol::exec::ExecAuthorization::OwnerNoReview(proof) =
         &payload.plan().authorization
         && (proof.validate().is_err()
             || payload.plan().io_mode.is_pty()
             || authz.exec_admission_policy
                 != desk_agent_protocol::authz::ExecAdmissionPolicy::OwnerInteractive
-            || authz.actor.user_id.is_none()
-            || effective_mode != desk_agent_protocol::ExecutionMode::Automated)
+            || authz.actor.user_id.is_none())
     {
         send_edge_execution_completed(
             &ctx.outbound_tx,
@@ -190,24 +203,6 @@ pub(super) async fn handle_edge_exec_request_inbound(
                 error: agent_error(
                     AgentErrorKind::PermissionDenied,
                     "pep_rejected:unattended_command_not_authorized",
-                    false,
-                    true,
-                ),
-            },
-        );
-        return Ok(());
-    }
-    if payload.plan().execution_basis
-        == desk_agent_protocol::exec::ExecExecutionBasis::OwnerBlocklistOnly
-        && !effective_mode.allows_confirmed_execution()
-    {
-        send_edge_execution_completed(
-            &ctx.outbound_tx,
-            &request_id,
-            EdgeExecDisposition::RejectedBeforeDispatch {
-                error: agent_error(
-                    AgentErrorKind::PermissionDenied,
-                    "pep_rejected:owner_interactive_mode_disabled",
                     false,
                     true,
                 ),
@@ -906,7 +901,7 @@ pub(super) async fn handle_invoke_agent_capability_inbound(
     // through the `ConfirmExec` → `ResolveExec` confirm flow (which classifies,
     // requires explicit approval, and ships a sealed `ExecPlan`); it can never
     // ride the raw capability path, even once execution is wired up. Reject it
-    // explicitly here regardless of `execution_mode` or prior approvals.
+    // explicitly here regardless of the command switch or prior approvals.
     if matches!(request_data.operation.input, OperationInput::Exec(_)) {
         emit_agent_error(
             ctx,

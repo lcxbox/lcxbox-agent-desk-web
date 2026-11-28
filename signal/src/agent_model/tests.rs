@@ -335,7 +335,6 @@ async fn seed_native_publication(
     .unwrap();
     let scope = desk_agent_protocol::AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };

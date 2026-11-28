@@ -144,7 +144,6 @@ pub(crate) mod tests {
             .unwrap();
         let scope = desk_agent_protocol::AgentScope {
             granted: vec![capability.required_capability],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         };

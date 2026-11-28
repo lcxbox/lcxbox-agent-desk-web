@@ -131,7 +131,6 @@ fn selected_live_mutation_uses_the_original_target_on_each_device() {
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -635,7 +634,6 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                 desk_agent_protocol::AgentScope {
                     granted: vec![],
                     expires_at: None,
-                    mode: desk_agent_protocol::ExecutionMode::ReadOnly,
                     policy_name: None,
                 },
                 "2026-08-31T00:00:01Z",

@@ -59,7 +59,6 @@ fn read(request_id: &str) -> ServiceToWorker {
         },
         scope: AgentScope {
             granted: vec![Capability::SystemInfo],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

@@ -8,9 +8,7 @@ use desk_agent_protocol::exec::{
     ExecPlanDraft, ExecSandboxMode, ExecSandboxNotice, ExecSnapshotNotice, ExecSnapshotRoot,
     ExecSnapshotRootKind, ExecSnapshotRootLabel, MAX_EXEC_SNAPSHOT_ROOTS,
 };
-use desk_agent_protocol::{
-    AgentError, AgentErrorKind, ExecInput, ExecTarget, ExecutionMode, RiskLevel,
-};
+use desk_agent_protocol::{AgentError, AgentErrorKind, ExecInput, ExecTarget, RiskLevel};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -28,7 +26,8 @@ pub struct CommandPolicyContext {
     pub target_session_id: String,
     pub policy_revision: i64,
     pub admission_policy: ExecAdmissionPolicy,
-    pub execution_mode: ExecutionMode,
+    /// The host's central command switch is on for this device.
+    pub commands_enabled: bool,
     pub max_risk: RiskLevel,
     pub available_shells: Vec<String>,
     pub max_runtime_ms: u32,
@@ -58,7 +57,7 @@ pub fn test_policy() -> CommandPolicyContext {
         target_session_id: "host:session-1".into(),
         policy_revision: 1,
         admission_policy: ExecAdmissionPolicy::OwnerInteractive,
-        execution_mode: ExecutionMode::ConfirmEachAction,
+        commands_enabled: true,
         max_risk: RiskLevel::Critical,
         available_shells: vec!["bash".into(), "powershell".into()],
         max_runtime_ms: 10_000,
@@ -386,11 +385,9 @@ pub(crate) mod tests {
         policy = test_policy();
         policy.max_risk = RiskLevel::High;
         assert!(policy.prepare(&input("df -h"), 1).is_err());
-        for mode in [ExecutionMode::ReadOnly, ExecutionMode::SuggestOnly] {
-            policy = test_policy();
-            policy.execution_mode = mode;
-            assert!(policy.prepare(&input("df -h"), 1).is_err());
-        }
+        policy = test_policy();
+        policy.commands_enabled = false;
+        assert!(policy.prepare(&input("df -h"), 1).is_err());
         assert!(test_policy().prepare(&input("sudo df -h"), 1).is_err());
         assert!(test_policy().prepare(&input("df\0-h"), 1).is_err());
     }
@@ -488,7 +485,7 @@ impl CommandPolicyContext {
             || self.policy_version.is_empty()
             || self.policy_revision < 1
             || input_revision == 0
-            || !self.execution_mode.allows_confirmed_execution()
+            || !self.commands_enabled
             || self.directory_grants.device_id() != self.target_device_id
         {
             return Err(denied(

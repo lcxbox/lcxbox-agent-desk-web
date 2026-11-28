@@ -3,7 +3,7 @@ use crate::entity::agent_session as session_row;
 #[cfg(test)]
 use desk_agent_data_store::entity_table::EntityTableExt;
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode,
+    AgentScope,
     schedule::{ScheduleRule, ScheduledTaskKind},
 };
 use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession};
@@ -39,7 +39,6 @@ async fn fixture() -> (
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::SuggestOnly,
             expires_at: None,
             policy_name: None,
         },

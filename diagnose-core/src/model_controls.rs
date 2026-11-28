@@ -357,12 +357,11 @@ pub(crate) fn project_message(message: &mut ChatMessage) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
 
     fn session() -> PersistedAgentSession {
         let scope = AgentScope {
             granted: vec![],
-            mode: ExecutionMode::SuggestOnly,
             expires_at: None,
             policy_name: None,
         };

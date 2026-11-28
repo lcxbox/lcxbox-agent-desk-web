@@ -1155,13 +1155,13 @@ fn json_error(error: serde_json::Error) -> DbErr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use desk_agent_protocol::AgentScope;
     use desk_agent_protocol::capability_provider::{
         CapabilityEffect, CapabilityTaskRef, ExecutionPolicy,
     };
     use desk_agent_protocol::data_lineage::{
         DATA_ENVELOPE_SCHEMA_VERSION, DataProvenance, RetentionBoundary, Sensitivity,
     };
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
     use desk_diagnose_core::chat::ToolCall;
     use desk_diagnose_core::dynamic_run::{
         BACKGROUND_TASK_SCHEMA_VERSION, BackgroundTaskState, GrantRequestItem,
@@ -1223,7 +1223,6 @@ mod tests {
             1,
             AgentScope {
                 granted: Vec::new(),
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

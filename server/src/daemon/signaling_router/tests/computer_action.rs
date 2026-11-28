@@ -112,7 +112,6 @@ async fn central_computer_action_dispatches_without_peer_and_rejects_missing_wor
         version: desk_agent_protocol::authz::AUTHORIZATION_BLOCK_VERSION,
         scope: AgentScope {
             granted: vec![plan.actions[0].action.required_capability()],
-            mode: ExecutionMode::ConfirmEachAction,
             expires_at: None,
             policy_name: None,
         },
@@ -244,7 +243,6 @@ async fn central_stop_preserves_identity_without_renewing_action_authority() {
             version: AUTHORIZATION_BLOCK_VERSION,
             scope: AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

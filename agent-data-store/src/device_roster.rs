@@ -47,7 +47,6 @@ pub fn initial_personal_state(
         desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

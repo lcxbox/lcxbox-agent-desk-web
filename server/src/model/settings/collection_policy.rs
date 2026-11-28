@@ -4,7 +4,7 @@
 //! (this desk server) only provides read-only evidence on request. This policy
 //! is the edge's **final say** over what may leave the machine — it is applied
 //! locally on every collection regardless of who asked. It is deliberately
-//! separate from [`super::AiExecutionPolicy`] (the local execution-mode ceiling):
+//! separate from [`super::AiExecutionPolicy`] (the local command switch):
 //! a thin edge needs the data-egress gate independently of the execution policy,
 //! and holds no model credentials at all (those live on the central brain).
 //!

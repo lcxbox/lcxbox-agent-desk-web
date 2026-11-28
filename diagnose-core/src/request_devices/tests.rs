@@ -2,8 +2,8 @@ use super::*;
 use crate::dynamic_run::PermissionRequestState;
 use crate::provider_registry::TargetBinding;
 use crate::seam::ToolRunOutput;
+use desk_agent_protocol::AgentScope;
 use desk_agent_protocol::capability_grant::CapabilityRiskTier;
-use desk_agent_protocol::{AgentScope, ExecutionMode};
 use serde_json::{Value, json};
 
 const NOW: &str = "2026-11-06T00:00:00Z";
@@ -38,7 +38,6 @@ fn session() -> PersistedAgentSession {
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

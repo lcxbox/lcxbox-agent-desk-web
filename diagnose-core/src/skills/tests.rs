@@ -161,7 +161,6 @@ fn native_snapshot_survives_takeover_and_a_new_input_loads_the_current_build() {
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -364,7 +363,6 @@ fn loading_a_skill_cannot_expand_a_coordinator_or_worker_tool_authority() {
     use crate::{registry, session::PersistedAgentSession, subagent::AgentRole};
     let scope = desk_agent_protocol::AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };
@@ -392,7 +390,6 @@ fn publication_uses_the_native_skill_snapshot_and_rejects_replacement_instructio
     };
     let scope = desk_agent_protocol::AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };

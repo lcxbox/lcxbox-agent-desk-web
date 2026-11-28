@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(test)]
 use desk_agent_data_store::entity_table::EntityTableExt;
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 use desk_diagnose_core::chat::ChatMessage;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, Schema};
 
@@ -27,7 +27,6 @@ async fn fixture(failed: bool) -> (ScheduleStore, run::Model, PersistedAgentSess
             policy_revision: 1,
             scope: AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::SuggestOnly,
                 expires_at: None,
                 policy_name: None,
             },

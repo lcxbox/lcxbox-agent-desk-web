@@ -708,7 +708,7 @@ pub fn build_permission_grants(
                     device_id,
                     context.surface,
                     &call,
-                    TextMutationPreflight::command_restore_execution_mode(
+                    TextMutationPreflight::command_restore_commands_enabled(
                         context.registry,
                         device_id,
                     ),
