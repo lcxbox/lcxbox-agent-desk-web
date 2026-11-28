@@ -8,7 +8,7 @@ use crate::entity::{
 };
 use crate::schedule_store::{FreshTaskLease, ScheduleStore};
 use desk_agent_data_store::subagent_store;
-use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::DestinationIdentity};
+use desk_agent_protocol::{AgentScope, data_lineage::DestinationIdentity};
 use desk_diagnose_core::{
     chat::{ChatMessage, ToolCall, ToolCallRef},
     model_observability::tool::ToolObservation,
@@ -33,7 +33,6 @@ async fn database() -> DatabaseConnection {
 fn scope() -> AgentScope {
     AgentScope {
         granted: Vec::new(),
-        mode: ExecutionMode::ConfirmEachAction,
         expires_at: None,
         policy_name: None,
     }

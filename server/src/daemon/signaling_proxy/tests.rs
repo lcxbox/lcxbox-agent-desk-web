@@ -607,7 +607,6 @@ pub(super) async fn make_router_ctx() -> (RouterContext, broadcast::Sender<Strin
         remote_read: None,
         exec_supported: false,
         exec_approvals: Arc::new(crate::daemon::exec_approval::PendingApprovalStore::new()),
-        session_approvals: Arc::new(crate::daemon::session_approval::SessionApprovalStore::new()),
         command_templates: Arc::new(crate::daemon::command_templates::CommandTemplateCache::new()),
         command_blocklist: Arc::new(crate::daemon::command_blocklist::CommandBlocklistCache::new()),
         audit: Arc::new(LogAuditSink),
@@ -1030,7 +1029,7 @@ async fn command_template_sync_applies_current_epoch_and_ignores_unknown_version
 use desk_agent_protocol::authz::{
     AUTHORIZATION_BLOCK_VERSION, AuthorizationBlock, AuthzActor, AuthzDevice,
 };
-use desk_agent_protocol::{AgentScope, ExecutionMode, RiskLevel};
+use desk_agent_protocol::{AgentScope, RiskLevel};
 
 fn block(request_id: &str, audience: &str) -> AuthorizationBlock {
     AuthorizationBlock {
@@ -1038,7 +1037,6 @@ fn block(request_id: &str, audience: &str) -> AuthorizationBlock {
         version: AUTHORIZATION_BLOCK_VERSION,
         scope: AgentScope {
             granted: Vec::new(),
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

@@ -337,7 +337,7 @@ mod tests {
     use crate::file_scope::transaction::{self, FileScopeMutation, FileScopeUpdate};
     use crate::session::{AgentSessionSurface, TurnState};
     use desk_agent_protocol::{
-        AgentScope, ExecutionMode,
+        AgentScope,
         computer_use::{ObjectKind, ObjectRef},
     };
 
@@ -376,7 +376,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

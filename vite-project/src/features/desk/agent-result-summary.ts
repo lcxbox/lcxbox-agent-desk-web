@@ -97,7 +97,7 @@ const WORKER_LOST = 'The device process that ran this command exited, so its res
 // "pep_rejected:<code>"; the agent loop reports it as an execution error.
 const DEVICE_REFUSAL = 'execution error: pep_rejected:';
 const DEVICE_REFUSAL_REASONS: Readonly<Record<string, string>> = {
-    owner_interactive_mode_disabled: 'executionDisabled',
+    execution_disabled: 'executionDisabled',
     blocklist: 'blocklisted',
     risk_exceeds_max: 'riskTooHigh',
     exec_unsupported_in_mode: 'unsupportedInMode',

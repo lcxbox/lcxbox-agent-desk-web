@@ -101,10 +101,7 @@ impl ContinuationDispatchHost for ContinuationHost<'_> {
         // The persisted scope is only an upper bound. compose_turn independently
         // projects current readiness, original input and grants before any call.
         let mut scope = session.scope_snapshot;
-        scope.mode = scope
-            .mode
-            .restrict_to(config.execution_mode)
-            .restrict_to(desk_agent_protocol::ExecutionMode::ConfirmEachAction);
+        config.apply_command_switch(&mut scope.granted);
         let claimed = ScheduleStore::new(self.0.db.clone())
             .claim_conversation_resume(ContinuationClaim {
                 owner: candidate.owner,

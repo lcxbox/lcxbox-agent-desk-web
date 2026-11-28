@@ -73,7 +73,7 @@ impl SignalCapabilityGrantStore {
 mod tests {
     use super::*;
     use crate::entity::agent_session;
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
     use desk_diagnose_core::{
         action_turn_fence::AgentTurnFence,
         session::{AgentSessionSurface, PersistedAgentSession, TurnState},
@@ -99,7 +99,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

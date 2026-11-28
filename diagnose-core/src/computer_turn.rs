@@ -38,7 +38,7 @@ pub fn classify(
 mod tests {
     use super::*;
     use crate::{action_turn_fence::AgentTurnFence, session::TurnState};
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
 
     fn fixture() -> (PersistedAgentSession, ComputerActionTurnQuery) {
         let mut session = PersistedAgentSession::new(
@@ -48,7 +48,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

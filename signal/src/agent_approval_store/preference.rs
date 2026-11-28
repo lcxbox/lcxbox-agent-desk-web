@@ -42,9 +42,7 @@ pub(crate) async fn current_no_review_parent_on(
     let CapabilityGrantIssuer::OwnerNoReview(parent) = &grant.issued_by else {
         return Err(invalid());
     };
-    if crate::model_provider::load(txn).await?.execution_mode
-        != desk_agent_protocol::ExecutionMode::Automated
-    {
+    if !crate::model_provider::load(txn).await?.exec_enabled {
         return Err(invalid());
     }
     let preference = preference_for_session_on(txn, session)

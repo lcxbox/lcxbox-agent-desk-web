@@ -165,7 +165,6 @@ async fn a_subagent_uses_its_devices_among_the_main_conversations_current_ones()
         .unwrap();
     let scope = desk_agent_protocol::AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };

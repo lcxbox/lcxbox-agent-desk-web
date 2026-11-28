@@ -593,7 +593,7 @@ pub fn validate_command_restore_permission_input(
         session,
         &session.device_id,
         &call,
-        TextMutationPreflight::command_restore_execution_mode(registry, &session.device_id),
+        TextMutationPreflight::command_restore_commands_enabled(registry, &session.device_id),
         now,
     )
     .map(|_| ())
@@ -1522,19 +1522,19 @@ impl TextMutationPreflight {
         Ok(result)
     }
 
-    /// Preflight of `restore_command_changes`. `execution_mode` is the target
-    /// device's current trusted execution mode (from its command policy);
+    /// Preflight of `restore_command_changes`. `commands_enabled` is whether
+    /// the target device's current trusted command policy allows commands;
     /// without it a working-directory root cannot be restored.
     pub fn command_restore(
         session: &crate::session::PersistedAgentSession,
         device_id: &str,
         surface: ProductSurface,
         call: &ToolCall,
-        execution_mode: Option<desk_agent_protocol::ExecutionMode>,
+        commands_enabled: bool,
         now_unix_ms: u64,
     ) -> Result<Self, AgentError> {
         let mut result =
-            command_restore::build(session, device_id, call, execution_mode, now_unix_ms)?;
+            command_restore::build(session, device_id, call, commands_enabled, now_unix_ms)?;
         if !matches!(
             surface,
             ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
@@ -1546,16 +1546,15 @@ impl TextMutationPreflight {
         Ok(result)
     }
 
-    /// Execution mode of a registry's command policy for `device_id`, the
-    /// trusted input of [`Self::command_restore`].
-    pub fn command_restore_execution_mode(
+    /// Whether a registry's command policy for `device_id` allows commands,
+    /// the trusted input of [`Self::command_restore`].
+    pub fn command_restore_commands_enabled(
         registry: &crate::provider_registry::ProviderRegistry,
         device_id: &str,
-    ) -> Option<desk_agent_protocol::ExecutionMode> {
+    ) -> bool {
         registry
             .command_policy()
-            .filter(|policy| policy.target_device_id == device_id)
-            .map(|policy| policy.execution_mode)
+            .is_some_and(|policy| policy.target_device_id == device_id && policy.commands_enabled)
     }
 
     fn from_file_version(
@@ -1782,7 +1781,7 @@ mod tests {
     use super::*;
     use crate::file_scope::{DirectoryConsentSource, DirectoryProposal};
     use crate::session::{AgentSessionSurface, PersistedAgentSession};
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
 
     pub(super) fn root_directory() -> ObjectRef {
         ObjectRef {
@@ -1802,7 +1801,6 @@ mod tests {
             AgentScope {
                 granted: vec![],
                 expires_at: None,
-                mode: ExecutionMode::ReadOnly,
                 policy_name: None,
             },
             "2026-09-05T00:00:00Z",

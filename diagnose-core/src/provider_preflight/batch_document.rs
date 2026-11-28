@@ -372,7 +372,6 @@ mod tests {
             desk_agent_protocol::AgentScope {
                 granted: vec![],
                 expires_at: None,
-                mode: desk_agent_protocol::ExecutionMode::ReadOnly,
                 policy_name: None,
             },
             "2026-09-14T00:00:00Z",

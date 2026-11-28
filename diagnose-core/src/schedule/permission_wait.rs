@@ -378,7 +378,7 @@ mod tests {
     use super::*;
     use crate::file_scope::{DirectoryConsentSource, DirectoryProposal, FileScopeSubject};
     use desk_agent_protocol::{
-        AgentScope, ExecutionMode,
+        AgentScope,
         computer_use::{ObjectKind, ObjectRef},
     };
 
@@ -391,7 +391,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -465,7 +464,7 @@ mod tests {
 #[cfg(test)]
 mod held_call_tests {
     use super::*;
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
 
     /// A scheduled task waiting on one held call.
     fn waiting() -> PersistedAgentSession {
@@ -476,7 +475,6 @@ mod held_call_tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

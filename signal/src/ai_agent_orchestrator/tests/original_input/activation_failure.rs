@@ -764,7 +764,6 @@ async fn an_admitted_device_request_resumes_with_its_usual_tools() {
                 .filter_map(|name| providers.capability_for_tool(name))
                 .map(|capability| capability.required_capability)
                 .collect(),
-            mode: ExecutionMode::ReadOnly,
             expires_at: frozen.reads.expires_at.clone(),
             policy_name: None,
         },

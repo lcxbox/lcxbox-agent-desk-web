@@ -194,7 +194,6 @@ mod tests {
     fn result_label_binds_the_original_request_issue_tool_and_bytes() {
         let scope = desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         };

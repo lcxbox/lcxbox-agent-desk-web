@@ -512,7 +512,7 @@ pub fn reply_request_for(
     origin: desk_diagnose_core::issue_reply::ReplyOrigin,
     access: desk_diagnose_core::external_tools::IssueAccess,
 ) -> desk_diagnose_core::seam::ModelRequest {
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
     use desk_diagnose_core::{
         chat::{ChatMessage, ChatRole, ToolCall},
         external_tools,
@@ -521,7 +521,6 @@ pub fn reply_request_for(
     };
     let scope = AgentScope {
         granted: vec![],
-        mode: ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };

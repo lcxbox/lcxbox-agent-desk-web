@@ -40,7 +40,6 @@ async fn native_issue_transport(platform: desk_agent_protocol::external_tools::I
         let mut params = input("issue-input", vec![]);
         params.device_id.clear();
         params.current_scope.granted.clear();
-        params.current_scope.mode = ExecutionMode::ReadOnly;
         params.created_at = desk_utils::datetime::rfc3339(jiff::Timestamp::now());
         params.run_id = desk_diagnose_core::conversation_key::derive_agent_conversation_key(
             &params.actor_id,
@@ -278,7 +277,6 @@ async fn external_read_input_is_native_device_independent_and_rejects_a_stale_le
         params.client_conversation_id.as_deref().unwrap(),
     );
     params.current_scope.granted.clear();
-    params.current_scope.mode = ExecutionMode::ReadOnly;
     params.created_at = now.to_rfc3339();
     let mut original = ReadContextSelection::capture(&[], &params.current_scope).unwrap();
     original.external_issues.push(IssueAccess {

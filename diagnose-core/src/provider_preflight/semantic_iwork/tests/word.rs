@@ -47,7 +47,6 @@ fn word_approval_requires_authenticated_read_selected_source_and_current_directo
         desk_agent_protocol::AgentScope {
             granted: vec![],
             expires_at: None,
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             policy_name: None,
         },
         "2026-08-31T00:00:01Z",

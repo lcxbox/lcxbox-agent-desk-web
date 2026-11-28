@@ -2489,7 +2489,6 @@ fn sample_agent_envelope() -> desk_agent_protocol::AgentEnvelope {
         },
         scope: AgentScope {
             granted: vec![Capability::ProcessList],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

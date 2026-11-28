@@ -168,18 +168,6 @@ pub(super) fn audit_now() -> String {
     desk_utils::datetime::rfc3339(jiff::Timestamp::now())
 }
 
-/// Revoke every session-scoped exec approval held by the connection that sent
-/// `model`. Called when the connection releases control (`ReleaseControl`) or ends
-/// (`ConnectionRemoved`); a no-op when the connection had no grants.
-pub(super) fn revoke_session_approvals(ctx: &RouterContext, model: &SignalingModel) {
-    if let Some(conn) = model.from_connection_id.as_deref() {
-        let revoked = ctx.session_approvals.revoke_connection(conn);
-        if revoked > 0 {
-            log::debug!("[router] revoked {revoked} session exec approval(s) for {conn}");
-        }
-    }
-}
-
 /// snake_case risk label for the audit `risk` column.
 pub(super) fn risk_str(risk: desk_agent_protocol::RiskLevel) -> &'static str {
     use desk_agent_protocol::RiskLevel::*;

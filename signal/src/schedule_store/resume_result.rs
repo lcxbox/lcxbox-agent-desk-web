@@ -155,7 +155,7 @@ impl ScheduleStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
+    use desk_agent_protocol::AgentScope;
     use sea_orm::{ActiveModelTrait, ConnectionTrait, Schema};
 
     #[tokio::test]
@@ -181,7 +181,6 @@ mod tests {
                 policy_revision: 7,
                 scope: AgentScope {
                     granted: vec![],
-                    mode: ExecutionMode::ReadOnly,
                     expires_at: None,
                     policy_name: None,
                 },

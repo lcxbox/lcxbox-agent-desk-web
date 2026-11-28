@@ -20,7 +20,6 @@ use crate::config::connection::DatabaseConnection;
 use desk_agent_data_store::entity_table::EntityTableExt;
 use std::fmt;
 
-use desk_agent_protocol::ExecutionMode;
 use desk_agent_protocol::data_lineage::DestinationIdentity;
 use desk_diagnose_core::model_profile::{
     DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS, MODEL_PROFILE_SCHEMA_VERSION, ModelRequestProfile,
@@ -65,18 +64,6 @@ pub const EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS: u32 = 120;
 
 pub fn step_budget_covers_same_tool_limit(max_steps: u32, same_tool_limit: u32) -> bool {
     max_steps >= same_tool_limit
-}
-
-/// Execution ceilings available to this settings surface. The confirmation flow
-/// still requires a valid action approval at every ceiling.
-fn is_selectable(mode: ExecutionMode) -> bool {
-    matches!(
-        mode,
-        ExecutionMode::SuggestOnly
-            | ExecutionMode::ReadOnly
-            | ExecutionMode::ConfirmEachAction
-            | ExecutionMode::Automated
-    )
 }
 
 /// How the model gateway is asked to constrain its output format.
@@ -130,10 +117,9 @@ pub struct ModelProviderConfig {
     pub probe_observation: Option<ModelProbeObservation>,
     /// How the gateway is asked to constrain output format.
     pub response_format: ResponseFormatMode,
-    /// The execution-mode grant the central brain stamps into the authorization
-    /// it issues to edges. Edges still apply their own local ceiling on top, so
-    /// this is the granted breadth, not the final one.
-    pub execution_mode: ExecutionMode,
+    /// The central command switch. When off, no conversation is granted the
+    /// command capability. Devices still apply their own switch on top.
+    pub exec_enabled: bool,
     /// Per-turn circuit-breaker cap for calls to one tool name. This is a
     /// central agent-runtime limit, not an edge command-concurrency limit.
     pub max_same_tool_calls_per_turn: u32,
@@ -170,7 +156,7 @@ impl Default for ModelProviderConfig {
             // Grant confirmed execution centrally by default. The target edge's
             // local AI policy remains an independent ceiling, and every command
             // still requires the operator's one-shot approval.
-            execution_mode: ExecutionMode::ConfirmEachAction,
+            exec_enabled: true,
             max_same_tool_calls_per_turn: MAX_SAME_TOOL_CALLS_DEFAULT,
             max_steps_per_turn: MAX_STEPS_DEFAULT,
             exec_approval_timeout_secs: EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS,
@@ -181,6 +167,20 @@ impl Default for ModelProviderConfig {
 }
 
 impl ModelProviderConfig {
+    /// Withhold the command capabilities while the central command switch is
+    /// off. Every scope this host grants passes through here.
+    pub fn apply_command_switch(&self, granted: &mut Vec<desk_agent_protocol::Capability>) {
+        if !self.exec_enabled {
+            granted.retain(|capability| {
+                !matches!(
+                    capability,
+                    desk_agent_protocol::Capability::ShellExecConfirmed
+                        | desk_agent_protocol::Capability::ShellExecReadonly
+                )
+            });
+        }
+    }
+
     /// Resolve the exact model egress destination from the existing OSS AI
     /// gateway row. This projection carries stable identity/revisions only and
     /// can never copy the base URL or credential into a DataEnvelope.
@@ -262,7 +262,7 @@ impl ModelProviderConfig {
             profile_revision: self.profile_revision,
             probe_observation: self.probe_observation.clone(),
             response_format: self.response_format,
-            execution_mode: self.execution_mode,
+            exec_enabled: self.exec_enabled,
             max_same_tool_calls_per_turn: self.max_same_tool_calls_per_turn,
             max_steps_per_turn: self.max_steps_per_turn,
             exec_approval_timeout_secs: self.exec_approval_timeout_secs,
@@ -273,7 +273,7 @@ impl ModelProviderConfig {
 
     /// Apply an update in place. Non-secret fields use `None` = leave unchanged;
     /// `api_key` additionally treats `Some("")` as clear and `Some(non-empty)`
-    /// as set. A not-yet-selectable execution mode is ignored.
+    /// as set.
     pub fn apply_update(&mut self, update: ModelProviderUpdate) {
         let old_model = self.model.clone();
         let old_options = desk_diagnose_core::prompt_cache::without_cache(&self.request_options);
@@ -347,10 +347,8 @@ impl ModelProviderConfig {
         if let Some(response_format) = update.response_format {
             self.response_format = response_format;
         }
-        if let Some(execution_mode) = update.execution_mode
-            && is_selectable(execution_mode)
-        {
-            self.execution_mode = execution_mode;
+        if let Some(exec_enabled) = update.exec_enabled {
+            self.exec_enabled = exec_enabled;
         }
         if let Some(limit) = update.max_same_tool_calls_per_turn {
             self.max_same_tool_calls_per_turn =
@@ -433,7 +431,7 @@ impl fmt::Debug for ModelProviderConfig {
             .field("connection_revision", &self.connection_revision)
             .field("profile_revision", &self.profile_revision)
             .field("response_format", &self.response_format)
-            .field("execution_mode", &self.execution_mode)
+            .field("exec_enabled", &self.exec_enabled)
             .field(
                 "max_same_tool_calls_per_turn",
                 &self.max_same_tool_calls_per_turn,
@@ -475,7 +473,7 @@ pub struct ModelProviderPublic {
     pub profile_revision: i64,
     pub probe_observation: Option<ModelProbeObservation>,
     pub response_format: ResponseFormatMode,
-    pub execution_mode: ExecutionMode,
+    pub exec_enabled: bool,
     #[schema(minimum = 1, maximum = 50)]
     pub max_same_tool_calls_per_turn: u32,
     #[schema(minimum = 1, maximum = 80)]
@@ -526,9 +524,8 @@ pub struct ModelProviderUpdate {
     pub runtime_max_output_tokens: Option<i64>,
     /// `None` leaves the stored format unchanged.
     pub response_format: Option<ResponseFormatMode>,
-    /// `None` leaves the stored grant unchanged. A not-yet-selectable mode
-    /// (`session_approved` / `automated`) is ignored.
-    pub execution_mode: Option<ExecutionMode>,
+    /// `None` leaves the central command switch unchanged.
+    pub exec_enabled: Option<bool>,
     /// Per-turn cap for calls to the same tool name. Valid range: 1..=50.
     #[schema(minimum = 1, maximum = 50)]
     pub max_same_tool_calls_per_turn: Option<u32>,
@@ -559,7 +556,7 @@ impl fmt::Debug for ModelProviderUpdate {
             .field("output_limit_field", &self.output_limit_field)
             .field("runtime_max_output_tokens", &self.runtime_max_output_tokens)
             .field("response_format", &self.response_format)
-            .field("execution_mode", &self.execution_mode)
+            .field("exec_enabled", &self.exec_enabled)
             .field(
                 "max_same_tool_calls_per_turn",
                 &self.max_same_tool_calls_per_turn,
@@ -758,7 +755,7 @@ mod tests {
             profile_revision: 1,
             probe_observation: None,
             response_format: ResponseFormatMode::JsonObject,
-            execution_mode: ExecutionMode::SuggestOnly,
+            exec_enabled: false,
             max_same_tool_calls_per_turn: MAX_SAME_TOOL_CALLS_DEFAULT,
             max_steps_per_turn: MAX_STEPS_DEFAULT,
             exec_approval_timeout_secs: EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS,
@@ -844,33 +841,21 @@ mod tests {
     }
 
     #[test]
-    fn update_execution_mode_rejects_non_selectable() {
+    fn update_sets_the_command_switch_only_when_given() {
         let mut s = configured();
-        for mode in [
-            ExecutionMode::ReadOnly,
-            ExecutionMode::Automated,
-            ExecutionMode::ConfirmEachAction,
-            ExecutionMode::SuggestOnly,
-        ] {
-            s.apply_update(ModelProviderUpdate {
-                execution_mode: Some(mode),
-                ..Default::default()
-            });
-            assert_eq!(s.execution_mode, mode);
-        }
+        assert!(!s.exec_enabled);
         s.apply_update(ModelProviderUpdate {
-            execution_mode: Some(ExecutionMode::ConfirmEachAction),
+            exec_enabled: Some(true),
             ..Default::default()
         });
+        assert!(s.exec_enabled);
+        s.apply_update(ModelProviderUpdate::default());
+        assert!(s.exec_enabled, "an omitted switch keeps the stored value");
         s.apply_update(ModelProviderUpdate {
-            execution_mode: Some(ExecutionMode::SessionApproved),
+            exec_enabled: Some(false),
             ..Default::default()
         });
-        assert_eq!(
-            s.execution_mode,
-            ExecutionMode::ConfirmEachAction,
-            "session approval must not be persisted"
-        );
+        assert!(!s.exec_enabled);
     }
 
     #[test]
@@ -885,7 +870,7 @@ mod tests {
         let db = memory_db().await;
         let cfg = load(&db).await.unwrap();
         assert!(!cfg.is_configured());
-        assert_eq!(cfg.execution_mode, ExecutionMode::ConfirmEachAction);
+        assert!(cfg.exec_enabled, "the central command switch defaults on");
         assert_eq!(
             cfg.max_same_tool_calls_per_turn,
             MAX_SAME_TOOL_CALLS_DEFAULT
@@ -902,7 +887,7 @@ mod tests {
         let db = memory_db().await;
         let mut cfg = configured();
         cfg.response_format = ResponseFormatMode::JsonSchema;
-        cfg.execution_mode = ExecutionMode::ConfirmEachAction;
+        cfg.exec_enabled = false;
         cfg.max_same_tool_calls_per_turn = 17;
         cfg.max_steps_per_turn = 23;
         cfg.exec_approval_timeout_secs = 300;
@@ -915,7 +900,10 @@ mod tests {
         assert_eq!(loaded.api_key.as_deref(), Some("sk-secret-value"));
         assert_eq!(loaded.max_context_bytes, Some(131_072));
         assert_eq!(loaded.response_format, ResponseFormatMode::JsonSchema);
-        assert_eq!(loaded.execution_mode, ExecutionMode::ConfirmEachAction);
+        assert!(
+            !loaded.exec_enabled,
+            "a disabled switch survives a round trip"
+        );
         assert_eq!(loaded.max_same_tool_calls_per_turn, 17);
         assert_eq!(loaded.max_steps_per_turn, 23);
         assert_eq!(loaded.exec_approval_timeout_secs, 300);

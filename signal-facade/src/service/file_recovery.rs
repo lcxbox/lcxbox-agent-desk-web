@@ -8,7 +8,7 @@ use crate::{
     service::FileRecoveryObserver,
 };
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode, RiskLevel,
+    AgentScope, RiskLevel,
     authz::{
         AUTHORIZATION_BLOCK_VERSION, AuthorizationBlock, AuthorizedControlPayload, AuthzActor,
         AuthzDevice, ExecAdmissionPolicy,
@@ -184,7 +184,6 @@ pub async fn request_authorized(
             version: AUTHORIZATION_BLOCK_VERSION,
             scope: AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: Some("owner-file-recovery".into()),
             },

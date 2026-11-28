@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(test)]
 use desk_agent_data_store::entity_table::EntityTableExt;
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 use desk_diagnose_core::{
     conversation_attachment::batch::{DeliveryIdentity, OutputPart, PartContent, prepare_delivery},
     session::AgentSessionSurface,
@@ -29,7 +29,6 @@ async fn local_attachments_are_durable_scoped_atomic_and_do_not_resurrect() {
         .unwrap();
     let scope = AgentScope {
         granted: vec![],
-        mode: ExecutionMode::SuggestOnly,
         expires_at: None,
         policy_name: None,
     };

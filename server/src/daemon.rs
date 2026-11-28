@@ -23,7 +23,6 @@ pub mod physical_display;
 pub mod pipe_security;
 pub mod remote_access;
 pub mod resident_pool;
-pub mod session_approval;
 pub mod session_monitor;
 pub mod session_target;
 pub mod signaling_proxy;

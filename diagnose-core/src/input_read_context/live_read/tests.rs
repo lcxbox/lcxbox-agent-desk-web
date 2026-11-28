@@ -444,7 +444,7 @@ fn durable_selection_withdrawal_and_later_reselection_cannot_revive_old_input() 
         live_context::{LiveContextBuild, build_live_context, reconcile_live_context},
         session::{AgentSessionSurface, PersistedAgentSession},
     };
-    use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::DestinationIdentity};
+    use desk_agent_protocol::{AgentScope, data_lineage::DestinationIdentity};
 
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let capability = registry
@@ -498,7 +498,6 @@ fn durable_selection_withdrawal_and_later_reselection_cannot_revive_old_input() 
         0,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -588,8 +587,7 @@ fn all_live_read_grants_survive_readiness_ref_rotation_on_both_servers() {
         permission_grant::{PermissionGrantIssuanceContext, build_permission_grants},
     };
     use desk_agent_protocol::{
-        AgentScope, ExecutionMode, capability_provider::ProductSurface,
-        data_lineage::DestinationIdentity,
+        AgentScope, capability_provider::ProductSurface, data_lineage::DestinationIdentity,
     };
     let original = captured();
     let registry = crate::ai_agent::ai_agent_provider_registry();
@@ -606,7 +604,6 @@ fn all_live_read_grants_survive_readiness_ref_rotation_on_both_servers() {
         crate::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

@@ -41,7 +41,6 @@ async fn database() -> DatabaseConnection {
             1,
             desk_agent_protocol::AgentScope {
                 granted: vec![],
-                mode: desk_agent_protocol::ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -218,7 +217,7 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
         issue_events::routing::candidates_on,
         main_request::{FrozenRequestInput, OwnerAdmission},
     };
-    use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::DestinationIdentity};
+    use desk_agent_protocol::{AgentScope, data_lineage::DestinationIdentity};
     use desk_diagnose_core::seam::SessionSeam;
     use desk_diagnose_core::{
         agent_policy::PERSONAL_AGENT_POLICY_REVISION, seam::ClaimTurnParams,
@@ -307,7 +306,6 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
 
     let scope = AgentScope {
         granted: vec![],
-        mode: ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };

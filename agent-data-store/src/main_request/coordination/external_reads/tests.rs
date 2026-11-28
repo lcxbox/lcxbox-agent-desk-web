@@ -1,5 +1,5 @@
 use super::*;
-use desk_agent_protocol::{AgentScope, ExecutionMode, ai_agent::AiAgentAsk};
+use desk_agent_protocol::{AgentScope, ai_agent::AiAgentAsk};
 use desk_diagnose_core::{external_tools::IssueTarget, input_read_context::ReadContextSelection};
 use sea_orm::{Database, DatabaseConnection, Schema, SchemaBuilder};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -211,7 +211,6 @@ async fn setup_with_subscription(
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

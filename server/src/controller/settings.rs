@@ -678,11 +678,11 @@ mod tests {
     use actix_web::{App, test};
 
     /// `GET /settings/ai-policy` returns the edge execution policy (the local
-    /// execution-mode ceiling). It carries no secret.
+    /// command switch). It carries no secret.
     #[actix_web::test]
-    async fn query_ai_policy_settings_returns_execution_mode() {
+    async fn query_ai_policy_settings_returns_the_command_switch() {
         let mut settings = Settings::default();
-        settings.ai_policy.execution_mode = desk_agent_protocol::ExecutionMode::ConfirmEachAction;
+        settings.ai_policy.exec_enabled = true;
         let shared = web::Data::new(SharedSettings::from(settings));
         let app = test::init_service(
             App::new()
@@ -697,10 +697,7 @@ mod tests {
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), 200);
         let body: serde_json::Value = test::read_body_json(resp).await;
-        assert_eq!(
-            body["data"]["execution_mode"].as_str(),
-            Some("confirm_each_action")
-        );
+        assert_eq!(body["data"]["exec_enabled"].as_bool(), Some(true));
         assert_eq!(body["data"]["exec_pty_enabled"].as_bool(), Some(true));
         assert_eq!(
             body["data"]["interactive_elevation_enabled"].as_bool(),
@@ -715,7 +712,7 @@ mod tests {
         assert!(body["data"].get("base_url").is_none());
     }
 
-    /// `POST /settings/ai-policy` applies and persists the execution-mode update.
+    /// `POST /settings/ai-policy` applies and persists the command switch.
     /// Unsupported elevation cannot be staged for a future runtime.
     #[actix_web::test]
     async fn update_ai_policy_settings_applies_update() {
@@ -737,7 +734,7 @@ mod tests {
         let req = test::TestRequest::post()
             .uri("/settings/ai-policy")
             .set_json(AiExecutionPolicyUpdate {
-                execution_mode: Some(desk_agent_protocol::ExecutionMode::ConfirmEachAction),
+                exec_enabled: Some(true),
                 max_concurrent_executions: None,
                 max_command_runtime_seconds: None,
                 exec_pty_enabled: Some(true),
@@ -749,10 +746,7 @@ mod tests {
         assert_eq!(resp.status(), 200);
 
         let stored = shared.read().await;
-        assert_eq!(
-            stored.ai_policy.execution_mode,
-            desk_agent_protocol::ExecutionMode::ConfirmEachAction
-        );
+        assert!(stored.ai_policy.exec_enabled);
         assert!(stored.ai_policy.exec_pty_enabled);
         assert!(!stored.ai_policy.interactive_elevation_enabled);
         let _ = std::fs::remove_file(&tmp);

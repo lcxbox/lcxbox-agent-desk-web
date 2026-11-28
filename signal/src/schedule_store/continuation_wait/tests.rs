@@ -2,7 +2,7 @@ use super::*;
 use crate::entity::{agent_action_item, agent_exec_task, agent_schedule_run as run, agent_session};
 #[cfg(test)]
 use desk_agent_data_store::entity_table::EntityTableExt;
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 use desk_diagnose_core::session::PersistedAgentSession;
 use desk_diagnose_core::session::TurnState;
 use sea_orm::{ActiveModelTrait, ConnectionTrait, Schema};
@@ -35,7 +35,6 @@ async fn fixture() -> (ScheduleStore, run::Model, PersistedAgentSession) {
             policy_revision: 1,
             scope: AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

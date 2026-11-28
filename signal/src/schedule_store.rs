@@ -364,7 +364,7 @@ pub(crate) mod tests {
     ) -> desk_diagnose_core::session::PersistedAgentSession {
         use crate::entity::agent_session;
         use desk_agent_protocol::{
-            AgentScope, ExecutionMode,
+            AgentScope,
             ai_agent::user_instructions::{AgentDataSettings, UserInstructions},
         };
         use desk_diagnose_core::{
@@ -389,7 +389,6 @@ pub(crate) mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

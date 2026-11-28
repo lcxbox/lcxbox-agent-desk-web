@@ -418,7 +418,7 @@ fn invalid() -> AgentError {
 mod tests {
     use super::*;
     use crate::chat::{ChatMessage, ToolCallRef};
-    use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::DestinationIdentity};
+    use desk_agent_protocol::{AgentScope, data_lineage::DestinationIdentity};
 
     fn prepared() -> (PersistedAgentSession, ToolCall) {
         let mut session = PersistedAgentSession::new(
@@ -428,7 +428,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

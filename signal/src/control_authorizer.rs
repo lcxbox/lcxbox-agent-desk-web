@@ -8,7 +8,7 @@
 //! **separate, much simpler implementation**: OSS signal is single-account, so
 //! there is no organization governance matrix, no cross-instance ledger / quota /
 //! presence routing — the one account is treated as the owner of every device it
-//! reaches, with the edge's local `execution_mode` ceiling the real bound.
+//! reaches, with the edge's local command switch the real bound.
 //!
 //! Trusted-field discipline is identical to the manager's: the actor is the
 //! single account (server-resolved from the cookie session, never self-reported),
@@ -30,7 +30,7 @@ use desk_agent_protocol::authz::{
     AuthzDevice, ExecAdmissionPolicy,
 };
 use desk_agent_protocol::exec::ResolveExecData;
-use desk_agent_protocol::{AgentScope, Capability, ExecutionMode, RiskLevel};
+use desk_agent_protocol::{AgentScope, Capability, RiskLevel};
 use desk_signal_facade::model::auth_context::{AuthContext, AuthKind};
 use desk_signal_facade::model::connection::{ConnectionState, SharedConnectionMap};
 use desk_signal_facade::model::signal::{RemoteDeskTypeEnum, SignalingModel, SignalingType};
@@ -99,19 +99,19 @@ fn computer_use_observation_capabilities() -> [Capability; 3] {
 }
 
 /// The broad decision the single account is granted over any device it reaches.
-/// Read evidence and confirmed/read-only exec are granted; the `mode` is the
-/// central grant (the provider config's `execution_mode`), which the edge then
-/// clamps with its own local ceiling (`restrict_to`) — signal never widens past
-/// the edge's local settings. The risk ceiling is the highest non-blocked level;
-/// the edge's confirm-exec gate is the real bound.
-fn single_account_decision(mode: ExecutionMode) -> (AgentScope, Vec<String>, RiskLevel) {
+/// Read evidence is always granted; confirmed and read-only exec are granted
+/// while the central command switch (the provider config's `exec_enabled`) is
+/// on. The edge still applies its own command switch. The risk ceiling is the
+/// highest non-blocked level; the edge's confirm-exec gate is the real bound.
+fn single_account_decision(commands_enabled: bool) -> (AgentScope, Vec<String>, RiskLevel) {
     let mut granted: Vec<Capability> = read_evidence_capabilities().to_vec();
     granted.extend(computer_use_observation_capabilities());
-    granted.push(Capability::ShellExecReadonly);
-    granted.push(Capability::ShellExecConfirmed);
+    if commands_enabled {
+        granted.push(Capability::ShellExecReadonly);
+        granted.push(Capability::ShellExecConfirmed);
+    }
     let scope = AgentScope {
         granted,
-        mode,
         expires_at: None,
         policy_name: Some("single-account".to_string()),
     };
@@ -216,11 +216,10 @@ fn build_wrapper_outcome(
     let authz = AuthorizationBlock {
         file_recovery_registration: None,
         version: AUTHORIZATION_BLOCK_VERSION,
-        exec_admission_policy: match scope.mode {
-            ExecutionMode::ConfirmEachAction
-            | ExecutionMode::SessionApproved
-            | ExecutionMode::Automated => ExecAdmissionPolicy::OwnerInteractive,
-            _ => ExecAdmissionPolicy::TemplateOnly,
+        exec_admission_policy: if scope.granted.contains(&Capability::ShellExecConfirmed) {
+            ExecAdmissionPolicy::OwnerInteractive
+        } else {
+            ExecAdmissionPolicy::TemplateOnly
         },
         scope,
         orchestrator_grants,
@@ -401,15 +400,17 @@ impl SignalControlAuthorizer {
         ControlFrameOutcome::Handled
     }
 
-    /// Load the central execution-mode grant (the configured provider's
-    /// `execution_mode`). On a load error, fail closed to the safe default
-    /// (`SuggestOnly`) so a transient DB issue can never widen what the edge runs.
-    async fn central_mode_grant(&self) -> ExecutionMode {
+    /// Load the central command switch (the configured provider's
+    /// `exec_enabled`). On a load error, fail closed to off so a transient DB
+    /// issue can never widen what the edge runs.
+    async fn central_commands_enabled(&self) -> bool {
         match model_provider::load(&self.db).await {
-            Ok(config) => config.execution_mode,
+            Ok(config) => config.exec_enabled,
             Err(e) => {
-                log::warn!("[control-authz] failed to load provider config, defaulting mode: {e}");
-                ExecutionMode::SuggestOnly
+                log::warn!(
+                    "[control-authz] failed to load provider config, disabling commands: {e}"
+                );
+                false
             }
         }
     }
@@ -550,8 +551,8 @@ impl ControlFrameAuthorizer for SignalControlAuthorizer {
                 }
             };
 
-            let mode = self.central_mode_grant().await;
-            let (scope, orchestrator_grants, max_risk) = single_account_decision(mode);
+            let commands_enabled = self.central_commands_enabled().await;
+            let (scope, orchestrator_grants, max_risk) = single_account_decision(commands_enabled);
 
             match model.signaling_type {
                 // Acting on an already-authorized execution does not mint a new
@@ -867,14 +868,15 @@ mod tests {
     }
 
     #[test]
-    fn single_account_decision_grants_broadly_and_carries_central_mode() {
-        let (scope, grants, max_risk) = single_account_decision(ExecutionMode::ConfirmEachAction);
+    fn single_account_decision_grants_broadly_and_follows_the_command_switch() {
+        let (scope, _, _) = single_account_decision(false);
+        assert!(scope.granted.contains(&Capability::SystemInfo));
+        assert!(!scope.granted.contains(&Capability::ShellExecReadonly));
+        assert!(!scope.granted.contains(&Capability::ShellExecConfirmed));
+        let (scope, grants, max_risk) = single_account_decision(true);
         assert!(scope.granted.contains(&Capability::SystemInfo));
         assert!(scope.granted.contains(&Capability::ShellExecReadonly));
         assert!(scope.granted.contains(&Capability::ShellExecConfirmed));
-        // The central grant carries the provider config's execution mode verbatim;
-        // the edge clamps it locally.
-        assert_eq!(scope.mode, ExecutionMode::ConfirmEachAction);
         assert_eq!(scope.policy_name.as_deref(), Some("single-account"));
         assert!(grants.contains(&AI_AGENT_GRANT.to_string()));
         assert!(grants.contains(&AI_AI_AGENT_GRANT.to_string()));
@@ -934,7 +936,7 @@ mod tests {
     #[test]
     fn wrapper_stamps_server_resolved_identity_and_binding() {
         let model = agent_model("req-1", Some("edge-1"));
-        let (scope, grants, max_risk) = single_account_decision(ExecutionMode::ReadOnly);
+        let (scope, grants, max_risk) = single_account_decision(false);
         let frame = match build_wrapper_outcome(
             &model,
             scope,
@@ -990,7 +992,7 @@ mod tests {
         use desk_agent_protocol::exec::ConfirmExecData;
         use desk_agent_protocol::{ExecTarget, OperationInput};
         let model = confirm_exec_model("req-9", Some("edge-1"));
-        let (scope, grants, max_risk) = single_account_decision(ExecutionMode::ConfirmEachAction);
+        let (scope, grants, max_risk) = single_account_decision(true);
         // The single-account PDP grants the confirmed-exec capability, so the relay
         // is authorized to carry an exec frame at all.
         assert!(scope.granted.contains(&Capability::ShellExecConfirmed));
@@ -1054,8 +1056,7 @@ mod tests {
             None,
         );
         let wrap = |model: &SignalingModel| {
-            let (scope, grants, max_risk) =
-                single_account_decision(ExecutionMode::ConfirmEachAction);
+            let (scope, grants, max_risk) = single_account_decision(true);
             build_wrapper_outcome(
                 model,
                 scope,
@@ -1095,8 +1096,7 @@ mod tests {
             None,
         );
         let wrap = |model: &SignalingModel| {
-            let (scope, grants, max_risk) =
-                single_account_decision(ExecutionMode::ConfirmEachAction);
+            let (scope, grants, max_risk) = single_account_decision(true);
             build_wrapper_outcome(
                 model,
                 scope,
@@ -1128,7 +1128,7 @@ mod tests {
             None,
             None,
         );
-        let (scope, grants, max_risk) = single_account_decision(ExecutionMode::ReadOnly);
+        let (scope, grants, max_risk) = single_account_decision(false);
         let outcome = build_wrapper_outcome(
             &model,
             scope,
@@ -1150,7 +1150,7 @@ mod tests {
 
     #[test]
     fn single_account_owner_can_only_observe_with_computer_use() {
-        let (scope, _, _) = single_account_decision(ExecutionMode::ReadOnly);
+        let (scope, _, _) = single_account_decision(false);
         assert!(scope.granted.contains(&Capability::DesktopSessionInspect));
         assert!(scope.granted.contains(&Capability::DesktopUiInspect));
         assert!(scope.granted.contains(&Capability::OfficeDocumentInspect));

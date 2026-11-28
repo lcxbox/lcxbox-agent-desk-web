@@ -309,7 +309,6 @@ pub async fn run_signaling_proxy(
             Some(signaling_router::RemoteReadExecutor::InProcess(_))
         ),
         exec_approvals: Arc::new(crate::daemon::exec_approval::PendingApprovalStore::new()),
-        session_approvals: Arc::new(crate::daemon::session_approval::SessionApprovalStore::new()),
         command_templates: command_templates.clone(),
         command_blocklist: command_blocklist.clone(),
         // Audit sink: when a manager is configured, report events to the
@@ -1872,8 +1871,7 @@ pub async fn run_signaling_proxy(
             WorkerToService::ComputerUseReadinessUpdated(payload) => {
                 let mut readiness = payload.readiness;
                 readiness.unattended_command_execution =
-                    settings.read().await.ai_policy.execution_mode
-                        == desk_agent_protocol::ExecutionMode::Automated;
+                    settings.read().await.ai_policy.exec_enabled;
                 let request_id = format!(
                     "computer-use-readiness:{}:{}:{}",
                     readiness.interactive_session_incarnation,

@@ -139,7 +139,6 @@ fn a_subagent_wait_retains_the_original_slot() {
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -201,7 +200,6 @@ async fn coordination_preserves_native_fences_and_defers_omissions_independently
     let now = jiff::Timestamp::now().as_millisecond();
     let scope = desk_agent_protocol::AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     };
@@ -381,7 +379,6 @@ async fn coordination_attempts_survive_a_lost_lease() {
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -555,7 +552,6 @@ async fn duplicate_intake_keeps_the_first_frozen_input_and_fifo_order() {
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -670,7 +666,6 @@ async fn workbench_dispatch_proposals_are_scoped_and_activation_is_atomic() {
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

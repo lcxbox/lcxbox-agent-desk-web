@@ -1,7 +1,7 @@
 use super::super::{ClaimedContinuation, ContinuationClaim};
 use super::*;
 use crate::entity::{agent_schedule_run as run, agent_session as session_row};
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 use sea_orm::{ActiveModelTrait, ConnectionTrait};
 use sea_orm::{EntityTrait, Set};
 
@@ -16,7 +16,6 @@ async fn fixture() -> (ScheduleStore, ClaimedContinuation, session_row::Model) {
             policy_revision: 1,
             scope: AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

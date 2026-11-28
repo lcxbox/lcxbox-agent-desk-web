@@ -1396,11 +1396,11 @@ pub(super) async fn record_goal_reply_on(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use desk_agent_protocol::data_lineage::DestinationIdentity;
     use desk_agent_protocol::data_lineage::{
         ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance, RetentionBoundary,
         Sensitivity,
     };
-    use desk_agent_protocol::{ExecutionMode, data_lineage::DestinationIdentity};
     use sea_orm::EntityTrait;
     use sha2::{Digest, Sha256};
 
@@ -1411,7 +1411,6 @@ pub(crate) mod tests {
     fn scope() -> AgentScope {
         AgentScope {
             granted: Vec::new(),
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: Some("test-read-only".into()),
         }
@@ -2323,7 +2322,11 @@ pub(crate) mod tests {
         };
         assert!(sessions.claim_turn(claim.clone()).await.is_err());
         let sessions = sessions.with_expected_input_revision(receipt.input_revision);
-        claim.current_pdp_scope.mode = ExecutionMode::ConfirmEachAction;
+        // A scope with device authority is not a targetless scope.
+        claim
+            .current_pdp_scope
+            .granted
+            .push(desk_agent_protocol::Capability::ShellExecConfirmed);
         assert!(sessions.claim_turn(claim.clone()).await.is_err());
         claim.current_pdp_scope = input.current_scope.clone();
         let mut session = sessions.claim_turn(claim).await.unwrap();

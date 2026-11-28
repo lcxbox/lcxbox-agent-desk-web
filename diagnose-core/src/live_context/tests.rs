@@ -1,7 +1,7 @@
 use super::*;
 use crate::context_attachment::AttachmentStaleReason;
 use desk_agent_protocol::{
-    AgentScope, Capability, ExecutionMode,
+    AgentScope, Capability,
     computer_use::{ComputerUseContextReference, ObjectKind, ObjectRef},
 };
 
@@ -153,7 +153,6 @@ fn session() -> PersistedAgentSession {
         0,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

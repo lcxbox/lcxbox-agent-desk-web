@@ -8,7 +8,7 @@ use crate::{
         agent_session, agent_source_use as source_use, model_egress_receipt as native,
     },
 };
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 use desk_diagnose_core::{
     ai_agent::{
         data_access::agent_scope,
@@ -64,7 +64,6 @@ pub(super) async fn fixture_with_model(
         1,
         AgentScope {
             granted: Vec::new(),
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

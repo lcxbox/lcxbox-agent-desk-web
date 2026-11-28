@@ -509,7 +509,7 @@ async fn routed_work_uses_the_first_comment_and_header_without_expanding_origina
         issue_authority,
         main_request::{self, FrozenRequestInput},
     };
-    use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::DestinationIdentity};
+    use desk_agent_protocol::{AgentScope, data_lineage::DestinationIdentity};
     use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession, TriggerOrigin};
     use routing::FrozenIssueHeader;
 
@@ -521,7 +521,6 @@ async fn routed_work_uses_the_first_comment_and_header_without_expanding_origina
         desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -955,7 +954,7 @@ async fn unreadable_issue_authority_of_a_follower_does_not_hold_the_head() {
         main_request::{self, FrozenRequestInput, coordination::Reservation},
     };
     use desk_agent_protocol::{
-        AgentScope, ExecutionMode, ai_agent::AiAgentAsk, data_lineage::DestinationIdentity,
+        AgentScope, ai_agent::AiAgentAsk, data_lineage::DestinationIdentity,
     };
     use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession};
     use routing::FrozenIssueHeader;
@@ -968,7 +967,6 @@ async fn unreadable_issue_authority_of_a_follower_does_not_hold_the_head() {
         desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -1104,7 +1102,7 @@ async fn subscribed_request() -> (
     IssueSubscription,
     crate::entity::agent_main_request::Model,
 ) {
-    use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::DestinationIdentity};
+    use desk_agent_protocol::{AgentScope, data_lineage::DestinationIdentity};
     use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession};
     use routing::FrozenIssueHeader;
 
@@ -1116,7 +1114,6 @@ async fn subscribed_request() -> (
         desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

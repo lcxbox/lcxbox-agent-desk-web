@@ -63,20 +63,20 @@ impl AgentApprovalPreference {
             }
     }
 
-    /// A host passes the exact pending command and the two trusted execution ceilings.
+    /// A host passes the exact pending command and whether its central switch
+    /// and the device switch currently allow commands.
     pub fn unattended_confirmation(
         &self,
         session: &crate::session::PersistedAgentSession,
         request: &crate::dynamic_run::PermissionRequest,
         device_id: &str,
-        host_ceiling: desk_agent_protocol::ExecutionMode,
+        host_allows_commands: bool,
         device_allows_unattended: bool,
     ) -> Option<&str> {
         use crate::dynamic_run::PermissionRequestState;
-        use desk_agent_protocol::ExecutionMode;
         let command = request.exact_command()?;
         if self.mode != AgentApprovalMode::NoReview
-            || host_ceiling != ExecutionMode::Automated
+            || !host_allows_commands
             || !device_allows_unattended
             || !session.has_direct_approval_origin()
             || request.state != PermissionRequestState::Pending
@@ -94,7 +94,7 @@ impl AgentApprovalPreference {
         session: &crate::session::PersistedAgentSession,
         proposal: &crate::dynamic_run::PermissionRequestedEvent,
         device_id: &str,
-        host_ceiling: desk_agent_protocol::ExecutionMode,
+        host_allows_commands: bool,
         device_allows_unattended: bool,
         decision_event_id: String,
     ) -> Option<(
@@ -113,7 +113,7 @@ impl AgentApprovalPreference {
             session,
             &proposal.request,
             device_id,
-            host_ceiling,
+            host_allows_commands,
             device_allows_unattended,
         )?;
         let [item] = proposal.request.items.as_slice() else {
@@ -267,7 +267,7 @@ mod tests {
             PermissionDecisionSource, PermissionRequestedEvent,
         };
         use crate::session::{AgentSessionSurface, PersistedAgentSession, TriggerOrigin};
-        use desk_agent_protocol::{AgentScope, ExecutionMode};
+        use desk_agent_protocol::AgentScope;
         let time = "2026-11-05T00:00:00Z";
         let mut session = PersistedAgentSession::new(
             "run",
@@ -276,7 +276,6 @@ mod tests {
             1,
             AgentScope {
                 granted: Vec::new(),
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -304,25 +303,16 @@ mod tests {
             mode: AgentApprovalMode::NoReview,
             no_review_confirmation_id: Some("owner-confirmed".into()),
         }));
-        let evaluate = |session: &PersistedAgentSession, device: &str, host, edge| {
+        let evaluate = |session: &PersistedAgentSession, device: &str, host: bool, edge: bool| {
             preference.unattended_confirmation(session, &request, device, host, edge)
         };
         assert_eq!(
-            evaluate(&session, "device-1", ExecutionMode::Automated, true),
+            evaluate(&session, "device-1", true, true),
             Some("owner-confirmed")
         );
-        assert_eq!(
-            evaluate(&session, "device-2", ExecutionMode::Automated, true),
-            None
-        );
-        assert_eq!(
-            evaluate(&session, "device-1", ExecutionMode::ConfirmEachAction, true),
-            None
-        );
-        assert_eq!(
-            evaluate(&session, "device-1", ExecutionMode::Automated, false),
-            None
-        );
+        assert_eq!(evaluate(&session, "device-2", true, true), None);
+        assert_eq!(evaluate(&session, "device-1", false, true), None);
+        assert_eq!(evaluate(&session, "device-1", true, false), None);
         let mut proposal = PermissionRequestedEvent {
             event: AgentRunEvent {
                 schema_version: AGENT_RUN_EVENT_SCHEMA_VERSION,
@@ -344,7 +334,7 @@ mod tests {
                 session,
                 proposal,
                 "device-1",
-                ExecutionMode::Automated,
+                true,
                 true,
                 "decision".into(),
             )
@@ -360,7 +350,7 @@ mod tests {
         );
         session.adopt_trigger(TriggerOrigin::PermissionDecision, "resume");
         assert_eq!(
-            evaluate(&session, "device-1", ExecutionMode::Automated, true),
+            evaluate(&session, "device-1", true, true),
             Some("owner-confirmed")
         );
         // Eligibility belongs to the conversation: one created without the
@@ -368,9 +358,6 @@ mod tests {
         session.forbid_no_review();
         session.adopt_trigger(TriggerOrigin::User, "next");
         assert!(decide(&session, &proposal).is_none());
-        assert_eq!(
-            evaluate(&session, "device-1", ExecutionMode::Automated, true),
-            None
-        );
+        assert_eq!(evaluate(&session, "device-1", true, true), None);
     }
 }

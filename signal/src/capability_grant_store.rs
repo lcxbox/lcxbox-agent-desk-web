@@ -2190,7 +2190,7 @@ mod tests {
 
     use super::*;
     use desk_agent_protocol::{
-        AgentScope, ExecutionMode,
+        AgentScope,
         capability_grant::{
             AiApprovalGrantProvenance, CapabilityGrantIssuer, CapabilityGrantLimits,
             CapabilityGrantUsePolicy, CapabilityRiskTier,
@@ -2265,7 +2265,6 @@ mod tests {
             7,
             AgentScope {
                 granted: Vec::new(),
-                mode: ExecutionMode::SuggestOnly,
                 expires_at: None,
                 policy_name: None,
             },

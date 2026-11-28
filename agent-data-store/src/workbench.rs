@@ -3,7 +3,7 @@
 pub mod tasks;
 
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode,
+    AgentScope,
     ai_agent::workbench::{AiAgentWorkbenchView, CreateAiAgentWorkbench},
 };
 use desk_diagnose_core::{
@@ -61,7 +61,6 @@ pub fn initial_state(
         PERSONAL_AGENT_POLICY_REVISION,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

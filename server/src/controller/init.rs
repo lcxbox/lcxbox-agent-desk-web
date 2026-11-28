@@ -26,6 +26,9 @@ pub struct InitParams {
     pub password: String,
     pub telemetry_consent: bool,
     pub host_access_indicator_enabled: bool,
+    /// The device's AI command switch. The setup wizard offers it on; a device
+    /// set up any other way keeps the switch off.
+    pub ai_exec_enabled: bool,
     /// Optional manager signaling URL to connect on first run (the wizard's
     /// resolved `ws(s)://.../signaling` URL). Skipping the manager step leaves it
     /// `None`.
@@ -134,6 +137,7 @@ pub async fn init_system(
                 settings.system.telemetry_consent = Some(params.telemetry_consent);
                 settings.system.host_access_indicator_enabled =
                     params.host_access_indicator_enabled;
+                settings.ai_policy.exec_enabled = params.ai_exec_enabled;
 
                 // Persist an optional manager target in one shot (skipping the
                 // manager step leaves these untouched). Empty strings are
@@ -231,6 +235,10 @@ mod tests {
     #[actix_web::test]
     async fn test_init_system_success() {
         let (settings, coordinator) = create_test_settings().await;
+        assert!(
+            !settings.read().await.ai_policy.exec_enabled,
+            "a device starts with commands off"
+        );
         let (bootstrap, client_ip, limiter) = auth_data();
         let app = test::init_service(
             App::new()
@@ -249,6 +257,7 @@ mod tests {
             password: "new_password".to_string(),
             telemetry_consent: true,
             host_access_indicator_enabled: true,
+            ai_exec_enabled: true,
             manager_url: None,
             manager_api_token: None,
             security: None,
@@ -266,6 +275,10 @@ mod tests {
 
         let body: desk_utils::rest::RestResponse<()> = test::read_body_json(resp).await;
         assert!(body.success);
+        assert!(
+            settings.read().await.ai_policy.exec_enabled,
+            "the wizard's command switch is stored"
+        );
     }
 
     #[actix_web::test]
@@ -308,6 +321,7 @@ mod tests {
             password: "new_password".to_string(),
             telemetry_consent: false,
             host_access_indicator_enabled: true,
+            ai_exec_enabled: true,
             manager_url: None,
             manager_api_token: None,
             security: None,
@@ -367,6 +381,7 @@ mod tests {
             password: password.to_string(),
             telemetry_consent: false,
             host_access_indicator_enabled: true,
+            ai_exec_enabled: true,
             manager_url: None,
             manager_api_token: None,
             security: None,
@@ -437,6 +452,7 @@ mod tests {
             password: "new_password".to_string(),
             telemetry_consent: false,
             host_access_indicator_enabled: true,
+            ai_exec_enabled: true,
             manager_url: None,
             manager_api_token: None,
             security: None,
@@ -488,6 +504,7 @@ mod tests {
             password: "pw".to_string(),
             telemetry_consent: true,
             host_access_indicator_enabled: false,
+            ai_exec_enabled: false,
             manager_url: Some("wss://manager.example/api/desk/signaling".to_string()),
             manager_api_token: Some("tok".to_string()),
             security: Some(security),
@@ -503,5 +520,6 @@ mod tests {
         // Configuring a manager on init drives the gate to "should connect".
         assert!(gate.should_connect());
         assert!(!settings.read().await.system.host_access_indicator_enabled);
+        assert!(!settings.read().await.ai_policy.exec_enabled);
     }
 }

@@ -143,7 +143,6 @@ async fn an_unapproved_launch_asks_for_approval_instead_of_failing() {
     crate::db::initialize_schema(&db).await.unwrap();
     let scope = desk_agent_protocol::AgentScope {
         granted: vec![],
-        mode: desk_agent_protocol::ExecutionMode::ConfirmEachAction,
         expires_at: None,
         policy_name: None,
     };

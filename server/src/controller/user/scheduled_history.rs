@@ -2,7 +2,7 @@
 use super::*;
 use actix_session::{SessionMiddleware, storage::CookieSessionStore};
 use actix_web::{App, cookie::Key, middleware::from_fn, test, web};
-use desk_agent_protocol::{AgentScope, ExecutionMode, schedule::*};
+use desk_agent_protocol::{AgentScope, schedule::*};
 use desk_diagnose_core::{
     chat::{ChatMessage, ChatRole},
     session::{AgentSessionSurface, PersistedAgentSession},
@@ -80,7 +80,6 @@ async fn scheduled_result_rest_owner_guard_and_original_subject() {
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

@@ -93,7 +93,6 @@ pub(super) fn default_read_scope() -> AgentScope {
             Capability::DesktopUiInspect,
             Capability::OfficeDocumentInspect,
         ],
-        mode: ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     }

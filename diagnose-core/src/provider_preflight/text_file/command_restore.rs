@@ -6,10 +6,9 @@
 //! protected changes. One call restores entries of one root. Authority is
 //! current, never inherited from the command's approval: a root from an
 //! approved directory needs that approval to still be valid, and a root from
-//! the command's `cwd` needs the device execution mode to still admit mutating
+//! the command's `cwd` needs the device command policy to still allow
 //! commands.
 use super::*;
-use desk_agent_protocol::ExecutionMode;
 use desk_agent_protocol::computer_use::{
     ComputerActionCompleted, ComputerActionOutput, ComputerActionResultClass,
 };
@@ -247,12 +246,12 @@ fn denied(message: &str) -> AgentError {
 }
 
 /// Current authority over the root: its directory approval for a granted
-/// root, the device execution mode for a working-directory root.
+/// root, the device command policy for a working-directory root.
 fn authorize_root(
     session: &crate::session::PersistedAgentSession,
     device_id: &str,
     root: &ExecSnapshotRoot,
-    execution_mode: Option<ExecutionMode>,
+    commands_enabled: bool,
     now_unix_ms: u64,
 ) -> Result<(), AgentError> {
     match root {
@@ -269,7 +268,7 @@ fn authorize_root(
                 })?;
         }
         ExecSnapshotRoot::Cwd { .. } => {
-            if !execution_mode.is_some_and(ExecutionMode::allows_confirmed_execution) {
+            if !commands_enabled {
                 return Err(denied(
                     "The device execution policy no longer allows commands that change files, so changes in the command's working directory cannot be restored. The owner can still export the backup from file backup management. No approval card was created.",
                 ));
@@ -305,7 +304,7 @@ pub(super) fn build(
     session: &crate::session::PersistedAgentSession,
     device_id: &str,
     call: &ToolCall,
-    execution_mode: Option<ExecutionMode>,
+    commands_enabled: bool,
     now_unix_ms: u64,
 ) -> Result<TextMutationPreflight, AgentError> {
     let registry = crate::ai_agent::ai_agent_provider_registry();
@@ -327,7 +326,13 @@ pub(super) fn build(
     let args: CommandRestoreArgs =
         serde_json::from_str(&canonical_input_json).map_err(|_| unavailable())?;
     let (changes, root, review) = plan(&session.conversation, &args)?;
-    authorize_root(session, device_id, &root.root, execution_mode, now_unix_ms)?;
+    authorize_root(
+        session,
+        device_id,
+        &root.root,
+        commands_enabled,
+        now_unix_ms,
+    )?;
     let action = FilePatchAction::RestoreCommandChanges {
         recovery_id: changes.recovery_id.clone().ok_or_else(unavailable)?,
         root: root.root.clone(),

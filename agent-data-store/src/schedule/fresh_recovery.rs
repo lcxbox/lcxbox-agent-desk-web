@@ -496,7 +496,6 @@ mod tests {
             1,
             desk_agent_protocol::AgentScope {
                 granted: vec![],
-                mode: desk_agent_protocol::ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -544,7 +543,6 @@ mod tests {
             1,
             desk_agent_protocol::AgentScope {
                 granted: vec![],
-                mode: desk_agent_protocol::ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

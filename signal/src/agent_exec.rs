@@ -801,7 +801,7 @@ impl SignalAgentTools {
     /// Execute a command whose user confirmation was already represented by a
     /// one-shot exact capability grant. This path deliberately skips the legacy
     /// `ExecPreview`/`ResolveExec` dialog, but keeps every other defense: current
-    /// execution-mode ceiling, verified shell availability, owner-policy
+    /// command switch, verified shell availability, owner-policy
     /// classification, immutable plan sealing, daemon re-classification, durable
     /// task tracking and OutcomeUnknown handling.
     #[allow(clippy::too_many_arguments)]
@@ -868,7 +868,7 @@ impl SignalAgentTools {
             });
         }
 
-        let current_mode = crate::model_provider::load(&self.db)
+        let commands_enabled = crate::model_provider::load(&self.db)
             .await
             .map_err(|e| {
                 safe(
@@ -876,16 +876,15 @@ impl SignalAgentTools {
                     format!("execution policy could not be refreshed: {e}"),
                 )
             })?
-            .execution_mode;
-        let effective_mode = ctx.scope.mode.restrict_to(current_mode);
+            .exec_enabled
+            && scope_allows_commands(&ctx.scope);
         let unattended = matches!(
             authorization,
             desk_agent_protocol::exec::ExecAuthorization::OwnerNoReview(_)
         );
-        if !effective_mode.allows_confirmed_execution()
+        if !commands_enabled
             || (unattended
-                && (current_mode != desk_agent_protocol::ExecutionMode::Automated
-                    || draft.io_mode.is_pty()
+                && (draft.io_mode.is_pty()
                     || !crate::computer_use_readiness::global_computer_use_readiness_cache()
                         .get_fresh(&self.target_connection_id, jiff::Timestamp::now())
                         .is_some_and(|ready| ready.readiness.unattended_command_execution)))
@@ -955,16 +954,10 @@ impl SignalAgentTools {
                 "invalid operator identity",
             )
         })?;
-        let mut refreshed_scope = ctx.scope.clone();
-        refreshed_scope.mode = if unattended {
-            desk_agent_protocol::ExecutionMode::Automated
-        } else {
-            effective_mode
-        };
         match self
             .dispatch(
                 actor_user_id,
-                refreshed_scope,
+                ctx.scope.clone(),
                 plan,
                 validation_input,
                 carrier_id,
@@ -1238,10 +1231,10 @@ impl ToolSeam for SignalAgentTools {
             None
         };
 
-        // The provider execution mode is the OSS signal's central emergency
-        // switch. Re-read it after approval so a preview cannot outlive a
-        // tightening from Confirm/Session to ReadOnly/SuggestOnly.
-        let current_mode = crate::model_provider::load(&self.db)
+        // The provider command switch is the OSS signal's central emergency
+        // switch. Re-read it after approval so a preview cannot outlive the
+        // switch being turned off.
+        let commands_enabled = crate::model_provider::load(&self.db)
             .await
             .map_err(|e| {
                 safe(
@@ -1249,9 +1242,9 @@ impl ToolSeam for SignalAgentTools {
                     format!("execution policy could not be refreshed: {e}"),
                 )
             })?
-            .execution_mode;
-        let effective_mode = ctx.scope.mode.restrict_to(current_mode);
-        if !effective_mode.allows_confirmed_execution() {
+            .exec_enabled
+            && scope_allows_commands(&ctx.scope);
+        if !commands_enabled {
             self.observed(call)
                 .permission(desk_diagnose_core::model_observability::PermissionOutcome::Revoked);
             return Ok(ExecOutcome::Rejected {
@@ -1289,12 +1282,10 @@ impl ToolSeam for SignalAgentTools {
                 "invalid operator identity",
             )
         })?;
-        let mut refreshed_scope = ctx.scope.clone();
-        refreshed_scope.mode = effective_mode;
         match self
             .dispatch(
                 actor_user_id,
-                refreshed_scope,
+                ctx.scope.clone(),
                 plan,
                 validation_input,
                 carrier_id,
@@ -1535,6 +1526,13 @@ impl EdgeExecObserver for SignalEdgeExecObserver {
     }
 }
 
+/// The turn's scope still grants the command capability.
+fn scope_allows_commands(scope: &desk_agent_protocol::AgentScope) -> bool {
+    scope
+        .granted
+        .contains(&desk_agent_protocol::Capability::ShellExecConfirmed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1578,7 +1576,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: desk_agent_protocol::ExecutionMode::ConfirmEachAction,
                 expires_at: None,
                 policy_name: None,
             },

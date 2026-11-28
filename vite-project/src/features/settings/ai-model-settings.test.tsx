@@ -74,7 +74,7 @@ beforeEach(() => {
         connection_revision: 1,
         profile_revision: 1,
         response_format: "json_schema",
-        execution_mode: "read_only",
+        exec_enabled: false,
         max_steps_per_turn: 20,
         max_same_tool_calls_per_turn: 10,
         exec_approval_timeout_secs: 300,
@@ -203,8 +203,8 @@ describe("AiModelSettings", () => {
         expect(payload.response_format).toBe("json_schema")
         expect(payload.wire_protocol).toBe("open_ai_chat_completions")
         expect(payload.base_url).toBe("https://api.example/v1")
-        // The central grant carries the execution mode.
-        expect(payload.execution_mode).toBe("read_only")
+        // The central command switch is saved as loaded.
+        expect(payload.exec_enabled).toBe(false)
         expect(payload.max_steps_per_turn).toBe(20)
         expect(payload.max_same_tool_calls_per_turn).toBe(10)
         expect(payload.exec_approval_timeout_secs).toBe(300)
@@ -285,15 +285,15 @@ describe("AiModelSettings", () => {
         expect(h.providerMutateAsync).not.toHaveBeenCalled()
     })
 
-    it("defaults a missing execution grant to confirm each action", async () => {
-        delete h.providerData.execution_mode
+    it("defaults a missing central command switch to on", async () => {
+        delete h.providerData.exec_enabled
         render(<AiModelSettings />)
         await waitFor(() => expect(screen.getByDisplayValue("gpt-4o-mini")).toBeInTheDocument())
 
         fireEvent.click(screen.getAllByText("Save Settings")[0])
         await waitFor(() => expect(h.providerMutateAsync).toHaveBeenCalled())
 
-        expect(lastProviderPayload().execution_mode).toBe("confirm_each_action")
+        expect(lastProviderPayload().exec_enabled).toBe(true)
     })
 
     it("accepts an 80-round limit", async () => {

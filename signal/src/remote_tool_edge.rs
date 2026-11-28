@@ -62,8 +62,8 @@ use desk_agent_protocol::remote_tool::{
 };
 use desk_agent_protocol::{
     ActorRef, ActorType, AgentEnvelope, AgentError, AgentErrorKind, AgentOperation, AgentOutcome,
-    AgentScope, AuditMeta, CallerRef, CallerType, ContextKind, ExecutionMode, OperationInput,
-    ProtocolVersion, ReadContextInput, RequestId, TargetRef,
+    AgentScope, AuditMeta, CallerRef, CallerType, ContextKind, OperationInput, ProtocolVersion,
+    ReadContextInput, RequestId, TargetRef,
 };
 use desk_diagnose_core::ai_agent::{
     EXECUTE_BACKGROUND_INPUT_TOOL, EXECUTE_CONFIRMED_RAW_INPUT_TOOL,
@@ -2999,8 +2999,8 @@ impl SignalAiAgentTools {
     }
 
     /// `restore_command_changes` against the authoritative session and the
-    /// target device's current execution mode (absent when its command policy
-    /// is unavailable, which leaves working-directory roots unrestorable).
+    /// target device's current command policy (a policy that is unavailable or
+    /// disallows commands leaves working-directory roots unrestorable).
     async fn command_restore_preflight(
         &self,
         call: &ToolCall,
@@ -3011,7 +3011,7 @@ impl SignalAiAgentTools {
             desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
                 .await?,
         );
-        let execution_mode = desk_diagnose_core::future::boxed(|| async {
+        let commands_enabled = desk_diagnose_core::future::boxed(|| async {
             crate::command_policy::current(
                 &self.db,
                 self.connections.as_ref(),
@@ -3023,14 +3023,13 @@ impl SignalAiAgentTools {
             .await
         })
         .await
-        .ok()
-        .map(|policy| policy.execution_mode);
+        .is_ok_and(|policy| policy.commands_enabled);
         desk_diagnose_core::provider_preflight::text_file::TextMutationPreflight::command_restore(
             &session,
             &self.target_device_id,
             ProductSurface::OssPersonalOwner,
             call,
-            execution_mode,
+            commands_enabled,
             now_unix_ms,
         )
     }
@@ -3966,7 +3965,6 @@ impl SignalAiAgentTools {
             exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,
             scope: AgentScope {
                 granted: vec![required_capability],
-                mode: ExecutionMode::ConfirmEachAction,
                 expires_at: None,
                 policy_name: Some("oss-ai-agent-semantic-action".into()),
             },
@@ -4841,7 +4839,6 @@ impl SignalAiAgentTools {
             exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,
             scope: AgentScope {
                 granted: vec![required_capability],
-                mode: ExecutionMode::ConfirmEachAction,
                 expires_at: None,
                 policy_name: Some("oss-ai-agent-artifact".into()),
             },
@@ -5531,7 +5528,6 @@ impl SignalAiAgentTools {
                         exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,
                         scope: AgentScope {
                             granted: vec![capability.required_capability],
-                            mode: ExecutionMode::ConfirmEachAction,
                             expires_at: None,
                             policy_name: Some("oss-ai-agent-browser".into()),
                         },
@@ -6134,7 +6130,6 @@ impl SignalAiAgentTools {
             exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,
             scope: AgentScope {
                 granted: vec![capability.required_capability],
-                mode: ExecutionMode::ConfirmEachAction,
                 expires_at: None,
                 policy_name: Some("oss-ai-agent-outlook-handoff".into()),
             },
@@ -6652,7 +6647,6 @@ impl SignalAiAgentTools {
             },
             scope: AgentScope {
                 granted: vec![capability],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: Some(
                     sea_orm::prelude::DateTimeUtc::from_timestamp_millis(envelope_expiry as i64)
                         .ok_or_else(|| {

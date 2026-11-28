@@ -1,5 +1,5 @@
 use super::*;
-use desk_agent_protocol::{AgentScope, ExecutionMode};
+use desk_agent_protocol::AgentScope;
 
 fn subject() -> FileScopeSubject {
     FileScopeSubject {
@@ -67,7 +67,6 @@ fn artifact_boundary_requires_exact_current_directory_without_granting_tools() {
         AgentScope {
             granted: vec![],
             expires_at: None,
-            mode: ExecutionMode::ReadOnly,
             policy_name: None,
         },
         "2026-09-05T00:00:00Z",
@@ -124,7 +123,6 @@ fn all_native_file_writes_require_a_current_directory_but_live_edits_do_not() {
         AgentScope {
             granted: vec![],
             expires_at: None,
-            mode: ExecutionMode::ReadOnly,
             policy_name: None,
         },
         "2026-09-05T00:00:00Z",
@@ -233,7 +231,6 @@ fn selectable_scope_round_trips_same_path_with_independent_device_authority() {
         AgentScope {
             granted: vec![],
             expires_at: None,
-            mode: ExecutionMode::ReadOnly,
             policy_name: None,
         },
         "2026-09-05T00:00:00Z",
@@ -487,7 +484,6 @@ fn conversation_storage_preserves_scope_without_putting_it_in_model_messages() {
         0,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -553,7 +549,6 @@ fn canonical_path_changes_require_confirmation_and_retries_bind_original_intent(
         0,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -621,7 +616,6 @@ fn windows_prefix_conversion_keeps_owner_selection_but_not_target_changes() {
             0,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -655,7 +649,6 @@ fn owner_selection_transaction_is_atomic_and_does_not_grant_tool_execution() {
         0,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -697,7 +690,6 @@ fn only_an_owner_selection_can_select_a_directory_directly() {
         0,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -736,7 +728,6 @@ fn conversion_directory_boundary_accepts_two_exact_resources_and_still_rejects_w
         AgentScope {
             granted: vec![],
             expires_at: None,
-            mode: ExecutionMode::ReadOnly,
             policy_name: None,
         },
         "now",
@@ -773,7 +764,6 @@ fn trusted_directory_grants_follow_current_approvals() {
         AgentScope {
             granted: vec![],
             expires_at: None,
-            mode: ExecutionMode::ReadOnly,
             policy_name: None,
         },
         "2026-09-05T00:00:00Z",

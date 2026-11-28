@@ -5,7 +5,7 @@ use crate::{
     session::AgentSessionSurface,
 };
 use desk_agent_protocol::{
-    AgentScope, ExecutionMode,
+    AgentScope,
     capability_provider::ProductSurface,
     computer_use::{DirectoryEntryProjection, FileMetadataProjection},
     data_lineage::DestinationIdentity,
@@ -60,7 +60,6 @@ fn session() -> PersistedAgentSession {
         AgentScope {
             granted: vec![],
             expires_at: None,
-            mode: ExecutionMode::ReadOnly,
             policy_name: None,
         },
         "2026-10-15T00:00:00Z",

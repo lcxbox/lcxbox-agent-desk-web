@@ -119,10 +119,10 @@ pub(super) async fn handle_confirm_exec_inbound(
         return Ok(());
     }
 
-    let (local_mode, local_runtime_ms) = {
+    let (local_enabled, local_runtime_ms) = {
         let settings = ctx.settings.read().await;
         (
-            settings.ai_policy.execution_mode,
+            settings.ai_policy.exec_enabled,
             settings
                 .ai_policy
                 .max_command_runtime_seconds
@@ -167,20 +167,17 @@ pub(super) async fn handle_confirm_exec_inbound(
         return Ok(());
     }
 
-    // The execution mode is the device owner's local ceiling on AI action.
-    // Provider credentials live on the central brain, so there is no local
-    // "gateway configured" gate here: confirmed execution is gated by worker
-    // support (above) and central authorization (the PDP checks below). On a
-    // central link the policy decision's mode applies but the local mode is an
-    // upper bound — the local setting can narrow a centrally issued authorization,
-    // never widen it (a SuggestOnly / ReadOnly local config caps a broad central
-    // grant). Off that link the local mode applies directly.
-    let execution_mode = {
-        match &ctx.inbound_authz {
-            Some(authz) => authz.scope.mode.restrict_to(local_mode),
-            None => local_mode,
-        }
-    };
+    // Confirmed execution needs the device's command switch on and, on a
+    // central link, a central authorization that grants commands. Provider
+    // credentials live on the central brain, so there is no local "gateway
+    // configured" gate here.
+    let central_allows_commands = ctx.inbound_authz.as_ref().is_none_or(|authz| {
+        authz
+            .scope
+            .granted
+            .contains(&desk_agent_protocol::Capability::ShellExecConfirmed)
+    });
+    let commands_allowed = local_enabled && central_allows_commands;
 
     // Classify against the built-in baseline unioned with the operator
     // templates synced from the manager (empty on single-machine links), using
@@ -202,7 +199,7 @@ pub(super) async fn handle_confirm_exec_inbound(
     let classification = outcome.classification;
 
     // Central PDP risk ceiling (manager link): refuse a command whose classified
-    // risk exceeds the policy's `max_risk`, regardless of execution mode.
+    // risk exceeds the policy's `max_risk`, whatever the command switches.
     if let Some(authz) = &ctx.inbound_authz
         && classification.risk > authz.max_risk
     {
@@ -268,13 +265,9 @@ pub(super) async fn handle_confirm_exec_inbound(
         return Ok(());
     }
 
-    // Decide executability from the classification + the active execution mode.
-    let mode_note = match (
-        classification.decision,
-        classification.effect,
-        execution_mode,
-    ) {
-        (ExecDecision::Blocked, _, _) => {
+    // Decide executability from the classification and the command switches.
+    let mode_note = match classification.decision {
+        ExecDecision::Blocked => {
             ctx.audit
                 .record(AuditEvent::capability_denied(
                     new_audit_event_id(),
@@ -299,20 +292,17 @@ pub(super) async fn handle_confirm_exec_inbound(
             );
             return Ok(());
         }
-        (ExecDecision::NotExecutable, _, _) => {
+        ExecDecision::NotExecutable => {
             Some("command does not match a safe template; run it manually instead".to_string())
         }
-        (ExecDecision::ConfirmRequired, _, ExecutionMode::SuggestOnly) => {
-            Some("AI command execution is disabled (suggest-only mode)".to_string())
+        ExecDecision::ConfirmRequired if !commands_allowed => {
+            Some("AI command execution is disabled on this device".to_string())
         }
-        (ExecDecision::ConfirmRequired, Some(ExecEffect::Mutating), ExecutionMode::ReadOnly) => {
-            Some("read-only mode does not permit state-changing commands".to_string())
-        }
-        // This browser path still requires an approval at the automated ceiling.
-        (ExecDecision::ConfirmRequired, _, _) => None, // executable
+        // This browser path always asks the owner to confirm.
+        ExecDecision::ConfirmRequired => None, // executable
     };
 
-    // Executable iff the classification is ConfirmRequired and the mode allows
+    // Executable iff the classification is ConfirmRequired, the switches allow
     // it (no `mode_note` was produced) and a draft was rendered.
     if mode_note.is_none()
         && classification.decision == ExecDecision::ConfirmRequired
@@ -331,87 +321,16 @@ pub(super) async fn handle_confirm_exec_inbound(
         // audit `task_id` is unchanged.
         let audit_source = ctx.inbound_authz.as_ref().map(|_| request_id.clone());
 
-        // SessionApproved grant eligibility: the active mode is SessionApproved,
-        // the command matched a template (intersect with the whitelist — only
-        // an already-executable template is ever granted), and the request came
-        // over a connection we can key the grant to.
-        let session_template = (execution_mode == ExecutionMode::SessionApproved)
-            .then(|| classification.matched_template.clone())
-            .flatten();
         let connection_id = model.from_connection_id.clone();
 
-        // Already granted this session → auto-execute without re-prompting.
-        if let (Some(template_id), Some(conn)) = (session_template.as_ref(), connection_id.as_ref())
-            && ctx.session_approvals.is_granted(conn, template_id)
-        {
-            let exec_request_id = crate::daemon::exec_approval::mint_exec_request_id();
-            // The frame that triggers execution is this ConfirmExec itself: the
-            // session grant means no separate approval round happens.
-            let (approval_id, plan) = crate::daemon::exec_approval::seal_plan(
-                exec_request_id.clone(),
-                &request_id,
-                draft,
-            );
-            // No new approval prompt; the prior session grant authorizes it.
-            ctx.audit
-                .record(
-                    AuditEvent::capability_allowed(
-                        new_audit_event_id(),
-                        audit_now(),
-                        &exec_request_id.0,
-                        capability,
-                        risk_str(risk),
-                    )
-                    .with_task_id(audit_source.as_deref()),
-                )
-                .await;
-            ctx.audit
-                .record(
-                    AuditEvent::command_executed(
-                        new_audit_event_id(),
-                        audit_now(),
-                        &exec_request_id.0,
-                        &approval_id.0,
-                        capability,
-                        risk_str(risk),
-                    )
-                    .with_task_id(audit_source.as_deref()),
-                )
-                .await;
-            // Informational preview (no confirmation) so the control end can
-            // show what ran; the result follows as an `ExecutionCompleted`.
-            let preview = ExecPreview {
-                exec_request_id: Some(exec_request_id),
-                shell,
-                command,
-                cwd,
-                approval_timeout_ms: 0,
-                timeout_ms: limits.timeout_ms,
-                risk: classification.risk,
-                io_mode,
-                requires_live_carrier: io_mode.is_pty(),
-                execution_basis,
-                requires_confirmation: false,
-                executable: true,
-                blocked_reason: None,
-                snapshot: None,
-            };
-            send_exec_preview(&ctx.outbound_tx, &request_id, to.clone(), preview);
-            dispatch_exec_plan(ctx, &request_id, to, plan, audit_source, None).await;
-            return Ok(());
-        }
-
-        // Not yet granted (or not session-approved mode) → park and prompt.
-        // `session_template` (when present) is carried so that approving this
-        // preview grants the template for the rest of the session.
+        // Park and prompt.
         let exec_request_id = ctx.exec_approvals.insert(
             exec_input,
             admission_policy,
-            execution_mode,
+            central_allows_commands,
             draft,
             classification.clone(),
             connection_id,
-            session_template,
             audit_source.clone(),
         );
         ctx.audit
@@ -653,26 +572,12 @@ pub(super) async fn handle_resolve_exec_inbound(
             };
 
             // Rebuild against the latest local snapshots before minting an
-            // approval token. The stored central mode may only be narrowed by
-            // the current device-local ceiling; it can never be widened here.
+            // approval token. The device switch is read again, so turning it
+            // off after the preview stops the command here.
             let local_policy = ctx.settings.read().await.ai_policy.clone();
-            let current_mode = consumed
-                .execution_mode
-                .restrict_to(local_policy.execution_mode);
-            let mode_allows = match (
-                consumed.classification.decision,
-                consumed.classification.effect,
-                current_mode,
-            ) {
-                (ExecDecision::ConfirmRequired, _, ExecutionMode::SuggestOnly) => false,
-                (
-                    ExecDecision::ConfirmRequired,
-                    Some(ExecEffect::Mutating),
-                    ExecutionMode::ReadOnly,
-                ) => false,
-                (ExecDecision::ConfirmRequired, _, _) => true,
-                _ => false,
-            };
+            let mode_allows = consumed.classification.decision == ExecDecision::ConfirmRequired
+                && consumed.central_allows_commands
+                && local_policy.exec_enabled;
             let operator_templates = ctx.command_templates.snapshot();
             let effective_blocklist = ctx.command_blocklist.snapshot();
             let mut refreshed_input = consumed.input.clone();
@@ -772,16 +677,6 @@ pub(super) async fn handle_resolve_exec_inbound(
                     .with_task_id(audit_source.as_deref()),
                 )
                 .await;
-            // In SessionApproved mode, approving the first preview of a
-            // template grants it for the rest of this connection's session, so
-            // subsequent matching commands skip confirmation. The grant is
-            // keyed to the connection that requested the preview.
-            if let (Some(template_id), Some(conn)) = (
-                consumed.session_grant_template.as_ref(),
-                consumed.connection_id.as_ref(),
-            ) {
-                ctx.session_approvals.grant(conn, template_id);
-            }
             let result_to = consumed.connection_id.or(to);
             dispatch_exec_plan(
                 ctx,

@@ -221,7 +221,6 @@ fn session(grants: &[&str]) -> PersistedAgentSession {
         desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ConfirmEachAction,
             expires_at: None,
             policy_name: None,
         },
@@ -526,8 +525,8 @@ async fn stored_session_reads_the_subject_row_only() {
 #[cfg(target_os = "macos")]
 #[test]
 fn frozen_macos_disk_scan_plan_executes_the_original_multiline_script_in_an_isolated_directory() {
+    use desk_agent_protocol::RiskLevel;
     use desk_agent_protocol::authz::ExecAdmissionPolicy;
-    use desk_agent_protocol::{ExecutionMode, RiskLevel};
     let fixture = tempfile::Builder::new()
         .prefix("agent command ")
         .tempdir()
@@ -543,7 +542,7 @@ fn frozen_macos_disk_scan_plan_executes_the_original_multiline_script_in_an_isol
         target_session_id: "fixture-host:session".into(),
         policy_revision: 1,
         admission_policy: ExecAdmissionPolicy::OwnerInteractive,
-        execution_mode: ExecutionMode::ConfirmEachAction,
+        commands_enabled: true,
         max_risk: RiskLevel::Critical,
         available_shells: vec!["bash".into()],
         max_runtime_ms: 10000,

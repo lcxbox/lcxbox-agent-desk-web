@@ -30,7 +30,6 @@ async fn session(db: &DatabaseConnection, id: &str, owner: &str) {
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ConfirmEachAction,
             expires_at: None,
             policy_name: None,
         },

@@ -1,6 +1,6 @@
 use super::*;
 use crate::schedule::test_host::{Call, Recorder};
-use desk_agent_protocol::{AgentScope, ExecutionMode, data_lineage::DestinationIdentity};
+use desk_agent_protocol::{AgentScope, data_lineage::DestinationIdentity};
 use desk_diagnose_core::{
     ai_agent::source_registry::NativeDerivedInputPolicy,
     chat::ToolCallRef,
@@ -56,7 +56,6 @@ fn session(call_id: &str, arguments: &serde_json::Value) -> PersistedAgentSessio
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ConfirmEachAction,
             expires_at: None,
             policy_name: None,
         },
@@ -71,7 +70,6 @@ fn session(call_id: &str, arguments: &serde_json::Value) -> PersistedAgentSessio
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ConfirmEachAction,
                 expires_at: None,
                 policy_name: None,
             },

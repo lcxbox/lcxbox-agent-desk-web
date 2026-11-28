@@ -717,7 +717,6 @@ mod tests {
     fn active_session() -> crate::session::PersistedAgentSession {
         let scope = desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::SuggestOnly,
             expires_at: None,
             policy_name: None,
         };

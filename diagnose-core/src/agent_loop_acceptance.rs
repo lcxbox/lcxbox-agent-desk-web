@@ -35,7 +35,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use async_trait::async_trait;
-use desk_agent_protocol::{AgentError, AgentScope, Capability, ExecutionMode};
+use desk_agent_protocol::{AgentError, AgentScope, Capability};
 
 use crate::agent_loop::{CircuitBreakReason, LoopDeps, LoopOutcome, run_agent_turn};
 use crate::agentic_prompt::build_agentic_system_message;
@@ -228,7 +228,6 @@ fn mutating_tool(name: &str, cap: Capability) -> RegisteredTool {
 fn read_only_scope() -> AgentScope {
     AgentScope {
         granted: vec![Capability::SystemInfo, Capability::LogRecent],
-        mode: ExecutionMode::ReadOnly,
         expires_at: None,
         policy_name: None,
     }
@@ -237,7 +236,6 @@ fn read_only_scope() -> AgentScope {
 fn exec_scope() -> AgentScope {
     AgentScope {
         granted: vec![Capability::ShellExecConfirmed, Capability::LogRecent],
-        mode: ExecutionMode::ConfirmEachAction,
         expires_at: None,
         policy_name: None,
     }

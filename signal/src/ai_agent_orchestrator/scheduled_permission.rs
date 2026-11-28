@@ -148,14 +148,7 @@ pub async fn claim_scheduled_permission(
             scope.granted.push(capability.required_capability);
         }
     }
-    scope.mode =
-        if desk_diagnose_core::tool_exposure::scope_has_mutation(&providers, &scope.granted) {
-            config
-                .execution_mode
-                .restrict_to(ExecutionMode::ConfirmEachAction)
-        } else {
-            ExecutionMode::ReadOnly
-        };
+    config.apply_command_switch(&mut scope.granted);
     let claimed = ScheduleStore::new(db.clone())
         .claim_continuation_permission(ContinuationPermissionClaim {
             continuation: ContinuationClaim {

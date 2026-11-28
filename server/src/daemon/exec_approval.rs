@@ -17,7 +17,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use desk_agent_protocol::ExecInput;
-use desk_agent_protocol::ExecutionMode;
 use desk_agent_protocol::authz::ExecAdmissionPolicy;
 use desk_agent_protocol::exec::{
     ApprovalId, CommandClassification, ExecPlan, ExecPlanDraft, ExecRequestId,
@@ -30,18 +29,13 @@ pub const TTL: Duration = Duration::from_secs(120);
 struct PendingApproval {
     input: ExecInput,
     admission_policy: ExecAdmissionPolicy,
-    execution_mode: ExecutionMode,
+    /// Whether the central authorization allowed commands at preview time.
+    central_allows_commands: bool,
     draft: ExecPlanDraft,
     classification: CommandClassification,
     created_at: Instant,
     /// The control-end connection that requested it (where the result is sent).
     connection_id: Option<String>,
-    /// `Some(template_id)` when the active mode is `SessionApproved` and the
-    /// command matched a template: approving this preview grants that template
-    /// for the rest of the connection's session (subsequent matching commands
-    /// skip confirmation). `None` for one-shot confirmation (e.g.
-    /// `ConfirmEachAction`), which never widens beyond the single command.
-    session_grant_template: Option<String>,
     /// Originating ConfirmExec frame `request_id` — the manager's authorization
     /// ledger key. Threaded through `ResolveExec` and the worker round-trip so
     /// every exec lifecycle audit event can be attributed to the real operator.
@@ -53,12 +47,11 @@ struct PendingApproval {
 pub struct ConsumedApproval {
     pub input: ExecInput,
     pub admission_policy: ExecAdmissionPolicy,
-    pub execution_mode: ExecutionMode,
+    /// See [`PendingApproval::central_allows_commands`].
+    pub central_allows_commands: bool,
     pub draft: ExecPlanDraft,
     pub classification: CommandClassification,
     pub connection_id: Option<String>,
-    /// See [`PendingApproval::session_grant_template`].
-    pub session_grant_template: Option<String>,
     /// See [`PendingApproval::source_request_id`].
     pub source_request_id: Option<String>,
 }
@@ -99,11 +92,10 @@ impl PendingApprovalStore {
         &self,
         input: ExecInput,
         admission_policy: ExecAdmissionPolicy,
-        execution_mode: ExecutionMode,
+        central_allows_commands: bool,
         draft: ExecPlanDraft,
         classification: CommandClassification,
         connection_id: Option<String>,
-        session_grant_template: Option<String>,
         source_request_id: Option<String>,
     ) -> ExecRequestId {
         let id = mint_exec_request_id();
@@ -114,12 +106,11 @@ impl PendingApprovalStore {
             PendingApproval {
                 input,
                 admission_policy,
-                execution_mode,
+                central_allows_commands,
                 draft,
                 classification,
                 created_at: Instant::now(),
                 connection_id,
-                session_grant_template,
                 source_request_id,
             },
         );
@@ -151,11 +142,10 @@ impl PendingApprovalStore {
         TakeOutcome::Consumed(ConsumedApproval {
             input: pending.input,
             admission_policy: pending.admission_policy,
-            execution_mode: pending.execution_mode,
+            central_allows_commands: pending.central_allows_commands,
             draft: pending.draft,
             classification: pending.classification,
             connection_id: pending.connection_id,
-            session_grant_template: pending.session_grant_template,
             source_request_id: pending.source_request_id,
         })
     }
@@ -273,11 +263,10 @@ mod tests {
         let id = store.insert(
             input(),
             ExecAdmissionPolicy::TemplateOnly,
-            ExecutionMode::ConfirmEachAction,
+            true,
             draft(),
             classification(),
             Some("conn1".into()),
-            None,
             Some("frame_req_1".into()),
         );
         assert_eq!(store.len(), 1);
@@ -287,7 +276,7 @@ mod tests {
         assert_eq!(consumed.connection_id.as_deref(), Some("conn1"));
         assert_eq!(consumed.input, input());
         assert_eq!(consumed.admission_policy, ExecAdmissionPolicy::TemplateOnly);
-        assert_eq!(consumed.execution_mode, ExecutionMode::ConfirmEachAction);
+        assert!(consumed.central_allows_commands);
         // The source frame request_id (ledger key) survives the round-trip.
         assert_eq!(consumed.source_request_id.as_deref(), Some("frame_req_1"));
         assert_eq!(store.len(), 0);
@@ -297,26 +286,6 @@ mod tests {
             store.take(&id, Some("conn1")),
             TakeOutcome::NotFound
         ));
-    }
-
-    #[test]
-    fn session_grant_template_round_trips_through_take() {
-        let store = PendingApprovalStore::new();
-        let id = store.insert(
-            input(),
-            ExecAdmissionPolicy::TemplateOnly,
-            ExecutionMode::SessionApproved,
-            draft(),
-            classification(),
-            Some("conn1".into()),
-            Some("docker_restart".into()),
-            None,
-        );
-        let consumed = is_consumed(store.take(&id, Some("conn1"))).expect("take");
-        assert_eq!(
-            consumed.session_grant_template.as_deref(),
-            Some("docker_restart")
-        );
     }
 
     #[test]
@@ -334,11 +303,10 @@ mod tests {
         let id = store.insert(
             input(),
             ExecAdmissionPolicy::TemplateOnly,
-            ExecutionMode::ConfirmEachAction,
+            true,
             draft(),
             classification(),
             Some("owner".into()),
-            None,
             None,
         );
 
@@ -372,20 +340,18 @@ mod tests {
         let a = store.insert(
             input(),
             ExecAdmissionPolicy::TemplateOnly,
-            ExecutionMode::ConfirmEachAction,
+            true,
             draft(),
             classification(),
-            None,
             None,
             None,
         );
         let b = store.insert(
             input(),
             ExecAdmissionPolicy::TemplateOnly,
-            ExecutionMode::ConfirmEachAction,
+            true,
             draft(),
             classification(),
-            None,
             None,
             None,
         );

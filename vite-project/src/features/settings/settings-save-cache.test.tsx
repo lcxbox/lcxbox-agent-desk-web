@@ -100,7 +100,7 @@ beforeEach(() => {
         [url()]: { port: 8081, enable_ipv6: true, auto_start: false, listen_addr_ipv4: '0.0.0.0', listen_addr_ipv6: '::', host_access_indicator_enabled: true, manager_enabled: true, require_secure_signaling: true, worker_heartbeat_timeout_ms: 5000 },
         [url('log')]: { log_level: 'info', traceback: true, log_retention_days: 7, log_cleanup_threshold_percent: 90, log_cleanup_interval_hours: 12 },
         [url('turn-client')]: { traversal_mode: 'turn' },
-        [url('ai-policy')]: { execution_mode: 'confirm_each_action', max_concurrent_executions: 4, max_command_runtime_seconds: 600, exec_pty_enabled: true, interactive_elevation_enabled: false, exec_pty_supported: true, interactive_elevation_supported: false },
+        [url('ai-policy')]: { exec_enabled: true, max_concurrent_executions: 4, max_command_runtime_seconds: 600, exec_pty_enabled: true, interactive_elevation_enabled: false, exec_pty_supported: true, interactive_elevation_supported: false },
         [url('collection-policy')]: { allow_logs: false, allow_screen: true },
         [url('ai-agent')]: { enabled: true, revision: '1' },
         [url('turn')]: { realm: 'initial.example', enable_turn: true, interfaces: [{ transport: 'udp', listen: '0.0.0.0:3478', external: '127.0.0.1:3478' }], relay_min_port: 50000, relay_max_port: 50050, static_auth_secret: 'initial-secret' },

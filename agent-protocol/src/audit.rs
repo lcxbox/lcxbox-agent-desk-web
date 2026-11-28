@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wincode::{SchemaRead, SchemaWrite};
 
-use crate::{AgentEnvelope, AgentError, CallerRef, Capability, ExecutionMode, OperationOutput};
+use crate::{AgentEnvelope, AgentError, CallerRef, Capability, OperationOutput};
 
 /// The fixed set of audit event types currently emitted. Stored on the wire /
 /// in the audit row as the dotted string form (free-text column), so adding a
@@ -154,7 +154,6 @@ pub struct AuditEvent {
     /// events (created / completed / failed).
     pub capability: Option<String>,
     pub risk: Option<String>,
-    pub mode: Option<String>,
     /// `created` | `ok` | `error`.
     pub result: String,
 
@@ -200,7 +199,6 @@ impl AuditEvent {
             // This generic lifecycle builder has no classified command result,
             // so risk stays unset.
             risk: None,
-            mode: Some(envelope.scope.mode.as_str().to_string()),
             result: String::new(),
             model_provider: envelope.caller.model_provider.clone(),
             model_name: envelope.caller.model_name.clone(),
@@ -504,7 +502,7 @@ impl AuditEvent {
     }
 
     /// `ai.capability.denied` — an exec command was blocked, off-template, or
-    /// not permitted by the active mode. `reason` is content-free.
+    /// disabled on the device. `reason` is content-free.
     pub fn capability_denied(
         event_id: String,
         occurred_at: String,
@@ -888,20 +886,6 @@ impl Capability {
     }
 }
 
-impl ExecutionMode {
-    /// snake_case name — the same string serde writes and the audit `mode`
-    /// column stores.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ExecutionMode::SuggestOnly => "suggest_only",
-            ExecutionMode::ReadOnly => "read_only",
-            ExecutionMode::ConfirmEachAction => "confirm_each_action",
-            ExecutionMode::SessionApproved => "session_approved",
-            ExecutionMode::Automated => "automated",
-        }
-    }
-}
-
 /// Consumer of audit events. Object-safe so the emitter can hold
 /// `Arc<dyn AuditSink>` and tests can substitute a recording mock — mirroring
 /// the [`crate::DeviceAgent`] rationale.
@@ -952,7 +936,6 @@ mod tests {
             },
             scope: AgentScope {
                 granted: vec![Capability::ProcessList],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: Some("policy_x".into()),
             },
@@ -1001,7 +984,6 @@ mod tests {
         assert_eq!(e.actor_id, "local-operator");
         assert_eq!(e.device_id, "dev_9");
         assert_eq!(e.session_id.as_deref(), Some("sess_3"));
-        assert_eq!(e.mode.as_deref(), Some("read_only"));
         assert_eq!(e.result, "created");
         // Task-level event: no capability, no duration yet.
         assert_eq!(e.capability, None);

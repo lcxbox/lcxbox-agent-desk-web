@@ -1,7 +1,7 @@
 //! Dispatch isolated tasks with current local gates and Provider availability.
 use super::*;
 use crate::schedule_store::{ClaimedFreshTask, FreshTaskLease};
-use desk_agent_protocol::{AgentError, AgentScope, ExecutionMode};
+use desk_agent_protocol::{AgentError, AgentScope};
 use desk_diagnose_core::{
     capability_availability::callable_tools,
     model_capability::ModelCapabilities,
@@ -82,11 +82,9 @@ impl SignalScheduleExecutor {
                 granted.push(capability);
             }
         }
+        config.apply_command_switch(&mut granted);
         let scope = AgentScope {
             granted,
-            mode: config
-                .execution_mode
-                .restrict_to(ExecutionMode::ConfirmEachAction),
             expires_at: None,
             policy_name: Some("oss-ai-agent-provider".into()),
         };

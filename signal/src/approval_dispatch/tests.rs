@@ -23,7 +23,6 @@ async fn store_session(db: &DatabaseConnection) -> PersistedAgentSession {
         desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ConfirmEachAction,
             expires_at: None,
             policy_name: None,
         },

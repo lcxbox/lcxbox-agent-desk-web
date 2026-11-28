@@ -449,7 +449,6 @@ pub(crate) mod tests {
     use super::super::tests::enabled_fresh_task_on;
     use super::*;
     use crate::entity::agent_task_budget_reservation as budget_row;
-    use desk_agent_protocol::ExecutionMode;
     use sea_orm::{ConnectionTrait, Schema, TransactionTrait};
 
     #[tokio::test]
@@ -744,7 +743,6 @@ pub(crate) mod tests {
         .unwrap();
         let scope = AgentScope {
             granted: vec![],
-            mode: ExecutionMode::SuggestOnly,
             expires_at: None,
             policy_name: None,
         };
@@ -870,7 +868,6 @@ pub(crate) mod tests {
         let before = store.read(1, &task.schedule_id).await.unwrap();
         let scope = || AgentScope {
             granted: vec![],
-            mode: ExecutionMode::SuggestOnly,
             expires_at: None,
             policy_name: None,
         };

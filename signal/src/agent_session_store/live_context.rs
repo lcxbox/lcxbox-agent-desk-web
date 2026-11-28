@@ -1,7 +1,7 @@
 //! Single-instance SQLite live metadata and immutable first-selection receipts.
 
 use super::*;
-use desk_agent_protocol::{ExecutionMode, ai_agent::AiAgentContextUpdate};
+use desk_agent_protocol::ai_agent::AiAgentContextUpdate;
 use desk_diagnose_core::{
     dynamic_run::{AgentRunEvent, AgentRunEventKind},
     live_context::{ContextSelectionClaim, reconcile_live_context, validate_durable_update},
@@ -192,7 +192,6 @@ impl SignalAgentSessionStore {
                         0,
                         AgentScope {
                             granted: vec![],
-                            mode: ExecutionMode::ReadOnly,
                             expires_at: None,
                             policy_name: None,
                         },

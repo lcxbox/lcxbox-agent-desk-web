@@ -5014,22 +5014,14 @@ export type AiAgentWorkbenchView = {
     workbenchId: string;
 };
 
-export const executionModeEnum = {
-    suggest_only: "suggest_only",
-    read_only: "read_only",
-    confirm_each_action: "confirm_each_action",
-    session_approved: "session_approved",
-    automated: "automated"
-} as const;
-
-export type ExecutionModeEnumKey = (typeof executionModeEnum)[keyof typeof executionModeEnum];
-
-export type ExecutionMode = ExecutionModeEnumKey;
-
 /**
  * @description Public view returned by `GET /api/desk/settings/ai-policy`. Carries no\nsecret (the policy never held one).
 */
 export type AiExecutionPolicyPublic = {
+    /**
+     * @type boolean
+    */
+    exec_enabled: boolean;
     /**
      * @description Machine-wide local switch for ordinary one-shot PTY execution.
      * @type boolean
@@ -5040,10 +5032,6 @@ export type AiExecutionPolicyPublic = {
      * @type boolean
     */
     exec_pty_supported: boolean;
-    /**
-     * @type string
-    */
-    execution_mode: ExecutionMode;
     /**
      * @description Machine-wide local switch for bounded sudo/doas PTY execution.
      * @type boolean
@@ -5084,11 +5072,15 @@ export type AiExecutionPolicyPublic = {
 */
 export type AiExecutionPolicyUpdate = {
     /**
+     * @description `None` leaves the local command switch unchanged.
+     * @type boolean,null
+    */
+    exec_enabled?: boolean | null;
+    /**
      * @description `None` leaves the local switch unchanged. Setting this to `false` also\nresets `interactive_elevation_enabled` to `false`.
      * @type boolean,null
     */
     exec_pty_enabled?: boolean | null;
-    execution_mode?: (null | ExecutionMode);
     /**
      * @description `None` leaves the local switch unchanged. A `true` value is ignored while\nordinary PTY execution is disabled.
      * @type boolean,null
@@ -8757,6 +8749,11 @@ export type GoalBudgetPolicy = {
 
 export type InitParams = {
     /**
+     * @description The device\'s AI command switch. The setup wizard offers it on; a device\nset up any other way keeps the switch off.
+     * @type boolean
+    */
+    ai_exec_enabled: boolean;
+    /**
      * @description Deployment bootstrap token. Required only when the server process was\nstarted with `LAD_BOOTSTRAP_TOKEN`.
      * @type string,null
     */
@@ -10764,9 +10761,9 @@ export type ModelProviderPublic = {
     */
     exec_approval_timeout_secs: number;
     /**
-     * @type string
+     * @type boolean
     */
-    execution_mode: ExecutionMode;
+    exec_enabled: boolean;
     /**
      * @minLength 4096
      * @maxLength 16777216
@@ -10861,7 +10858,11 @@ export type ModelProviderUpdate = {
      * @type integer,null, int32
     */
     exec_approval_timeout_secs?: number | null;
-    execution_mode?: (null | ExecutionMode);
+    /**
+     * @description `None` leaves the central command switch unchanged.
+     * @type boolean,null
+    */
+    exec_enabled?: boolean | null;
     /**
      * @description Optimistic-lock revision from the last GET. Required by the update API;\nit is not itself persisted as a client-selected value.
      * @type integer,null, int64
@@ -13165,6 +13166,10 @@ export type RestResponseAiExecutionPolicyPublic = {
     */
     data?: {
         /**
+         * @type boolean
+        */
+        exec_enabled: boolean;
+        /**
          * @description Machine-wide local switch for ordinary one-shot PTY execution.
          * @type boolean
         */
@@ -13174,10 +13179,6 @@ export type RestResponseAiExecutionPolicyPublic = {
          * @type boolean
         */
         exec_pty_supported: boolean;
-        /**
-         * @type string
-        */
-        execution_mode: ExecutionMode;
         /**
          * @description Machine-wide local switch for bounded sudo/doas PTY execution.
          * @type boolean
@@ -15756,9 +15757,9 @@ export type RestResponseModelProviderPublic = {
         */
         exec_approval_timeout_secs: number;
         /**
-         * @type string
+         * @type boolean
         */
-        execution_mode: ExecutionMode;
+        exec_enabled: boolean;
         /**
          * @minLength 4096
          * @maxLength 16777216

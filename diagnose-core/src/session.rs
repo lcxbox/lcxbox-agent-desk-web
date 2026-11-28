@@ -35,7 +35,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 45;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 46;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -1609,7 +1609,6 @@ impl PersistedAgentSession {
             root.policy_revision,
             AgentScope {
                 granted: Vec::new(),
-                mode: root.scope_snapshot.mode,
                 expires_at: None,
                 policy_name: Some("subagent-independent".into()),
             },
@@ -1651,7 +1650,6 @@ impl PersistedAgentSession {
             1,
             AgentScope {
                 granted: Vec::new(),
-                mode: desk_agent_protocol::ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -3788,23 +3786,9 @@ fn add_usage(acc: &mut TokenUsage, delta: TokenUsage) {
     }
 }
 
-/// Restrictiveness rank of an [`ExecutionMode`]: lower = less capable. The
-/// declaration order is meaningfully increasing in capability, so the
-/// intersection of two modes is the lower-ranked (more restrictive) one.
-fn mode_rank(mode: desk_agent_protocol::ExecutionMode) -> u8 {
-    use desk_agent_protocol::ExecutionMode::*;
-    match mode {
-        SuggestOnly => 0,
-        ReadOnly => 1,
-        ConfirmEachAction => 2,
-        SessionApproved => 3,
-        Automated => 4,
-    }
-}
-
 /// Narrow `start` by `latest`: the intersection of two scopes (never broader than
-/// `start`). Granted capabilities are the set intersection; the mode is the more
-/// restrictive of the two; expiry is the earlier bound. Used for the narrow-only
+/// `start`). Granted capabilities are the set intersection and expiry is the
+/// earlier bound. Used for the narrow-only
 /// mid-turn revision change (§5.3) — a running turn can only lose authority.
 pub fn narrow_scope(start: &AgentScope, latest: &AgentScope) -> AgentScope {
     let granted: Vec<_> = start
@@ -3813,11 +3797,6 @@ pub fn narrow_scope(start: &AgentScope, latest: &AgentScope) -> AgentScope {
         .filter(|c| latest.granted.contains(c))
         .copied()
         .collect();
-    let mode = if mode_rank(latest.mode) <= mode_rank(start.mode) {
-        latest.mode
-    } else {
-        start.mode
-    };
     let expires_at = match (&start.expires_at, &latest.expires_at) {
         (Some(a), Some(b)) => Some(if a <= b { a.clone() } else { b.clone() }),
         (Some(a), None) => Some(a.clone()),
@@ -3825,7 +3804,6 @@ pub fn narrow_scope(start: &AgentScope, latest: &AgentScope) -> AgentScope {
     };
     AgentScope {
         granted,
-        mode,
         expires_at,
         policy_name: latest
             .policy_name
@@ -4074,17 +4052,16 @@ mod tests {
         GrantRequestItem, MAX_PERMISSION_REQUESTS, PERMISSION_REQUEST_SCHEMA_VERSION,
         PermissionRequest, PermissionRequestState,
     };
+    use desk_agent_protocol::Capability;
     use desk_agent_protocol::capability_provider::CapabilityEffect;
     use desk_agent_protocol::data_lineage::{
         ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance, RetentionBoundary,
         Sensitivity,
     };
-    use desk_agent_protocol::{Capability, ExecutionMode};
 
-    fn scope(granted: &[Capability], mode: ExecutionMode) -> AgentScope {
+    fn scope(granted: &[Capability]) -> AgentScope {
         AgentScope {
             granted: granted.to_vec(),
-            mode,
             expires_at: None,
             policy_name: None,
         }
@@ -4145,7 +4122,7 @@ mod tests {
             "actor-1",
             "device-1",
             7,
-            scope(&[Capability::SystemInfo], ExecutionMode::ReadOnly),
+            scope(&[Capability::SystemInfo]),
             "2026-06-20T00:00:00Z",
         )
     }
@@ -4445,10 +4422,7 @@ mod tests {
         let mut s = session();
         s.current_turn_steps = 5;
         s.lifetime_steps = 9;
-        let new_scope = scope(
-            &[Capability::SystemInfo, Capability::ProcessList],
-            ExecutionMode::ReadOnly,
-        );
+        let new_scope = scope(&[Capability::SystemInfo, Capability::ProcessList]);
         s.begin_turn(
             "turn-1",
             Some("req-1".into()),
@@ -4561,7 +4535,6 @@ mod tests {
             1,
             AgentScope {
                 granted: Vec::new(),
-                mode: desk_agent_protocol::ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },
@@ -4759,8 +4732,7 @@ mod tests {
     }
 
     /// A mid-turn revision change narrows only: capabilities shrink to the
-    /// intersection and the mode drops to the more restrictive, never expanding
-    /// past the turn-start scope.
+    /// intersection, never expanding past the turn-start scope.
     #[test]
     fn narrow_for_revision_only_shrinks() {
         let mut s = session();
@@ -4769,24 +4741,16 @@ mod tests {
             None,
             None,
             7,
-            scope(
-                &[Capability::SystemInfo, Capability::ProcessList],
-                ExecutionMode::ConfirmEachAction,
-            ),
+            scope(&[Capability::SystemInfo, Capability::ProcessList]),
             "t",
         )
         .unwrap();
-        // Latest policy tries to add NetworkPorts (ignored — only intersection)
-        // and is more restrictive on mode (ReadOnly < ConfirmEachAction → wins).
+        // Latest policy tries to add NetworkPorts (ignored — only intersection).
         s.narrow_for_revision(
             9,
-            &scope(
-                &[Capability::ProcessList, Capability::NetworkPorts],
-                ExecutionMode::ReadOnly,
-            ),
+            &scope(&[Capability::ProcessList, Capability::NetworkPorts]),
         );
         assert_eq!(s.scope_snapshot.granted, vec![Capability::ProcessList]);
-        assert_eq!(s.scope_snapshot.mode, ExecutionMode::ReadOnly);
         assert_eq!(s.policy_revision, 9);
     }
 
@@ -5994,14 +5958,8 @@ mod tests {
     #[test]
     fn context_protects_only_the_unconsumed_batch_within_a_long_business_turn() {
         use crate::chat::{ChatMessage, ChatRole, ToolCallRef};
-        let mut session = PersistedAgentSession::new(
-            "run",
-            "owner",
-            "device",
-            1,
-            scope(&[], ExecutionMode::ReadOnly),
-            "now",
-        );
+        let mut session =
+            PersistedAgentSession::new("run", "owner", "device", 1, scope(&[]), "now");
         session.current_turn_id = Some("long-turn".into());
         session
             .conversation

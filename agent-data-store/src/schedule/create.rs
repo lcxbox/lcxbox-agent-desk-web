@@ -372,7 +372,7 @@ mod tests {
     use crate::entity_table::EntityTableExt;
     use crate::schedule::test_host::{Call, Recorder};
     use desk_agent_protocol::{
-        AgentScope, ExecutionMode,
+        AgentScope,
         schedule::{ScheduleCreationSource, ScheduleRule, ScheduleSpec, ScheduledTaskKind},
     };
     use desk_diagnose_core::session::PersistedAgentSession;
@@ -391,7 +391,6 @@ mod tests {
             1,
             AgentScope {
                 granted: vec![],
-                mode: ExecutionMode::ReadOnly,
                 expires_at: None,
                 policy_name: None,
             },

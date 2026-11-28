@@ -28,7 +28,6 @@ async fn other_work(db: &DatabaseConnection) -> agent_session::Model {
         1,
         desk_agent_protocol::AgentScope {
             granted: vec![],
-            mode: desk_agent_protocol::ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

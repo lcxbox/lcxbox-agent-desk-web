@@ -67,8 +67,8 @@ mod tests {
     use super::super::{ClaimedContinuation, ContinuationClaim, ScheduleStore};
     use super::*;
     use crate::entity::{agent_schedule_run as run, agent_session};
+    use desk_agent_protocol::AgentScope;
     use desk_agent_protocol::schedule::SchedulePauseReason;
-    use desk_agent_protocol::{AgentScope, ExecutionMode};
     use desk_diagnose_core::schedule::lifecycle::FailureState;
     use desk_diagnose_core::session::ExecutionState;
     use desk_diagnose_core::session::TurnState;
@@ -86,7 +86,6 @@ mod tests {
                 policy_revision: 1,
                 scope: AgentScope {
                     granted: vec![],
-                    mode: ExecutionMode::ReadOnly,
                     expires_at: None,
                     policy_name: None,
                 },
@@ -246,7 +245,6 @@ mod tests {
                     policy_revision: 1,
                     scope: AgentScope {
                         granted: vec![],
-                        mode: ExecutionMode::ReadOnly,
                         expires_at: None,
                         policy_name: None,
                     },

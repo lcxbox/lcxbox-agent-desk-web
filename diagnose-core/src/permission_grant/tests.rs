@@ -7,13 +7,13 @@ use crate::dynamic_run::{
     PermissionItemDecision, PermissionRequest, PermissionRequestState,
 };
 use crate::session::AgentSessionSurface;
+use desk_agent_protocol::AgentScope;
 use desk_agent_protocol::capability_grant::CapabilityRiskTier;
 use desk_agent_protocol::capability_provider::CapabilityEffect;
 use desk_agent_protocol::data_lineage::{
     ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance, RetentionBoundary,
     Sensitivity,
 };
-use desk_agent_protocol::{AgentScope, ExecutionMode};
 
 fn decision_fixture() -> (
     PersistedAgentSession,
@@ -27,7 +27,6 @@ fn decision_fixture() -> (
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -91,7 +90,6 @@ fn fixture_session(device: &str) -> PersistedAgentSession {
         1,
         AgentScope {
             granted: vec![],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },
@@ -507,8 +505,7 @@ fn check_ai_permission_grant(child: bool) {
 
 #[test]
 fn desktop_action_bundle_issues_only_owner_selected_bounded_reads_on_both_surfaces() {
-    let (mut session, _, _) = decision_fixture();
-    session.scope_snapshot.mode = ExecutionMode::ConfirmEachAction;
+    let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let call = crate::chat::ToolCall { id: "click-request".into(),
         name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
@@ -630,8 +627,6 @@ fn desktop_action_bundle_issues_only_owner_selected_bounded_reads_on_both_surfac
 fn owner_freeform_approval_is_exact_one_shot_and_rechecks_the_frozen_policy() {
     let (mut session, mut request, mut decisions) = decision_fixture();
     session.actor_id = "1".into();
-    session.scope_snapshot.mode = ExecutionMode::ConfirmEachAction;
-    session.turn_start_scope.mode = ExecutionMode::ConfirmEachAction;
     let policy = crate::command_confirmation::test_policy();
     let canonical = serde_json::json!({"schema_version":2,"shell":"bash",
         "command":"du -d 1 \"a directory\" | sort -n\ndf -h", "timeout_ms":20000})
@@ -706,7 +701,6 @@ fn owner_freeform_approval_is_exact_one_shot_and_rechecks_the_frozen_policy() {
         let mut personal = fixture_session("");
         personal.actor_id = session.actor_id.clone();
         personal.surface = AgentSessionSurface::AiAgent;
-        personal.scope_snapshot.mode = ExecutionMode::ReadOnly;
         personal.begin_focus_epoch(2, Vec::new()).unwrap();
         personal
             .bind_agent_request_targets(vec![policy.target_device_id.clone(), "other".into()])
@@ -1303,8 +1297,7 @@ fn execution_reason_uses_exact_grant_request_item_and_run() {
 fn application_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
     use crate::capability_grant::match_capability_grant;
     use crate::provider_preflight::{ProviderCallSubject, UiCallPreflight};
-    let (mut session, _, _) = decision_fixture();
-    session.scope_snapshot.mode = ExecutionMode::ConfirmEachAction;
+    let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let app = serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
     let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"execute_ui_actions", "application_scope":{"application":app,"actions":["invoke","set_value"]}, "suggested_ttl_seconds":900,"suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
@@ -1432,8 +1425,7 @@ fn application_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
 fn scroll_approval_keeps_semantic_and_background_authority_separate() {
     use crate::capability_grant::match_capability_grant;
     use crate::provider_preflight::{ProviderCallSubject, UiCallPreflight};
-    let (mut session, _, _) = decision_fixture();
-    session.scope_snapshot.mode = ExecutionMode::ConfirmEachAction;
+    let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let app = serde_json::json!({"token":"app","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
     let now = desk_utils::datetime::parse_rfc3339("2026-09-11T03:09:00Z")
@@ -1532,8 +1524,7 @@ fn scroll_approval_keeps_semantic_and_background_authority_separate() {
 fn background_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
     use crate::capability_grant::match_capability_grant;
     use crate::provider_preflight::{BackgroundInputCallPreflight, ProviderCallSubject};
-    let (mut session, _, _) = decision_fixture();
-    session.scope_snapshot.mode = ExecutionMode::ConfirmEachAction;
+    let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let app = serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
     let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"send_background_input", "application_scope":{"application":app,"actions":["key_press","type_text"]}, "suggested_ttl_seconds":900,"suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };

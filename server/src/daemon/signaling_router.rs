@@ -31,15 +31,14 @@ use desk_agent_protocol::edge_exec::{
     EdgeExecDisposition, EdgeExecRequestPayload, EdgeExecResultPayload,
 };
 use desk_agent_protocol::exec::{
-    ConfirmExecData, ExecDecision, ExecEffect, ExecPlan, ExecPreview, ExecResultPayload,
-    ResolveExecData,
+    ConfirmExecData, ExecDecision, ExecPlan, ExecPreview, ExecResultPayload, ResolveExecData,
 };
 
 use crate::terminal_ai_agent::agent_signaling_sink;
 use desk_agent_protocol::exec_lifecycle::{ExecControlAction, ExecControlPayload};
 use desk_agent_protocol::{
     ActorRef, ActorType, AgentEnvelope, AgentError, AgentErrorKind, AgentOperation, AgentOutcome,
-    AgentRequestData, AgentScope, CallerRef, CallerType, Capability, ExecutionMode, OperationInput,
+    AgentRequestData, AgentScope, CallerRef, CallerType, Capability, OperationInput,
     ProtocolVersion, RequestId, TargetRef,
 };
 use desk_ipc_protocol::message::{
@@ -488,15 +487,9 @@ pub struct RouterContext {
     /// central `EdgeExecRequest` has a separate ServiceDaemon resident-worker gate.
     pub exec_supported: bool,
     /// Short-lived store of previewed-but-not-yet-resolved executions, keyed by
-    /// `exec_request_id`. Always present (in-memory state); the startup-mode and
-    /// execution-mode gates decide whether it is ever populated.
+    /// `exec_request_id`. Always present (in-memory state); the startup mode
+    /// and the command switch decide whether it is ever populated.
     pub exec_approvals: Arc<crate::daemon::exec_approval::PendingApprovalStore>,
-    /// Session-scoped approvals for `ExecutionMode::SessionApproved`, keyed by
-    /// the control-end connection. Once a template is confirmed in this mode it
-    /// is granted for the rest of that connection's session; releasing control
-    /// or the connection ending revokes it. Always present (in-memory state);
-    /// only populated when the active mode is `SessionApproved`.
-    pub session_approvals: Arc<crate::daemon::session_approval::SessionApprovalStore>,
     /// Operator command templates synced from the manager (manager link only). The
     /// exec classifier unions these with the built-in baseline; empty on
     /// single-machine / remote-signaling links. Replaced wholesale on each
@@ -1100,9 +1093,6 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
             Ok(())
         }
         SignalingType::CloseRemoteSession => {
-            // Closing the session revokes any session-scoped exec approvals the
-            // connection accrued in SessionApproved mode.
-            revoke_session_approvals(ctx, model);
             pc_manager::handle_close_remote_session(
                 &ctx.pc_registry,
                 &ctx.worker_mgr,
@@ -1113,8 +1103,6 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
             Ok(())
         }
         SignalingType::ConnectionRemoved => {
-            // The connection ending revokes its session-scoped exec approvals.
-            revoke_session_approvals(ctx, model);
             pc_manager::handle_connection_removed(
                 &ctx.pc_registry,
                 &ctx.worker_mgr,

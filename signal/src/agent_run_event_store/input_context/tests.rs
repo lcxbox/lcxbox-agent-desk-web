@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent_session_store::{SignalAgentSessionStore, UpdateObjectContext};
 use desk_agent_protocol::{
-    Capability, ExecutionMode,
+    Capability,
     ai_agent::{AiAgentObjectContextOperation, AiAgentObjectContextUpdate},
     computer_use::{ObjectKind, ObjectRef},
 };
@@ -246,7 +246,6 @@ fn input(id: &str, mut objects: Vec<ContextAttachment>) -> AppendUserFollowupPar
         policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         current_scope: AgentScope {
             granted: vec![Capability::FileContentRead],
-            mode: ExecutionMode::ReadOnly,
             expires_at: None,
             policy_name: None,
         },

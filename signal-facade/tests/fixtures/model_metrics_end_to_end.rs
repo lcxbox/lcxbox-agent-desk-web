@@ -2,7 +2,7 @@
 // loop, collector, store and query. Isolated session/device seams do not replace
 // authenticated REST/UI or PostgreSQL multi-instance acceptance.
 use std::{cell::{Cell, RefCell}, sync::{Arc, atomic::{AtomicUsize, Ordering}}, time::Duration};
-use desk_agent_protocol::{AgentError, AgentScope, Capability, ExecutionMode};
+use desk_agent_protocol::{AgentError, AgentScope, Capability};
 use desk_diagnose_core::{
     agent_loop::{run_agent_turn, LoopDeps, LoopOutcome},
     chat::{ChatMessage, ChatRole, ModelTurn, ToolCall, ToolSpec},
@@ -151,7 +151,7 @@ impl MetricsBackend for Backend {
 fn now() -> i64 { jiff::Timestamp::now().as_millisecond() }
 
 fn scope() -> AgentScope {
-    AgentScope { granted: vec![Capability::SystemInfo], mode: ExecutionMode::ReadOnly,
+    AgentScope { granted: vec![Capability::SystemInfo],
         expires_at: None, policy_name: None }
 }
 
