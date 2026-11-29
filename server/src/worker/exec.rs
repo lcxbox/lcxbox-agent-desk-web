@@ -811,13 +811,7 @@ mod tests {
             "expected a timeout, got {outcome:?}"
         );
 
-        // Give any survivor a generous chance to prove it is still running.
-        let _ = std::fs::remove_file(&marker);
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        assert!(
-            !marker.exists(),
-            "a descendant outlived the reclaimed command"
-        );
+        assert_no_survivor(&marker, "a descendant outlived the reclaimed command").await;
     }
 
     /// PowerShell arguments running `script`, encoded so no quoting rule of
@@ -1025,9 +1019,20 @@ mod tests {
         .await;
         assert!(matches!(outcome, AgentOutcome::Ok(_)), "{outcome:?}");
 
-        let _ = std::fs::remove_file(&marker);
+        assert_no_survivor(&marker, "a background helper outlived the command").await;
+    }
+
+    /// Reclaiming sends SIGKILL to the whole group without waiting for it to
+    /// take effect, so a `touch` already inside its system call may still create
+    /// the marker once. A survivor re-creates it every 50 ms, so after one
+    /// settling pass any marker that reappears proves a process is still alive.
+    #[cfg(unix)]
+    async fn assert_no_survivor(marker: &std::path::Path, message: &str) {
+        let _ = std::fs::remove_file(marker);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let _ = std::fs::remove_file(marker);
         tokio::time::sleep(Duration::from_millis(400)).await;
-        assert!(!marker.exists(), "a background helper outlived the command");
+        assert!(!marker.exists(), "{message}");
     }
 
     /// Build a plan that runs a shell snippet through the OS default shell.
