@@ -93,8 +93,8 @@ use desk_capture_engine::video_encoder::video_encoder_factory::{
 use desk_ipc_protocol::dual_transport::{MediaSender, TransportError};
 use desk_ipc_protocol::message::{
     ApplyMediaSettingsPayload, AudioPipelinePhase, AudioPipelineStateChangedPayload,
-    ERROR_CODE_MEDIA_TRANSPORT_STUCK, ErrorPayload, MediaCapabilities, MediaCodec, MediaFrame,
-    MediaFrameKind, MediaKind, MediaPipelineStatePayload, MediaSettingsAction,
+    ERROR_CODE_MEDIA_TRANSPORT_STUCK, ErrorPayload, InputEcho, MediaCapabilities, MediaCodec,
+    MediaFrame, MediaFrameKind, MediaKind, MediaPipelineStatePayload, MediaSettingsAction,
     MediaSettingsAppliedPayload, MediaSettingsApplyOutcome, StartMediaPayload, StopMediaPayload,
     UpdateMediaSettingsPayload, WorkerToService,
 };
@@ -154,6 +154,9 @@ struct ConnectionTask {
     /// alongside video, but kept Optional so audio can later be disabled
     /// per connection without changing the field shape.
     audio_handle: Option<thread::JoinHandle<()>>,
+    /// Controller input waiting to be echoed with the next video frame.
+    /// Re-bound to the capture generation every time a video thread starts.
+    input_echo: Arc<EchoSlot>,
 }
 
 const VIDEO_STATE_STARTING: u8 = 0;
@@ -494,6 +497,7 @@ impl MediaProducer {
             keyframe_requested,
             video_state,
             settings_rx,
+            input_echo,
         ) = {
             let mut map = self.inner.lock().expect("media producer lock poisoned");
             if let Some(running) = map.get(&connection_id) {
@@ -530,6 +534,7 @@ impl MediaProducer {
             }));
             let (settings_tx, settings_rx) =
                 mpsc::unbounded_channel::<UpdateMediaSettingsPayload>();
+            let input_echo = Arc::new(EchoSlot::new(generation));
             map.insert(
                 connection_id.clone(),
                 ConnectionTask {
@@ -543,6 +548,7 @@ impl MediaProducer {
                     video_state: Arc::clone(&video_state),
                     video_handle: None,
                     audio_handle: None,
+                    input_echo: Arc::clone(&input_echo),
                 },
             );
             (
@@ -554,6 +560,7 @@ impl MediaProducer {
                 keyframe_requested,
                 video_state,
                 settings_rx,
+                input_echo,
             )
         };
 
@@ -591,6 +598,7 @@ impl MediaProducer {
                 generation,
                 geometry_update_handler,
                 video_state,
+                input_echo,
             ))
         } else {
             // Drain the receiver end so settings updates targeted at this
@@ -681,6 +689,7 @@ impl MediaProducer {
             let (settings_tx, settings_rx) =
                 mpsc::unbounded_channel::<UpdateMediaSettingsPayload>();
             task.generation = generation;
+            task.input_echo.reset(generation);
             task.settings_tx = settings_tx;
             task.video_state
                 .store(VIDEO_STATE_STARTING, Ordering::Release);
@@ -700,6 +709,7 @@ impl MediaProducer {
                 generation,
                 geometry_update_handler.clone(),
                 Arc::clone(&task.video_state),
+                Arc::clone(&task.input_echo),
             ));
             accepted.push((connection_id.clone(), generation));
         }
@@ -770,6 +780,31 @@ impl MediaProducer {
     /// Flag the next encode pass on the per-connection encoder to
     /// emit an IDR. Routed by `connection_id` (never broadcast — see
     /// transport-level docstring on `ForceKeyframe`).
+    /// Records a dispatched controller input so the connection's next
+    /// eligible video frame can echo it back.
+    pub fn register_input_echo(&self, connection_id: &str, echo: InputEcho) {
+        let slot = self
+            .inner
+            .lock()
+            .expect("media producer lock poisoned")
+            .get(connection_id)
+            .map(|task| Arc::clone(&task.input_echo));
+        if let Some(slot) = slot {
+            slot.register(echo, std::time::Instant::now());
+        }
+    }
+
+    /// Drops the waiting input when control of this connection epoch is
+    /// released; a late release for an earlier epoch leaves it untouched.
+    pub fn clear_input_echo(&self, connection_id: &str, connection_epoch: &str) {
+        let map = self.inner.lock().expect("media producer lock poisoned");
+        if let Some(task) = map.get(connection_id)
+            && task.start_payload.connection_epoch == connection_epoch
+        {
+            task.input_echo.clear();
+        }
+    }
+
     pub fn force_keyframe(&self, connection_id: &str) {
         let map = self.inner.lock().expect("media producer lock poisoned");
         if let Some(task) = map.get(connection_id) {
@@ -929,6 +964,7 @@ impl MediaProducer {
                     .fetch_add(1, Ordering::Relaxed)
                     .saturating_add(1);
                 task.generation = capture_generation;
+                task.input_echo.reset(capture_generation);
                 task.start_payload = next.clone();
                 task.video_stop_flag = Arc::clone(&video_stop_flag);
                 task.video_stop_tx = video_stop_tx;
@@ -949,6 +985,7 @@ impl MediaProducer {
                     capture_generation,
                     geometry_update_handler,
                     video_state,
+                    Arc::clone(&task.input_echo),
                 ));
             }
             MediaKind::Audio => {
@@ -1166,12 +1203,14 @@ impl MediaProducer {
 }
 
 mod audio;
+mod echo_slot;
 mod frame;
 mod pipeline;
 mod settings;
 mod video;
 
 use audio::audio_pipeline_loop;
+use echo_slot::{EchoSlot, output_is_attributable};
 use frame::{build_media_frame, log_post_rebuild_emit, send_frame, send_frame_or_stop};
 use pipeline::{spawn_audio_pipeline_thread, spawn_video_pipeline_thread};
 use settings::{

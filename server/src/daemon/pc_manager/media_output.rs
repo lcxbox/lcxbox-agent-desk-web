@@ -139,7 +139,8 @@ pub async fn write_video_frame(registry: &PcRegistry, frame: MediaFrame) {
     // Both media kinds share the output fence. An unbounded video write would
     // therefore also prevent a security-driven audio revocation from taking
     // the write side of that fence. Bound every WebRTC write uniformly.
-    let write_result = tokio::time::timeout(Duration::from_secs(1), track.write_sample(&sample))
+    let write = frame_timing::with_frame_echo(frame.input_echo, track.write_sample(&sample));
+    let write_result = tokio::time::timeout(Duration::from_secs(1), write)
         .await
         .map_err(|_| format!("{:?} write timed out", frame.kind))
         .and_then(|result| result.map_err(|e| e.to_string()));

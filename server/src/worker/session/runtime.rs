@@ -1261,6 +1261,12 @@ impl WorkerSession {
                                 }
                                 ServiceToWorker::ReleaseInputState(payload) => {
                                     input_dispatcher.release_connection_inputs(&payload);
+                                    if let Some(producer) = media_producer.as_ref() {
+                                        producer.clear_input_echo(
+                                            &payload.connection_id,
+                                            &payload.connection_epoch,
+                                        );
+                                    }
                                 }
                                 ServiceToWorker::ForceKeyframe(payload) => {
                                     if interactive_route_active
@@ -1283,18 +1289,21 @@ impl WorkerSession {
                                 ServiceToWorker::MouseInput(payload) => {
                                     if interactive_route_active {
                                         computer_use_broker.note_browser_input();
-                                        input_dispatcher.dispatch_mouse(&payload);
+                                        let client_time = input_dispatcher.dispatch_mouse(&payload);
+                                        register_input_echo(media_producer.as_deref(), &payload, client_time);
                                     }
                                 }
                                 ServiceToWorker::MouseMoveInput(payload) => {
                                     if interactive_route_active {
-                                        input_dispatcher.dispatch_mouse_move(&payload);
+                                        let client_time = input_dispatcher.dispatch_mouse_move(&payload);
+                                        register_input_echo(media_producer.as_deref(), &payload, client_time);
                                     }
                                 }
                                 ServiceToWorker::KeyboardInput(payload) => {
                                     if interactive_route_active {
                                         computer_use_broker.note_browser_input();
-                                        input_dispatcher.dispatch_keyboard(&payload);
+                                        let client_time = input_dispatcher.dispatch_keyboard(&payload);
+                                        register_input_echo(media_producer.as_deref(), &payload, client_time);
                                     }
                                 }
                                 // Clipboard handlers route to
@@ -3835,6 +3844,26 @@ impl WorkerSession {
 
         info!("WorkerSession IPC loop exiting");
         Ok(())
+    }
+}
+
+/// Records a dispatched controller input for echo with the connection's next
+/// eligible video frame. Only inputs that carried a controller timestamp and
+/// were accepted by the platform handler qualify, and only while this worker
+/// streams media.
+fn register_input_echo(
+    producer: Option<&MediaProducer>,
+    payload: &desk_ipc_protocol::message::InputPayload,
+    client_time: Option<f64>,
+) {
+    if let (Some(producer), Some(client_time)) = (producer, client_time) {
+        producer.register_input_echo(
+            &payload.connection_id,
+            desk_ipc_protocol::message::InputEcho {
+                client_time,
+                daemon_rx_us: payload.daemon_rx_us,
+            },
+        );
     }
 }
 

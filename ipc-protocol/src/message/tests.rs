@@ -609,14 +609,17 @@ fn force_keyframe_round_trips_wincode() {
 #[test]
 fn input_variants_distinguishable_after_round_trip() {
     let mouse = ServiceToWorker::MouseInput(InputPayload {
+        daemon_rx_us: 0,
         connection_id: "c".to_string(),
         data: vec![1, 2, 3],
     });
     let mouse_move = ServiceToWorker::MouseMoveInput(InputPayload {
+        daemon_rx_us: 0,
         connection_id: "c".to_string(),
         data: vec![1, 2, 3],
     });
     let keyboard = ServiceToWorker::KeyboardInput(InputPayload {
+        daemon_rx_us: 0,
         connection_id: "c".to_string(),
         data: vec![1, 2, 3],
     });
@@ -900,6 +903,7 @@ fn media_transport_stuck_error_code_is_stable() {
 fn media_frame_round_trips_wincode_200kb() {
     let payload = vec![0xABu8; 200 * 1024];
     let original = MediaFrame {
+        input_echo: None,
         connection_id: "conn-1".to_string(),
         connection_epoch: "epoch-1".to_string(),
         generation: 9,
@@ -1460,14 +1464,17 @@ fn service_to_worker_all_variants_round_trip() {
             connection_id: "c".to_string(),
         }),
         ServiceToWorker::MouseInput(InputPayload {
+            daemon_rx_us: 0,
             connection_id: "c".to_string(),
             data: vec![1, 2, 3],
         }),
         ServiceToWorker::MouseMoveInput(InputPayload {
+            daemon_rx_us: 0,
             connection_id: "c".to_string(),
             data: vec![4, 5, 6],
         }),
         ServiceToWorker::KeyboardInput(InputPayload {
+            daemon_rx_us: 0,
             connection_id: "c".to_string(),
             data: vec![7, 8, 9],
         }),

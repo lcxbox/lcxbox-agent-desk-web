@@ -224,6 +224,18 @@ pub struct MediaFrame {
     /// the daemon does not have to track per-connection codec separately.
     pub codec: MediaCodec,
     pub payload: Vec<u8>,
+    /// Controller input this video frame answers, set only on the first
+    /// eligible content frame captured after that input was dispatched.
+    pub input_echo: Option<InputEcho>,
+}
+
+/// A controller input echoed back with the video frame that answers it.
+/// Both values are opaque to the worker: `client_time` belongs to the
+/// controller's clock and `daemon_rx_us` to the daemon's process clock.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead)]
+pub struct InputEcho {
+    pub client_time: f64,
+    pub daemon_rx_us: u64,
 }
 
 /// Frame classification on the media transport. The daemon uses this
@@ -479,6 +491,9 @@ pub struct ForceKeyframePayload {
 pub struct InputPayload {
     pub connection_id: String,
     pub data: Vec<u8>,
+    /// Daemon process clock (µs) when the DataChannel message arrived. The
+    /// worker echoes it back unchanged with the answering video frame.
+    pub daemon_rx_us: u64,
 }
 
 /// Identifies the PC whose held input must be released.

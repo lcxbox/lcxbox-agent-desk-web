@@ -392,6 +392,10 @@ pub struct PeerConnectionContext {
     /// this `PeerConnectionContext` (i.e. after
     /// `cleanup_pc → registry.remove`).
     pub file_transfer_writer_tx: mpsc::Sender<FileTransferPayload>,
+    /// Outlet for input-to-display samples, shared with this PC's
+    /// frame-timing interceptor; attached to the browser's `frame_stats`
+    /// channel while the stats panel is open.
+    pub frame_stats: Arc<FrameStatsSink>,
     /// Pause flag set by [`PcRegistry::pause_all_media`] before a
     /// worker swap. While set, [`write_video_frame`] drops samples so
     /// `webrtc-rs` does not push frames the new encoder hasn't anchored
@@ -1497,8 +1501,13 @@ impl PcRegistry {
             &self.own_turn_endpoints.current(),
         );
 
-        let pc = build_peer_connection(filtered.iter().map(Into::into).collect(), local_settings)
-            .await?;
+        let frame_stats = FrameStatsSink::spawn(connection_id.to_string());
+        let pc = build_peer_connection(
+            filtered.iter().map(Into::into).collect(),
+            local_settings,
+            Arc::clone(&frame_stats),
+        )
+        .await?;
 
         // Per-connection file-transfer writer task. The DC slot lives
         // outside the context Arc so the task can read it directly
@@ -1531,6 +1540,7 @@ impl PcRegistry {
             clipboard_data_channel: Arc::new(RwLock::new(None)),
             file_transfer_data_channel,
             file_transfer_writer_tx,
+            frame_stats,
             media_paused: Arc::new(AtomicBool::new(false)),
             media_switch_timing: Arc::new(std::sync::Mutex::new(None)),
             media_output_fence: Arc::new(RwLock::new(MediaOutputFenceState::default())),
@@ -2000,6 +2010,8 @@ impl PcRegistry {
 }
 
 mod data_channel;
+mod frame_timing;
+pub use frame_timing::FrameStatsSink;
 
 pub use data_channel::{BrowserChannelSlots, register_data_channel_router};
 #[cfg(test)]

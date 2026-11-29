@@ -22,9 +22,10 @@ pub(super) fn spawn_video_pipeline_thread(
     generation: u64,
     geometry_update_handler: Option<Arc<GeometryUpdateHandler>>,
     video_state: Arc<AtomicU8>,
+    input_echo: Arc<EchoSlot>,
 ) -> thread::JoinHandle<()> {
     let connection_id = payload.connection_id.clone();
-    let thread_name = format!("media-video-{}", &connection_id);
+    let thread_name = format!("media-video-{connection_id}");
     thread::Builder::new()
         .name(thread_name)
         .spawn(move || {
@@ -57,6 +58,7 @@ pub(super) fn spawn_video_pipeline_thread(
                     generation,
                     geometry_update_handler,
                     Arc::clone(&video_state),
+                    input_echo,
                 )
                 .await
                 {
@@ -87,7 +89,7 @@ pub(super) fn spawn_audio_pipeline_thread(
     let connection_id = payload.connection_id.clone();
     let connection_epoch = payload.connection_epoch.clone();
     let audio_generation = payload.audio_generation;
-    let thread_name = format!("media-audio-{}", &connection_id);
+    let thread_name = format!("media-audio-{connection_id}");
     thread::Builder::new()
         .name(thread_name)
         .spawn(move || {

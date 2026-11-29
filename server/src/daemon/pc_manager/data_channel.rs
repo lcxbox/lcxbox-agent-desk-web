@@ -10,6 +10,7 @@ use tokio::sync::RwLock;
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::peer_connection::RTCPeerConnection;
 
+use super::frame_timing::{FrameStatsSink, daemon_clock_us};
 use super::input_lifecycle::InputLifecycle;
 use crate::daemon::worker_manager::WorkerManager;
 // =====================================================================
@@ -26,6 +27,7 @@ const DC_LABEL_CLIPBOARD: &str = "clipboard_event";
 const DC_LABEL_FILE_TRANSFER: &str = "file_transfer_event";
 const DC_LABEL_WHITEBOARD: &str = "whiteboard_event";
 const DC_LABEL_CURSOR_SYNC: &str = "cursor_sync_event";
+const DC_LABEL_FRAME_STATS: &str = "frame_stats";
 
 /// What to do with a DataChannel message based on its label. Pure
 /// classification — no I/O — so it stays cheap to test exhaustively.
@@ -48,6 +50,9 @@ pub(super) enum DcRoute {
     /// stash the channel handle so the worker→daemon CursorData
     /// path has somewhere to write to.
     CursorSync,
+    /// Downstream-only input-to-display samples. The browser opens it
+    /// while its stats panel is visible; nothing it sends is read.
+    FrameStats,
 }
 
 /// Map a DataChannel `label` to its route. Returns `None` for
@@ -61,6 +66,7 @@ pub(super) fn classify_dc_label(label: &str) -> Option<DcRoute> {
         DC_LABEL_FILE_TRANSFER => Some(DcRoute::FileTransfer),
         DC_LABEL_WHITEBOARD => Some(DcRoute::Whiteboard),
         DC_LABEL_CURSOR_SYNC => Some(DcRoute::CursorSync),
+        DC_LABEL_FRAME_STATS => Some(DcRoute::FrameStats),
         _ => None,
     }
 }
@@ -77,19 +83,23 @@ pub(super) fn route_to_service_msg(
     route: DcRoute,
     connection_id: &str,
     data: Vec<u8>,
+    daemon_rx_us: u64,
 ) -> ServiceToWorker {
     match route {
         DcRoute::Mouse => ServiceToWorker::MouseInput(InputPayload {
             connection_id: connection_id.to_string(),
             data,
+            daemon_rx_us,
         }),
         DcRoute::MouseMove => ServiceToWorker::MouseMoveInput(InputPayload {
             connection_id: connection_id.to_string(),
             data,
+            daemon_rx_us,
         }),
         DcRoute::Keyboard => ServiceToWorker::KeyboardInput(InputPayload {
             connection_id: connection_id.to_string(),
             data,
+            daemon_rx_us,
         }),
         DcRoute::Clipboard => ServiceToWorker::ClipboardWrite(ClipboardPayload {
             connection_id: connection_id.to_string(),
@@ -110,6 +120,7 @@ pub(super) fn route_to_service_msg(
         // CursorSync is read-side only; it never produces an IPC
         // message — the caller should not invoke this for it.
         DcRoute::CursorSync => unreachable!("CursorSync DC has no upstream message variant"),
+        DcRoute::FrameStats => unreachable!("FrameStats DC has no upstream message variant"),
     }
 }
 
@@ -149,7 +160,9 @@ pub(super) async fn route_is_permitted(
         // Whiteboard rides on the control grant, matching the worker's
         // historical per-handler gating.
         DcRoute::Whiteboard => s.accept_control,
-        DcRoute::CursorSync => unreachable!("CursorSync DC has no message route"),
+        DcRoute::CursorSync | DcRoute::FrameStats => {
+            unreachable!("{route:?} DC has no message route")
+        }
     }
 }
 
@@ -159,6 +172,7 @@ pub struct BrowserChannelSlots {
     pub latest_cursor_payload: Arc<RwLock<Option<String>>>,
     pub clipboard: Arc<RwLock<Option<Arc<RTCDataChannel>>>>,
     pub file_transfer: Arc<RwLock<Option<Arc<RTCDataChannel>>>>,
+    pub frame_stats: Arc<FrameStatsSink>,
 }
 
 /// Install the daemon's `on_data_channel` callback. Each browser-opened
@@ -189,6 +203,7 @@ pub fn register_data_channel_router(
         latest_cursor_payload,
         clipboard: clipboard_data_channel,
         file_transfer: file_transfer_data_channel,
+        frame_stats,
     } = slots;
     pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
         let label = dc.label().to_owned();
@@ -198,6 +213,7 @@ pub fn register_data_channel_router(
         let cursor_data_channel = Arc::clone(&cursor_data_channel);
         let latest_cursor_payload = Arc::clone(&latest_cursor_payload);
         let clipboard_data_channel = Arc::clone(&clipboard_data_channel);
+        let frame_stats = Arc::clone(&frame_stats);
         let file_transfer_data_channel = Arc::clone(&file_transfer_data_channel);
         let worker_mgr = worker_mgr.clone();
         let input_lifecycle = input_lifecycle.clone();
@@ -212,6 +228,15 @@ pub fn register_data_channel_router(
                     return;
                 }
             };
+            if route == DcRoute::FrameStats {
+                // Downstream-only, like cursor sync: no on_message forwarder
+                // and no `route_is_permitted` gate. It carries back only this
+                // browser's own input timestamps and host processing spans,
+                // so it is allowed for restricted support sessions too.
+                frame_stats.attach(dc);
+                log::debug!("[DcRouter] {connection_id}: attached frame_stats channel");
+                return;
+            }
             if route == DcRoute::CursorSync {
                 // Read-only cursor-shape write-back: the browser never pushes to
                 // this channel (we install no on_message forwarder — hence the
@@ -343,6 +368,7 @@ fn install_browser_dc_message_forwarder(
             let worker_mgr = worker_mgr.clone();
             let input_lifecycle = input_lifecycle.clone();
             let input_label = input_label.clone();
+            let daemon_rx_us = daemon_clock_us();
             let bytes = msg.data.to_vec();
             let is_text = msg.is_string;
             Box::pin(async move {
@@ -357,7 +383,7 @@ fn install_browser_dc_message_forwarder(
                     {
                         return;
                     }
-                    let svc_msg = route_to_service_msg(route, &connection_id, bytes);
+                    let svc_msg = route_to_service_msg(route, &connection_id, bytes, daemon_rx_us);
                     if let Err(error) = worker_mgr
                         .send_to_interactive_connection_worker(&connection_id, svc_msg)
                         .await
@@ -410,7 +436,7 @@ fn install_browser_dc_message_forwarder(
                     }
                     return;
                 }
-                let svc_msg = route_to_service_msg(route, &connection_id, bytes);
+                let svc_msg = route_to_service_msg(route, &connection_id, bytes, daemon_rx_us);
                 let result = worker_mgr
                     .send_to_connection_worker(&connection_id, svc_msg)
                     .await;

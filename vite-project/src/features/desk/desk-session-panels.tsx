@@ -13,6 +13,7 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { connectionQuality } from "./connection-quality"
+import type { LatencyReading } from "./frame-latency"
 import { formatDelayMs } from "./rtc-stats-sample"
 import type { RTCStatsData } from "./use-desk-rtc"
 import type { ResolutionToast } from "./use-resolution-toast"
@@ -54,6 +55,7 @@ type DeskSessionStatsProps = {
     onClose: () => void
     qualityAdjustmentCount: number
     rtcStats: RTCStatsData
+    inputLatency: LatencyReading | null
 }
 
 function StatSection({
@@ -88,6 +90,8 @@ function StatRow({
     )
 }
 
+const formatLatencyMs = (value: number | undefined) => formatDelayMs(value === undefined ? null : Math.round(value))
+
 export function DeskSessionStats({
     adaptiveQualityEnabled,
     currentVideoQuality,
@@ -95,6 +99,7 @@ export function DeskSessionStats({
     onClose,
     qualityAdjustmentCount,
     rtcStats,
+    inputLatency,
 }: DeskSessionStatsProps) {
     const { t } = useTranslation()
     const qualityClass = (currentVideoQuality ?? 22) > 40
@@ -150,6 +155,28 @@ export function DeskSessionStats({
                     {rtcStats.networkType || "Unknown"}
                 </span>
             </StatRow>
+
+            <StatSection title={t("pages.desk.statsPanel.inputLatencySection")}>
+                {inputLatency?.stale && (
+                    <div className="text-[10px] leading-tight text-gray-500 italic">
+                        {t("pages.desk.statsPanel.lastSample")}
+                    </div>
+                )}
+                <StatRow label={t("pages.desk.statsPanel.inputToDisplay")}>
+                    <span className={`font-bold ${inputLatency?.stale ? "text-gray-400" : "text-white"}`}>
+                        {formatLatencyMs(inputLatency?.segments.inputToDisplay)}
+                    </span>
+                </StatRow>
+                <StatRow label={t("pages.desk.statsPanel.hostLatency")}>
+                    <span className="font-bold text-white">{formatLatencyMs(inputLatency?.segments.host)}</span>
+                </StatRow>
+                <StatRow label={t("pages.desk.statsPanel.networkLatencyEstimated")}>
+                    <span className="font-bold text-white">{formatLatencyMs(inputLatency?.segments.network)}</span>
+                </StatRow>
+                <StatRow label={t("pages.desk.statsPanel.receiveToDisplay")}>
+                    <span className="font-bold text-white">{formatLatencyMs(inputLatency?.segments.receiveToDisplay)}</span>
+                </StatRow>
+            </StatSection>
 
             <StatSection title={t("pages.desk.statsPanel.receiverDelaySection")}>
                 <StatRow label={t("pages.desk.statsPanel.receiverProcessing")}>

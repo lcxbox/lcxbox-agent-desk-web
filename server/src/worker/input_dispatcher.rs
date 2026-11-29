@@ -374,11 +374,13 @@ impl InputDispatcher {
 
     /// Decode + inject a mouse non-move event. Late out-of-order
     /// packets (sequence_number < last) are silently dropped.
-    pub fn dispatch_mouse(&self, payload: &InputPayload) {
-        let event = match decode_mouse(&payload.data) {
-            Some(e) => e,
-            None => return,
-        };
+    ///
+    /// Returns the event's controller `client_time` once the platform
+    /// handler accepted it, so the caller can echo that input with the next
+    /// video frame. Undecodable, stale, unrouted and failed events return
+    /// `None`.
+    pub fn dispatch_mouse(&self, payload: &InputPayload) -> Option<f64> {
+        let event = decode_mouse(&payload.data)?;
         let mut map = self.inner.lock().expect("input dispatcher lock poisoned");
         let state = match map.get_mut(&payload.connection_id) {
             Some(s) => s,
@@ -387,14 +389,14 @@ impl InputDispatcher {
                     "[InputDispatcher] {}: mouse event for unknown connection — dropping",
                     payload.connection_id
                 );
-                return;
+                return None;
             }
         };
         if let Some(seq) = event.sequence_number
             && seq > 0
         {
             if seq < state.last_mouse_seq {
-                return;
+                return None;
             }
             state.last_mouse_seq = seq;
         }
@@ -410,12 +412,14 @@ impl InputDispatcher {
                     }
                     _ => {}
                 }
+                event.client_time
             }
             Err(e) => {
                 error!(
                     "[InputDispatcher] {}: mouse event injection failed: {e}",
                     payload.connection_id
                 );
+                None
             }
         }
     }
@@ -424,16 +428,15 @@ impl InputDispatcher {
     /// [`dispatch_mouse`]; the daemon ships moves on a distinct IPC
     /// variant only so the worker can later apply move-specific
     /// coalescing. They are currently treated identically.
-    pub fn dispatch_mouse_move(&self, payload: &InputPayload) {
-        self.dispatch_mouse(payload);
+    pub fn dispatch_mouse_move(&self, payload: &InputPayload) -> Option<f64> {
+        self.dispatch_mouse(payload)
     }
 
-    /// Decode + inject a keyboard event.
-    pub fn dispatch_keyboard(&self, payload: &InputPayload) {
-        let event = match decode_keyboard(&payload.data) {
-            Some(e) => e,
-            None => return,
-        };
+    /// Decode + inject a keyboard event. Returns the event's controller
+    /// `client_time` once the platform handler accepted it; see
+    /// [`Self::dispatch_mouse`].
+    pub fn dispatch_keyboard(&self, payload: &InputPayload) -> Option<f64> {
+        let event = decode_keyboard(&payload.data)?;
         let mut map = self.inner.lock().expect("input dispatcher lock poisoned");
         let state = match map.get_mut(&payload.connection_id) {
             Some(s) => s,
@@ -442,11 +445,12 @@ impl InputDispatcher {
                     "[InputDispatcher] {}: keyboard event for unknown connection — dropping",
                     payload.connection_id
                 );
-                return;
+                return None;
             }
         };
         match state.keyboard.handle_keyboard_event(&event) {
             Ok(()) => {
+                let client_time = event.client_time;
                 let key = keyboard_identity(&event);
                 match event.event.as_str() {
                     "keydown" => {
@@ -457,12 +461,14 @@ impl InputDispatcher {
                     }
                     _ => {}
                 }
+                client_time
             }
             Err(e) => {
                 error!(
                     "[InputDispatcher] {}: keyboard event injection failed: {e}",
                     payload.connection_id
                 );
+                None
             }
         }
     }
@@ -742,12 +748,18 @@ mod tests {
     fn dispatch_mouse_unknown_connection_is_silent_noop() {
         let d = dispatcher();
         let payload = InputPayload {
+            daemon_rx_us: 0,
             connection_id: "ghost".into(),
-            // Even valid-shaped JSON for an unknown connection must
-            // not panic; just be dropped.
-            data: br#"{"event_type":"mouse_move","x":0.5,"y":0.5}"#.to_vec(),
+            // A well-formed event for an unknown connection must not
+            // panic; it is dropped and reports nothing to echo.
+            data: serde_json::to_vec(&desk_input_injection::model::data_channel::MouseEventData {
+                event: "mousemove".into(),
+                client_time: Some(1.0),
+                ..Default::default()
+            })
+            .unwrap(),
         };
-        d.dispatch_mouse(&payload);
+        assert_eq!(d.dispatch_mouse(&payload), None);
     }
 
     /// `stop_connection` on an unknown id is a no-op.
@@ -799,6 +811,7 @@ mod tests {
         d.shutdown();
         assert!(d.inner.lock().unwrap().is_empty());
         d.dispatch_keyboard(&InputPayload {
+            daemon_rx_us: 0,
             connection_id: "conn-a".into(),
             data: br#"{"key":"a","event_type":"key_down"}"#.to_vec(),
         });
@@ -961,6 +974,120 @@ mod tests {
         }
     }
 
+    struct FailingMouse;
+    impl MouseEventHandler for FailingMouse {
+        fn handle_mouse_move(&mut self, _: &MouseEventData) -> Result<(), InputError> {
+            Err(InputError::IoError(
+                std::backtrace::Backtrace::capture(),
+                std::io::Error::other("injection failed"),
+            ))
+        }
+        fn handle_mouse_down(&mut self, _: &MouseEventData) -> Result<(), InputError> {
+            Err(InputError::IoError(
+                std::backtrace::Backtrace::capture(),
+                std::io::Error::other("injection failed"),
+            ))
+        }
+        fn handle_mouse_up(&mut self, _: &MouseEventData) -> Result<(), InputError> {
+            Err(InputError::IoError(
+                std::backtrace::Backtrace::capture(),
+                std::io::Error::other("injection failed"),
+            ))
+        }
+        fn handle_mouse_wheel(&mut self, _: &MouseEventData) -> Result<(), InputError> {
+            Err(InputError::IoError(
+                std::backtrace::Backtrace::capture(),
+                std::io::Error::other("injection failed"),
+            ))
+        }
+    }
+
+    fn input(connection_id: &str, data: Vec<u8>) -> InputPayload {
+        InputPayload {
+            connection_id: connection_id.into(),
+            data,
+            daemon_rx_us: 0,
+        }
+    }
+
+    fn mouse_event(event: &str, seq: u64, client_time: Option<f64>) -> Vec<u8> {
+        serde_json::to_vec(&MouseEventData {
+            event: event.into(),
+            sequence_number: Some(seq),
+            client_time,
+            ..MouseEventData::default()
+        })
+        .unwrap()
+    }
+
+    /// Only an event the platform handler accepted reports its controller
+    /// timestamp for echo; dropped, stale and failed events report nothing.
+    #[test]
+    fn dispatch_reports_client_time_only_for_accepted_events() {
+        let d = dispatcher();
+        let geometry = shared_geometry(MonitorGeometry::new(0, 0, 1920, 1080));
+        d.inner
+            .lock()
+            .unwrap()
+            .insert("c".into(), fake_state(None, geometry.clone()));
+
+        assert_eq!(
+            d.dispatch_mouse(&input("c", mouse_event("mousedown", 10, Some(5.0)))),
+            Some(5.0)
+        );
+        assert_eq!(
+            d.dispatch_mouse_move(&input("c", mouse_event("mousemove", 10, Some(6.0)))),
+            Some(6.0)
+        );
+        assert_eq!(
+            d.dispatch_mouse_move(&input("c", mouse_event("mousemove", 3, Some(7.0)))),
+            None,
+            "stale"
+        );
+        assert_eq!(
+            d.dispatch_mouse(&input("c", mouse_event("mousemove", 11, None))),
+            None,
+            "unstamped"
+        );
+        assert_eq!(
+            d.dispatch_mouse(&input("c", b"{not json".to_vec())),
+            None,
+            "undecodable"
+        );
+        assert_eq!(
+            d.dispatch_mouse(&input("ghost", mouse_event("mousemove", 12, Some(8.0)))),
+            None
+        );
+        assert!(
+            d.inner.lock().unwrap()["c"]
+                .pressed_mouse_buttons
+                .contains(&0)
+        );
+
+        let key = serde_json::to_vec(&KeyboardEventData {
+            event: "keydown".into(),
+            code: "KeyA".into(),
+            key_code: 65,
+            client_time: Some(9.0),
+            ..KeyboardEventData::default()
+        })
+        .unwrap();
+        assert_eq!(d.dispatch_keyboard(&input("c", key)), Some(9.0));
+        assert_eq!(
+            d.inner.lock().unwrap()["c"].pressed_keys.len(),
+            1,
+            "keydown still tracked"
+        );
+
+        let mut failing = fake_state(None, geometry);
+        failing.mouse = Box::new(FailingMouse);
+        d.inner.lock().unwrap().insert("failing".into(), failing);
+        assert_eq!(
+            d.dispatch_mouse(&input("failing", mouse_event("mousedown", 1, Some(1.0)))),
+            None
+        );
+    }
+
     fn fake_state(
         video_device: Option<&str>,
         geometry: SharedMonitorGeometry,
@@ -1088,6 +1215,7 @@ mod tests {
             let mut event = key.clone();
             event.repeat = repeat;
             d.dispatch_keyboard(&InputPayload {
+                daemon_rx_us: 0,
                 connection_id: "controller".into(),
                 data: serde_json::to_vec(&event).unwrap(),
             });
@@ -1101,6 +1229,7 @@ mod tests {
             ..MouseEventData::default()
         };
         d.dispatch_mouse(&InputPayload {
+            daemon_rx_us: 0,
             connection_id: "controller".into(),
             data: serde_json::to_vec(&down).unwrap(),
         });
@@ -1142,6 +1271,7 @@ mod tests {
         assert_eq!(states["other-controller"].pressed_keys.len(), 1);
         drop(states);
         d.dispatch_keyboard(&InputPayload {
+            daemon_rx_us: 0,
             connection_id: "controller".into(),
             data: serde_json::to_vec(&key).unwrap(),
         });
