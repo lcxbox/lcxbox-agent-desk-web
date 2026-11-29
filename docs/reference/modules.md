@@ -4,8 +4,9 @@ The Rust workspace is split into focused crates plus the frontend and Tauri shel
 
 | Module | Role |
 |---|---|
-| `server/` | Desk server: REST API (Actix-Web), WebRTC, settings, file/terminal management (supports ServiceDaemon and SessionWorker modes). The AI diagnostic orchestrator lives in `server/src/diagnose/` (collect → redact → model → render), with model adapters in `server/src/diagnose/model/` (`openai.rs` / `anthropic.rs`). |
-| `signal/` | Signaling server + TURN. |
+| `server/` | Desk server: REST API (Actix-Web), WebRTC, settings, file/terminal management (supports ServiceDaemon and SessionWorker modes). For AI diagnostics it collects evidence, redacts command output and logs on the device, and runs approved commands. |
+| `signal/` | Signaling server + TURN, plus the central AI orchestrator; model adapters for OpenAI-compatible and Anthropic APIs live in `signal/src/model_dial.rs`. |
+| `diagnose-core/` | Model-agnostic AI agent logic (`desk-diagnose-core`) shared by the signaling server and Manager, including credential replacement in model requests. |
 | `signal-facade/` | Shared signaling protocol models. |
 | `turn/` | TURN / STUN service (bundled with the signaling server). |
 | `vite-project/` | React 19 + TanStack Query frontend — management UI and the web control client (includes the AI settings page and diagnostic panel). |

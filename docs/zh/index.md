@@ -34,7 +34,7 @@ features:
     linkText: 串流
   - icon: 🔒
     title: 安全优先
-    details: 权限由服务端统一判断；脱敏失败会立即中止请求；API 密钥只保存在服务端；审计记录不含原始内容。
+    details: 权限由服务端统一判断；发往模型的请求先替换可识别的凭据；API 密钥只保存在服务端；审计记录不含原始内容。
     link: /zh/security/ai-security-model
     linkText: 安全模型
   - icon: 🖥️

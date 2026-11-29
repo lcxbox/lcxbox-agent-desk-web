@@ -30,7 +30,7 @@ Once connected, video, Opus audio, and data channels (for input, clipboard, and 
 
 ## AI as a Control Plane
 
-Beyond the browser, AI models can **read and analyze** device state. The server orchestrates a strict pipeline — **collect → redact → model → render** — for in-client diagnostics. On an owner's own device, the agent may additionally request a command; the host executes it only after the owner confirms the exact full command. The MCP server remains read-only. See [AI Diagnostics](/features/ai-diagnostics) and the [AI Security Model](/security/ai-security-model).
+Beyond the browser, AI models can **read and analyze** device state. The server orchestrates a strict pipeline — **collect → redact → model → render** — for in-client diagnostics: the device redacts command output and logs, and the server replaces recognizable credentials in every request before calling the model. On an owner's own device, the agent may also run commands: a command matching a command template runs directly, and any other command runs only after the approval mode the owner chose for the session allows it (the owner, the approval AI, or a session the owner explicitly set to need no approval). The MCP server remains read-only. See [AI Diagnostics](/features/ai-diagnostics) and the [AI Security Model](/security/ai-security-model).
 
 ## Next
 
