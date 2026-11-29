@@ -281,6 +281,7 @@ mod tests {
             location: 0,
             repeat: false,
             is_composing: false,
+            client_time: None,
         }
     }
 

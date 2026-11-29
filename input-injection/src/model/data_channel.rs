@@ -38,6 +38,10 @@ pub struct MouseEventData {
     pub delta_y: f64,
     /// Sequence number to prevent unordered packets (UDP-like channel) from overwriting newer states.
     pub sequence_number: Option<u64>,
+    /// Controller `performance.now()` (ms) when the event was sent. Only
+    /// present while the controller samples input-to-display latency; the
+    /// host never interprets it and only echoes it back to the same controller.
+    pub client_time: Option<f64>,
 }
 
 /// Keyboard event data structure
@@ -67,6 +71,9 @@ pub struct KeyboardEventData {
     pub repeat: bool,
     /// whether the key is composing
     pub is_composing: bool,
+    /// Controller `performance.now()` (ms) when the event was sent; see
+    /// [`MouseEventData::client_time`].
+    pub client_time: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -126,4 +133,45 @@ pub trait KeyboardEventHandler {
 
     /// Handle key up event
     fn handle_key_up(&mut self, event: &KeyboardEventData) -> Result<(), InputError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Controllers that do not sample latency (Android, iOS, older web
+    /// builds) send no `client_time`; their events must decode unchanged.
+    #[test]
+    fn client_time_is_optional_on_input_events() {
+        let mouse: MouseEventData = serde_json::from_str(
+            r#"{"event":"mousemove","x":0.5,"y":0.25,"alt_key":false,"button":0,"buttons":0,"delta_x":0,"delta_y":0,"sequence_number":3}"#,
+        )
+        .unwrap();
+        assert_eq!(mouse.client_time, None);
+        assert_eq!(mouse.sequence_number, Some(3));
+
+        let mouse: MouseEventData = serde_json::from_str(
+            r#"{"event":"mousedown","x":0.5,"y":0.25,"alt_key":false,"button":0,"buttons":1,"delta_x":0,"delta_y":0,"sequence_number":0,"client_time":1234.5}"#,
+        )
+        .unwrap();
+        assert_eq!(mouse.client_time, Some(1234.5));
+
+        let key = r#"{"event":"keydown","key":"a","code":"KeyA","key_code":65,"alt_key":false,"ctrl_key":false,"shift_key":false,"meta_key":false,"location":0,"repeat":false,"is_composing":false"#;
+        let plain: KeyboardEventData = serde_json::from_str(&format!("{key}}}")).unwrap();
+        assert_eq!(plain.client_time, None);
+        let stamped: KeyboardEventData =
+            serde_json::from_str(&format!(r#"{key},"client_time":42.25}}"#)).unwrap();
+        assert_eq!(stamped.client_time, Some(42.25));
+        assert_eq!(stamped.code, "KeyA");
+    }
+
+    /// Required fields stay required: adding the optional timestamp must
+    /// not let a malformed event decode with defaulted coordinates.
+    #[test]
+    fn required_fields_are_still_required() {
+        assert!(
+            serde_json::from_str::<MouseEventData>(r#"{"event":"mousemove","client_time":1.0}"#)
+                .is_err()
+        );
+    }
 }

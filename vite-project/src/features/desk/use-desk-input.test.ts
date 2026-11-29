@@ -493,3 +493,78 @@ describe('held synthetic input cleanup', () => {
         expect(keyboard.send).not.toHaveBeenCalled();
     });
 });
+
+describe('useDeskInput — input timestamps for latency sampling', () => {
+    function setup(stampInputTime: boolean) {
+        const handlers: Record<string, Handler[]> = {};
+        const element = makeVideo(handlers);
+        const mouseChannel = makeChannel();
+        const mouseMoveChannel = makeChannel();
+        const keyboardChannel = makeChannel();
+        const videoRef = { current: element };
+        // Stable ref objects, as in the session: only the flag changes.
+        const refs = {
+            mouseChannel: { current: mouseChannel as unknown as RTCDataChannel },
+            keyboardChannel: { current: keyboardChannel as unknown as RTCDataChannel },
+            mouseMoveChannel: { current: mouseMoveChannel as unknown as RTCDataChannel },
+        };
+        const hook = renderHook(
+            ({ stamp }) =>
+                useDeskInput({
+                    videoRef,
+                    ...refs,
+                    isConnected: true,
+                    stampInputTime: stamp,
+                }),
+            { initialProps: { stamp: stampInputTime } },
+        );
+        act(() => {
+            resizeCallback?.([{ contentRect: { width: 1920, height: 1080 } }]);
+        });
+        const fire = (type: string, event: Record<string, unknown>) => {
+            act(() => {
+                for (const cb of handlers[type] || []) {
+                    cb({ preventDefault: () => {}, stopPropagation: () => {}, ...event });
+                }
+            });
+        };
+        return { hook, fire, mouseChannel, mouseMoveChannel, keyboardChannel };
+    }
+
+    it('stamps user input with the page clock only while sampling is on', () => {
+        vi.spyOn(performance, 'now').mockReturnValue(1234.5);
+        const { hook, fire, mouseChannel, mouseMoveChannel, keyboardChannel } = setup(false);
+        fire('mousedown', { offsetX: 960, offsetY: 540, button: 0, buttons: 1 });
+        expect(lastSentPayload(mouseChannel)).not.toHaveProperty('client_time');
+
+        hook.rerender({ stamp: true });
+        fire('mousemove', { offsetX: 100, offsetY: 100, button: 0, buttons: 1 });
+        expect(lastSentPayload(mouseMoveChannel)).toMatchObject({ event: 'mousemove', client_time: 1234.5 });
+        fire('keydown', { key: 'a', code: 'KeyA', keyCode: 65 });
+        expect(lastSentPayload(keyboardChannel)).toMatchObject({ event: 'keydown', client_time: 1234.5 });
+        act(() => hook.result.current.sendKeyboardEvents([{ event: 'keydown', keyCode: 66 }]));
+        expect(lastSentPayload(keyboardChannel)).toMatchObject({ key_code: 66, client_time: 1234.5 });
+        act(() => hook.result.current.sendMouseIntent({
+            event: 'mousedown', target: { x: .1, y: .1 }, button: 2, buttons: 2, deltaX: 0, deltaY: 0,
+        }));
+        expect(lastSentPayload(mouseChannel)).toMatchObject({ event: 'mousedown', button: 2, client_time: 1234.5 });
+    });
+
+    it('toggling sampling keeps held input pressed and automatic releases unstamped', () => {
+        const { hook, fire, mouseChannel, keyboardChannel } = setup(true);
+        fire('mousedown', { offsetX: 960, offsetY: 540, button: 0, buttons: 1 });
+        fire('keydown', { key: 'Shift', code: 'ShiftLeft', keyCode: 16, location: 1 });
+        const sent = mouseChannel.send.mock.calls.length + keyboardChannel.send.mock.calls.length;
+
+        hook.rerender({ stamp: false });
+        hook.rerender({ stamp: true });
+        expect(mouseChannel.send.mock.calls.length + keyboardChannel.send.mock.calls.length).toBe(sent);
+
+        fire('blur', {});
+        const releases = [...mouseChannel.send.mock.calls, ...keyboardChannel.send.mock.calls]
+            .map(call => JSON.parse(call[0] as string))
+            .filter(payload => payload.event === 'mouseup' || payload.event === 'keyup');
+        expect(releases.length).toBeGreaterThan(0);
+        for (const release of releases) expect(release).not.toHaveProperty('client_time');
+    });
+});

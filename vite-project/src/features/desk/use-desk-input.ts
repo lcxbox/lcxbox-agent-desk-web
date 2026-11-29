@@ -130,6 +130,10 @@ type UseDeskInputProps = {
     onPointerPosition?: (target: Point) => void;
     onRelease?: (preserveViewport?: boolean) => void;
     remapCtrlToCommand?: boolean; // Windows/Linux controller → macOS host compatibility
+    // Stamp user-originated events with `client_time` so the host can echo
+    // them for input-to-display latency. Read when sending, so toggling it
+    // never re-runs the listener effect (whose cleanup releases held input).
+    stampInputTime?: boolean;
 };
 
 type PhysicalControlState = {
@@ -187,7 +191,7 @@ export function buildPhysicalKeyboardEvent(
     };
 }
 
-export function useDeskInput({ videoRef, mouseChannel, keyboardChannel, mouseMoveChannel, isConnected, ignoreInputEvents = false, remapCtrlToCommand = false, managedTouches = false, peerConnection, isInputAllowed, mapPosition, onPointerPosition, onRelease }: UseDeskInputProps) {
+export function useDeskInput({ videoRef, mouseChannel, keyboardChannel, mouseMoveChannel, isConnected, ignoreInputEvents = false, remapCtrlToCommand = false, managedTouches = false, peerConnection, isInputAllowed, mapPosition, onPointerPosition, onRelease, stampInputTime = false }: UseDeskInputProps) {
     const dimensionsRef = useRef({ width: 0, height: 0 });
     const sequenceNumberRef = useRef(0);
     const pressedKeysRef = useRef<Map<string, PressedKey>>(new Map());
@@ -198,8 +202,14 @@ export function useDeskInput({ videoRef, mouseChannel, keyboardChannel, mouseMov
     // where the cursor actually is instead of the surface's top-left.
     const lastPositionRef = useRef({ x: 0, y: 0 });
 
-    const currentRef = useRef({ isConnected, ignoreInputEvents, isInputAllowed, mapPosition, onPointerPosition, onRelease });
-    currentRef.current = { isConnected, ignoreInputEvents, isInputAllowed, mapPosition, onPointerPosition, onRelease };
+    const currentRef = useRef({ isConnected, ignoreInputEvents, isInputAllowed, mapPosition, onPointerPosition, onRelease, stampInputTime });
+    currentRef.current = { isConnected, ignoreInputEvents, isInputAllowed, mapPosition, onPointerPosition, onRelease, stampInputTime };
+    // Automatic releases (blur, disconnect, layout) are not user input and
+    // never call this.
+    const inputStamp = useCallback(
+        (): { client_time?: number } => (currentRef.current.stampInputTime ? { client_time: performance.now() } : {}),
+        [],
+    );
 
     const inputOpen = useCallback(() => currentRef.current.isConnected && !currentRef.current.ignoreInputEvents
         && (currentRef.current.isInputAllowed?.() ?? true)
@@ -243,11 +253,12 @@ export function useDeskInput({ videoRef, mouseChannel, keyboardChannel, mouseMov
             ...intent.target, button: intent.button, buttons: intent.buttons,
             alt_key: false, delta_x: intent.deltaX, delta_y: intent.deltaY,
             sequence_number: intent.event === 'mousemove' ? ++sequenceNumberRef.current : 0,
+            ...inputStamp(),
         }));
         lastPositionRef.current = intent.target;
         if (intent.event === 'mousedown') pressedButtonsRef.current.add(intent.button);
         if (intent.event === 'mouseup') pressedButtonsRef.current.delete(intent.button);
-    }, [mouseChannel, mouseMoveChannel, inputOpen]);
+    }, [mouseChannel, mouseMoveChannel, inputOpen, inputStamp]);
 
     useEffect(() => {
         if (!isConnected) releaseAllInputs();
@@ -345,6 +356,7 @@ export function useDeskInput({ videoRef, mouseChannel, keyboardChannel, mouseMov
                 delta_x: delta_x,
                 delta_y: delta_y,
                 sequence_number: isMouseMove ? ++sequenceNumberRef.current : 0,
+                ...inputStamp(),
             };
             channel.send(JSON.stringify(mouseEvent));
 
@@ -373,7 +385,7 @@ export function useDeskInput({ videoRef, mouseChannel, keyboardChannel, mouseMov
                 remapCtrlToCommand,
                 physicalControlStateRef.current,
             );
-            keyboardChannel.current.send(JSON.stringify(keyboardEvent));
+            keyboardChannel.current.send(JSON.stringify({ ...keyboardEvent, ...inputStamp() }));
 
             const pressedKeyId = keyboardEvent.code || `keyCode:${keyboardEvent.key_code}`;
             if (eventType === "keydown") {
@@ -446,6 +458,7 @@ export function useDeskInput({ videoRef, mouseChannel, keyboardChannel, mouseMov
                 delta_x: 0,
                 delta_y: 0,
                 sequence_number: isTouchMove ? ++sequenceNumberRef.current : 0,
+                ...inputStamp(),
             };
             channel.send(JSON.stringify(mouseEvent));
         };
@@ -503,18 +516,18 @@ export function useDeskInput({ videoRef, mouseChannel, keyboardChannel, mouseMov
             window.removeEventListener("blur", releaseAllInputs);
             document.removeEventListener("visibilitychange", handleVisibilityChange);
         };
-    }, [videoRef, isConnected, mouseChannel, keyboardChannel, mouseMoveChannel, ignoreInputEvents, remapCtrlToCommand, managedTouches, releaseAllInputs, releaseForLayout, inputOpen]);
+    }, [videoRef, isConnected, mouseChannel, keyboardChannel, mouseMoveChannel, ignoreInputEvents, remapCtrlToCommand, managedTouches, releaseAllInputs, releaseForLayout, inputOpen, inputStamp]);
 
     const sendKeyboardEvents = useCallback((events: SyntheticKeyEvent[]) => {
         for (const kbEvent of buildKeyboardEventSequence(events)) {
             const channel = keyboardChannel.current;
             if (!inputOpen() || !channel) break;
-            channel.send(JSON.stringify(kbEvent));
+            channel.send(JSON.stringify({ ...kbEvent, ...inputStamp() }));
             const id = kbEvent.code || `keyCode:${kbEvent.key_code}`;
             if (kbEvent.event === 'keydown') pressedKeysRef.current.set(id, { key_code: kbEvent.key_code, code: kbEvent.code });
             else pressedKeysRef.current.delete(id);
         }
-    }, [keyboardChannel, inputOpen]);
+    }, [keyboardChannel, inputOpen, inputStamp]);
 
     return { sendKeyboardEvents, sendMouseIntent, releaseAllInputs, releaseForLayout };
 }

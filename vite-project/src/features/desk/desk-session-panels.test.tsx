@@ -4,7 +4,8 @@ import { I18nextProvider } from 'react-i18next';
 import { describe, expect, it } from 'vitest';
 import en from '@/locales/en-US/pages';
 import zh from '@/locales/zh-CN/pages';
-import { ResolutionStatusToast } from './desk-session-panels';
+import { DeskSessionStats, ResolutionStatusToast } from './desk-session-panels';
+import type { RTCStatsData } from './use-desk-rtc';
 
 describe('ResolutionStatusToast', () => {
     it('distinguishes unchanged and applied resolutions with localized messages', async () => {
@@ -35,5 +36,51 @@ describe('ResolutionStatusToast', () => {
         );
         expect(screen.getByTestId('resolution-toast')).toHaveTextContent('Applied 1920×1080');
         expect(screen.getByTestId('resolution-toast')).toHaveAttribute('data-phase', 'success');
+    });
+});
+
+const rtcStats = {
+    fps: 30, bitrate: 0, rtt: 4, width: 1920, height: 1080, videoCodec: 'H264', audioCodec: '',
+    packetLoss: 0, networkType: 'host', framesDecoded: 0, keyFramesDecoded: 0, pFramesDecoded: 0,
+    framesDecodedDelta: 0, keyFramesDelta: 0, pliCount: 0, nackCount: 0, firCount: 0, pliDelta: 0,
+    framesDropped: 0, avgQp: null, freezeCount: 0, totalFreezesDurationMs: 0, jitterMs: 0,
+    receiverProcessingMs: null, jitterBufferMs: null, decodeMs: null,
+} satisfies RTCStatsData;
+
+async function renderStats(inputLatency: Parameters<typeof DeskSessionStats>[0]['inputLatency']) {
+    const i18n = createInstance();
+    await i18n.init({ lng: 'en-US', resources: { 'en-US': { translation: en } } });
+    render(
+        <I18nextProvider i18n={i18n}>
+            <DeskSessionStats
+                adaptiveQualityEnabled
+                currentVideoQuality={22}
+                lastQualityAdjustedAt={0}
+                onClose={() => {}}
+                qualityAdjustmentCount={0}
+                rtcStats={rtcStats}
+                inputLatency={inputLatency}
+            />
+        </I18nextProvider>,
+    );
+    return (label: string) => screen.getByText(`${label}:`).parentElement!;
+}
+
+describe('DeskSessionStats — input latency', () => {
+    it('shows a dash before any echoed frame', async () => {
+        const row = await renderStats(null);
+        expect(row('Input to Display')).toHaveTextContent('-');
+        expect(row('Network (Estimated)')).toHaveTextContent('-');
+        expect(screen.queryByText('Last sample')).toBeNull();
+    });
+
+    it('shows rounded segments and marks a stale reading as the last sample', async () => {
+        const segments = { inputToDisplay: 75.4, host: 30.2, network: 29.9, receiveToDisplay: 15.3 };
+        const row = await renderStats({ segments, stale: true });
+        expect(row('Input to Display')).toHaveTextContent('75 ms');
+        expect(row('Host')).toHaveTextContent('30 ms');
+        expect(row('Network (Estimated)')).toHaveTextContent('30 ms');
+        expect(row('Receive to Display')).toHaveTextContent('15 ms');
+        expect(screen.getByText('Last sample')).toBeInTheDocument();
     });
 });

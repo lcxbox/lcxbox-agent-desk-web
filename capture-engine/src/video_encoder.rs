@@ -6,3 +6,6 @@ pub mod video_encoder_factory;
 pub mod vpx_encoder;
 pub mod x264_encoder;
 pub mod yuv_utils;
+
+#[cfg(test)]
+mod zero_delay_tests;

@@ -98,6 +98,9 @@ pub struct SharedFrame {
     /// and its geometry snapshot always carry the same generation.
     pub source_generation: u64,
     pub display_info: DisplayInfo,
+    /// When the capture call that produced this frame started. Input
+    /// dispatched before this instant can be echoed with the frame.
+    pub capture_started: Instant,
 }
 
 #[derive(Clone)]
@@ -637,6 +640,7 @@ fn run_capture_loop(
     //      is what the user observed.
     //
     while !stop_flag.load(Ordering::Acquire) {
+        let capture_started = Instant::now();
         let result = match capture.capture(request) {
             Ok(r) => {
                 if let Some(recovery) = error_log.record_success(Instant::now()) {
@@ -736,6 +740,7 @@ fn run_capture_loop(
             cursor_update,
             source_generation: geometry_snapshot.generation,
             display_info: geometry_snapshot.display_info,
+            capture_started,
         });
         if frame_carries_geometry(width, height, frame.content_changed) {
             geometry.remember_content(&frame);

@@ -128,6 +128,11 @@ impl X264Encoder {
 }
 
 impl VideoEncoder for X264Encoder {
+    /// One picture in, the same picture out: no B-frames or lookahead.
+    fn is_zero_delay(&self) -> bool {
+        true
+    }
+
     fn encode(
         &mut self,
         image_info: &dyn ImageInfo,
