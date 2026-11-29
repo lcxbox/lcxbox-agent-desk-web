@@ -660,7 +660,7 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
         session: &mut PersistedAgentSession,
         now_ms: u64,
     ) -> Result<bool, DbErr> {
-        crate::agent_approval_store::open_for_proposal_review_on(txn, row, session, now_ms).await
+        crate::agent_approval_store::open_default_review_on(txn, row, session, now_ms).await
     }
 
     async fn skill_proposal_source(

@@ -106,7 +106,7 @@ impl SignalAgentSessionStore {
             mutation: FileScopeMutation::Propose { proposal },
         };
         let receipt = self
-            .update_file_scope_guarded(&update, now, Some((session.version, session.lease_token)))
+            .update_file_scope_guarded(&update, now, Some(&mut *session))
             .await?;
         let committed = update.clone();
         if receipt.update != committed {
@@ -129,7 +129,7 @@ impl SignalAgentSessionStore {
         &self,
         update: &FileScopeUpdate,
         now: sea_orm::prelude::DateTimeUtc,
-        held: Option<(i64, u64)>,
+        mut held: Option<&mut PersistedAgentSession>,
     ) -> Result<FileScopeReceipt, AgentError> {
         update.validate().map_err(|_| failure())?;
         if self.surface != AgentSessionSurface::AiAgent
@@ -152,7 +152,7 @@ impl SignalAgentSessionStore {
             {
                 return Err(failure());
             }
-            let row = agent_session::Entity::find()
+            let mut row = agent_session::Entity::find()
                 .filter(agent_session::Column::ConversationId.eq(&update.subject.conversation_id))
                 .one(&txn)
                 .await
@@ -229,7 +229,9 @@ impl SignalAgentSessionStore {
             {
                 return Err(failure());
             }
-            if held.is_some_and(|expected| expected != (session.version, session.lease_token)) {
+            if held.as_deref().is_some_and(|turn| {
+                (turn.version, turn.lease_token) != (session.version, session.lease_token)
+            }) {
                 return Err(failure());
             }
             let existing = agent_run_event::Entity::find()
@@ -300,6 +302,26 @@ impl SignalAgentSessionStore {
             crate::schedule_store::validate_task_directory_on(&txn, &session, &update.mutation)
                 .await
                 .map_err(|_| failure())?;
+            // A request the owner's turn now waits on opens its default AI
+            // review first; the request's receipt follows the audit event.
+            let mut audited = None;
+            if held.is_some()
+                && let Some(model) = &row
+                && crate::agent_approval_store::open_default_review_on(
+                    &txn,
+                    model,
+                    &mut session,
+                    now_ms,
+                )
+                .await
+                .map_err(storage)?
+            {
+                audited = Some((session.version, session.last_event_seq));
+                row = agent_session::Entity::find_by_id(model.id)
+                    .one(&txn)
+                    .await
+                    .map_err(storage)?;
+            }
             let observation=desk_diagnose_core::model_observability::permission::PendingDirectoryUpdate::capture(&session,update);
             let (next, receipt) =
                 transaction::prepare(&session, update, now_ms).map_err(|_| failure())?;
@@ -387,6 +409,12 @@ impl SignalAgentSessionStore {
             .await
             .map_err(storage)?;
             txn.commit().await.map_err(storage)?;
+            if let Some(turn) = held.as_deref_mut()
+                && let Some((version, last_event_seq)) = audited
+            {
+                turn.version = version;
+                turn.last_event_seq = last_event_seq;
+            }
             observation.submit(
                 &receipt,
                 now.timestamp_millis(),

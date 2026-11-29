@@ -5,9 +5,7 @@
 use crate::config::connection::DatabaseConnection;
 use crate::entity::{agent_approval_review, agent_session};
 use desk_agent_data_store::{decision_resume, entity::agent_decision_resume};
-use desk_agent_protocol::ai_agent::{
-    AiAgentAsk, approval_mode::AgentApprovalMode, skill::SkillProposalView,
-};
+use desk_agent_protocol::ai_agent::{AiAgentAsk, skill::SkillProposalView};
 use desk_diagnose_core::{
     approval_review::{APPROVAL_REVIEW_STATUS_EXPIRED, APPROVAL_REVIEW_STATUS_UNAVAILABLE},
     proposal_review::{DecisionKind, OwnerDecisionFacts, awaiting_owner},
@@ -42,13 +40,8 @@ pub async fn awaiting_owner_on(
             .as_ref()
             .is_some_and(|w| w.open && w.view.wait_id == request_id));
     }
-    let manual = crate::agent_approval_store::preference_for_session_on(db, session)
-        .await?
-        .is_some_and(|preference| preference.mode == AgentApprovalMode::Manual);
-    let reviewer_available = crate::ai_agent_gate::global_ai_agent_gate().is_enabled()
-        && crate::approval_model_provider::load(db)
-            .await
-            .is_ok_and(|config| config.destination_identity().is_ok());
+    let mut reviewer = crate::agent_approval_store::reviewer_facts_on(db, session).await?;
+    reviewer.reviewer_available &= crate::ai_agent_gate::global_ai_agent_gate().is_enabled();
     let review_ended_without_verdict = agent_approval_review::Entity::find()
         .filter(agent_approval_review::Column::SourceKind.eq(review_source_kind(kind)))
         .filter(agent_approval_review::Column::SourceId.eq(request_id))
@@ -59,13 +52,15 @@ pub async fn awaiting_owner_on(
         .one(db)
         .await?
         .is_some();
-    Ok(awaiting_owner(OwnerDecisionFacts {
-        manual_approval: manual,
-        reviewer_available,
-        review_ended_without_verdict,
-        requested_at_unix_ms,
-        now_unix_ms: u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0),
-    }))
+    Ok(awaiting_owner(
+        session,
+        OwnerDecisionFacts {
+            reviewer,
+            review_ended_without_verdict,
+            requested_at_unix_ms,
+            now_unix_ms: u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0),
+        },
+    ))
 }
 
 /// The snapshot view of the request `conversation_id` paused on.

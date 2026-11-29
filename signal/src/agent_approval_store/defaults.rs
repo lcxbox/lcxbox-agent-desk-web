@@ -2,6 +2,7 @@
 
 use super::*;
 use desk_diagnose_core::approval_review::pending_default_device_review;
+use desk_diagnose_core::proposal_review::ReviewerFacts;
 
 pub(crate) async fn discover_default_review_roots(
     db: &DatabaseConnection,
@@ -158,7 +159,7 @@ async fn ensure_root(
 }
 
 async fn has_active_delegation(
-    txn: &DatabaseTransaction,
+    txn: &impl ConnectionTrait,
     root: &str,
     actor: &str,
 ) -> Result<bool, DbErr> {
@@ -174,30 +175,47 @@ async fn has_active_delegation(
         .is_some())
 }
 
-/// Open the default AI review for a proposal that waits in the owner's own
-/// turn. The caller holds the session's version/lease fence in `txn`; the
-/// audit event is saved into `session` before the proposal receipt.
-/// Returns whether the session row changed.
-pub(crate) async fn open_for_proposal_review_on(
+/// The approval facts of the approval root of `session`.
+pub(crate) async fn reviewer_facts_on<C: crate::config::ConfigConnection>(
+    db: &C,
+    session: &PersistedAgentSession,
+) -> Result<ReviewerFacts, DbErr> {
+    Ok(ReviewerFacts {
+        manual_approval: preference_for_session_on(db, session)
+            .await?
+            .is_some_and(|preference| preference.mode == AgentApprovalMode::Manual),
+        reviewer_available: crate::approval_model_provider::load(db)
+            .await?
+            .destination_identity()
+            .is_ok(),
+        delegation_active: has_active_delegation(
+            db,
+            session.approval_delegation_conversation_id(),
+            &session.actor_id,
+        )
+        .await?,
+    })
+}
+
+/// Open the default AI review for a proposal or directory request that waits
+/// in the owner's own turn. The caller holds the session's version/lease
+/// fence in `txn`; the audit event is saved into `session` before the
+/// request's receipt. Returns whether the session row changed.
+pub(crate) async fn open_default_review_on(
     txn: &DatabaseTransaction,
     row: &agent_session::Model,
     session: &mut PersistedAgentSession,
     now: u64,
 ) -> Result<bool, DbErr> {
-    let root = session.approval_delegation_conversation_id().to_owned();
-    if root != session.conversation_id
-        || !session.owner_direct_planning()
-        || has_active_delegation(txn, &root, &session.actor_id).await?
-        || crate::approval_model_provider::load(txn)
-            .await?
-            .destination_identity()
-            .is_err()
+    if !reviewer_facts_on(txn, session)
+        .await?
+        .opens_default_delegation(session)
     {
         return Ok(false);
     }
     let delegation = ApprovalDelegation::new_default(
         format!("approval-delegation-{}", uuid::Uuid::new_v4()),
-        root,
+        session.conversation_id.clone(),
         session.actor_id.clone(),
         session.device_id.clone(),
         now,

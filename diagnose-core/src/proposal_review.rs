@@ -187,24 +187,59 @@ impl ProposalKind {
 /// Event name of a skill proposal decision receipt.
 pub const SKILL_DECIDED_EVENT: &str = "skill_proposal_decided";
 
-/// What a host knows about one pending request when it shows it to the owner.
+/// What a host knows about the approval root of a conversation that waits on
+/// an owner decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct OwnerDecisionFacts {
-    /// The conversation uses manual approval.
+pub struct ReviewerFacts {
+    /// The approval root uses manual approval.
     pub manual_approval: bool,
     /// The approval model is configured and enabled.
     pub reviewer_available: bool,
+    /// An active approval delegation covers the approval root.
+    pub delegation_active: bool,
+}
+
+impl ReviewerFacts {
+    /// Whether the AI reviewer takes the owner decisions `session` waits on.
+    /// The approval scan visits only the conversations of an active
+    /// delegation that allow delegated review.
+    pub fn ai_reviews(self, session: &PersistedAgentSession) -> bool {
+        !self.manual_approval
+            && self.reviewer_available
+            && self.delegation_active
+            && session.surface == AgentSessionSurface::AiAgent
+            && session.allows_delegated_review()
+    }
+
+    /// Whether the host opens the default delegation when the owner's own
+    /// turn in its approval root starts waiting on an owner decision: only
+    /// when none is active and the AI reviewer then takes the decision.
+    pub fn opens_default_delegation(self, session: &PersistedAgentSession) -> bool {
+        !self.delegation_active
+            && session.approval_delegation_conversation_id() == session.conversation_id
+            && session.owner_direct_planning()
+            && Self {
+                delegation_active: true,
+                ..self
+            }
+            .ai_reviews(session)
+    }
+}
+
+/// What a host knows about one pending request when it shows it to the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OwnerDecisionFacts {
+    pub reviewer: ReviewerFacts,
     /// The AI review of this request ended without approving or denying it.
     pub review_ended_without_verdict: bool,
     pub requested_at_unix_ms: u64,
     pub now_unix_ms: u64,
 }
 
-/// Whether the owner must decide a pending request now rather than wait for
-/// the AI reviewer.
-pub fn awaiting_owner(facts: OwnerDecisionFacts) -> bool {
-    facts.manual_approval
-        || !facts.reviewer_available
+/// Whether the owner must decide a pending request of `session` now rather
+/// than wait for the AI reviewer.
+pub fn awaiting_owner(session: &PersistedAgentSession, facts: OwnerDecisionFacts) -> bool {
+    !facts.reviewer.ai_reviews(session)
         || facts.review_ended_without_verdict
         || facts
             .requested_at_unix_ms
@@ -499,23 +534,85 @@ mod tests {
         assert!(directory.decision_pause.is_none());
     }
 
-    #[test]
-    fn the_owner_decides_when_the_reviewer_cannot() {
-        let facts = OwnerDecisionFacts {
+    /// The owner's own conversation in AI review mode with a reviewer.
+    fn owner_turn() -> (PersistedAgentSession, ReviewerFacts) {
+        let mut session = paused_session(DecisionKind::Directory);
+        session.surface = AgentSessionSurface::AiAgent;
+        session.trigger_origin = crate::session::TriggerOrigin::User;
+        let facts = ReviewerFacts {
             manual_approval: false,
             reviewer_available: true,
+            delegation_active: false,
+        };
+        (session, facts)
+    }
+
+    #[test]
+    fn the_owner_turn_opens_the_default_delegation_only_when_the_reviewer_takes_it() {
+        let (session, facts) = owner_turn();
+        assert!(facts.opens_default_delegation(&session));
+        for blocked in [
+            ReviewerFacts {
+                manual_approval: true,
+                ..facts
+            },
+            ReviewerFacts {
+                reviewer_available: false,
+                ..facts
+            },
+            ReviewerFacts {
+                delegation_active: true,
+                ..facts
+            },
+        ] {
+            assert!(!blocked.opens_default_delegation(&session), "{blocked:?}");
+        }
+        let mut resumed = session.clone();
+        resumed.trigger_origin = crate::session::TriggerOrigin::ProposalDecision;
+        assert!(!facts.opens_default_delegation(&resumed));
+        let mut external = session.clone();
+        external.trigger_origin = crate::session::TriggerOrigin::IssueSubscription;
+        assert!(!facts.opens_default_delegation(&external));
+        let mut other_surface = session;
+        other_surface.surface = AgentSessionSurface::TerminalAiAgent;
+        assert!(!facts.opens_default_delegation(&other_surface));
+    }
+
+    #[test]
+    fn the_owner_decides_when_the_reviewer_cannot() {
+        let (session, reviewer) = owner_turn();
+        let facts = OwnerDecisionFacts {
+            reviewer: ReviewerFacts {
+                delegation_active: true,
+                ..reviewer
+            },
             review_ended_without_verdict: false,
             requested_at_unix_ms: 1_000,
             now_unix_ms: 1_000 + AI_REVIEW_WINDOW_MS - 1,
         };
-        assert!(!awaiting_owner(facts));
+        assert!(!awaiting_owner(&session, facts));
         for owner in [
             OwnerDecisionFacts {
-                manual_approval: true,
+                reviewer: ReviewerFacts {
+                    manual_approval: true,
+                    ..facts.reviewer
+                },
                 ..facts
             },
             OwnerDecisionFacts {
-                reviewer_available: false,
+                reviewer: ReviewerFacts {
+                    reviewer_available: false,
+                    ..facts.reviewer
+                },
+                ..facts
+            },
+            // No delegation covers the conversation: the scan never visits it.
+            OwnerDecisionFacts {
+                reviewer: ReviewerFacts {
+                    delegation_active: false,
+                    ..facts.reviewer
+                },
+                requested_at_unix_ms: facts.now_unix_ms,
                 ..facts
             },
             OwnerDecisionFacts {
@@ -527,8 +624,12 @@ mod tests {
                 ..facts
             },
         ] {
-            assert!(awaiting_owner(owner), "{owner:?}");
+            assert!(awaiting_owner(&session, owner), "{owner:?}");
         }
+        // A conversation the scan does not review waits for the owner at once.
+        let mut completion = session;
+        completion.trigger_origin = crate::session::TriggerOrigin::ExecCompletion;
+        assert!(awaiting_owner(&completion, facts));
     }
 
     #[test]
