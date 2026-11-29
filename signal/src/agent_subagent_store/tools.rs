@@ -8,6 +8,7 @@ use desk_agent_data_store::subagent_store::{self, SubAgentChange, TaskChange, Ta
 use desk_agent_protocol::{AgentError, data_lineage::DataEnvelope};
 use desk_diagnose_core::{
     chat::{ChatMessage, ChatRole, ToolCall},
+    future::boxed,
     model_observability::tool::ToolObservation,
     native_ids::{self, Kind},
     subagent::{
@@ -242,7 +243,7 @@ async fn run_operation(
     let actor = session.actor_id.clone();
     let (origin, derived_id) = call_ids(session, call)?;
     Ok(match operation {
-        Operation::Create(request) => {
+        Operation::Create(request) => boxed(|| async move {
             let main_targets = session
                 .admitted_agent_request_targets()
                 .map(<[_]>::to_vec)
@@ -281,9 +282,10 @@ async fn run_operation(
             if created {
                 insert_child_session_on(txn, session, &row, &main_targets, now).await?;
             }
-            summary_json(&row, 0)?
-        }
-        Operation::Update(request) => {
+            summary_json(&row, 0)
+        })
+        .await?,
+        Operation::Update(request) => boxed(|| async move {
             let row = subagent_store::find_on(txn, &root, &actor, &request.subagent_id)
                 .await
                 .map_err(store_error)?;
@@ -315,9 +317,10 @@ async fn run_operation(
             let unfinished = subagent_store::unfinished_count_on(txn, &row.subagent_id)
                 .await
                 .map_err(store_error)?;
-            summary_json(&row, unfinished)?
-        }
-        Operation::List => {
+            summary_json(&row, unfinished)
+        })
+        .await?,
+        Operation::List => boxed(|| async move {
             let mut items = Vec::new();
             for row in subagent_store::live_on(txn, &root, &actor)
                 .await
@@ -337,9 +340,10 @@ async fn run_operation(
                 );
                 items.push(item);
             }
-            serde_json::json!({"subagents": items})
-        }
-        Operation::Assign(request) => {
+            Ok::<_, DbErr>(serde_json::json!({"subagents": items}))
+        })
+        .await?,
+        Operation::Assign(request) => boxed(|| async move {
             let row = subagent_store::find_on(txn, &root, &actor, &request.subagent_id)
                 .await
                 .map_err(store_error)?;
@@ -362,18 +366,22 @@ async fn run_operation(
             )
             .await
             .map_err(store_error)?;
-            task_json(&task)?
-        }
-        Operation::ListTasks(query) => serde_json::to_value(
-            subagent_store::tasks_page_on(txn, TaskScope::Root(&root), &query)
-                .await
-                .map_err(store_error)?,
-        )
-        .map_err(|_| invalid())?,
+            task_json(&task)
+        })
+        .await?,
+        Operation::ListTasks(query) => boxed(|| async move {
+            serde_json::to_value(
+                subagent_store::tasks_page_on(txn, TaskScope::Root(&root), &query)
+                    .await
+                    .map_err(store_error)?,
+            )
+            .map_err(|_| invalid())
+        })
+        .await?,
         Operation::CancelTask {
             task_id,
             expected_revision,
-        } => {
+        } => boxed(|| async move {
             let task = subagent_store::root_task_on(txn, &root, &task_id)
                 .await
                 .map_err(store_error)?;
@@ -395,13 +403,14 @@ async fn run_operation(
             )
             .await
             .map_err(store_error)?;
-            task_json(&task)?
-        }
+            task_json(&task)
+        })
+        .await?,
         Operation::MessageSubAgent {
             subagent_id,
             task_id,
             text,
-        } => {
+        } => boxed(|| async move {
             let row = subagent_store::find_on(txn, &root, &actor, &subagent_id)
                 .await
                 .map_err(store_error)?;
@@ -419,8 +428,9 @@ async fn run_operation(
             )
             .await
             .map_err(store_error)?;
-            serde_json::json!({"status": "sent", "seq": entry.id})
-        }
+            Ok::<_, DbErr>(serde_json::json!({"status": "sent", "seq": entry.id}))
+        })
+        .await?,
         Operation::WaitUpdates { task_ids } => {
             let wait = SubAgentWait {
                 wait_id: native_ids::stable(Kind::Message, &("subagent-wait", &origin)),
@@ -435,7 +445,7 @@ async fn run_operation(
             session.subagent_wait = Some(wait);
             serde_json::Value::Null
         }
-        Operation::UpdateTask(update) => {
+        Operation::UpdateTask(update) => boxed(|| async move {
             let row = own_subagent_on(txn, session).await?;
             let task = subagent_store::task_on(txn, &row.subagent_id, &update.task_id)
                 .await
@@ -470,9 +480,10 @@ async fn run_operation(
             )
             .await
             .map_err(store_error)?;
-            task_json(&task)?
-        }
-        Operation::MessageMain { task_id, text } => {
+            task_json(&task)
+        })
+        .await?,
+        Operation::MessageMain { task_id, text } => boxed(|| async move {
             let row = own_subagent_on(txn, session).await?;
             let entry = subagent_store::send_message_on(
                 txn,
@@ -487,18 +498,24 @@ async fn run_operation(
             )
             .await
             .map_err(store_error)?;
-            serde_json::json!({"status": "sent", "seq": entry.id})
-        }
-        Operation::ListMyTasks(query) => {
+            Ok::<_, DbErr>(serde_json::json!({"status": "sent", "seq": entry.id}))
+        })
+        .await?,
+        Operation::ListMyTasks(query) => boxed(|| async move {
             let row = own_subagent_on(txn, session).await?;
             serde_json::to_value(
-                subagent_store::tasks_page_on(txn, TaskScope::SubAgent(&row.subagent_id), &query)
+                    subagent_store::tasks_page_on(
+                        txn,
+                        TaskScope::SubAgent(&row.subagent_id),
+                        &query,
+                    )
                     .await
                     .map_err(store_error)?,
-            )
-            .map_err(|_| invalid())?
-        }
-        Operation::WaitDevice { target_ref } => {
+                )
+                .map_err(|_| invalid())
+        })
+        .await?,
+        Operation::WaitDevice { target_ref } => boxed(|| async move {
             own_subagent_on(txn, session).await?;
             if !session
                 .admitted_agent_request_targets()
@@ -521,8 +538,9 @@ async fn run_operation(
                     .map_err(|_| invalid())?,
             );
             session.subagent_wait = Some(wait);
-            serde_json::Value::Null
-        }
+            Ok::<_, DbErr>(serde_json::Value::Null)
+        })
+        .await?,
     })
 }
 

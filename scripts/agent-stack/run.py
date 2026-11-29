@@ -62,8 +62,8 @@ REQUIRED = {
                            '^desk_diagnose_core::ai_agent::source_registry::snapshot::native_control$',],
     'desk-signal': [r'^desk_signal::agent_data_store::memory_control::native::forget_on::_\{\{closure\}\}$',
                     r'^desk_signal::ai_agent_orchestrator::prepare_composed_turn::_\{\{closure\}\}$', 'remote_tool_edge::.*semantic',
-                    '^desk_signal::agent_subagent_store::observation::save_main_delegation_session.*closure',
-                    '^desk_signal::agent_subagent_store::observation::save_main_history_on.*closure',
+                    '^desk_signal::agent_subagent_store::main_save::save_main_delegation_session.*closure',
+                    '^desk_signal::agent_subagent_store::main_save::save_main_history_on.*closure',
                     r'^(?:external poll: )?desk_diagnose_core::agent_loop::fresh_task::resume_claimed_fresh_task_turn::_\{\{closure\}\}$',
                     '^desk_diagnose_core::schedule::dispatch::dispatch_continuation.*closure',
                     '^desk_diagnose_core::schedule::dispatch::dispatch_fresh.*closure',
@@ -93,10 +93,6 @@ REQUIRED = {
                     '^desk_agent_data_store::schedule::fresh_recovery::settle_expired_fresh_task.*closure',
                     '^desk_agent_data_store::schedule::fresh_recovery::children::recover.*closure',
                     '^desk_agent_data_store::schedule::fresh_recovery::permission::recover.*closure',
-                    '^desk_signal::agent_subagent_store::scheduled_native::scheduled_native_on.*closure',
-                    '^desk_signal::agent_subagent_store::scheduled_native::scheduled_session_on.*closure',
-                    '^desk_signal::agent_subagent_store::scheduled_native::scheduled_commands_on.*closure',
-                    '^desk_signal::agent_subagent_store::scheduled_native::scheduled_actions_on.*closure',
                     '^desk_signal::capability_grant_store::fresh_recovery::restore_completed_calls.*closure',
                     '^desk_signal::capability_grant_store::fresh_recovery::restore_computer_results_on.*closure',
                     '^desk_signal::capability_grant_store::scheduled_recovery::command::reconcile_inner_on.*closure',
@@ -112,11 +108,6 @@ REQUIRED = {
                     '^desk_agent_data_store::schedule::fresh_children_settlement::prepare_fresh_children_close.*closure',
                     '^desk_agent_data_store::schedule::fresh_children_settlement::close_fresh_children_source.*closure',
                     '^desk_agent_data_store::schedule::fresh_children_settlement::persist_fresh_children_close.*closure',
-                    '^desk_signal::schedule_store::fresh_children_settlement::_<impl desk_signal::schedule_store::ScheduleStore>::reconcile_fresh_children_receipts_inner.*closure',
-                    '^desk_agent_data_store::schedule::fresh_children_settlement::reconcile_fresh_children_receipts_on.*closure',
-                    '^desk_agent_data_store::schedule::fresh_children_settlement::load_fresh_children_receipts.*closure',
-                    '^desk_agent_data_store::schedule::fresh_children_settlement::load_fresh_receipt_root.*closure',
-                    '^desk_agent_data_store::schedule::fresh_children_settlement::persist_fresh_children_receipts.*closure',
                     '^desk_signal::schedule_store::resume_claim::_<impl desk_signal::schedule_store::ScheduleStore>::claim_continuation_on.*closure',
                     '^desk_agent_data_store::schedule::resume_claim::claim_continuation_on.*closure',
                     '^desk_agent_data_store::schedule::resume_claim::prepare_continuation_task_on.*closure',
@@ -137,8 +128,8 @@ REQUIRED = {
                     'agent_goal_store::persist_slice_on', 'agent_goal_store::validate_slice_session_on'],
     'lcxbox-agent-desk-manager': [r'^lcxbox_agent_desk_manager::service::agent_data_store::memory_control::native::forget_on::_\{\{closure\}\}$',
                                r'^lcxbox_agent_desk_manager::service::agent_loop_driver::prepare_composed_turn::_\{\{closure\}\}$', 'manager_provider_tools::.*prepare_execution',
-                               '^lcxbox_agent_desk_manager::service::agent_subagent_store::observation::save_main_delegation_session.*closure',
-                               '^lcxbox_agent_desk_manager::service::agent_subagent_store::observation::save_main_history_on.*closure',
+                               '^lcxbox_agent_desk_manager::service::agent_subagent_store::main_save::save_main_delegation_session.*closure',
+                               '^lcxbox_agent_desk_manager::service::agent_subagent_store::main_save::save_main_history_on.*closure',
                     r'^(?:external poll: )?desk_diagnose_core::agent_loop::fresh_task::resume_claimed_fresh_task_turn::_\{\{closure\}\}$',
                     '^desk_diagnose_core::schedule::dispatch::dispatch_continuation.*closure',
                     '^desk_diagnose_core::schedule::dispatch::dispatch_fresh.*closure',
@@ -179,11 +170,6 @@ REQUIRED = {
                     '^desk_agent_data_store::schedule::fresh_children_settlement::prepare_fresh_children_close.*closure',
                     '^desk_agent_data_store::schedule::fresh_children_settlement::close_fresh_children_source.*closure',
                     '^desk_agent_data_store::schedule::fresh_children_settlement::persist_fresh_children_close.*closure',
-                    '^lcxbox_agent_desk_manager::service::schedule_store::fresh_children_settlement::_<impl lcxbox_agent_desk_manager::service::schedule_store::ScheduleStore>::reconcile_fresh_children_receipts_inner.*closure',
-                    '^desk_agent_data_store::schedule::fresh_children_settlement::reconcile_fresh_children_receipts_on.*closure',
-                    '^desk_agent_data_store::schedule::fresh_children_settlement::load_fresh_children_receipts.*closure',
-                    '^desk_agent_data_store::schedule::fresh_children_settlement::load_fresh_receipt_root.*closure',
-                    '^desk_agent_data_store::schedule::fresh_children_settlement::persist_fresh_children_receipts.*closure',
                     '^lcxbox_agent_desk_manager::service::schedule_store::resume_claim::_<impl lcxbox_agent_desk_manager::service::schedule_store::ScheduleStore>::claim_continuation_on.*closure',
                     '^desk_agent_data_store::schedule::resume_claim::claim_continuation_on.*closure',
                     '^desk_agent_data_store::schedule::resume_claim::prepare_continuation_task_on.*closure',
@@ -247,19 +233,13 @@ for _package, _host in [('desk-signal', 'desk_signal'),
     for _method in ('load_title_limit', 'store_title'):
         REQUIRED[_package].append('^' + _host + r'::agent_session_store::title::.*' + _method + r'::_\{\{closure\}\}::_\{\{closure\}\}$')
 
-# Unsupported snapshots must retain measured retirement and child-control execution.
+# Unsupported snapshots must retain measured retirement execution.
 for _package, _host in [('desk-signal', 'desk_signal'),
                         ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service')]:
     for _path in ('agent_subagent_store::retention::close_root_for_subject_on',
-                  'agent_subagent_store::retention::close_child_on',
                   'agent_session_store::management::retire_unsupported_for_expiry'):
-        suffix = r'::_\{\{closure\}\}::_\{\{closure\}\}$' if 'retire_unsupported' in _path or 'close_child_on' in _path else r'::_\{\{closure\}\}$'
+        suffix = r'::_\{\{closure\}\}::_\{\{closure\}\}$' if 'retire_unsupported' in _path else r'::_\{\{closure\}\}$'
         REQUIRED[_package].append('^' + _host + '::' + _path + suffix)
-
-# Candidate metadata scans keep the caller's ownership and expose their actual poll.
-for _package, _host in [('desk-signal', 'desk_signal'),
-                        ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service')]:
-    REQUIRED[_package].append('^' + _host + r'::agent_subagent_store::candidates::.*root_wait_candidates::_\{\{closure\}\}::_\{\{closure\}\}$')
 
 REQUIRED['desk-diagnose-core'].append('^desk_diagnose_core::permission_grant::apply_automatic_grant_failure$')
 REQUIRED['desk-signal'].append(r'^desk_signal::agent_session_store.*decide_permission_request_with_authority::_\{\{closure\}\}$')
@@ -314,7 +294,6 @@ def include_v0_impl_paths(pattern, package):
     store = 'SignalAgentSessionStore' if package == 'desk-signal' else 'AgentSessionStore'
     for legacy, concrete in (
         ('agent_session_store::title::.*', 'agent_session_store::' + store + '::'),
-        ('agent_subagent_store::candidates::.*', 'agent_subagent_store::SubAgentStore::'),
         ('capability_grant_store::read_use::.*::', 'capability_grant_store::ManagerCapabilityGrantStore::'),
     ):
         if host + '::' + legacy in pattern:

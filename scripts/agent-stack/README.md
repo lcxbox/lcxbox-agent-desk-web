@@ -46,7 +46,7 @@ LADM_TEST_REDIS_URL=redis://127.0.0.1:6379/15 cargo test -p lcxbox-agent-desk-ma
 两边宿主库的 debug 和 release 都测量会话领取的 `claim_turn`、`claim_existing`、`claim_new` 以及共享定时任务 `manage_on`、`create_task_on` 的实际 poll。每份 JSON 标记 Cargo 目标种类、工具链、profile 和 workspace 锁文件。
 
 - OSS 的调度、子任务、恢复和主请求 poll 在启动信令的 `lcxbox-agent-desk-server --lib` 生成；另保留 `desk-signal --lib` 的宿主检查。server 的平台依赖见[开发指南](../../DEVELOPMENT_CN.md)。
-- Manager 库包含上述业务 poll。debug 二进制测量驱动库的 `run` 和 `serve`，运行器的 Tokio 启动实例在库中测量。release 二进制还生成六个运行器的具体 poll 和两种并发流的轮询实例。优化内联时按具体 future 类型检查 `Instrumented<F>::poll`。
+- Manager 库包含上述业务 poll。debug 二进制测量驱动库的 `run` 和 `serve`，运行器的 Tokio 启动实例在库中测量。release 二进制还生成五个运行器的具体 poll 和两种并发流的轮询实例；子智能体邮箱与主会话唤醒两条流按候选行类型和扫描方法辨认，优化内联后取剩余的 `Fuse` 或 `BufferUnordered` 具体轮询。优化内联时按具体 future 类型检查 `Instrumented<F>::poll`。
 
 权限审批的分派、批准备、领取、结算及拆分出的事务阶段分别检查。debug 在两边宿主库检查分派本体。release 的存储阶段仍在宿主库，OSS 分派由 server 的具体 boxed poll 驱动，Manager 分派由库中承载该 future 的 `ManagerDrain::admitted` 具体 poll 驱动。
 
@@ -76,7 +76,7 @@ Rust 1.100.0 使用 LLVM 的 `prolog-epilog` 报告。单帧大小按完整函�
 
 运行态控制来源注册须覆盖共享 `source_registry::snapshot::registered_inputs` 和 `native_control` 的实际执行帧。控制仅在原始快照包含全部真实父输入、保留期限及披露限制未被削弱时取得派生文本策略；每份父来源仍单独接受原生检查。显式 1 MiB/2 MiB 组合覆盖实际生产标签、倒序多层依赖、模型父档案、私有/Secret、缺失父来源及循环，不能用来源名白名单或省略父输入来代替闭合。
 
-主会话的委派保存入口还须覆盖两宿主 `observation::save_main_delegation_session` 和 `save_main_history_on` 的实际 poll。历史准备、原子任务结果确认、原会话 CAS 与最后的历史写入在同一原事务中完成；保留原查询、完整解码和原始 JSON/version/lease 围栏，最后历史配额之后不再查询或写入原生来源。显式 1 MiB/2 MiB 组合覆盖真实保存、同线程重放、晚期历史/覆盖失败回滚及原生写入先于配额的顺序；Schema 和模型档案夹具放在限定线程之外，不能让测试运行时替产品另起任务。
+主会话的委派保存入口还须覆盖两宿主 `main_save::save_main_delegation_session` 和 `save_main_history_on` 的实际 poll。历史准备、原子任务结果确认、原会话 CAS 与最后的历史写入在同一原事务中完成；保留原查询、完整解码和原始 JSON/version/lease 围栏，最后历史配额之后不再查询或写入原生来源。显式 1 MiB/2 MiB 组合覆盖真实保存、同线程重放、晚期历史/覆盖失败回滚及原生写入先于配额的顺序；Schema 和模型档案夹具放在限定线程之外，不能让测试运行时替产品另起任务。
 
 定时定义的检索范围冻结必须覆盖宿主实例化的共享 `schedule::create::create_task_on` 与 `capture_retrieval_consent_on` 的实际 poll。范围来自原主会话的完整解码与原始行围栏，不由当前设置补发；实际创建、回滚、重试和修改继承在显式 1 MiB/2 MiB 线程上组合验证。该检查不证明真实 occurrence 已完成范围绑定、恢复或模型发送。
 
@@ -126,11 +126,11 @@ Manager 目录授权更新还须覆盖 `file_scope::update_file_scope_guarded`�
 
 遗忘提交按普通工具协议返回模型：共享 `commit_memory_forget_group`、`read_memory_forget_group`、`dispatch_forget` 的真实执行帧，以及两宿主原生工具事务 `memory_control::native::forget_on` 的实际 poll（release 会将提交子 future 内联到此帧） 必须纳入固定硬限制检查。提交保留原活动 turn、租约、输入水位与预算，只刷新下一请求的当前记忆准备状态；真实 1 MiB/2 MiB 组合覆盖提交、回执重放、记忆刷新和后续模型回复。没有遗忘专用空 answer 或会话终态。
 
-不可恢复会话的管理投影不进入执行读取。两宿主的 `retention::close_root_for_subject_on`、`retention::close_child_on` 和 `management::retire_unsupported_for_expiry` 须采到实际执行 poll；由原调用方持有的移除与回收阶段检查 16 KiB 原始 future，不创建新的生产任务。显式 1 MiB/2 MiB 组合覆盖旧父子会话关闭、原始 JSON 保留、版本与租约围栏、事务回滚和有效租约保护。过期分页、原生未知结果及待结算用量另用真实存储回归验证。
+不可恢复会话的管理投影不进入执行读取。两宿主的 `retention::close_root_for_subject_on` 和 `management::retire_unsupported_for_expiry` 须采到实际执行 poll；由原调用方持有的移除与回收阶段检查 16 KiB 原始 future，不创建新的生产任务。显式 1 MiB/2 MiB 组合覆盖旧父子会话关闭、原始 JSON 保留、版本与租约围栏、事务回滚和有效租约保护。过期分页、原生未知结果及待结算用量另用真实存储回归验证。
 
 自动审批授权提交须覆盖共享 `permission_grant::apply_automatic_grant_failure`、Signal 的 `decide_permission_request_with_authority` 和 Manager 的 `decide_with_authority` 的实际执行帧，异步事务不能仅采到构造或析构。显式 1 MiB/2 MiB 组合执行命令绑定条件改变后的系统拒绝，保留原模型判断、用量和事务续跑；人工决定与可重试故障不转为系统拒绝。子调用的 future 仍由原事务调用方持有，原 SELECT、授权核验、版本、租约、锁顺序和取消所有权保持。
 
-根会话等待扫描须覆盖两宿主 `candidates::root_wait_candidates` 的实际 poll，候选阶段在类型擦除前检查 16 KiB 原始 future，并执行显式 1 MiB/2 MiB 组合。格式版本的 SQL 筛选、无子任务的组排除、每页根会话去重及原始游标均属只读提示；实际恢复继续保留原写事务、全部查询和授权围栏。文件型 WAL 回归分别验证写入者存在时只读扫描仍可完成，以及释放写入者后快照和旧格式删除可正常提交。
+子智能体调度须覆盖两宿主 `process_mailbox`、`process_wake` 和 `drive_subagent` 的实际 poll；邮箱候选与唤醒候选的扫描只读，实际轮次继续在原写事务中领取会话租约。
 
 会话的 `conversation_schema_version` 与并发 `version` 分开维护。正常创建写入共享核心的 `CONVERSATION_SCHEMA_VERSION`，不兼容的持久化格式改动必须递增该常量。格式分类只比较 `conversation_schema_version` 与当前格式常量，不以解码失败、缺字段或旧字段推断旧格式。执行候选用可索引的格式列筛选，完整读取仍验证原 JSON；当前格式的数据异常独立处理，不降级为旧格式。管理、删除、回收及原生结算保留旧格式记录的处理入口。
 
