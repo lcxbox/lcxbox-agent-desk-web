@@ -54,7 +54,8 @@ const REASONS: ReadonlyArray<readonly [string, string]> = [
     ["the owner's interactive terminal is no longer open", 'interactiveTerminalClosed'],
     ['Approval AI is unavailable', 'approvalAiUnavailable'],
     ['independent AI review was unavailable', 'approvalAiUnavailableUi'],
-    ['command is not executable through the AI path', 'commandNoTemplate'],
+    ['Command does not match any known safe template', 'commandNoTemplate'],
+    ['Free-form command is empty, too large, or contains an unsupported control character', 'invalidCommand'],
     ['the target does not currently report interactive execution readiness', 'interactiveExecutionNotReady'],
     ['the target does not currently report interactive elevation readiness', 'interactiveElevationNotReady'],
     ['interactive elevation is unavailable until the Linux ServiceDaemon containment supervisor is ready', 'linuxElevationNotReady'],
@@ -102,7 +103,6 @@ const DEVICE_REFUSAL_REASONS: Readonly<Record<string, string>> = {
     risk_exceeds_max: 'riskTooHigh',
     exec_unsupported_in_mode: 'unsupportedInMode',
     unattended_command_not_authorized: 'unattendedNotAuthorized',
-    template_not_in_allowlist: 'templateNotAllowed',
 };
 
 function deviceRefusalMessage(t: TFunction, body: string): string | null {

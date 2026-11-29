@@ -96,9 +96,8 @@ pub enum ExecEffect {
 
 /// The server's executability decision for a classified command.
 ///
-/// Three outcomes, all strictly non-automatic — even `ConfirmRequired` still
-/// needs an explicit user approval before anything runs. `NotExecutable` is
-/// *more* restrictive than execution, not a relaxation.
+/// Only `ConfirmRequired` yields an executable plan. Whether that plan still
+/// needs a per-call approval is decided separately from the plan itself.
 #[derive(
     Debug,
     Clone,
@@ -114,11 +113,12 @@ pub enum ExecEffect {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ExecDecision {
-    /// A whitelist template matched. Executable, but only after an explicit user
-    /// approval mints an `approval_id`.
+    /// A template matched, or the admission policy accepts the command as a
+    /// free-form shell command. Executable.
     ConfirmRequired,
-    /// No whitelist template matched. Previewed for the operator but not
-    /// executable through the AI path — the UI falls back to suggest-only.
+    /// Not executable through the AI path: the policy admits templates only
+    /// and none matched, or the free-form command is invalid. The UI falls
+    /// back to suggest-only.
     NotExecutable,
     /// A blocklist rule matched. Hard-denied; never executable.
     Blocked,
