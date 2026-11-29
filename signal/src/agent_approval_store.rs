@@ -7,7 +7,9 @@ use crate::entity::{
     agent_goal_run as goal_row, agent_run_event, agent_session,
 };
 mod defaults;
-pub(crate) use defaults::{discover_default_review_roots, open_for_proposal_review_on};
+pub(crate) use defaults::{
+    discover_default_review_roots, open_default_review_on, reviewer_facts_on,
+};
 mod preference;
 pub(crate) use preference::review_mode_current_on;
 pub(crate) use preference::{current_no_review_parent_on, preference_for_session_on};

@@ -14,6 +14,7 @@ async fn setup() -> SignalAgentSessionStore {
         schema.entity_table(agent_session::Entity),
         schema.entity_table(agent_run_event::Entity),
         schema.entity_table(crate::entity::agent_decision_resume::Entity),
+        schema.entity_table(crate::entity::approval_model_probe_observation::Entity),
     ] {
         db.execute(&table).await.unwrap();
     }
@@ -913,4 +914,191 @@ async fn verify_cancel_and_replay(
         ordinary_replay().await.unwrap_err().kind,
         desk_agent_protocol::AgentErrorKind::InvalidInput
     );
+}
+
+/// How a directory request's conversation reaches its owner decision.
+#[derive(Clone, Copy)]
+struct ReviewSetup {
+    reviewer: bool,
+    manual: bool,
+    origin: desk_diagnose_core::session::TriggerOrigin,
+}
+
+/// Saves a model directory request of `setup`'s conversation and ends its
+/// turn paused on it; returns the store, the paused session, the request id
+/// and the version the proposal transaction advanced the held session by.
+async fn paused_directory_request(
+    setup: ReviewSetup,
+) -> (SignalAgentSessionStore, PersistedAgentSession, String, i64) {
+    use crate::config::ConfigConnection;
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    crate::ai_agent_gate::enable_test_host();
+    let store = scoped(db.clone());
+    let now = desk_agent_data_store::datetime::utc_now();
+    store.update_file_scope(&update(), now).await.unwrap();
+    if setup.reviewer {
+        db.config_context()
+            .update::<_, sea_orm::DbErr, _>(|file| {
+                file.approval_gateway.gateway.base_url = Some("http://127.0.0.1:1".into());
+                file.approval_gateway.gateway.model = Some("reviewer".into());
+                file.approval_gateway.gateway.api_key = Some("test-key".into());
+                file.approval_gateway.gateway.wire_protocol =
+                    Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
+                Ok(Some(()))
+            })
+            .await
+            .unwrap();
+    }
+    if setup.manual {
+        use desk_agent_protocol::ai_agent::approval_mode::{
+            AgentApprovalMode, UpdateAgentApprovalMode,
+        };
+        let revision = crate::agent_approval_store::load_preference(&db, "7", "run")
+            .await
+            .unwrap()
+            .revision;
+        crate::agent_approval_store::save_preference(
+            &db,
+            "7",
+            UpdateAgentApprovalMode {
+                session: "run".into(),
+                expected_revision: revision,
+                mode: AgentApprovalMode::Manual,
+                no_review_confirmation_id: None,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+    let mut held = state(&store).await;
+    held.turn_state = desk_diagnose_core::session::TurnState::Running;
+    held.trigger_origin = setup.origin;
+    let request_id = directory_call(&mut held, "paused-directory");
+    agent_session::Entity::update_many()
+        .col_expr(
+            agent_session::Column::StateJson,
+            Expr::value(held.encode_json_for_storage().unwrap()),
+        )
+        .exec(&db)
+        .await
+        .unwrap();
+    let FileScopeMutation::Select { mut proposal } = update().mutation else {
+        panic!()
+    };
+    proposal.request_id = request_id.clone();
+    proposal.source = DirectoryConsentSource::ModelProposal;
+    let before = held.version;
+    store
+        .propose_file_scope_for_turn(&mut held, "device", proposal, now)
+        .await
+        .unwrap();
+    let advanced = held.version - before;
+    // The held copy follows every row change of the proposal transaction.
+    let stored = state(&store).await;
+    assert_eq!(
+        (held.version, held.last_event_seq),
+        (stored.version, stored.last_event_seq)
+    );
+    held.finish_turn(
+        desk_diagnose_core::session::TurnState::Idle,
+        now.to_rfc3339(),
+    );
+    held.decision_pause = Some(desk_diagnose_core::proposal_review::DecisionPause {
+        kind: desk_diagnose_core::proposal_review::DecisionKind::Directory,
+        id: request_id.clone(),
+        turn_id: "directory-test-turn".into(),
+        call_id: "paused-directory".into(),
+        input_revision: held.input_revision,
+        requested_at_unix_ms: now.timestamp_millis() as u64,
+    });
+    store.save(&mut held).await.unwrap();
+    (store, held, request_id, advanced)
+}
+
+async fn delegations(
+    store: &SignalAgentSessionStore,
+) -> Vec<crate::entity::agent_approval_delegation::Model> {
+    crate::entity::agent_approval_delegation::Entity::find()
+        .all(&store.db)
+        .await
+        .unwrap()
+}
+
+async fn awaiting_owner(store: &SignalAgentSessionStore, held: &PersistedAgentSession) -> bool {
+    let pause = held.decision_pause.as_ref().unwrap();
+    crate::decision_resume::awaiting_owner_on(
+        &store.db,
+        held,
+        pause.kind,
+        &pause.id,
+        pause.requested_at_unix_ms,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_directory_request_in_ai_review_opens_the_default_review_it_waits_on() {
+    let (store, held, request_id, advanced) = paused_directory_request(ReviewSetup {
+        reviewer: true,
+        manual: false,
+        origin: desk_diagnose_core::session::TriggerOrigin::User,
+    })
+    .await;
+    // The audit event and the request share one transaction.
+    assert_eq!(advanced, 2);
+    let rows = delegations(&store).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].conversation_id, "run");
+    assert_eq!(rows[0].status, "active");
+    let audits = agent_run_event::Entity::find()
+        .filter(agent_run_event::Column::Kind.eq(
+            desk_diagnose_core::dynamic_run::AgentRunEventKind::ApprovalDelegationOpened.as_str(),
+        ))
+        .all(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(audits.len(), 1);
+    let now = jiff::Timestamp::now().as_millisecond() as u64;
+    let (pending, _) =
+        crate::agent_approval_store::pending_permission_reviews(&store.db, 0, 64, now)
+            .await
+            .unwrap();
+    assert!(pending.iter().any(|review| review.request_id == request_id
+        && review.kind == desk_diagnose_core::approval_review::PendingRequestKind::Directory));
+    assert!(!awaiting_owner(&store, &held).await);
+}
+
+#[tokio::test]
+async fn a_directory_request_the_reviewer_cannot_take_waits_for_the_owner_at_once() {
+    use desk_diagnose_core::session::TriggerOrigin;
+    for setup in [
+        // No approval model is configured.
+        ReviewSetup {
+            reviewer: false,
+            manual: false,
+            origin: TriggerOrigin::User,
+        },
+        // The conversation uses manual approval.
+        ReviewSetup {
+            reviewer: true,
+            manual: true,
+            origin: TriggerOrigin::User,
+        },
+        // A resumed turn opens no default review, so none covers the request.
+        ReviewSetup {
+            reviewer: true,
+            manual: false,
+            origin: TriggerOrigin::ProposalDecision,
+        },
+    ] {
+        let (store, held, _, advanced) = paused_directory_request(setup).await;
+        assert_eq!(advanced, 1);
+        assert!(delegations(&store).await.is_empty());
+        assert!(awaiting_owner(&store, &held).await);
+    }
 }
