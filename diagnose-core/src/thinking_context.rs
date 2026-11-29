@@ -105,9 +105,21 @@ fn without_cache(value: &Value) -> Value {
         _ => value.clone(),
     }
 }
+/// Explicit cache hints turn non-empty string content into one text block
+/// after the pre-render check, so both encodings bind the same prefix.
+fn canonical_content(value: &Value) -> Value {
+    match value {
+        Value::String(text) if !text.is_empty() => json!([{"type":"text","text":text}]),
+        _ => without_cache(value),
+    }
+}
 
 /// Compare the actual Messages layout, preserving valid earlier blocks and
 /// removing only invalid completed thinking. Protected chains fail explicitly.
+///
+/// The returned binding covers what the response follows on the next request:
+/// everything before the ephemeral runtime tail, which is rebuilt at the end
+/// of every request.
 pub fn project_anthropic_prefix(
     body: &mut Value,
     request: &crate::seam::ModelRequest,
@@ -121,7 +133,7 @@ pub fn project_anthropic_prefix(
     let mut invalidated = state.invalidated.clone();
     let mut prefix = json!([
         source,
-        without_cache(&body["system"]),
+        canonical_content(&body["system"]),
         without_cache(&body["tools"]),
         []
     ]);
@@ -130,11 +142,15 @@ pub fn project_anthropic_prefix(
         .iter()
         .filter(|m| m.role != ChatRole::System)
         .collect();
+    let mut runtime_tail = None;
     if let Some(messages) = body["messages"].as_array_mut() {
         for (index, message) in messages.iter_mut().enumerate() {
             let Some(original) = ids.get(index) else {
                 continue;
             };
+            if runtime_tail.is_none() && crate::runtime_context::is_runtime(original) {
+                runtime_tail = Some(digest(&prefix));
+            }
             let thinking = message
                 .get("content")
                 .and_then(Value::as_array)
@@ -156,7 +172,7 @@ pub fn project_anthropic_prefix(
                     .contains(&original.message_id)
                 {
                     return Err(crate::model_profile::ProfileError::InvalidRequestOption(
-                        "Anthropic thinking prefix changed inside a protected tool chain. Complete the chain with unchanged system/tools/runtime context before compressing or changing the request layout.".into()));
+                        "Anthropic thinking prefix changed inside a protected tool chain. Complete the chain with unchanged system instructions and tools before compressing or changing the request layout.".into()));
                 }
                 invalidated.insert(original.message_id.clone());
                 if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
@@ -168,14 +184,15 @@ pub fn project_anthropic_prefix(
                     });
                 }
             }
-            prefix[3]
-                .as_array_mut()
-                .unwrap()
-                .push(without_cache(message));
+            let mut message = without_cache(message);
+            if let Some(content) = message.get_mut("content") {
+                *content = canonical_content(content);
+            }
+            prefix[3].as_array_mut().unwrap().push(message);
         }
     }
     Ok(ThinkingPrefixObservation {
-        request_prefix: digest(&prefix),
+        request_prefix: runtime_tail.unwrap_or_else(|| digest(&prefix)),
         invalidated,
     })
 }
@@ -439,6 +456,58 @@ mod tests {
             request.messages[1], agent,
             "opaque history must stay intact"
         );
+    }
+    /// Explicit cache hints rewrite string content into one text block after
+    /// the binding check; the next turn still sees the string form.
+    #[test]
+    fn explicit_cache_blocks_bind_the_same_prefix_as_plain_strings() {
+        let source = source();
+        let user = ChatMessage::text("u", ChatRole::User, "question");
+        let first = crate::seam::ModelRequest::text_only(
+            vec![user.clone()],
+            crate::prompt::ResponseFormatSpec::None,
+        );
+        let user_wire = json!({"role":"user","content":"question"});
+        let mut sent = body(vec![user_wire.clone()]);
+        crate::prompt_cache::apply_anthropic(
+            &mut sent,
+            &first,
+            &json!({"prompt_cache":{"mode":"anthropic_explicit"}}),
+        );
+        assert!(sent["system"].is_array());
+        let system_binding = project_anthropic_prefix(&mut sent, &first, &source)
+            .unwrap()
+            .request_prefix;
+        // `cache_history` marks the last history message the same way.
+        let mut cached_message = body(vec![json!({"role":"user","content":[
+            {"type":"text","text":"question","cache_control":{"type":"ephemeral"}}]})]);
+        let message_binding = project_anthropic_prefix(&mut cached_message, &first, &source)
+            .unwrap()
+            .request_prefix;
+
+        let agent = bound_message("a", &source);
+        let Some(ReplayDisposition::Present { envelope }) = &agent.replay_disposition else {
+            unreachable!()
+        };
+        let wire = body(vec![
+            user_wire,
+            json!({"role":"assistant","content":envelope.payload.clone()}),
+        ]);
+        for binding in [system_binding, message_binding] {
+            let mut request = crate::seam::ModelRequest::text_only(
+                vec![user.clone(), agent.clone()],
+                crate::prompt::ResponseFormatSpec::None,
+            );
+            request.thinking_prefix = Some(ThinkingPrefixState {
+                bindings: BTreeMap::from([("a".into(), binding)]),
+                invalidated: BTreeSet::new(),
+            });
+            request.protected_replay_message_ids.insert("a".into());
+            let mut next = wire.clone();
+            let observation = project_anthropic_prefix(&mut next, &request, &source).unwrap();
+            assert!(observation.invalidated.is_empty());
+            assert_eq!(next, wire, "signed thinking stays in the request");
+        }
     }
     #[test]
     fn replay_contract_and_cost_are_based_on_the_prepared_copy() {

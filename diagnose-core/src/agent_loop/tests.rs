@@ -29,6 +29,7 @@ mod original_results;
 mod retrieval_accounting;
 mod skills;
 mod subagents;
+mod thinking_prefix;
 mod tool_input_metrics;
 mod version_handoff;
 
