@@ -35,6 +35,11 @@ struct ReviewEvidence<'a> {
 
 const EVIDENCE_NUMBER_PREFIX: &str = "ev";
 
+/// The call-local number the reviewer sees for the evidence at `index`.
+pub(crate) fn evidence_number(index: usize) -> String {
+    format!("{EVIDENCE_NUMBER_PREFIX}{}", index + 1)
+}
+
 /// Restores one reviewer-cited evidence number to its native event id. Values
 /// that are not a supplied number stay as given and fail reference validation.
 pub(super) fn evidence_event_id(candidate: &ApprovalReviewCandidate, cited: String) -> String {
@@ -224,7 +229,7 @@ impl<'a> ReviewModelView<'a> {
                     .iter()
                     .enumerate()
                     .map(|(index, evidence)| ReviewEvidence {
-                        event_id: format!("{EVIDENCE_NUMBER_PREFIX}{}", index + 1),
+                        event_id: evidence_number(index),
                         trust: evidence.trust,
                         text: &evidence.text,
                     })
