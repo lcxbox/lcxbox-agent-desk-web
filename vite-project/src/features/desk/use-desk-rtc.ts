@@ -23,6 +23,14 @@ import {
     samplePacketLossPercent,
     type PacketCounters,
 } from './connection-quality';
+import {
+    candidatePairRttMs,
+    receiverDelayCounters,
+    sampleReceiverDelays,
+    selectedCandidatePair,
+    type ReceiverDelayCounters,
+    type ReceiverDelaySample,
+} from './rtc-stats-sample';
 import type {
     RemoteAccessInitializedData,
     RemoteSessionSettings,
@@ -124,6 +132,11 @@ export type RTCStatsData = {
     freezeCount: number;
     totalFreezesDurationMs: number;
     jitterMs: number;
+    // Per-frame receiver delays over the last sample window, in ms.
+    // `null` until a window with decoded frames has been measured.
+    receiverProcessingMs: number | null; // first packet received -> decoded
+    jitterBufferMs: number | null;
+    decodeMs: number | null;
 };
 
 export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cancelQueuedScope }: UseDeskRTCProps) {
@@ -160,6 +173,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
         framesDropped: 0, avgQp: null,
         freezeCount: 0, totalFreezesDurationMs: 0,
         jitterMs: 0,
+        receiverProcessingMs: null, jitterBufferMs: null, decodeMs: null,
     });
     const remoteCandidatesQueue = useRef<RTCIceCandidateInit[]>([]);
 
@@ -254,6 +268,9 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
     const lastFramesDecodedRef = useRef<number>(0);
     const lastKeyFramesRef = useRef<number>(0);
     const lastPliCountRef = useRef<number>(0);
+    // `null` = no baseline for the receiver-delay window yet; see
+    // `lastPacketCountersRef`.
+    const lastReceiverDelayCountersRef = useRef<ReceiverDelayCounters | null>(null);
 
     // Inbound signaling is buffered in a ref FIFO and drained by a single
     // serialized async loop, so a burst (trickled ICE candidates arriving
@@ -455,6 +472,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
         // previous stream's totals are not a valid baseline to difference
         // against — drop them and let the first window report no measurement.
         lastPacketCountersRef.current = null;
+        lastReceiverDelayCountersRef.current = null;
         const epoch = coordinator.currentEpoch();
         const hostEpoch = initData.connection_epoch;
         connectionEpochRef.current = hostEpoch;
@@ -664,7 +682,6 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
                 const stats = await peerConnection.current.getStats();
                 let currentFps = 0;
                 let currentBitrate = 0;
-                let currentRtt = 0;
                 let currentWidth = 0;
                 let currentHeight = 0;
                 let currentVideoCodec = '';
@@ -695,6 +712,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
                 let freezeCount = 0;
                 let totalFreezesDurationMs = 0;
                 let jitterMs = 0;
+                let receiverDelays: ReceiverDelaySample = { processingMs: null, jitterBufferMs: null, decodeMs: null };
 
                 stats.forEach(report => {
                     if (report.type === 'inbound-rtp' && report.kind === 'video') {
@@ -746,23 +764,25 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
                             packetCounters,
                         );
                         lastPacketCountersRef.current = packetCounters;
+
+                        const delayCounters = receiverDelayCounters(report);
+                        receiverDelays = sampleReceiverDelays(
+                            lastReceiverDelayCountersRef.current,
+                            delayCounters,
+                        );
+                        lastReceiverDelayCountersRef.current = delayCounters;
                     }
 
                     if (report.type === 'inbound-rtp' && report.kind === 'audio') {
                         if (report.codecId) audioCodecId = report.codecId;
                     }
-
-                    if (report.type === 'candidate-pair' && report.state === 'succeeded') {
-                        if (report.localCandidateId) {
-                            localCandidateId = report.localCandidateId;
-                        }
-                        if (report.currentRoundTripTime !== undefined) {
-                            currentRtt = Math.round(report.currentRoundTripTime * 1000);
-                        } else if (report.roundTripTime !== undefined) {
-                            currentRtt = Math.round(report.roundTripTime * 1000);
-                        }
-                    }
                 });
+
+                const activePair = selectedCandidatePair(stats);
+                if (activePair?.localCandidateId) {
+                    localCandidateId = activePair.localCandidateId;
+                }
+                const currentRtt = candidatePairRttMs(activePair);
 
                 if (videoCodecId || audioCodecId || localCandidateId) {
                     stats.forEach(report => {
@@ -803,7 +823,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
                     ...prev,
                     fps: currentFps || prev.fps,
                     bitrate: currentBitrate,
-                    rtt: currentRtt || prev.rtt,
+                    rtt: currentRtt ?? prev.rtt,
                     width: currentWidth || prev.width,
                     height: currentHeight || prev.height,
                     videoCodec: currentVideoCodec || prev.videoCodec,
@@ -824,6 +844,9 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
                     freezeCount,
                     totalFreezesDurationMs,
                     jitterMs,
+                    receiverProcessingMs: receiverDelays.processingMs ?? prev.receiverProcessingMs,
+                    jitterBufferMs: receiverDelays.jitterBufferMs ?? prev.jitterBufferMs,
+                    decodeMs: receiverDelays.decodeMs ?? prev.decodeMs,
                 }));
 
             } catch (err) {

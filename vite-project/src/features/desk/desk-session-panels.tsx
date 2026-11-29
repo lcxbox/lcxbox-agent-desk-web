@@ -13,6 +13,7 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { connectionQuality } from "./connection-quality"
+import { formatDelayMs } from "./rtc-stats-sample"
 import type { RTCStatsData } from "./use-desk-rtc"
 import type { ResolutionToast } from "./use-resolution-toast"
 
@@ -149,6 +150,18 @@ export function DeskSessionStats({
                     {rtcStats.networkType || "Unknown"}
                 </span>
             </StatRow>
+
+            <StatSection title={t("pages.desk.statsPanel.receiverDelaySection")}>
+                <StatRow label={t("pages.desk.statsPanel.receiverProcessing")}>
+                    <span className="font-bold text-white">{formatDelayMs(rtcStats.receiverProcessingMs)}</span>
+                </StatRow>
+                <StatRow label={t("pages.desk.statsPanel.jitterBuffer")}>
+                    <span className="font-bold text-white">{formatDelayMs(rtcStats.jitterBufferMs)}</span>
+                </StatRow>
+                <StatRow label={t("pages.desk.statsPanel.decodeTime")}>
+                    <span className="font-bold text-white">{formatDelayMs(rtcStats.decodeMs)}</span>
+                </StatRow>
+            </StatSection>
 
             <StatSection title={t("pages.desk.statsPanel.frameSection")}>
                 <StatRow label={t("pages.desk.statsPanel.framesDecoded")}>
