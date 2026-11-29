@@ -143,6 +143,7 @@ pub(super) fn build_media_frame(
         kind,
         codec,
         payload,
+        input_echo: None,
     }
 }
 

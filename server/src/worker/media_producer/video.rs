@@ -67,6 +67,7 @@ pub(super) async fn video_pipeline_loop(
     generation: u64,
     geometry_update_handler: Option<Arc<GeometryUpdateHandler>>,
     video_state: Arc<AtomicU8>,
+    input_echo: Arc<EchoSlot>,
 ) -> Result<(), String> {
     let connection_id = payload.connection_id.clone();
     let codec = payload.video_codec;
@@ -748,6 +749,15 @@ pub(super) async fn video_pipeline_loop(
         // timestamp must reflect that or its jitter buffer drifts
         // ahead of wall clock.
         let actual_duration_ns = compute_emit_duration_ns(last_emit_wall, now, frame_duration_ns);
+        let mut frame_echo = if output_is_attributable(encoder.as_ref(), &nal_info_vec) {
+            input_echo.take(
+                generation,
+                shared_frame.capture_started,
+                std::time::Instant::now(),
+            )
+        } else {
+            None
+        };
         for (i, nal) in nal_info_vec.into_iter().enumerate() {
             if rebuild_pending {
                 log_post_rebuild_emit(
@@ -770,6 +780,10 @@ pub(super) async fn video_pipeline_loop(
                 codec,
                 nal.nal_bytes.to_vec(),
             );
+            let frame = MediaFrame {
+                input_echo: frame_echo.take(),
+                ..frame
+            };
             seq += 1;
             if !send_frame_or_stop(
                 &media_sender,
