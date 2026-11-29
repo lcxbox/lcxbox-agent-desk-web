@@ -1095,6 +1095,9 @@ pub fn read_text(params: &FileContentReadParams) -> Result<FileContentReadOutput
         ));
     }
     let stored = resolve(&params.file)?;
+    if let Some(kind) = crate::credential_paths::credential_kind(&stored.path) {
+        return Err(credential_refusal(kind));
+    }
     #[cfg(windows)]
     let (mut opened, _ancestors) = windows_path_anchor::open_text(&stored.path)?;
     #[cfg(not(windows))]
@@ -1155,6 +1158,11 @@ pub fn read_text(params: &FileContentReadParams) -> Result<FileContentReadOutput
             false,
         )
     })?;
+    // Checked over the whole file so that a line or byte window cannot return
+    // the middle of a private key either.
+    if crate::credential_paths::contains_private_key_block(&text) {
+        return Err(credential_refusal("private_key"));
+    }
     let window = text_read::select(&text, &params.selection, params.max_bytes as usize)?;
     Ok(FileContentReadOutput {
         file: params.file.clone(),
@@ -1173,6 +1181,15 @@ pub fn read_text(params: &FileContentReadParams) -> Result<FileContentReadOutput
         next_start_byte: window.next_start_byte,
         matches: window.matches,
     })
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn credential_refusal(kind: &str) -> AgentError {
+    error(
+        AgentErrorKind::PermissionDenied,
+        format!("content of credential files is not provided to the AI ({kind})"),
+        false,
+    )
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -3230,6 +3247,83 @@ mod tests {
             })
             .unwrap_err();
             assert_eq!(error.kind, AgentErrorKind::InvalidInput);
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn text_reads_refuse_credential_files_and_private_key_content() {
+        let _guard = file_store_test_lock();
+        let temp = tempfile::tempdir().unwrap();
+        reset_worker_incarnation();
+        let write = |relative: &str, content: &str| {
+            let path = temp.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+            issue(&path).unwrap()
+        };
+        let read = |file: &ObjectRef, selection: TextReadSelection| {
+            read_text(&FileContentReadParams {
+                file: file.clone(),
+                max_bytes: 64 * 1024,
+                selection,
+            })
+        };
+        let selections = || {
+            [
+                TextReadSelection::Whole,
+                TextReadSelection::Lines {
+                    start_line: 2,
+                    max_lines: Some(1),
+                },
+                TextReadSelection::Bytes { start_byte: 4 },
+                TextReadSelection::Search {
+                    query: "a".into(),
+                    case_sensitive: false,
+                    context_lines: 0,
+                    max_matches: 4,
+                },
+            ]
+        };
+        let pem = "notes\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
+        for (file, kind) in [
+            (
+                write(".ssh/id_ed25519", "a key\nanother line\n"),
+                "ssh_private_key",
+            ),
+            (
+                write(
+                    ".aws/credentials",
+                    "[default]\naws_secret_access_key = abc\n",
+                ),
+                "aws_credentials",
+            ),
+            (write("app/.env", "API_TOKEN=abc\nNAME=app\n"), "env_file"),
+            (write("app/.env.notes.txt", "a note\nanother\n"), "env_file"),
+            (write("notes.txt", pem), "private_key"),
+        ] {
+            for selection in selections() {
+                let error = read(&file, selection).unwrap_err();
+                assert_eq!(error.kind, AgentErrorKind::PermissionDenied);
+                assert!(!error.retryable);
+                assert_eq!(
+                    error.message,
+                    format!("content of credential files is not provided to the AI ({kind})")
+                );
+            }
+        }
+        for (file, content) in [
+            (
+                write(".ssh/id_ed25519.pub", "ssh-ed25519 AAAA alice\n"),
+                "ssh-ed25519 AAAA alice\n",
+            ),
+            (write("app/.env.example", "API_TOKEN=\n"), "API_TOKEN=\n"),
+            (write("plain.txt", "plain text\n"), "plain text\n"),
+        ] {
+            assert_eq!(
+                read(&file, TextReadSelection::Whole).unwrap().content_utf8,
+                content
+            );
         }
     }
 

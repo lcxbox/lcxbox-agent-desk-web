@@ -1011,6 +1011,14 @@ pub(super) fn pep_policy_checks(
     let full_argv: Vec<String> = std::iter::once(plan.program.clone())
         .chain(plan.argv.iter().cloned())
         .collect();
+    // A redacted secret cannot be restored; running the placeholder text in its
+    // place would act on a wrong value.
+    if full_argv
+        .iter()
+        .any(|arg| crate::redacted_placeholder::contains(arg))
+    {
+        return Some("pep_rejected:redacted_placeholder".to_string());
+    }
     if desk_agent_protocol::exec_policy::privilege_trampoline(&full_argv.join(" ")) {
         return Some("pep_rejected:privilege_trampoline".to_string());
     }

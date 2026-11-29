@@ -889,6 +889,7 @@ export default {
   'pages.aiAgent.deviceRefused.riskTooHigh': "命令的风险超出设备允许的上限。",
   'pages.aiAgent.deviceRefused.unsupportedInMode': "设备当前的运行方式不支持执行命令。",
   'pages.aiAgent.deviceRefused.unattendedNotAuthorized': "设备不允许无人值守执行这条命令。",
+  'pages.aiAgent.deviceRefused.redactedPlaceholder': "命令含有被隐去的密钥占位符，隐去的值无法恢复。",
   'pages.aiAgent.deviceRefused.policy': "设备的执行策略不允许这条命令。",
   'pages.aiAgent.notExecuted.format': "未执行：{{reason}}",
   'pages.aiAgent.notExecuted.ownerRefused': "你拒绝了这次调用",

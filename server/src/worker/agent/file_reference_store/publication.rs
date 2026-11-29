@@ -213,6 +213,7 @@ pub(crate) fn create_text_artifact(
         )
         .into());
     }
+    crate::redacted_placeholder::refuse_write(text)?;
     create_binary_artifact(directory, name, text.as_bytes())
 }
 
@@ -252,6 +253,27 @@ mod tests {
             std::fs::read(temp.path().join("interrupted.txt")).unwrap(),
             b"changed before readback"
         );
+    }
+
+    #[test]
+    fn text_with_a_redacted_placeholder_creates_no_file() {
+        let _guard = file_store_test_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let directory = issue(temp.path()).unwrap();
+        let refused =
+            create_text_artifact(&directory, "copy.env", "API_TOKEN=<redacted:env_secret>\n");
+        let result = receipt(refused.map(|value| (value, "text/plain")));
+        assert_eq!(result.0, ComputerActionResultClass::Failed);
+        assert!(
+            result
+                .2
+                .as_deref()
+                .unwrap()
+                .contains("redacted secret placeholder"),
+            "{:?}",
+            result.2
+        );
+        assert!(!temp.path().join("copy.env").exists());
     }
 
     #[test]

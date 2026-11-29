@@ -5,6 +5,7 @@ use desk_signal_facade::model::peer::{
 };
 pub mod agent_adapter;
 pub mod controller;
+pub(crate) mod credential_paths;
 pub mod daemon;
 pub mod durable_file;
 pub mod error;
@@ -25,6 +26,7 @@ pub mod macos_permissions;
 pub mod mcp;
 pub mod model;
 pub mod openapi;
+pub(crate) mod redacted_placeholder;
 pub mod service;
 pub mod telemetry;
 pub mod terminal_ai_agent;

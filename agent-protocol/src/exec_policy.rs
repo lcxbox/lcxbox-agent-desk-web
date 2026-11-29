@@ -393,10 +393,6 @@ const SIGNATURES: &[(&str, &[&str])] = &[
             "reg save",
             "reg.exe save",
             "/etc/shadow",
-            "id_rsa",
-            "id_dsa",
-            "id_ecdsa",
-            "id_ed25519",
             "vaultcmd",
             "cmdkey /list",
         ],
@@ -918,6 +914,26 @@ mod tests {
             Some("audit/log tampering")
         );
         assert_eq!(blocked_raw_command("Get-Service -Name Spooler"), None);
+    }
+
+    #[test]
+    fn ssh_key_file_names_do_not_block_commands_but_credential_theft_does() {
+        for command in [
+            "cat ~/.ssh/id_rsa.pub",
+            "ssh-keygen -lf ~/.ssh/id_ed25519",
+            "ls -l ~/.ssh/id_dsa ~/.ssh/id_ecdsa",
+        ] {
+            assert_eq!(blocked_raw_command(command), None, "{command}");
+            let argv: Vec<String> = command.split(' ').map(str::to_string).collect();
+            assert_eq!(blocked_argv(&argv), None, "{command}");
+        }
+        for command in ["mimikatz.exe sekurlsa::logonpasswords", "cat /etc/shadow"] {
+            assert_eq!(
+                blocked_raw_command(command),
+                Some("credential access"),
+                "{command}"
+            );
+        }
     }
 
     #[test]

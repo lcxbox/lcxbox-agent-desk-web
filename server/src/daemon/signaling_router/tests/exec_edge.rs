@@ -132,6 +132,30 @@ pub(super) fn pep_rejects_a_native_hard_plan_when_the_host_cannot_enforce_it() {
     assert!(reason.contains("native_hard_unavailable"), "{reason}");
 }
 
+#[test]
+pub(super) fn pep_rejects_a_redacted_secret_placeholder_in_program_or_argv() {
+    let template = operator_template();
+    let sealed = operator_plan(&template, "a1");
+    let mut in_argv = sealed.clone();
+    in_argv.argv[1] = "<redacted:api_key>".into();
+    let mut in_program = sealed;
+    in_program.program = "<redacted:password>".into();
+    for plan in [in_argv, in_program] {
+        assert_eq!(
+            validate_agentic_edge_exec(
+                &plan,
+                &operator_input(&template),
+                desk_agent_protocol::authz::ExecAdmissionPolicy::TemplateOnly,
+                desk_agent_protocol::RiskLevel::Critical,
+                std::slice::from_ref(&template),
+                desk_agent_protocol::exec_policy::builtin_blocklist(),
+            )
+            .as_deref(),
+            Some("pep_rejected:redacted_placeholder")
+        );
+    }
+}
+
 /// A plan sealed while the audit/log rule was disabled in the effective set.
 fn plan_sealed_without_the_audit_rule() -> (
     ExecPlan,
