@@ -22,6 +22,10 @@ pub struct VpxEncoder {
     pub encoder: vpx_encode::Encoder,
     pub start_time: Instant,
     yuv_buffer: Option<PersistentYuvBuffer>,
+    /// VP8 returns each frame from the call that submitted it. VP9 keeps
+    /// libvpx's default `g_lag_in_frames` (25), so its output trails the
+    /// input by about 24 frames and cannot be attributed to the input.
+    zero_delay: bool,
 }
 
 impl VpxEncoder {
@@ -42,6 +46,7 @@ impl VpxEncoder {
             codec,
         };
         let encoder = vpx_encode::Encoder::new(config)?;
+        let zero_delay = matches!(codec, VideoCodecId::VP8);
         let codec = match codec {
             VideoCodecId::VP8 => "VP8",
             VideoCodecId::VP9 => "VP9",
@@ -51,6 +56,7 @@ impl VpxEncoder {
             encoder,
             start_time: Instant::now(),
             yuv_buffer: None,
+            zero_delay,
         })
     }
 
@@ -80,6 +86,10 @@ impl VpxEncoder {
 }
 
 impl VideoEncoder for VpxEncoder {
+    fn is_zero_delay(&self) -> bool {
+        self.zero_delay
+    }
+
     fn encode(
         &mut self,
         image_info: &dyn ImageInfo,
