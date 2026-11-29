@@ -35,10 +35,10 @@ class Reports(unittest.TestCase):
 
     def test_stream_poll_requires_matching_method_iterator_row_and_task_owner(self):
         host, scheduler, _ = consumer.HOSTS['lcxbox-agent-desk-server']
-        patterns = consumer.stream_polls(host, scheduler, 'run_subagent_tasks', 'agent_subagent_run')
+        patterns = consumer.stream_polls(host, scheduler, 'run_subagent_tasks', 'claim::MailboxCandidate')
         future = '<desk_signal::schedule_executor::SignalScheduleExecutor>::run_subagent_tasks::{closure#0}::{closure#3}'
         iterator = ('futures_util::stream::iter::Iter<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<'
-                    'desk_agent_data_store::entity::agent_subagent_run::Model>, ' + future + '>>')
+                    'desk_signal::agent_subagent_store::claim::MailboxCandidate>, ' + future + '>>')
         fuse = '<futures_util::stream::stream::fuse::Fuse<' + iterator + '> as futures_core::stream::Stream>::poll_next'
         buffered = fuse.replace('fuse::Fuse', 'buffer_unordered::BufferUnordered')
         frames = {fuse: 237056, buffered: 142272}
@@ -46,10 +46,30 @@ class Reports(unittest.TestCase):
         errors = report.check_ceiling({'frames': frames, 'execution_names': []}, report.HARD_FRAME_LIMIT, patterns)
         self.assertEqual(len(errors), 2)
         self.assertTrue(all('> 131072' in error for error in errors))
-        for wrong in [fuse.replace('run_subagent_tasks', 'run_subagent_waits'), fuse.replace('agent_subagent_run', 'agent_delegation_group'),
+        for wrong in [fuse.replace('run_subagent_tasks', 'run_subagent_waits'), fuse.replace('claim::MailboxCandidate', 'wake::WakeCandidate'),
                       fuse.replace('::poll_next', '::size_hint'), 'core::ptr::drop_glue::<' + fuse + '>']:
             self.assertTrue(report.check_ceiling({'frames': {wrong: 32, buffered: 32}, 'execution_names': []},
                                                 report.HARD_FRAME_LIMIT, patterns))
+
+    def test_optimized_stream_poll_accepts_either_remaining_concrete_poll(self):
+        host, scheduler, _ = consumer.HOSTS['lcxbox-agent-desk-manager']
+        pattern = consumer.optimized_stream_poll(host, scheduler, 'run_subagent_waits', 'wake::WakeCandidate')
+        future = ('<lcxbox_agent_desk_manager::service::schedule_executor::ScheduleExecutor>'
+                  '::run_subagent_waits::{closure#0}::{closure#0}')
+        iterator = ('futures_util::stream::iter::Iter<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<'
+                    'lcxbox_agent_desk_manager::service::agent_subagent_store::wake::WakeCandidate>, ' + future + '>>')
+        fuse = '<futures_util::stream::stream::fuse::Fuse<' + iterator + '> as futures_core::stream::Stream>::poll_next'
+        unpin = ('<futures_util::stream::stream::buffer_unordered::BufferUnordered<' + iterator +
+                 '> as futures_util::stream::stream::StreamExt>::poll_next_unpin')
+        for name in (fuse, unpin):
+            self.assertTrue(consumer.protected(name))
+            self.assertEqual(report.check_ceiling({'frames': {name: 144}, 'execution_names': []},
+                                                  report.HARD_FRAME_LIMIT, [pattern]), [])
+        for wrong in (unpin.replace('wake::WakeCandidate', 'claim::MailboxCandidate'),
+                      unpin.replace('run_subagent_waits', 'run_subagent_tasks'),
+                      'core::ptr::drop_glue::<' + unpin + '>'):
+            self.assertTrue(report.check_ceiling({'frames': {wrong: 32}, 'execution_names': []},
+                                                report.HARD_FRAME_LIMIT, [pattern]))
 
     def test_consumer_spawn_measurement_is_the_actual_start_function(self):
         scheduler = '<desk_signal::schedule_executor::SignalScheduleExecutor>::run::{closure#0}'
@@ -118,22 +138,6 @@ class Reports(unittest.TestCase):
                      'core::ptr::drop_glue::<' + pinned + '>']:
             data = {'frames': {name: 64}, 'execution_names': []}
             self.assertEqual(not report.check_ceiling(data, report.HARD_FRAME_LIMIT, required), name == pinned)
-
-    def test_recovery_polls_must_be_emitted_by_their_production_target(self):
-        for package, host in [('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service'),
-                              ('lcxbox-agent-desk-server', 'desk_signal')]:
-            for method in ['restore_dependencies_on', 'write_recovered_session_on',
-                           'rearm_exec_deliveries_on' if package.endswith('server') else 'fail_unavailable_subject_on']:
-                owner = host + '::agent_subagent_store::recovery'
-                pattern = consumer.poll(owner, method)
-                for profile in ['debug', 'release']:
-                    self.assertIn(pattern, gate.required_patterns(package, profile))
-                body = owner + '::' + method + '::{closure#0}'
-                for frame in (body, 'core::ptr::drop_glue::<' + body + '>', body + '::{closure#1}'):
-                    self.assertTrue(consumer.protected(frame))
-                    key = symbols.execution_name(frame)
-                    data = {'frames': {frame: 64}, 'execution_names': [key] if key else []}
-                    self.assertEqual(not report.check_ceiling(data, report.HARD_FRAME_LIMIT, [pattern]), frame == body)
 
     def test_claim_and_schedule_storage_require_the_actual_first_poll(self):
         for package, host, store in [('desk-signal', 'desk_signal', 'SignalAgentSessionStore'),
@@ -473,9 +477,8 @@ class Reports(unittest.TestCase):
         for package, host in [('desk-signal', 'desk_signal'),
                               ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service')]:
             for path in ('agent_subagent_store::retention::close_root_for_subject_on',
-                         'agent_subagent_store::retention::close_child_on',
                          'agent_session_store::management::retire_unsupported_for_expiry'):
-                poll = host + '::' + path + '::_{{closure}}' + ('::_{{closure}}' if 'retire_unsupported' in path or 'close_child_on' in path else '')
+                poll = host + '::' + path + '::_{{closure}}' + ('::_{{closure}}' if 'retire_unsupported' in path else '')
                 self.assertTrue(report.protected(poll))
                 self.assertTrue(any(re.search(pattern, poll) for pattern in gate.REQUIRED[package]))
         self.assertTrue(report.protected('desk_diagnose_core::session::management::SessionManagementMetadata::decode'))
@@ -494,17 +497,6 @@ class Reports(unittest.TestCase):
             self.assertTrue(report.protected(symbol))
             self.assertTrue(any(re.search(pattern, symbol) for pattern in gate.REQUIRED[package]))
         self.assertTrue(report.protected('desk_diagnose_core::permission_grant::apply_automatic_grant_failure'))
-
-    def test_root_wait_scan_requires_its_actual_poll(self):
-        for package, host in [('desk-signal', 'desk_signal'),
-                              ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service')]:
-            base = host + '::agent_subagent_store::candidates::_<impl ' + host + '::agent_subagent_store::SubAgentStore>::root_wait_candidates'
-            poll = base + '::_{{closure}}::_{{closure}}'
-            patterns = [pattern for pattern in gate.REQUIRED[package] if 'root_wait_candidates' in pattern]
-            self.assertTrue(report.protected(poll))
-            self.assertEqual(report.check_ceiling({'frames': {poll: 4096}}, report.HARD_FRAME_LIMIT, patterns), [])
-            for wrong in [base, base + '::_{{closure}}', 'core::ptr::drop_in_place<' + poll + '>']:
-                self.assertTrue(report.check_ceiling({'frames': {wrong: 32}}, report.HARD_FRAME_LIMIT, patterns))
 
     def test_message_page_remarks_survive_the_protected_symbol_filter(self):
         parts = ['desk_signal_facade', 'controller', 'ai_agent_session', 'project_snapshot_message_page']
@@ -676,9 +668,7 @@ class Reports(unittest.TestCase):
         for package in ['desk-signal', 'lcxbox-agent-desk-manager']:
             for name in ['settle_fresh_children_wait_on', 'load_fresh_children_wait',
                          'prepare_fresh_children_close', 'close_fresh_children_source',
-                         'persist_fresh_children_close', 'reconcile_fresh_children_receipts_on',
-                         'load_fresh_children_receipts', 'load_fresh_receipt_root',
-                         'persist_fresh_children_receipts']:
+                         'persist_fresh_children_close']:
                 with self.subTest(package=package, name=name):
                     phases = [pattern for pattern in gate.REQUIRED[package] if '^' + shared + name + '.*' in pattern]
                     self.assertEqual(len(phases), 1)
@@ -725,8 +715,8 @@ class Reports(unittest.TestCase):
             patterns = [pattern for pattern in gate.REQUIRED[package]
                         if 'closure' in pattern and any(name in pattern for name in [
                             'agent_data_store::', 'schedule_store::', 'agent_goal_store::claim_slice',
-                            'agent_run_event_store::', 'agent_subagent_store::observation::'])]
-            self.assertEqual(len(patterns), 77 if package == 'desk-signal' else 80)
+                            'agent_run_event_store::', 'agent_subagent_store::main_save::'])]
+            self.assertEqual(len(patterns), 72 if package == 'desk-signal' else 75)
             for pattern in patterns:
                 constructor = pattern.removeprefix('^').split('.*', 1)[0].split(r'::_\{', 1)[0].rstrip(':')
                 depth = 2 if pattern.count('closure') == 2 else 1

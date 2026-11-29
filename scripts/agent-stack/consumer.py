@@ -16,7 +16,7 @@ HOSTS = {
 SCOPED = re.compile(
     r'::schedule_executor::(?:Signal)?ScheduleExecutor>::'
     r'(?:process_goal\w*|load_goal_context|prepare_goal_turn|dispatch_goal|settle_goal|scan_once|scan_goals(?:_once)?|scan_scheduled_runs|'
-    r'drive_subagent\w*|process_subagent\w*|prepare_subagent\w*|run_subagent\w*|run_approval_reviews|scan_(?:default|permission|command)_reviews|run)(?=::|$)'
+    r'drive_subagent\w*|process_mailbox|process_wake|run_subagent\w*|run_approval_reviews|scan_(?:default|permission|command)_reviews|run)(?=::|$)'
     r'|::(?:main_request_executor::MainRequestExecutor|main_requests::SignalMainRequestExecutor)>::run(?:_requests|_replies|_sources)?(?=::|$)'
     r'|::(?:agent_)?approval_dispatch::(?:process_pending_permission_review|review_and_settle|finish_permission_review)(?=::|$)'
     r'|::agent_approval_store::(?:claim_permission_review|prepare_permission_review_batch|settle_permission_review|authorize_claim_on|check_settlement_source_on)(?=::|$)'
@@ -24,8 +24,6 @@ SCOPED = re.compile(
     r'|::agent_approval_store::(?:authorize_review_claim_on|reserve_review_claim|current_review_authority_on|settle_review_ledger_on|'
     r'project_review_settlement_on|prepare_candidates_on|restore_candidate_for_batch_on)(?=::|$)'
     r'|::agent_session_store::(?:Signal)?AgentSessionStore(?: as desk_diagnose_core::seam::SessionSeam)?>::(?:claim_turn|claim_existing|claim_new|claim_recovered_orphan)(?=::|$)'
-    r'|::agent_subagent_store::SubAgentStore>::(?:child_runtime_candidate|reconcile_task)(?=::|$)'
-    r'|::agent_subagent_store::recovery::(?:restore_dependencies_on|write_recovered_session_on|rearm_exec_deliveries_on|fail_unavailable_subject_on)(?=::|$)'
     r'|::agent_run_event_store::(?:ManagerRunEventStore|SignalAgentRunEventStore)>::(?:admit_user_input|claim_user_input)(?=::|$)'
     r'|::agent_loop_driver::scheduled_initial::(?:claim_manager_scheduled_initial|prepare_scheduled_initial|claim_prepared_initial)(?=::|$)'
     r'|::agent_data_store::account_cleanup::(?:purge_on|erase_agent_outputs_on|erase_history_and_memory_on|erase_actor_runtime_on)(?=::|$)'
@@ -69,10 +67,10 @@ def poll(owner, method):
     return '^' + re.escape(owner + '::' + method + '::_{{closure}}') + '$'
 
 
-def stream_polls(host, scheduler, method, entity):
+def stream_polls(host, scheduler, method, candidate):
     # Match the Stream method on this exact iterator. A drop or a helper whose
     # arguments merely mention the scheduler has different ownership.
-    row = ('(?:desk_agent_data_store|desk_database|desk_signal)::entity::' + entity + '::Model')
+    row = re.escape(host + '::agent_subagent_store::' + candidate)
     factory = re.escape('<' + host + '::schedule_executor::' + scheduler + '>::' + method)
     factory += r'::\{closure#0\}::\{closure#\d+\}'
     iterator = (r'futures_util::stream::iter::Iter<core::iter::adapters::map::Map<'
@@ -80,6 +78,16 @@ def stream_polls(host, scheduler, method, entity):
     return ['^physical: <futures_util::stream::stream::' + wrapper + '<' + iterator +
             r'> as futures_core::stream::Stream>::poll_next$'
             for wrapper in ('fuse::Fuse', 'buffer_unordered::BufferUnordered')]
+
+
+def optimized_stream_poll(host, scheduler, method, candidate):
+    # Optimized builds inline one of the two loops: the Fuse poll, or the
+    # BufferUnordered poll into its StreamExt::poll_next_unpin caller. Either
+    # remaining symbol is the concrete poll for this row and scheduler.
+    fuse, buffered = stream_polls(host, scheduler, method, candidate)
+    unpin = buffered.replace(r' as futures_core::stream::Stream>::poll_next$',
+                             r' as futures_util::stream::stream::StreamExt>::poll_next_unpin$')
+    return '(?:' + fuse + '|' + unpin + ')'
 
 
 def approval_store_polls(manager):
@@ -115,7 +123,7 @@ def business_polls(package):
     host, scheduler, requests = HOSTS[package]
     owner = host + '::schedule_executor::' + scheduler
     manager = package == 'lcxbox-agent-desk-manager'
-    methods = ['scan_once', 'drive_subagent', 'process_subagent_task', 'process_subagent_wait']
+    methods = ['scan_once', 'drive_subagent', 'process_mailbox', 'process_wake']
     if manager:
         methods.extend(['process_goal_inner', 'scan_goals_once', 'scan_default_reviews',
                         'scan_permission_reviews', 'scan_command_reviews'])
@@ -123,21 +131,20 @@ def business_polls(package):
         methods.extend(['process_goal', 'scan_scheduled_runs', 'scan_goals'])
     patterns = [poll(owner, method) for method in methods]
     patterns.extend(poll(host + '::' + requests, method) for method in ('run_requests', 'run_replies', 'run_sources'))
-    store = host + '::agent_subagent_store::SubAgentStore'
-    patterns.extend(poll(store, method) for method in ('child_runtime_candidate', 'reconcile_task'))
-    recovery = host + '::agent_subagent_store::recovery'
-    patterns.extend(poll(recovery, method) for method in ('restore_dependencies_on', 'write_recovered_session_on'))
-    patterns.append(poll(recovery, 'fail_unavailable_subject_on' if manager else 'rearm_exec_deliveries_on'))
     return patterns
+
+
+# Each subagent scan streams its candidates through one concrete map.
+SUBAGENT_STREAMS = [('run_subagent_tasks', 'claim::MailboxCandidate'), ('run_subagent_waits', 'wake::WakeCandidate')]
 
 
 def debug_dispatch_patterns(package):
     host, scheduler, requests = HOSTS[package]
     concrete = '<' + host + '::schedule_executor::' + scheduler + '>'
     patterns = business_polls(package)
-    for method, row in [('run_subagent_tasks', 'agent_subagent_run'), ('run_subagent_waits', 'agent_delegation_group')]:
+    for method, row in SUBAGENT_STREAMS:
         patterns.extend(stream_polls(host, scheduler, method, row))
-    for method in ('run', 'run_subagent_tasks', 'run_subagent_waits', 'run_subagent_recovery', 'run_approval_reviews'):
+    for method in ('run', 'run_subagent_tasks', 'run_subagent_waits', 'run_approval_reviews'):
         patterns.append(physical(local_spawn(concrete + '::' + method + '::{closure#0}')))
     patterns.append(physical(local_spawn('<' + host + '::' + requests + '>::run::{closure#0}')))
     if package == 'lcxbox-agent-desk-server':
@@ -155,7 +162,7 @@ def required_patterns(package, profile):
     patterns = []
     owner = host + '::schedule_executor::' + scheduler
     entries = [(owner, method) for method in ('run', 'run_subagent_tasks', 'run_subagent_waits',
-                                              'run_subagent_recovery', 'run_approval_reviews')]
+                                              'run_approval_reviews')]
     entries.append((host + '::' + requests, 'run'))
     for entry, method in entries:
         future = '<' + entry + '>::' + method + '::{closure#0}'
@@ -169,8 +176,6 @@ def required_patterns(package, profile):
         pinned = '<core::pin::Pin<alloc::boxed::Box<' + dispatch + '>> as core::future::future::Future>::poll'
         patterns.append('(?:' + poll('desk_signal::approval_dispatch', 'process_pending_permission_review') +
                         '|' + physical(pinned) + ')')
-    for method, row in [('run_subagent_tasks', 'agent_subagent_run'), ('run_subagent_waits', 'agent_delegation_group')]:
-        # BufferUnordered inlines its polling loop on optimized builds. Its
-        # Fuse still calls into the concrete map for this row and scheduler.
-        patterns.append(stream_polls(host, scheduler, method, row)[0])
+    for method, row in SUBAGENT_STREAMS:
+        patterns.append(optimized_stream_poll(host, scheduler, method, row))
     return patterns
