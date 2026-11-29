@@ -4,7 +4,9 @@ use serde::{Deserialize, Serialize};
 
 const APPROVAL_REVIEW_FRAME_BYTE_RESERVE: u64 = 8 * 1_024;
 
-/// Bound the complete reviewer request before dialing a provider.
+/// Bound the complete reviewer request before dialing a provider. The prompt
+/// is measured after credential placeholders replace recognized values, as
+/// the provider receives it.
 pub fn reviewer_token_reservation(
     prompt: &str,
     model_context_bytes: u64,
@@ -13,7 +15,7 @@ pub fn reviewer_token_reservation(
     if runtime_max_output_tokens == 0 {
         return None;
     }
-    let input_upper = u64::try_from(prompt.len())
+    let input_upper = u64::try_from(crate::redaction::redact_model_text(prompt).len())
         .ok()?
         .checked_add(
             u64::try_from(crate::approval_review::APPROVAL_REVIEW_SYSTEM_PROMPT.len()).ok()?,
@@ -122,6 +124,21 @@ mod tests {
         let reserved = reviewer_token_reservation("review", 32768, 128_000).unwrap();
         assert!(reserved > 128_000);
         assert!(reviewer_token_reservation("review", 100, 128_000).is_none());
+    }
+
+    #[test]
+    fn reservations_measure_the_prompt_after_credential_placeholders() {
+        let prompt = "password=x\n".repeat(100);
+        let redacted = crate::redaction::redact_model_text(&prompt).len() as u64;
+        assert!(redacted > prompt.len() as u64);
+        let fixed = (crate::approval_review::APPROVAL_REVIEW_SYSTEM_PROMPT.len() as u64)
+            + APPROVAL_REVIEW_FRAME_BYTE_RESERVE;
+        assert_eq!(
+            reviewer_token_reservation(&prompt, 32768, 2048),
+            Some(redacted + fixed + 2048)
+        );
+        // A prompt that fits only before replacement grows past the context.
+        assert!(reviewer_token_reservation(&prompt, prompt.len() as u64 + fixed, 2048).is_none());
     }
 
     #[test]

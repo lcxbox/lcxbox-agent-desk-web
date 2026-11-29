@@ -79,9 +79,28 @@ pub fn read_page_observed(
     request: &ReadRequest,
     observation: &ToolObservation,
 ) -> Result<ReadPage, AgentError> {
+    verify_observed(metadata, bytes, observation)?;
+    read_verified_page(metadata, bytes, request, observation)
+}
+
+pub(crate) fn verify_observed(
+    metadata: &AttachmentMetadata,
+    bytes: &[u8],
+    observation: &ToolObservation,
+) -> Result<(), AgentError> {
     metadata.verify(bytes).inspect_err(|_| {
         observation.reject(Stage::Reference, InputIssue::ReferenceUnavailable);
-    })?;
+    })
+}
+
+/// Page `bytes` that are the verified attachment or a view derived from it.
+/// A derived view is bounded by the page budget, not by storage limits.
+pub(crate) fn read_verified_page(
+    metadata: &AttachmentMetadata,
+    bytes: &[u8],
+    request: &ReadRequest,
+    observation: &ToolObservation,
+) -> Result<ReadPage, AgentError> {
     if request.attachment_id != metadata.attachment_id
         || request.max_bytes < 4
         || request.max_bytes > MAX_PAGE_BYTES
