@@ -890,6 +890,7 @@ export default {
   'pages.aiAgent.deviceRefused.riskTooHigh': "the command’s risk exceeds what the device allows.",
   'pages.aiAgent.deviceRefused.unsupportedInMode': "the device’s current run mode does not support running commands.",
   'pages.aiAgent.deviceRefused.unattendedNotAuthorized': "the device does not allow running this command unattended.",
+  'pages.aiAgent.deviceRefused.redactedPlaceholder': "the command contains a redacted secret placeholder, which cannot be restored.",
   'pages.aiAgent.deviceRefused.policy': "the device’s execution policy does not allow this command.",
   'pages.aiAgent.notExecuted.format': "Not executed: {{reason}}",
   'pages.aiAgent.notExecuted.ownerRefused': "you refused this call",

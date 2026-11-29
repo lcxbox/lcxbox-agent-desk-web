@@ -129,9 +129,13 @@ describe('tool result summaries', () => {
             .toBe('设备拒绝执行：命令命中了设备的命令黑名单。');
         expect(resultSummaryMessage(zhT, 'execution error: pep_rejected:malformed_plan'))
             .toBe('设备拒绝执行：设备的执行策略不允许这条命令。');
+        expect(resultSummaryMessage(zhT, 'execution error: pep_rejected:redacted_placeholder'))
+            .toBe('设备拒绝执行：命令含有被隐去的密钥占位符，隐去的值无法恢复。');
         const enT = await translator('en-US');
         expect(resultSummaryMessage(enT, 'execution error: pep_rejected:risk_exceeds_max'))
             .toBe('The device refused to run it: the command’s risk exceeds what the device allows.');
+        expect(resultSummaryMessage(enT, 'execution error: pep_rejected:redacted_placeholder'))
+            .toBe('The device refused to run it: the command contains a redacted secret placeholder, which cannot be restored.');
         expect(resultSummaryMessage(enT, 'execution error: the interpreter is unavailable')).toBeNull();
     });
 

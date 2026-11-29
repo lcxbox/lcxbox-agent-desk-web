@@ -103,6 +103,7 @@ const DEVICE_REFUSAL_REASONS: Readonly<Record<string, string>> = {
     risk_exceeds_max: 'riskTooHigh',
     exec_unsupported_in_mode: 'unsupportedInMode',
     unattended_command_not_authorized: 'unattendedNotAuthorized',
+    redacted_placeholder: 'redactedPlaceholder',
 };
 
 function deviceRefusalMessage(t: TFunction, body: string): string | null {

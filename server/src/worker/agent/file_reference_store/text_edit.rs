@@ -14,14 +14,20 @@ use memchr::memmem;
 
 use super::error;
 
-/// The file content after `change`.
+/// The file content after `change`. New text carrying a redacted-secret
+/// placeholder is refused, so the real value in the file is never replaced by
+/// the placeholder.
 pub(super) fn apply(original: &str, change: &TextFileChange) -> Result<String, AgentError> {
     let edits = match change {
         TextFileChange::Write { content_utf8 } => {
+            crate::redacted_placeholder::refuse_write(content_utf8)?;
             return within_limit(content_utf8.len() as u64).map(|()| content_utf8.clone());
         }
         TextFileChange::Edit { edits } => edits,
     };
+    for edit in edits {
+        crate::redacted_placeholder::refuse_write(&edit.new_text)?;
+    }
     let crlf = uses_crlf(original);
     let mut text = original.to_owned();
     for (index, edit) in edits.iter().enumerate() {
@@ -295,5 +301,36 @@ mod tests {
             content_utf8: "new".into(),
         };
         assert_eq!(apply("old", &change).unwrap(), "new");
+    }
+
+    #[test]
+    fn new_text_with_a_redacted_placeholder_is_refused() {
+        let original = "user=alice\npassword=hunter2\n";
+        let write = TextFileChange::Write {
+            content_utf8: "user=alice\npassword=<redacted:password>\n".into(),
+        };
+        let edit_change = edits(vec![
+            edit("user=alice", "user=bob"),
+            edit("hunter2", "<redacted:password>"),
+        ]);
+        for change in [write, edit_change] {
+            let error = apply(original, &change).unwrap_err();
+            assert_eq!(error.kind, AgentErrorKind::InvalidInput);
+            assert!(!error.retryable);
+            assert!(
+                error.message.contains("redacted secret placeholder"),
+                "{}",
+                error.message
+            );
+        }
+        // A placeholder only in the text being replaced is not written back.
+        assert_eq!(
+            apply(
+                "a <redacted:token> b",
+                &edits(vec![edit("<redacted:token>", "x")])
+            )
+            .unwrap(),
+            "a x b"
+        );
     }
 }
