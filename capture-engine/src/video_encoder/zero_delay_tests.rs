@@ -11,7 +11,10 @@ use openh264::formats::YUVSource;
 
 use crate::model::image_capture::{ImageInfo, ImageType};
 use crate::model::video_encoder::VideoEncoder;
+use desk_signal_facade::model::desk_settings::VpxEncoderSettings;
+
 use crate::video_encoder::h264_encoder::H264Encoder;
+use crate::video_encoder::vpx_encoder::VpxEncoder;
 use crate::video_encoder::x264_encoder::X264Encoder;
 
 const WIDTH: u32 = 128;
@@ -107,4 +110,49 @@ fn x264_returns_the_picture_it_was_given() {
     let mut encoder = X264Encoder::new(X264EncoderSettings::default(), &display_info(), 30)
         .expect("create x264 encoder");
     assert_each_output_is_its_input(&mut encoder);
+}
+
+/// Encodes alternating frames with distinct timestamps straight through the
+/// libvpx encoder this wrapper configured, and reports the timestamps of the
+/// packets each call returned.
+fn vpx_output_timestamps(codec: vpx_encode::VideoCodecId, calls: i64) -> (bool, Vec<Vec<i64>>) {
+    let mut encoder = VpxEncoder::new(codec, VpxEncoderSettings::default(), &display_info())
+        .expect("create vpx encoder");
+    let size = (WIDTH * HEIGHT * 3 / 2) as usize;
+    let outputs = (0..calls)
+        .map(|i| {
+            let frame = vec![if i % 2 == 0 { 0x20 } else { 0xD0 }; size];
+            encoder
+                .encoder
+                .encode(i, &frame)
+                .expect("encode frame")
+                .map(|packet| packet.pts)
+                .collect()
+        })
+        .collect();
+    (encoder.is_zero_delay(), outputs)
+}
+
+#[test]
+fn vp8_returns_the_frame_it_was_given() {
+    let (zero_delay, outputs) = vpx_output_timestamps(vpx_encode::VideoCodecId::VP8, 30);
+    assert!(zero_delay);
+    for (i, packets) in outputs.iter().enumerate() {
+        assert_eq!(packets, &vec![i as i64], "call {i}");
+    }
+}
+
+/// VP9 keeps libvpx's default look-ahead, so a call returns a frame
+/// submitted many calls earlier. If this starts failing because VP9 now
+/// answers each call with its own frame, it can be marked zero-delay.
+#[test]
+fn vp9_holds_frames_back_and_is_not_zero_delay() {
+    let (zero_delay, outputs) = vpx_output_timestamps(vpx_encode::VideoCodecId::VP9, 30);
+    assert!(!zero_delay);
+    assert!(outputs[0].is_empty(), "the first call returns nothing");
+    let first_output = outputs
+        .iter()
+        .position(|p| !p.is_empty())
+        .expect("VP9 eventually emits");
+    assert_eq!(outputs[first_output], vec![0], "output trails the input");
 }
