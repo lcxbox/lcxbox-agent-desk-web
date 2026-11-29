@@ -1608,6 +1608,37 @@ impl UiReferenceState {
             .collect()
     }
 
+    /// A request-local copy where each `(number, original)` pair also lists
+    /// `number` as a source of every entry the original message showed, so
+    /// review evidence quoted under its number projects the same aliases.
+    pub(crate) fn with_evidence_sources(&self, pairs: &[(String, String)]) -> Self {
+        let mut state = self.clone();
+        for entry in state.entries.values_mut() {
+            let numbers: Vec<_> = pairs
+                .iter()
+                .filter(|(_, original)| {
+                    entry.sources.iter().any(|source| match source {
+                        ReferenceSource::Message(id) => id == original,
+                        ReferenceSource::Attachment { message, .. } => message == original,
+                        ReferenceSource::Business(_) | ReferenceSource::Record => false,
+                    })
+                })
+                .map(|(number, _)| ReferenceSource::Message(number.clone()))
+                .collect();
+            entry.sources.extend(numbers);
+        }
+        state
+    }
+
+    /// The unique alias of a bare native id among the given prefixes.
+    pub(crate) fn unique_alias(&self, prefixes: &[&str], native_id: &str) -> Option<&str> {
+        let mut aliases = prefixes
+            .iter()
+            .filter_map(|prefix| self.alias(prefix, native_id, None));
+        let alias = aliases.next()?;
+        aliases.next().is_none().then_some(alias)
+    }
+
     fn alias(&self, prefix: &str, native_id: &str, source: Option<&str>) -> Option<&str> {
         let aliases = self.native_index.get(&(prefix.into(), native_id.into()))?;
         let mut matches = aliases.iter().filter_map(|id| {
@@ -2748,6 +2779,23 @@ mod record_tests {
         let original = other.text.clone();
         state.project_message(&mut other);
         assert_eq!(other.text, original);
+        // Review evidence numbers show the aliases of their original message
+        // only; the original messages and others project exactly as before.
+        let evidence = state.with_evidence_sources(&[("ev1".into(), "text-shot".into())]);
+        for message in [&json, &text, &other] {
+            let (mut before, mut after) = (message.clone(), message.clone());
+            state.project_message(&mut before);
+            evidence.project_message(&mut after);
+            assert_eq!(after.text, before.text);
+        }
+        let mut quoted = text.clone();
+        quoted.message_id = "ev1".into();
+        evidence.project_message(&mut quoted);
+        assert_eq!(quoted.text, text.text.replace("att_textShot", "att2"));
+        let mut unrelated = json.clone();
+        unrelated.message_id = "ev1".into();
+        evidence.project_message(&mut unrelated);
+        assert_eq!(unrelated.text, json.text);
     }
 
     fn labelled_result(message_id: &str, tool: &str, text: &str) -> ChatMessage {

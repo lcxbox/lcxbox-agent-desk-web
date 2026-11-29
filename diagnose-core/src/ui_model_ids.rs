@@ -966,6 +966,25 @@ fn project_review_message(
         if let Some(input) = action.get_mut("exact_input") {
             project_arguments(&tool, input, locators);
             crate::model_input::project_protocol_versions(&tool, input);
+            // Permission canonicalization stores the bare native window or
+            // root id; show its alias when exactly one observed object of an
+            // accepted kind has that id.
+            let observed = match tool.as_str() {
+                crate::tool_names::READ_CURRENT_SCREEN => Some(("window_id", &["w"][..])),
+                crate::tool_names::INSPECT_DESKTOP_UI => {
+                    Some(("root_id", &["s", "a", "w", "e"][..]))
+                }
+                _ => None,
+            };
+            if let Some(references) = references
+                && let Some((field, prefixes)) = observed
+                && let Some(id) = input.get_mut(field)
+                && let Some(alias) = id
+                    .as_str()
+                    .and_then(|native| references.unique_alias(prefixes, native))
+            {
+                *id = Value::String(alias.into());
+            }
         }
         if candidate["input_kind"] == "concrete_call" {
             project_arguments(&tool, &mut action, locators);
@@ -982,6 +1001,9 @@ fn project_review_message(
             crate::model_input::project_protocol_versions(&tool, &mut input);
             action["canonical_scope_input"] = Value::String(input.to_string());
         }
+        // Remaining references, such as command snapshot roots, show only
+        // their alias and kind.
+        hide_references(&mut action);
         candidate["action_json"] = Value::String(action.to_string());
     }
     if let Some(descriptor) = candidate["descriptor_json"].as_str()
@@ -1218,6 +1240,161 @@ mod tests {
         assert!(visible.get("schema_version").is_none());
         assert_eq!(visible["command"], "pwd");
         assert_eq!(request.messages[0].text, original);
+    }
+
+    fn observed() -> crate::ui_references::UiReferenceState {
+        let mut references = crate::ui_references::UiReferenceState::default();
+        references.observe(&history()).unwrap();
+        references
+    }
+    /// Projects one approval candidate and returns it with its decoded action.
+    fn projected_review(
+        candidate: Value,
+        references: crate::ui_references::UiReferenceState,
+    ) -> (Value, Value) {
+        use crate::{model_profile::ModelUseCase, prompt::ResponseFormatSpec, seam::ModelRequest};
+        let message = ChatMessage::text(
+            "review",
+            ChatRole::System,
+            format!("<candidate_json>{candidate}</candidate_json>"),
+        );
+        let mut request = ModelRequest::text_only(vec![message], ResponseFormatSpec::None);
+        request.use_case = ModelUseCase::Approval;
+        request.ui_references = Some(references);
+        let projected = project_request(&request);
+        let (start, end) = candidate_span(&projected.messages[0].text).unwrap();
+        let result: Value = serde_json::from_str(&projected.messages[0].text[start..end]).unwrap();
+        let action = serde_json::from_str(result["action_json"].as_str().unwrap()).unwrap();
+        (result, action)
+    }
+
+    #[test]
+    fn approval_evidence_shows_the_aliases_of_its_original_messages() {
+        let history = history();
+        let evidence = |id: &str| {
+            let message = history.iter().find(|m| m.message_id == id).unwrap();
+            json!({"event_id":"","trust":"untrusted_content","text":message.text})
+        };
+        let mut first = evidence("result-four");
+        first["event_id"] = json!(crate::approval_review::evidence_number(0));
+        let mut second = evidence("result-five");
+        second["event_id"] = json!(crate::approval_review::evidence_number(1));
+        let candidate = json!({"tool_name":"execute_ui_actions","input_kind":"exact_call",
+            "action_json":"{}","context":{"evidence":[first, second]}});
+        let references = observed().with_evidence_sources(&[
+            ("ev1".into(), "result-four".into()),
+            ("ev2".into(), "result-five".into()),
+        ]);
+        let (result, _) = projected_review(candidate, references);
+        let ids: Vec<Value> = result["context"]["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|evidence| {
+                let text = evidence["text"].as_str().unwrap();
+                assert!(!text.contains("\"date\"") && !text.contains("\"title\""));
+                assert!(!text.contains("snapshot_id"));
+                let value: Value = serde_json::from_str(text).unwrap();
+                value["ReadContext"]["DesktopUiInspect"]["nodes"][0]["element_id"].clone()
+            })
+            .collect();
+        assert_eq!(ids, [json!("e1"), json!("e2")]);
+    }
+
+    #[test]
+    fn approval_snapshot_roots_show_directory_aliases_without_snapshots() {
+        let directory = reference(
+            "directory-native",
+            "directory-snapshot",
+            "directory",
+            "2030-01-01T00:00:00Z",
+        );
+        let mut references = crate::ui_references::UiReferenceState::default();
+        references.register(&directory, "directory-result").unwrap();
+        let action = json!({"validation_input":{"command":"ls","snapshot_roots":[
+            {"kind":"grant","directory_request_id":"request","directory":directory}]}});
+        let candidate = json!({"tool_name":"exec_command","input_kind":"exact_call",
+            "action_json":action.to_string(),"context":{}});
+        let (_, action) = projected_review(candidate, references);
+        assert_eq!(
+            action["validation_input"]["snapshot_roots"][0]["directory"],
+            json!({"id":"d1","kind":"directory"})
+        );
+        assert!(!action.to_string().contains("directory-native"));
+        assert!(!action.to_string().contains("directory-snapshot"));
+        assert!(!action.to_string().contains("snapshot_id"));
+    }
+
+    #[test]
+    fn approval_exact_screen_and_root_ids_show_unique_aliases() {
+        let mut references = observed();
+        let window = reference("window-native", "window", "window", "2030-01-01T00:00:00Z");
+        references.register(&window, "window-result").unwrap();
+        let review =
+            |references: &crate::ui_references::UiReferenceState, tool: &str, input: Value| {
+                let candidate = json!({"tool_name":tool,"input_kind":"exact_call",
+                "action_json":json!({"exact_input":input}).to_string(),"context":{}});
+                projected_review(candidate, references.clone()).1["exact_input"].clone()
+            };
+        assert_eq!(
+            review(
+                &references,
+                "read_current_screen",
+                json!({"window_id":"window-native"})
+            ),
+            json!({"window_id":"w1"})
+        );
+        assert_eq!(
+            review(
+                &references,
+                "inspect_desktop_ui",
+                json!({"root_id":"calendar","queries":["Date"]})
+            ),
+            json!({"root_id":"a1","queries":["Date"]})
+        );
+        // A UI element is not a window; the stored canonical id stays as is.
+        assert_eq!(
+            review(
+                &references,
+                "read_current_screen",
+                json!({"window_id":"date"})
+            ),
+            json!({"window_id":"date"})
+        );
+        // Several incarnations of one native window never pick one silently.
+        let other = reference("window-native", "later", "window", "2030-01-01T00:00:00Z");
+        references.register(&other, "later-result").unwrap();
+        assert_eq!(
+            review(
+                &references,
+                "read_current_screen",
+                json!({"window_id":"window-native"})
+            ),
+            json!({"window_id":"window-native"})
+        );
+    }
+
+    #[test]
+    fn approval_concrete_calls_show_distinct_observed_aliases() {
+        let original = call(
+            "execute_ui_actions",
+            json!({"application_id":"calendar","steps":[
+                {"element_id":"date","action":{"kind":"invoke"}},
+                {"element_id":"title","action":{"kind":"invoke"}}]}),
+        );
+        let resolved = resolve_call(&original, &history(), 1).unwrap();
+        let candidate = json!({"tool_name":"execute_ui_actions","input_kind":"concrete_call",
+            "action_json":resolved.arguments_json,"context":{}});
+        let (_, action) = projected_review(candidate, observed());
+        assert_eq!(action["application_id"], "a1");
+        let elements: Vec<_> = action["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step["element_id"].clone())
+            .collect();
+        assert_eq!(elements, [json!("e1"), json!("e2")]);
+        assert!(!action.to_string().contains("snapshot_id"));
     }
     use crate::chat::ToolCallRef;
     #[test]

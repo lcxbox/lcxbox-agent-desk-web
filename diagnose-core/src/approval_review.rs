@@ -30,6 +30,7 @@ pub use format::{
     parse_decision_diagnosed, reviewer_output_diagnosed,
 };
 pub use model_view::ReviewModelView;
+pub(crate) use model_view::evidence_number;
 pub use reason_code::ApprovalReasonCode;
 
 pub const APPROVAL_REVIEW_SCHEMA_VERSION: u16 = 1;

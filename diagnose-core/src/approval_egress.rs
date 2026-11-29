@@ -73,7 +73,21 @@ impl AuthorizedApprovalReview {
         {
             return Err(ApprovalReviewError::InvalidContext);
         }
-        request.ui_references = Some(self.ui_references.clone());
+        // Evidence is quoted under call-local numbers; let each number show
+        // the aliases its original message shows.
+        let evidence: Vec<_> = candidate
+            .context
+            .evidence
+            .iter()
+            .enumerate()
+            .map(|(index, evidence)| {
+                (
+                    crate::approval_review::evidence_number(index),
+                    evidence.event_id.clone(),
+                )
+            })
+            .collect();
+        request.ui_references = Some(self.ui_references.with_evidence_sources(&evidence));
         request.result_locators = self.result_locators.clone();
         request
             .messages
@@ -1287,6 +1301,26 @@ mod tests {
             first_request.messages[1].data_envelope,
             corrected.messages[1].data_envelope
         );
+        // Evidence is numbered by position; each number shows the aliases of
+        // the message it quotes.
+        let mut aliased = authorized.clone();
+        let quoted = &candidate.context.evidence[1].event_id;
+        aliased
+            .ui_references
+            .register_attachment("att_quoted", quoted)
+            .unwrap();
+        let state = serde_json::to_value(
+            aliased
+                .model_request(&candidate)
+                .unwrap()
+                .ui_references
+                .unwrap(),
+        )
+        .unwrap();
+        let sources = state["entries"]["att1"]["sources"].as_array().unwrap();
+        assert!(sources.contains(&serde_json::json!({"Message":"ev2"})));
+        assert!(sources.contains(&serde_json::json!({"Message":quoted})));
+        assert!(!sources.contains(&serde_json::json!({"Message":"ev1"})));
         assert_ne!(
             crate::approval_review::reviewer_request_digest(&first_request).unwrap(),
             crate::approval_review::reviewer_request_digest(&corrected).unwrap()
