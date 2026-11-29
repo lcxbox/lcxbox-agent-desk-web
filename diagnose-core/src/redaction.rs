@@ -11,10 +11,14 @@
 //! caller that cannot run redaction refuses to send to the model rather than
 //! falling back to raw text. Evidence-snapshot walking (which depends on the
 //! edge's concrete output types) stays in `server` and consumes this trait.
+//!
+//! Independently of those sources, every model request is projected through
+//! [`redact_model_text`] before it is rendered, so credentials recognizable by
+//! format or field name never reach the model gateway. Recognition is best
+//! effort: an isolated password without any marker is not detected.
 
+use std::borrow::Cow;
 use std::fmt;
-
-use regex::Regex;
 
 /// The result of redacting one string: the scrubbed text plus one kind tag per
 /// redaction occurrence (so the tag count equals the number of secrets removed,
@@ -48,176 +52,46 @@ pub trait Redactor: Send + Sync {
     fn redact(&self, input: &str) -> Result<Redacted, RedactionError>;
 }
 
-/// How a pattern's match is rewritten.
-enum Rewrite {
-    /// Replace the whole match with `<redacted:kind>`.
-    Whole,
-    /// Keep capture group 1 (a non-secret prefix) and replace the rest with
-    /// `<redacted:kind>`.
-    KeepPrefix,
-    /// Keep capture groups 1 and 3 around a quoted JSON value while replacing
-    /// group 2. This preserves valid JSON instead of dropping the closing quote.
-    KeepJsonEdges,
+mod rules;
+mod scanner;
+
+/// Replace recognizable credentials in model-visible text with
+/// `<redacted:kind>` placeholders. Paths, server identifiers and protocol
+/// object references are left untouched so they keep resolving. Returns the
+/// input unchanged when nothing matched; the result is idempotent.
+pub fn redact_model_text(text: &str) -> Cow<'_, str> {
+    scanner::redact(text, rules::Group::Secrets, &mut Vec::new())
 }
 
-struct Pattern {
-    kind: &'static str,
-    re: Regex,
-    rewrite: Rewrite,
-}
-
-impl Pattern {
-    fn replacement(&self) -> String {
-        match self.rewrite {
-            Rewrite::Whole => format!("<redacted:{}>", self.kind),
-            Rewrite::KeepPrefix => format!("${{1}}<redacted:{}>", self.kind),
-            Rewrite::KeepJsonEdges => {
-                format!("${{1}}<redacted:{}>${{3}}", self.kind)
-            }
-        }
-    }
-}
-
-/// Regex-based redactor implementing the security model §9 first-version list.
+/// The full rule set used for device evidence, terminal context, history
+/// capture and the credential checks before saving.
 ///
-/// Patterns are applied in a fixed order over the accumulating text; each match
-/// is rewritten and counted. The order puts multi-line / highly-specific
-/// patterns (PEM blocks, cloud key formats) before the generic
-/// `key = value` shapes so a specific secret is tagged with its precise kind.
-pub struct RegexRedactor {
-    patterns: Vec<Pattern>,
-}
-
-impl Default for RegexRedactor {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// JSON values are scanned by string span and plain text runs the same rules,
+/// so a JSON credential value is replaced as a whole and structure is never
+/// rewritten. Beyond [`redact_model_text`], it also hides Windows account
+/// names, SSH key paths, server authority ids and bare `token` fields.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RegexRedactor;
 
 impl RegexRedactor {
-    /// Build the redactor with the §9 pattern set. The patterns are static and
-    /// known-valid; a construction failure is a programming error (covered by a
-    /// unit test), so this panics rather than returning a `Result`.
     pub fn new() -> Self {
-        let specs: Vec<(&'static str, &'static str, Rewrite)> = vec![
-            // PEM private key block (multi-line). Must run first so its body is
-            // not partially matched by the generic value patterns.
-            (
-                "private_key",
-                r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-                Rewrite::Whole,
-            ),
-            // Cloud provider key formats.
-            ("aws_access_key", r"\bAKIA[0-9A-Z]{16}\b", Rewrite::Whole),
-            ("gcp_api_key", r"\bAIza[0-9A-Za-z_\-]{35}\b", Rewrite::Whole),
-            // HTTP credentials.
-            (
-                "bearer",
-                r"(?i)(bearer\s+)[A-Za-z0-9\-._~+/=]{8,}",
-                Rewrite::KeepPrefix,
-            ),
-            (
-                "cookie",
-                r"(?i)((?:set-)?cookie:\s*)[^\r\n]+",
-                Rewrite::KeepPrefix,
-            ),
-            // Valid JSON fields need their closing quote preserved. These run
-            // before the generic key/value patterns and also handle spaces and
-            // escaped characters inside a credential value.
-            (
-                "api_key",
-                r#"(?i)("api[-_]?key"\s*:\s*")((?:\\.|[^"\\])*)(")"#,
-                Rewrite::KeepJsonEdges,
-            ),
-            (
-                "token",
-                r#"(?i)("(?:access[-_]?|refresh[-_]?)?token"\s*:\s*")((?:\\.|[^"\\])*)(")"#,
-                Rewrite::KeepJsonEdges,
-            ),
-            (
-                "password",
-                r#"(?i)("(?:password|passwd|pwd)"\s*:\s*")((?:\\.|[^"\\])*)(")"#,
-                Rewrite::KeepJsonEdges,
-            ),
-            (
-                "authority_token",
-                r#"(?i)("(?:session|lease|approval|capability)[-_]?(?:token|id)"\s*:\s*")((?:\\.|[^"\\])*)(")"#,
-                Rewrite::KeepJsonEdges,
-            ),
-            // Generic `key = value` / `key: value` shapes. `[^\s;"']+` stops at
-            // a `;` so connection strings (`...;Password=secret;...`) redact
-            // only the value.
-            (
-                "api_key",
-                r#"(?i)(api[-_]?key\s*[=:]\s*["']?)[^\s;"']+"#,
-                Rewrite::KeepPrefix,
-            ),
-            (
-                "token",
-                r#"(?i)((?:access[-_]?|refresh[-_]?)?token\s*[=:]\s*["']?)[^\s;"']+"#,
-                Rewrite::KeepPrefix,
-            ),
-            (
-                "password",
-                r#"(?i)((?:password|passwd|pwd)\s*[=:]\s*["']?)[^\s;"']+"#,
-                Rewrite::KeepPrefix,
-            ),
-            (
-                "authority_token",
-                r#"(?i)((?:session|lease|approval|capability)[-_]?(?:token|id)\s*[=:]\s*["']?)[^\s;"']+"#,
-                Rewrite::KeepPrefix,
-            ),
-            // Windows user directory: keep `C:\Users\`, redact the account name
-            // segment (stops at the next path separator).
-            (
-                "windows_user_dir",
-                r#"(?i)([A-Z]:\\Users\\)[^\\/:*?"<>|\r\n]+"#,
-                Rewrite::KeepPrefix,
-            ),
-            // SSH private key paths (`~/.ssh/id_rsa`, `C:\Users\x\.ssh\id_ed25519`).
-            (
-                "ssh_key_path",
-                r"(?i)[\w./\\~-]*[\\/]\.ssh[\\/]id_[a-z0-9_]+",
-                Rewrite::Whole,
-            ),
-        ];
-
-        let patterns = specs
-            .into_iter()
-            .map(|(kind, src, rewrite)| Pattern {
-                kind,
-                re: Regex::new(src)
-                    .unwrap_or_else(|e| panic!("redaction pattern `{kind}` is invalid: {e}")),
-                rewrite,
-            })
-            .collect();
-
-        Self { patterns }
+        Self
     }
 }
 
 impl Redactor for RegexRedactor {
     fn redact(&self, input: &str) -> Result<Redacted, RedactionError> {
-        let mut text = input.to_string();
         let mut kinds = Vec::new();
-        for pattern in &self.patterns {
-            // Non-overlapping left-to-right matches == replace_all's behaviour,
-            // so the count and the rewrite agree.
-            let n = pattern.re.find_iter(&text).count();
-            if n == 0 {
-                continue;
-            }
-            text = pattern
-                .re
-                .replace_all(&text, pattern.replacement())
-                .into_owned();
-            for _ in 0..n {
-                kinds.push(pattern.kind.to_string());
-            }
-        }
-        Ok(Redacted { text, kinds })
+        let text = scanner::redact(input, rules::Group::Full, &mut kinds).into_owned();
+        Ok(Redacted {
+            text,
+            kinds: kinds.into_iter().map(str::to_owned).collect(),
+        })
     }
 }
+
+#[cfg(test)]
+mod rule_tests;
 
 #[cfg(test)]
 mod tests {
@@ -246,8 +120,8 @@ mod tests {
             ),
             (
                 "token",
-                "access_token: ghp_ABCDEFG1234567890abcdef",
-                "ghp_ABCDEFG1234567890abcdef",
+                "access_token: abcdefg1234567890abcdef",
+                "abcdefg1234567890abcdef",
             ),
             (
                 "password",

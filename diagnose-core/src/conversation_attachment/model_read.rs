@@ -127,14 +127,26 @@ fn text_page_impl(
         return Err(invalid("Use the image read path"));
     }
     let mut request = input.request()?;
-    part.metadata.verify(&part.content)?;
-    let projected = project_json_part(part, references.as_deref())?;
+    super::read::verify_observed(&part.metadata, &part.content, observation)?;
+    let mut projected = project_json_part(part, references.as_deref())?;
+    // Credentials are hidden in the whole view before search, line split and
+    // paging, so a multi-line key is recognized as one block. Page text is
+    // processed again with the request; that pass can only hide more.
+    let view = std::str::from_utf8(&projected.as_ref().unwrap_or(part).content)
+        .map_err(|_| invalid("Invalid attachment encoding"))?;
+    if let std::borrow::Cow::Owned(redacted) = crate::redaction::redact_model_text(view) {
+        let mut derived = projected.take().unwrap_or_else(|| part.clone());
+        derived.content = redacted.into_bytes();
+        derived.metadata.size_bytes = derived.content.len() as u64;
+        derived.metadata.source_envelope = None;
+        projected = Some(derived);
+    }
     let page_part = projected.as_ref().unwrap_or(part);
     let mut upper = request.max_bytes;
     // Reduce only the new read; never discard an earlier read to make it fit.
     loop {
         request.max_bytes = upper;
-        let mut page = read_page_observed(
+        let mut page = super::read::read_verified_page(
             &page_part.metadata,
             &page_part.content,
             &request,
@@ -227,8 +239,6 @@ fn project_json_part(
     let mut projected = part.clone();
     projected.content = message.text.into_bytes();
     projected.metadata.size_bytes = projected.content.len() as u64;
-    projected.metadata.original_bytes = projected.metadata.size_bytes;
-    projected.metadata.storage_truncated = false;
     // This is a derived local view. The receipt retains the original source
     // proof; its signed label must never be relabelled as the projected bytes.
     projected.metadata.source_envelope = None;
@@ -851,5 +861,183 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn text_attachment(text: String) -> (PreparedAttachment, Input) {
+        let mut delivery = prepare_delivery(
+            &DeliveryIdentity {
+                conversation_id: "run",
+                actor_id: "owner",
+                device_id: "device",
+                message_id: "message",
+                tool_call_id: "call",
+            },
+            vec![OutputPart {
+                name: "result".into(),
+                content: PartContent::Text(text),
+                source_truncated: false,
+            }],
+            1,
+        )
+        .unwrap();
+        let part = delivery.attachments.remove(0);
+        let input = Input {
+            attachment_id: part.metadata.attachment_id.clone(),
+            cursor: None,
+            queries: None,
+            start_line: None,
+            end_line: None,
+            ignore_case: false,
+            before_context: 0,
+            after_context: 0,
+            max_bytes: None,
+        };
+        (part, input)
+    }
+
+    /// Every page of one selection, following cursors.
+    fn all_pages(part: &PreparedAttachment, input: &Input, sizes: &[usize]) -> Vec<ReadPage> {
+        let mut input = input.clone();
+        let mut pages = Vec::new();
+        for index in 0.. {
+            input.max_bytes = Some(sizes[index % sizes.len()]);
+            let (content, _) = text_page(
+                part,
+                &input,
+                "read",
+                1_000_000,
+                &crate::model_observability::tool::ToolObservation::default(),
+            )
+            .unwrap();
+            let page: ReadPage = serde_json::from_str(&content).unwrap();
+            input.cursor = page.cursor.clone();
+            let more = page.has_more;
+            pages.push(page);
+            if !more {
+                break;
+            }
+        }
+        pages
+    }
+
+    fn joined(pages: &[ReadPage]) -> String {
+        pages
+            .iter()
+            .flat_map(|page| page.lines.iter().map(|line| line.text.as_str()))
+            .collect()
+    }
+
+    const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE\nbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQy\nNTUxOQAAACDsecretmiddlelineXYZ0123456\n-----END OPENSSH PRIVATE KEY-----\n";
+
+    fn credential_text() -> String {
+        format!(
+            "{}{KEY}token AKIA{} end\npassword=hunter2\n{}",
+            "filler line before the key\n".repeat(400),
+            "QWER".repeat(4),
+            "filler line after the key\n".repeat(400),
+        )
+    }
+
+    #[test]
+    fn pages_never_carry_credentials_whatever_the_page_size() {
+        let (part, input) = text_attachment(credential_text());
+        for sizes in [&[32768][..], &[7], &[64, 13, 200]] {
+            let pages = all_pages(&part, &input, sizes);
+            let text = joined(&pages);
+            for secret in [
+                "b3BlbnNzaC1rZXkt",
+                "secretmiddleline",
+                "AKIAQWER",
+                "QWERQWER",
+                "hunter2",
+            ] {
+                assert!(!text.contains(secret), "{sizes:?}: {secret}");
+                assert!(
+                    pages
+                        .iter()
+                        .all(|page| page.lines.iter().all(|line| !line.text.contains(secret)))
+                );
+            }
+            // Paging reproduces the derived view exactly.
+            assert_eq!(
+                text,
+                crate::redaction::redact_model_text(&credential_text())
+            );
+            assert!(text.contains("<redacted:private_key>\ntoken <redacted:aws_access_key> end\npassword=<redacted:password>\n"));
+        }
+        // Owner reads keep the original bytes.
+        let mut owner = input.clone();
+        owner.queries = Some(vec!["hunter2".into()]);
+        let owner = read_page(&part.metadata, &part.content, &owner.request().unwrap()).unwrap();
+        assert_eq!(owner.lines[0].text, "password=hunter2\n");
+    }
+
+    #[test]
+    fn line_ranges_and_searches_select_from_the_redacted_view() {
+        let (part, mut input) = text_attachment(credential_text());
+        // The derived view has a single line where the key was.
+        input.start_line = Some(401);
+        input.end_line = Some(402);
+        let text = joined(&all_pages(&part, &input, &[32768]));
+        assert_eq!(
+            text,
+            "<redacted:private_key>\ntoken <redacted:aws_access_key> end\n"
+        );
+        input.start_line = None;
+        input.end_line = None;
+        input.queries = Some(vec!["hunter2".into()]);
+        let pages = all_pages(&part, &input, &[32768]);
+        assert!(pages.iter().all(|page| page.lines.is_empty()));
+        input.queries = Some(vec!["password=hunter2".into(), "password".into()]);
+        let (content, _) = text_page(
+            &part,
+            &input,
+            "search",
+            1_000_000,
+            &crate::model_observability::tool::ToolObservation::default(),
+        )
+        .unwrap();
+        let page: ReadPage = serde_json::from_str(&content).unwrap();
+        assert_eq!(page.lines.len(), 1);
+        assert_eq!(page.lines[0].text, "password=<redacted:password>\n");
+        // The echoed query is hidden when the page is projected for the model.
+        let projected =
+            crate::ui_model_ids::project_request(&crate::seam::ModelRequest::text_only(
+                vec![ChatMessage::tool_result("page", "search", &content)],
+                crate::prompt::ResponseFormatSpec::None,
+            ));
+        assert!(!projected.messages[0].text.contains("hunter2"));
+        let echoed: ReadPage = serde_json::from_str(&projected.messages[0].text).unwrap();
+        assert_eq!(echoed.queries[0], "password=<redacted:password>");
+    }
+
+    #[test]
+    fn a_grown_view_of_a_truncated_attachment_keeps_its_storage_flag() {
+        // Short values grow when replaced, so the view exceeds the storage cap.
+        let text = "password=x\n".repeat(super::super::MAX_TEXT_BYTES / 11 + 10);
+        let (part, mut input) = text_attachment(text);
+        assert!(part.metadata.storage_truncated);
+        let view = crate::redaction::redact_model_text(std::str::from_utf8(&part.content).unwrap())
+            .into_owned();
+        assert!(view.len() > super::super::MAX_TEXT_BYTES);
+        input.max_bytes = Some(32768);
+        let (content, receipt) = text_page(
+            &part,
+            &input,
+            "read",
+            1_000_000,
+            &crate::model_observability::tool::ToolObservation::default(),
+        )
+        .unwrap();
+        let page: ReadPage = serde_json::from_str(&content).unwrap();
+        assert!(page.storage_truncated);
+        assert!(page.has_more);
+        assert!(
+            page.lines
+                .iter()
+                .all(|line| line.text == "password=<redacted:password>\n" || !line.line_complete)
+        );
+        assert_eq!(receipt.projection_version, 2);
+        part.metadata.verify(&part.content).unwrap();
     }
 }

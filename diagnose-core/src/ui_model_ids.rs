@@ -792,7 +792,47 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
         project_tool(tool);
         strip_server_keywords(&mut tool.parameters_schema);
     }
+    // Credentials are hidden last, after every reference has been projected
+    // and every notice appended, so preparation, send checks and the wire
+    // body all see the same text.
+    for message in &mut request.messages {
+        redact_message(message, request.use_case);
+    }
+    for tool in &mut request.tools {
+        redact_tool_descriptions(tool);
+    }
     request
+}
+
+/// Hide credentials in a tool's description and in every `description`
+/// keyword of its schema. Names, enum values and references stay unchanged.
+fn redact_tool_descriptions(tool: &mut crate::chat::ToolSpec) {
+    fn walk(schema: &mut Value) {
+        match schema {
+            Value::Object(map) => {
+                for (key, value) in map.iter_mut() {
+                    match value {
+                        Value::String(text) if key == "description" => {
+                            if let std::borrow::Cow::Owned(redacted) =
+                                crate::redaction::redact_model_text(text)
+                            {
+                                *text = redacted;
+                            }
+                        }
+                        _ => walk(value),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    if let std::borrow::Cow::Owned(redacted) =
+        crate::redaction::redact_model_text(&tool.description)
+    {
+        tool.description = redacted;
+    }
+    walk(&mut tool.parameters_schema);
 }
 
 /// Tell the model which of its input fields the server ignored or treated as
@@ -871,22 +911,43 @@ pub(crate) fn project_result_view(
     }
 }
 
+/// The candidate JSON between the review markers. Quoted evidence may itself
+/// contain the closing marker, so the last one ends the candidate.
+fn candidate_span(text: &str) -> Option<(usize, usize)> {
+    let start = text.find("<candidate_json>")? + "<candidate_json>".len();
+    let end = text[start..].rfind("</candidate_json>")? + start;
+    Some((start, end))
+}
+
+/// Hide credentials in one model-visible message. A review candidate is
+/// scanned as JSON (encoded members such as `action_json` included) and its
+/// wrapper text as plain text.
+fn redact_message(message: &mut ChatMessage, use_case: crate::model_profile::ModelUseCase) {
+    if use_case == crate::model_profile::ModelUseCase::Approval
+        && message.role != ChatRole::Assistant
+        && let Some((start, end)) = candidate_span(&message.text)
+    {
+        let text = &message.text;
+        let parts = [&text[..start], &text[start..end], &text[end..]]
+            .map(crate::redaction::redact_model_text);
+        if parts
+            .iter()
+            .any(|part| matches!(part, std::borrow::Cow::Owned(_)))
+        {
+            let redacted = parts.concat();
+            message.replace_identifiers(redacted);
+        }
+        return;
+    }
+    message.redact_credentials();
+}
+
 fn project_review_message(
     message: &mut ChatMessage,
     references: Option<&crate::ui_references::UiReferenceState>,
     locators: &[crate::result_model_ids::ResultLocator],
 ) {
-    let Some(start) = message
-        .text
-        .find("<candidate_json>")
-        .map(|index| index + "<candidate_json>".len())
-    else {
-        return;
-    };
-    let Some(end) = message.text[start..]
-        .find("</candidate_json>")
-        .map(|index| index + start)
-    else {
+    let Some((start, end)) = candidate_span(&message.text) else {
         return;
     };
     let Ok(mut candidate) = serde_json::from_str::<Value>(&message.text[start..end]) else {
@@ -1013,6 +1074,8 @@ pub fn project_tool(tool: &mut crate::chat::ToolSpec) {
 
 #[cfg(test)]
 mod output_tests;
+#[cfg(test)]
+mod redaction_tests;
 
 #[cfg(test)]
 mod tests {

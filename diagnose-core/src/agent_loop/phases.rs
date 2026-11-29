@@ -1300,6 +1300,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     &result_locators,
                     crate::model_profile::ModelUseCase::Agent,
                 );
+                projected.redact_credentials();
                 crate::thinking_context::project_replay(
                     &mut projected,
                     pinned_context.reasoning_contract,
