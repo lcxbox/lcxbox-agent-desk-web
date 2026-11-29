@@ -15,6 +15,7 @@ use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::interceptor::registry::Registry;
 use webrtc::peer_connection::{RTCPeerConnection, configuration::RTCConfiguration};
 
+use super::frame_timing::{FrameStatsSink, FrameTimingInterceptorBuilder};
 use crate::error::DeskError;
 use crate::model::settings::{Settings, SystemSettings, TraversalMode};
 
@@ -212,6 +213,7 @@ pub(super) fn resolve_ice_timeouts(system: &SystemSettings) -> (Duration, Durati
 pub async fn build_peer_connection(
     ice_servers: Vec<RTCIceServer>,
     settings: &Settings,
+    frame_stats: Arc<FrameStatsSink>,
 ) -> Result<RTCPeerConnection, DeskError> {
     let (ice_disconnected, ice_failed) = resolve_ice_timeouts(&settings.system);
     let mut setting_engine = SettingEngine::default();
@@ -223,6 +225,11 @@ pub async fn build_peer_connection(
     m.register_default_codecs()?;
     let mut registry = Registry::new();
     registry = register_default_interceptors(registry, &mut m)?;
+    // After the defaults, so it wraps the NACK responder and never sees
+    // retransmissions.
+    registry.add(Box::new(FrameTimingInterceptorBuilder {
+        sink: frame_stats,
+    }));
 
     let api = APIBuilder::new()
         .with_setting_engine(setting_engine)

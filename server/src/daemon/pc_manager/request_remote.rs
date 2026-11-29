@@ -222,6 +222,7 @@ pub async fn handle_request_remote(
                 latest_cursor_payload: Arc::clone(&ctx_guard.latest_cursor_payload),
                 clipboard: Arc::clone(&ctx_guard.clipboard_data_channel),
                 file_transfer: Arc::clone(&ctx_guard.file_transfer_data_channel),
+                frame_stats: Arc::clone(&ctx_guard.frame_stats),
             },
             mgr.clone(),
             Arc::clone(&ctx_guard.input_lifecycle),

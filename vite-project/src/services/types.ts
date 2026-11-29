@@ -9227,6 +9227,11 @@ export type KeyboardEventData = {
     */
     alt_key: boolean;
     /**
+     * @description Controller `performance.now()` (ms) when the event was sent; see\n[`MouseEventData::client_time`].
+     * @type number,null, double
+    */
+    client_time?: number | null;
+    /**
      * @description key code, e.g. \"KeyA\", \"Enter\", see https://developer.mozilla.org/zh-CN/docs/Web/API/KeyboardEvent/code#code_values
      * @type string
     */
@@ -11042,6 +11047,11 @@ export type MouseEventData = {
      * @type integer, int32
     */
     buttons: number;
+    /**
+     * @description Controller `performance.now()` (ms) when the event was sent. Only\npresent while the controller samples input-to-display latency; the\nhost never interprets it and only echoes it back to the same controller.
+     * @type number,null, double
+    */
+    client_time?: number | null;
     /**
      * @description The distance that the mouse wheel has been rotated around the X axis (if applicable) when the mouse event was fired.
      * @type number, double

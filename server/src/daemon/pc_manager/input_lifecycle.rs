@@ -169,6 +169,7 @@ mod tests {
                 .send_to_interactive_connection_worker(
                     "controller",
                     ServiceToWorker::MouseInput(desk_ipc_protocol::message::InputPayload {
+                        daemon_rx_us: 0,
                         connection_id: "controller".into(),
                         data: b"down".to_vec(),
                     }),

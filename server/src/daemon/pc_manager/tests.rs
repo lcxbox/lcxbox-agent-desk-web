@@ -480,7 +480,7 @@ fn resolve_ice_timeouts_resolves_each_field_independently() {
 #[tokio::test]
 async fn build_peer_connection_succeeds_with_tightened_ice_timeouts() {
     let settings = Settings::default();
-    let pc = build_peer_connection(vec![], &settings)
+    let pc = build_peer_connection(vec![], &settings, FrameStatsSink::spawn("test".into()))
         .await
         .expect("build_peer_connection must succeed with the daemon defaults");
     // Closing here is best-effort; the test is about the build path,
@@ -717,7 +717,7 @@ fn filter_matches_ipv6_endpoint_string_only() {
 #[tokio::test]
 async fn build_peer_connection_succeeds_with_no_ice_servers() {
     let settings = Settings::default();
-    let pc = build_peer_connection(vec![], &settings)
+    let pc = build_peer_connection(vec![], &settings, FrameStatsSink::spawn("test".into()))
         .await
         .expect("build pc");
     // Just confirm we got a usable handle back; tear down via Drop.
@@ -1020,6 +1020,7 @@ fn pending_request_guard_increments_and_decrements_counter() {
 async fn write_video_frame_unknown_connection_is_silent_noop() {
     let registry = PcRegistry::new();
     let frame = MediaFrame {
+        input_echo: None,
         connection_id: "ghost".into(),
         connection_epoch: "test-epoch".to_string(),
         generation: 1,
@@ -1059,6 +1060,7 @@ async fn write_video_frame_no_track_yet_is_silent_noop() {
     // because no Offer ran (Offer is what populates the tracks in
     // `handle_offer`).
     let frame = MediaFrame {
+        input_echo: None,
         connection_id: "conn-no-track".into(),
         connection_epoch: "test-epoch".to_string(),
         generation: 1,
@@ -1135,6 +1137,7 @@ async fn write_video_frame_paused_p_frame_keeps_flag_set() {
     registry.pause_all_media().await;
 
     let frame = MediaFrame {
+        input_echo: None,
         connection_id: "conn-pause-p".into(),
         connection_epoch: "test-epoch".to_string(),
         generation: 1,
@@ -1185,6 +1188,7 @@ async fn write_video_frame_paused_i_frame_clears_flag() {
     registry.pause_all_media().await;
 
     let frame = MediaFrame {
+        input_echo: None,
         connection_id: "conn-pause-i".into(),
         connection_epoch: epoch,
         generation: 1,
@@ -1492,6 +1496,7 @@ async fn write_video_frame_audio_kind_uses_audio_track_slot() {
         .await
         .expect("create");
     let frame = MediaFrame {
+        input_echo: None,
         connection_id: "conn-audio".into(),
         connection_epoch: "test-epoch".to_string(),
         generation: 1,
@@ -1892,7 +1897,7 @@ async fn local_ice_candidate_forwarder_publishes_ice_candidate_to_outbound() {
 
     let settings = Settings::default();
     let pc = Arc::new(
-        build_peer_connection(vec![], &settings)
+        build_peer_connection(vec![], &settings, FrameStatsSink::spawn("test".into()))
             .await
             .expect("build pc"),
     );
@@ -2951,6 +2956,7 @@ fn classify_dc_label_covers_all_known_labels() {
         classify_dc_label("cursor_sync_event"),
         Some(DcRoute::CursorSync)
     );
+    assert_eq!(classify_dc_label("frame_stats"), Some(DcRoute::FrameStats));
     assert_eq!(classify_dc_label("not-a-real-channel"), None);
 }
 
@@ -2965,26 +2971,33 @@ fn route_to_service_msg_preserves_payload_and_connection_id() {
     let cid = "conn-test";
     let data = vec![1u8, 2, 3, 4];
 
-    match route_to_service_msg(DcRoute::Mouse, cid, data.clone()) {
+    match route_to_service_msg(DcRoute::Mouse, cid, data.clone(), 41) {
         ServiceToWorker::MouseInput(p) => {
             assert_eq!(p.connection_id, cid);
             assert_eq!(p.data, data);
+            assert_eq!(p.daemon_rx_us, 41);
         }
         other => panic!("expected MouseInput, got {other:?}"),
     }
-    match route_to_service_msg(DcRoute::MouseMove, cid, data.clone()) {
-        ServiceToWorker::MouseMoveInput(p) => assert_eq!(p.data, data),
+    match route_to_service_msg(DcRoute::MouseMove, cid, data.clone(), 42) {
+        ServiceToWorker::MouseMoveInput(p) => {
+            assert_eq!(p.data, data);
+            assert_eq!(p.daemon_rx_us, 42);
+        }
         other => panic!("expected MouseMoveInput, got {other:?}"),
     }
-    match route_to_service_msg(DcRoute::Keyboard, cid, data.clone()) {
-        ServiceToWorker::KeyboardInput(p) => assert_eq!(p.data, data),
+    match route_to_service_msg(DcRoute::Keyboard, cid, data.clone(), 43) {
+        ServiceToWorker::KeyboardInput(p) => {
+            assert_eq!(p.data, data);
+            assert_eq!(p.daemon_rx_us, 43);
+        }
         other => panic!("expected KeyboardInput, got {other:?}"),
     }
-    match route_to_service_msg(DcRoute::Clipboard, cid, data.clone()) {
+    match route_to_service_msg(DcRoute::Clipboard, cid, data.clone(), 0) {
         ServiceToWorker::ClipboardWrite(p) => assert_eq!(p.data, data),
         other => panic!("expected ClipboardWrite, got {other:?}"),
     }
-    match route_to_service_msg(DcRoute::Whiteboard, cid, data.clone()) {
+    match route_to_service_msg(DcRoute::Whiteboard, cid, data.clone(), 0) {
         ServiceToWorker::WhiteboardCommand(p) => assert_eq!(p.data, data),
         other => panic!("expected WhiteboardCommand, got {other:?}"),
     }
@@ -2997,7 +3010,7 @@ fn route_to_service_msg_preserves_payload_and_connection_id() {
 #[test]
 #[should_panic(expected = "CursorSync DC has no upstream message variant")]
 fn route_to_service_msg_cursor_sync_panics() {
-    let _ = route_to_service_msg(DcRoute::CursorSync, "c", vec![]);
+    let _ = route_to_service_msg(DcRoute::CursorSync, "c", vec![], 0);
 }
 
 /// FileTransfer rides the dedicated file lane (see
@@ -3011,7 +3024,7 @@ fn route_to_service_msg_cursor_sync_panics() {
 #[test]
 #[should_panic(expected = "FileTransfer is routed through")]
 fn route_to_service_msg_file_transfer_panics() {
-    let _ = route_to_service_msg(DcRoute::FileTransfer, "c", vec![]);
+    let _ = route_to_service_msg(DcRoute::FileTransfer, "c", vec![], 0);
 }
 
 /// `accept_control = false` blocks Mouse / MouseMove / Keyboard
@@ -3480,7 +3493,9 @@ async fn register_data_channel_router_smoke() {
     use crate::model::settings::SharedSettings;
 
     let settings = Settings::default();
-    let pc = build_peer_connection(vec![], &settings).await.expect("pc");
+    let pc = build_peer_connection(vec![], &settings, FrameStatsSink::spawn("test".into()))
+        .await
+        .expect("pc");
     let signaling_state = Arc::new(RwLock::new(SignalingState::default()));
     let cursor_dc = Arc::new(RwLock::new(None));
     let latest_cursor_payload = Arc::new(RwLock::new(None));
@@ -3498,6 +3513,7 @@ async fn register_data_channel_router_smoke() {
             latest_cursor_payload,
             clipboard: clipboard_dc,
             file_transfer: file_transfer_dc,
+            frame_stats: FrameStatsSink::spawn("conn-smoke".into()),
         },
         worker_mgr,
         Arc::new(input_lifecycle::InputLifecycle::new("smoke-epoch".into())),
@@ -4747,6 +4763,7 @@ async fn unsafe_media_worker_stop_fences_input_before_releasing_registry_slot() 
         .send_to_interactive_connection_worker(
             "held",
             ServiceToWorker::KeyboardInput(desk_ipc_protocol::message::InputPayload {
+                daemon_rx_us: 0,
                 connection_id: "held".into(),
                 data: b"down".to_vec(),
             }),
@@ -4864,9 +4881,13 @@ async fn an_mdns_host_candidate_does_not_hold_up_the_signaling_loop() {
     );
 
     // After the remote description: the candidate reaches the ICE agent.
-    let browser = build_peer_connection(vec![], &Settings::default())
-        .await
-        .expect("browser pc");
+    let browser = build_peer_connection(
+        vec![],
+        &Settings::default(),
+        FrameStatsSink::spawn("test".into()),
+    )
+    .await
+    .expect("browser pc");
     let _dc = browser
         .create_data_channel("mdns-test", None)
         .await

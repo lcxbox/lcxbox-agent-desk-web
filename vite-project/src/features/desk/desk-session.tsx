@@ -20,6 +20,7 @@ import { useDeskSignaling } from "./use-desk-signaling"
 import type { SignalingMessage } from "./use-desk-signaling"
 import { useDeskRTC } from "./use-desk-rtc"
 import { useDeskInput } from "./use-desk-input"
+import { useFrameLatency } from "./use-frame-latency"
 import { useMobileDeskInteraction } from "./use-mobile-desk-interaction"
 import { MobileDeskOverlay } from "./mobile-desk-overlay"
 import { lockEscapeKey, unlockKeyboard, isKeyboardLockSupported } from "./fullscreen-keyboard"
@@ -889,6 +890,12 @@ export default function DeskSession({
         peerConnection, mouseChannel, keyboardChannel, mouseMoveChannel,
     });
     const physicalInputAllowed = useCallback(() => isInputAllowed() && !toolbar.isInputSuspended(), [isInputAllowed, toolbar.isInputSuspended]);
+    const frameLatency = useFrameLatency({
+        videoRef,
+        peerConnection,
+        enabled: showStats && isRTCConnected && hasControl,
+        resetKey: rtcStats.videoCodec,
+    });
     const { sendKeyboardEvents, sendMouseIntent, releaseAllInputs, releaseForLayout } = useDeskInput({
         videoRef,
         mouseChannel,
@@ -903,6 +910,7 @@ export default function DeskSession({
         onPointerPosition: mobileInteraction.onPointerPosition,
         onRelease: mobileInteraction.onRelease,
         remapCtrlToCommand: macKeyboardMappingController !== undefined,
+        stampInputTime: frameLatency.stamping,
     });
     releaseInputsRef.current = releaseAllInputs;
     const fileUpload = useDeskFileUpload({ channel: fileTransferChannel, platform: initData?.operation_system,
@@ -2146,6 +2154,7 @@ export default function DeskSession({
                                 onClose={() => setShowStats(false)}
                                 qualityAdjustmentCount={qualityAdjustmentCountRef.current}
                                 rtcStats={rtcStats}
+                                inputLatency={frameLatency.reading}
                             />
                         )}
 

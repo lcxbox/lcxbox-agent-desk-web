@@ -216,6 +216,7 @@ async fn interactive_route_switches_per_desktop_but_session_resources_stay_on_de
         .send_to_interactive_connection_worker(
             "connection-7",
             ServiceToWorker::MouseInput(desk_ipc_protocol::message::InputPayload {
+                daemon_rx_us: 0,
                 connection_id: "connection-7".to_string(),
                 data: vec![1],
             }),
@@ -239,6 +240,7 @@ async fn interactive_route_switches_per_desktop_but_session_resources_stay_on_de
             .send_to_interactive_connection_worker(
                 "connection-7",
                 ServiceToWorker::MouseInput(desk_ipc_protocol::message::InputPayload {
+                    daemon_rx_us: 0,
                     connection_id: "connection-7".to_string(),
                     data: vec![9],
                 }),
@@ -263,6 +265,7 @@ async fn interactive_route_switches_per_desktop_but_session_resources_stay_on_de
         .send_to_interactive_connection_worker(
             "connection-7",
             ServiceToWorker::KeyboardInput(desk_ipc_protocol::message::InputPayload {
+                daemon_rx_us: 0,
                 connection_id: "connection-7".to_string(),
                 data: vec![2],
             }),
@@ -857,6 +860,7 @@ mod lanes {
 
     fn key_frame(connection_id: &str) -> MediaFrame {
         MediaFrame {
+            input_echo: None,
             connection_id: connection_id.into(),
             connection_epoch: "test-epoch".to_string(),
             generation: 1,

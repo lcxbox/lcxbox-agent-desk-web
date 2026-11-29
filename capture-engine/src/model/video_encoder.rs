@@ -47,6 +47,14 @@ pub trait VideoEncoder {
     fn set_bitrate_cap(&mut self, _cap_kbps: Option<u32>) -> bool {
         false
     }
+
+    /// Whether every `encode` call returns the picture for exactly the frame
+    /// it was given: no lookahead, reordering or output delayed to a later
+    /// call. Callers rely on this to attribute an output to its input frame;
+    /// encoders that cannot guarantee it keep the default `false`.
+    fn is_zero_delay(&self) -> bool {
+        false
+    }
 }
 
 #[derive(EnumIter, IntoStaticStr, EnumString, Debug, Clone, Copy, Default)]

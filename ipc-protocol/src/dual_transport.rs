@@ -605,6 +605,7 @@ mod tests {
             kind: MediaFrameKind::VideoP,
             codec: MediaCodec::H264,
             payload: vec![0u8; payload_bytes],
+            input_echo: None,
         }
     }
     fn make_video_i(seq: u64, payload_bytes: usize) -> MediaFrame {
@@ -735,6 +736,55 @@ mod tests {
         assert_eq!(r1.seq, 1);
         assert_eq!(r1.kind, MediaFrameKind::VideoI);
         assert_eq!(r1.payload.len(), 4096);
+    }
+
+    /// The input echo survives both media transports unchanged, present or
+    /// absent, and the daemon's input stamp survives both event transports.
+    #[tokio::test]
+    async fn input_echo_and_daemon_stamp_round_trip_on_both_transports() {
+        let echo = crate::message::InputEcho {
+            client_time: 1234.5,
+            daemon_rx_us: 987_654_321,
+        };
+        let echoed = MediaFrame {
+            input_echo: Some(echo),
+            ..make_video_i(1, 16)
+        };
+        let plain = make_video_p(2, 16);
+
+        let (in_tx, mut in_rx) = inprocess::make_media();
+        in_tx.send_frame(echoed.clone()).await.unwrap();
+        in_tx.send_frame(plain.clone()).await.unwrap();
+        assert_eq!(in_rx.recv_frame().await.unwrap().input_echo, Some(echo));
+        assert_eq!(in_rx.recv_frame().await.unwrap().input_echo, None);
+
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let framed_tx = framed::spawn_media_sender(a);
+        let mut framed_rx = framed::make_media_receiver(b);
+        framed_tx.send_frame(echoed).await.unwrap();
+        framed_tx.send_frame(plain).await.unwrap();
+        assert_eq!(framed_rx.recv_frame().await.unwrap().input_echo, Some(echo));
+        assert_eq!(framed_rx.recv_frame().await.unwrap().input_echo, None);
+
+        let input = || {
+            ServiceToWorker::MouseMoveInput(crate::message::InputPayload {
+                connection_id: "c1".into(),
+                data: b"{}".to_vec(),
+                daemon_rx_us: 42,
+            })
+        };
+        let stamp = |message: Option<ServiceToWorker>| match message {
+            Some(ServiceToWorker::MouseMoveInput(payload)) => payload.daemon_rx_us,
+            other => panic!("unexpected {other:?}"),
+        };
+        let (e_tx, mut e_rx) = inprocess::make_event::<ServiceToWorker>();
+        e_tx.send(input()).await.unwrap();
+        assert_eq!(stamp(e_rx.recv().await), 42);
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let e_tx = framed::spawn_event_sender::<_, ServiceToWorker>(a);
+        let mut e_rx = framed::make_event_receiver::<_, ServiceToWorker>(b);
+        e_tx.send(input()).await.unwrap();
+        assert_eq!(stamp(e_rx.recv().await), 42);
     }
 
     #[tokio::test]
@@ -878,6 +928,7 @@ mod tests {
             kind: MediaFrameKind::VideoI,
             codec: MediaCodec::H264,
             payload: payload.clone(),
+            input_echo: None,
         };
         sender.send_frame(frame).await.expect("send");
         let received = receiver.recv_frame().await.expect("recv");

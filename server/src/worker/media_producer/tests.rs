@@ -1977,6 +1977,7 @@ fn shared_frame_sized(width: u32, height: u32) -> SharedFrame {
         cursor_update: None,
         source_generation: 1,
         display_info: DisplayInfo::default(),
+        capture_started: std::time::Instant::now(),
     }
 }
 
@@ -2152,4 +2153,153 @@ fn a_start_media_for_another_epoch_replaces_whatever_its_generations() {
     assert!(matches!(result, StartMediaResult::Accepted(_)));
     let map = producer.inner.lock().unwrap();
     assert_eq!(map["resumed"].start_payload.connection_epoch, "e2");
+}
+
+fn input_echo(client_time: f64) -> InputEcho {
+    InputEcho {
+        client_time,
+        daemon_rx_us: 1,
+    }
+}
+
+fn echo_slot_and_generation(producer: &MediaProducer) -> (Arc<EchoSlot>, u64) {
+    let map = producer.inner.lock().unwrap();
+    let task = &map["resumed"];
+    (Arc::clone(&task.input_echo), task.generation)
+}
+
+/// A frame captured "now" with a fresh clock; inputs registered just before
+/// are older than it.
+fn take_now(slot: &EchoSlot, generation: u64) -> Option<InputEcho> {
+    let now = std::time::Instant::now();
+    slot.take(generation, now, now)
+}
+
+/// Settings-driven video restarts go through `apply_media_settings`. The
+/// replaced thread's generation can no longer take input registered after
+/// the restart, and the input registered before it is dropped.
+#[test]
+fn a_video_restart_rebinds_the_echo_slot_to_the_new_thread() {
+    let (sender, _rx) = inprocess::make_media();
+    let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
+    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let _ = producer.start_media_with(idle_start_payload("e1", 1, 1), |_| {});
+    let (slot, old_generation) = echo_slot_and_generation(&producer);
+    producer.register_input_echo("resumed", input_echo(1.0));
+
+    let mut restarted = idle_start_payload("e1", 2, 1);
+    // An unknown capture backend makes the new video thread exit at once.
+    restarted.image_capture = "no-such-backend".into();
+    producer.apply_media_settings(ApplyMediaSettingsPayload {
+        source_request_id: None,
+        connection_id: "resumed".into(),
+        connection_epoch: "e1".into(),
+        media_kind: MediaKind::Video,
+        action: MediaSettingsAction::Restart {
+            current_generation: 1,
+            new_generation: 2,
+            settings: restarted,
+        },
+    });
+    let (same_slot, new_generation) = echo_slot_and_generation(&producer);
+    assert!(Arc::ptr_eq(&slot, &same_slot));
+    assert_ne!(old_generation, new_generation);
+    assert_eq!(
+        take_now(&slot, new_generation),
+        None,
+        "pre-restart input dropped"
+    );
+
+    producer.register_input_echo("resumed", input_echo(2.0));
+    assert_eq!(take_now(&slot, old_generation), None, "replaced thread");
+    assert_eq!(take_now(&slot, new_generation), Some(input_echo(2.0)));
+}
+
+/// The display-change retry only restarts a video thread that already exited
+/// blocked; the restart still drops the waiting input and rebinds the slot.
+#[test]
+fn a_blocked_video_retry_rebinds_the_echo_slot() {
+    let (sender, _rx) = inprocess::make_media();
+    let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
+    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let _ = producer.start_media_with(idle_start_payload("e1", 1, 1), |_| {});
+    {
+        let mut map = producer.inner.lock().unwrap();
+        let task = map.get_mut("resumed").unwrap();
+        task.start_payload.start_video = true;
+        task.start_payload.image_capture = "no-such-backend".into();
+        task.video_state
+            .store(VIDEO_STATE_BLOCKED, Ordering::Release);
+        let exited = thread::spawn(|| {});
+        while !exited.is_finished() {
+            thread::yield_now();
+        }
+        task.video_handle = Some(exited);
+    }
+    let (slot, old_generation) = echo_slot_and_generation(&producer);
+    producer.register_input_echo("resumed", input_echo(1.0));
+
+    assert_eq!(
+        producer.retry_blocked_video_after_display_change(|_, _| {}),
+        1
+    );
+    let (_, new_generation) = echo_slot_and_generation(&producer);
+    assert_ne!(old_generation, new_generation);
+    assert_eq!(
+        take_now(&slot, new_generation),
+        None,
+        "pre-retry input dropped"
+    );
+    producer.register_input_echo("resumed", input_echo(2.0));
+    assert_eq!(take_now(&slot, new_generation), Some(input_echo(2.0)));
+}
+
+/// A retarget is StopMedia + StartMedia: the new pipeline gets its own slot,
+/// so a late-exiting old thread never sees input registered afterwards.
+#[test]
+fn a_restarted_connection_keeps_new_input_away_from_the_old_thread() {
+    let (sender, _rx) = inprocess::make_media();
+    let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
+    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let _ = producer.start_media_with(idle_start_payload("e1", 1, 1), |_| {});
+    let (old_slot, old_generation) = echo_slot_and_generation(&producer);
+
+    producer.stop_media(&StopMediaPayload {
+        connection_id: "resumed".into(),
+        connection_epoch: "e1".into(),
+    });
+    let _ = producer.start_media_with(idle_start_payload("e1", 2, 2), |_| {});
+    let (new_slot, new_generation) = echo_slot_and_generation(&producer);
+    producer.register_input_echo("resumed", input_echo(3.0));
+
+    assert_eq!(take_now(&old_slot, old_generation), None);
+    assert_eq!(take_now(&new_slot, new_generation), Some(input_echo(3.0)));
+}
+
+#[test]
+fn releasing_control_clears_the_waiting_input_of_that_epoch_only() {
+    let (sender, _rx) = inprocess::make_media();
+    let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
+    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let _ = producer.start_media_with(idle_start_payload("e2", 1, 1), |_| {});
+    let (slot, generation) = echo_slot_and_generation(&producer);
+
+    producer.register_input_echo("resumed", input_echo(1.0));
+    producer.clear_input_echo("resumed", "e1");
+    assert_eq!(
+        take_now(&slot, generation),
+        Some(input_echo(1.0)),
+        "stale epoch"
+    );
+
+    producer.register_input_echo("resumed", input_echo(2.0));
+    producer.clear_input_echo("resumed", "e2");
+    assert_eq!(take_now(&slot, generation), None);
+
+    producer.register_input_echo("resumed", input_echo(3.0));
+    assert_eq!(
+        take_now(&slot, generation),
+        Some(input_echo(3.0)),
+        "regained control"
+    );
 }
