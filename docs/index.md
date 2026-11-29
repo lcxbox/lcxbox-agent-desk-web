@@ -34,7 +34,7 @@ features:
     linkText: Streaming
   - icon: 🔒
     title: Security-First
-    details: Server-side authority, fail-closed redaction, server-only API keys, and metadata-only audit trails. Built for trust from the ground up.
+    details: Server-side authority, credentials replaced before any model request, server-only API keys, and metadata-only audit trails. Built for trust from the ground up.
     link: /security/ai-security-model
     linkText: Security Model
   - icon: 🖥️

@@ -20,7 +20,7 @@ Daemon and worker use three independent transports: a bidirectional event pipe f
 
 ![AI diagnostics and approved execution flow](/architecture/ai-diagnostics.svg)
 
-The central orchestrator runs **collect → redact → model → render** and fails closed on edge redaction. A model may suggest a command, but only the authenticated owner can approve the exact preview; the host receives a sealed plan and revalidates it before execution. The MCP service remains read-only. See the [AI Security Model](/security/ai-security-model).
+The central orchestrator runs **collect → redact → model → render**: the edge redacts command output and logs and returns an error if that fails, and the orchestrator replaces recognizable credentials in every model request before sending it. A command that matches a command template runs directly; any other command needs the session's approval mode to allow it (owner approval, approval AI review, or a session the owner set to need no approval). The host receives a sealed plan and revalidates it before execution. The MCP service remains read-only. See the [AI Security Model](/security/ai-security-model).
 
 ## Tech Stack
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="760" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
   <title id="title">LCXBOX Agent Desk 中心化 AI 诊断与审批执行</title>
-  <desc id="desc">中心信令大脑编排有边界的模型调用；瘦被控端在本地采集并严格脱敏证据。每个动作须按会话审批模式获批（默认 AI 审批，需要时由 owner 决定），再经服务端冻结 argv 计划和被控端复校后才会执行。</desc>
+  <desc id="desc">中心信令大脑编排有边界的模型调用；瘦被控端在本地采集证据并对命令输出和日志脱敏，每次模型请求前再替换可识别的凭据。每个动作须按会话审批模式获批（默认 AI 审批，需要时由 owner 决定），再经服务端冻结 argv 计划和被控端复校后才会执行。</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#0b1020"/><stop offset="1" stop-color="#111b33"/></linearGradient>
     <linearGradient id="central" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#312e81"/><stop offset="1" stop-color="#1e1b4b"/></linearGradient>
@@ -48,7 +48,7 @@
 
   <rect x="902" y="401" width="142" height="25" rx="12.5" fill="#164e3b"/><circle cx="920" cy="413.5" r="5" fill="#34d399"/><text x="933" y="418" class="tag" fill="#a7f3d0">瘦被控端</text>
   <rect x="902" y="443" width="236" height="58" rx="13" fill="#0f2e2a" stroke="#10b981" stroke-opacity=".55"/><circle cx="923" cy="472" r="13" fill="#047857"/><text x="919" y="476" class="step">1</text><text x="946" y="468" class="label">只读采集</text><text x="946" y="487" class="muted">系统 · 进程 · 端口 · 日志</text>
-  <rect x="902" y="514" width="236" height="52" rx="13" fill="#12342f" stroke="#34d399" stroke-opacity=".6"/><circle cx="923" cy="540" r="13" fill="#059669"/><text x="919" y="544" class="step">2</text><text x="946" y="536" class="label">本地严格脱敏</text><text x="946" y="555" class="muted">任一步失败即阻断请求</text>
+  <rect x="902" y="514" width="236" height="52" rx="13" fill="#12342f" stroke="#34d399" stroke-opacity=".6"/><circle cx="923" cy="540" r="13" fill="#059669"/><text x="919" y="544" class="step">2</text><text x="946" y="536" class="label">本地脱敏</text><text x="946" y="555" class="muted">失败则不返回结果</text>
   <rect x="902" y="580" width="236" height="54" rx="13" fill="#2f291b" stroke="#fbbf24" stroke-opacity=".65"/><circle cx="923" cy="607" r="13" fill="#b45309"/><text x="919" y="611" class="step">3</text><text x="946" y="603" class="label">复校并执行</text><text x="946" y="622" class="muted">风险上限 · 计划字段比对</text>
 
   <!-- 数据流 -->

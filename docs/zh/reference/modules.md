@@ -4,8 +4,9 @@ Rust workspace 拆分为若干聚焦的 crate，外加前端与 Tauri 壳。
 
 | 模块 | 角色 |
 |---|---|
-| `server/` | Desk server：REST API（Actix-Web）、WebRTC、设置、文件/终端管理（支持 ServiceDaemon 与 SessionWorker 模式）。AI 诊断编排器在 `server/src/diagnose/`（采集 → 脱敏 → 模型 → 渲染），模型适配在 `server/src/diagnose/model/`（`openai.rs` / `anthropic.rs`）。 |
-| `signal/` | 信令服务器 + TURN。 |
+| `server/` | Desk server：REST API（Actix-Web）、WebRTC、设置、文件/终端管理（支持 ServiceDaemon 与 SessionWorker 模式）。在 AI 诊断中负责采集证据、在设备端对命令输出和日志脱敏，并执行获批的命令。 |
+| `signal/` | 信令服务器 + TURN，以及中心 AI 编排器；OpenAI 兼容与 Anthropic 接口的模型适配在 `signal/src/model_dial.rs`。 |
+| `diagnose-core/` | 与模型无关的 AI 智能体逻辑（`desk-diagnose-core`），供信令服务器与 Manager 共用，包括模型请求中的凭据替换。 |
 | `signal-facade/` | 共享的信令协议模型。 |
 | `turn/` | TURN / STUN 服务（与信令服务器捆绑）。 |
 | `vite-project/` | React 19 + TanStack Query 前端——管理 UI 与 Web 控制端（含 AI 设置页与诊断面板）。 |

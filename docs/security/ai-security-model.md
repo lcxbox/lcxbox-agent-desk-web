@@ -128,9 +128,26 @@ Idle-session retention removes the session and its action results, dispatch bind
 
 Snapshot reads and background-task stops can recover an offline target using the original opaque `sessionId` returned by a snapshot or history. This only locates the original actor/device session; the store still validates that subject and its persisted state. A known non-host connection is rejected, and recovery never authorizes a new turn, grants permission or redirects a stop to a new connection. Native foreground polling and duplicate-stop guards do not imply process-recreation or real-device lifecycle acceptance.
 
-## Redaction Fails Closed
+## Credentials Are Kept Away from the Model {#credential-redaction}
 
-The pipeline runs **collect → redact → model → render**. Collection and redaction happen on the **edge device**; the model call happens **centrally**. If redaction fails, the edge returns an error and the central brain aborts **before** the model is called. Evidence (with raw screenshot bytes stripped) is always redacted before it leaves the host or reaches the model.
+Credentials are removed in two layers:
+
+- **On the device**: command output, logs and terminal snapshots are redacted before they are returned. If this redaction fails, the device returns an error instead of the result, and nothing is sent to the model.
+- **Before every model request**: the central brain replaces recognizable credentials in each request to an AI model with placeholders such as `<redacted:jwt>` before the request leaves the service. This applies to every request, including approval AI reviews, context compression, subagents and the terminal AI, and covers device results, files, attachments, your messages, conversation summaries and tool descriptions. The model's own earlier replies are replayed unchanged.
+
+Credentials are recognized by format and field name: PEM private keys (also base64-encoded or cut off), cloud access keys, platform tokens such as GitHub, GitLab, Slack, OpenAI, Anthropic and Stripe tokens, JWTs, `Bearer` and cookie values, passwords in URLs, sensitive variables in `.env` and `export` lines, and credential fields such as `password`, `api_key`, `client_secret` or `*_token` in JSON, `key=value` and `key: value` text, including JSON nested inside strings.
+
+**Credential files.** When the agent reads a known credential file with the text-reading tool, the device returns a refusal instead of the content. This covers SSH private keys under `~/.ssh`, `*.pem` and `*.ppk` files, SSH host keys, `~/.aws/credentials`, `~/.kube/config`, gcloud and Azure credential caches, `~/.docker/config.json`, `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`, `~/.gnupg`, `.env` files (sample files such as `.env.example` excepted), `/etc/shadow`, and any file whose content contains a private key. Commands still run: listing `~/.ssh` or printing a public key fingerprint is not blocked because it names a key file such as `id_rsa`, and its output passes through both layers above.
+
+**Placeholders cannot be restored.** The device refuses commands, file edits and new files that contain a `<redacted:` placeholder; the original file is left unchanged. The approval AI also sees actions with credential values hidden. Identical placeholders do not mean identical values, and when a decision depends on a hidden value, the approval AI denies the action and says why.
+
+Recognition is best effort:
+
+- Values with no recognizable format or field name are not detected, for example a bare password on its own line or a plain value in a JSON member named just `token`.
+- Text in screenshots and document preview images is not recognized.
+- In line-by-line results such as logs, a private key spanning several lines is recognized only at its first and last lines.
+- A file or folder whose name looks like a credential is shown with a placeholder and cannot be selected by that displayed name.
+- An exact-text edit of a JSON string that contains a credential can fail to match; a little extra text near attachment page boundaries may also be hidden.
 
 ## API Keys Are Server-Side Secrets
 
