@@ -52,7 +52,10 @@ impl ModelSeam for MeteredModel {
             .for_request(request)
             .map_err(|error| error.agent_error())?
             .authorize_request(request.clone())
-            .map_err(|error| error.agent_error())?;
+            .map_err(|error| {
+                log::warn!("[ai-agent] model egress denied: {error}");
+                error.agent_error()
+            })?;
         self.inner.prepare_request(&authorized.request)
     }
     fn context_planning_options(
@@ -82,7 +85,10 @@ impl ModelSeam for MeteredModel {
             .for_request(request)
             .map_err(|error| error.agent_error())?
             .authorize_request(request.clone())
-            .map_err(|error| error.agent_error())?;
+            .map_err(|error| {
+                log::warn!("[ai-agent] model egress denied: {error}");
+                error.agent_error()
+            })?;
         self.inner
             .model_input_token_upper_bound(&authorized.request)
     }
