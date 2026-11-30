@@ -133,26 +133,20 @@ fn vpx_output_timestamps(codec: vpx_encode::VideoCodecId, calls: i64) -> (bool, 
     (encoder.is_zero_delay(), outputs)
 }
 
-#[test]
-fn vp8_returns_the_frame_it_was_given() {
-    let (zero_delay, outputs) = vpx_output_timestamps(vpx_encode::VideoCodecId::VP8, 30);
+fn assert_vpx_returns_the_frame_it_was_given(codec: vpx_encode::VideoCodecId) {
+    let (zero_delay, outputs) = vpx_output_timestamps(codec, 30);
     assert!(zero_delay);
     for (i, packets) in outputs.iter().enumerate() {
         assert_eq!(packets, &vec![i as i64], "call {i}");
     }
 }
 
-/// VP9 keeps libvpx's default look-ahead, so a call returns a frame
-/// submitted many calls earlier. If this starts failing because VP9 now
-/// answers each call with its own frame, it can be marked zero-delay.
 #[test]
-fn vp9_holds_frames_back_and_is_not_zero_delay() {
-    let (zero_delay, outputs) = vpx_output_timestamps(vpx_encode::VideoCodecId::VP9, 30);
-    assert!(!zero_delay);
-    assert!(outputs[0].is_empty(), "the first call returns nothing");
-    let first_output = outputs
-        .iter()
-        .position(|p| !p.is_empty())
-        .expect("VP9 eventually emits");
-    assert_eq!(outputs[first_output], vec![0], "output trails the input");
+fn vp8_returns_the_frame_it_was_given() {
+    assert_vpx_returns_the_frame_it_was_given(vpx_encode::VideoCodecId::VP8);
+}
+
+#[test]
+fn vp9_returns_the_frame_it_was_given() {
+    assert_vpx_returns_the_frame_it_was_given(vpx_encode::VideoCodecId::VP9);
 }
