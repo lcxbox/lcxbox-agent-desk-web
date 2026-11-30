@@ -540,8 +540,12 @@ pub async fn claim_permission_review(
         )
     })
     .await?;
+    // The first attempt carries no format feedback; its text matches the
+    // attempt state reserved below.
     let reserved_tokens = desk_diagnose_core::approval_usage::reviewer_token_reservation(
-        &authorized.prompt,
+        &authorized
+            .model_request_for_attempt(candidate, &Default::default())
+            .map_err(|_| invalid())?,
         u64::try_from(config.gateway.max_context_bytes.ok_or_else(|| invalid())?)
             .map_err(|_| invalid())?,
         u64::try_from(config.gateway.runtime_max_output_tokens).map_err(|_| invalid())?,

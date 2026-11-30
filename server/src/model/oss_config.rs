@@ -28,6 +28,7 @@ impl ConfigPersistence for FileSettings {
 
 pub async fn context(settings: Arc<SharedSettings>) -> Result<Arc<ConfigContext>, DbErr> {
     let initial = settings.read().await.global_config.clone();
+    desk_signal::redaction_rules_config::install_loaded(&initial);
     ConfigContext::new(
         initial,
         Arc::new(FileSettings {

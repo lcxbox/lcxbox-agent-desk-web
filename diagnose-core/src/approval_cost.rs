@@ -54,13 +54,13 @@ impl ApprovalTokenPrices {
 /// byte bound for input tokens, wire framing, and the configured runtime output
 /// budget. Oversized requests fail before any provider dial.
 pub fn reviewer_reservation(
-    authorized_prompt: &str,
+    request: &crate::seam::ModelRequest,
     prices: ApprovalTokenPrices,
     model_context_bytes: u64,
     runtime_max_output_tokens: u64,
 ) -> Option<(u64, u64)> {
     let tokens = crate::approval_usage::reviewer_token_reservation(
-        authorized_prompt,
+        request,
         model_context_bytes,
         runtime_max_output_tokens,
     )?;
@@ -177,8 +177,13 @@ mod tests {
             }),
             None
         );
-        let (reserved_tokens, reserved_cost) =
-            reviewer_reservation("review", prices, 32_768, 128_000).unwrap();
+        let (reserved_tokens, reserved_cost) = reviewer_reservation(
+            &crate::approval_usage::review_request("review"),
+            prices,
+            32_768,
+            128_000,
+        )
+        .unwrap();
         assert!(reserved_tokens > 128_000);
         assert!(
             reserved_cost
@@ -190,7 +195,15 @@ mod tests {
                     })
                     .unwrap()
         );
-        assert!(reviewer_reservation("review", prices, 100, 128_000).is_none());
+        assert!(
+            reviewer_reservation(
+                &crate::approval_usage::review_request("review"),
+                prices,
+                100,
+                128_000
+            )
+            .is_none()
+        );
     }
     #[test]
     fn runtime_output_budget_is_reserved_at_the_output_price() {
@@ -200,14 +213,40 @@ mod tests {
             cache_read_micros_per_million: 1_000_000,
             cache_write_micros_per_million: 1_000_000,
         };
-        let (small_tokens, small_cost) =
-            reviewer_reservation("review", prices, 32_768, 2048).unwrap();
-        let (large_tokens, large_cost) =
-            reviewer_reservation("review", prices, 32_768, 128_000).unwrap();
+        let (small_tokens, small_cost) = reviewer_reservation(
+            &crate::approval_usage::review_request("review"),
+            prices,
+            32_768,
+            2048,
+        )
+        .unwrap();
+        let (large_tokens, large_cost) = reviewer_reservation(
+            &crate::approval_usage::review_request("review"),
+            prices,
+            32_768,
+            128_000,
+        )
+        .unwrap();
         assert_eq!(large_tokens - small_tokens, 128_000 - 2048);
         assert_eq!(large_cost - small_cost, 2 * (128_000 - 2048));
-        assert!(reviewer_reservation("review", prices, 32_768, 0).is_none());
-        assert!(reviewer_reservation("review", prices, 32_768, u64::MAX).is_none());
+        assert!(
+            reviewer_reservation(
+                &crate::approval_usage::review_request("review"),
+                prices,
+                32_768,
+                0
+            )
+            .is_none()
+        );
+        assert!(
+            reviewer_reservation(
+                &crate::approval_usage::review_request("review"),
+                prices,
+                32_768,
+                u64::MAX
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -281,11 +320,33 @@ mod tests {
             }),
             None
         );
-        let (tokens, cost) = reviewer_reservation("review", free, 32_768, 2048).unwrap();
+        let (tokens, cost) = reviewer_reservation(
+            &crate::approval_usage::review_request("review"),
+            free,
+            32_768,
+            2048,
+        )
+        .unwrap();
         assert!(tokens > 2048);
         assert_eq!(cost, 0);
-        assert!(reviewer_reservation("review", free, 32_768, 0).is_none());
-        assert!(reviewer_reservation("review", free, 100, 2048).is_none());
+        assert!(
+            reviewer_reservation(
+                &crate::approval_usage::review_request("review"),
+                free,
+                32_768,
+                0
+            )
+            .is_none()
+        );
+        assert!(
+            reviewer_reservation(
+                &crate::approval_usage::review_request("review"),
+                free,
+                100,
+                2048
+            )
+            .is_none()
+        );
 
         let input_only = ApprovalTokenPrices {
             input_micros_per_million: 1_000_000,

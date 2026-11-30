@@ -111,6 +111,7 @@ pub(super) async fn apply_checkpoint(
         compression_identity: None,
         issue_reply: None,
         caller_output_hard_cap: Some(i64::from(plan.policy.summary_max_output_tokens)),
+        custom_redaction: crate::redaction::custom::installed(),
     });
     let _observation_preflight =
         crate::model_observability::PreflightObservation::new(request.observation.clone());

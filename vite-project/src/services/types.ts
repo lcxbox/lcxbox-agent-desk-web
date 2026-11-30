@@ -8815,6 +8815,38 @@ export type InstallServiceRequest = {
     install_path?: string | null;
 };
 
+export const redactionRuleErrorReasonEnum = {
+    too_many_rules: "too_many_rules",
+    invalid_kind: "invalid_kind",
+    kind_matches_builtin: "kind_matches_builtin",
+    pattern_too_long: "pattern_too_long",
+    invalid_pattern: "invalid_pattern",
+    pattern_too_large: "pattern_too_large",
+    pattern_too_short: "pattern_too_short",
+    invalid_field: "invalid_field",
+    duplicate_field: "duplicate_field",
+    reserved_field: "reserved_field"
+} as const;
+
+export type RedactionRuleErrorReasonEnumKey = (typeof redactionRuleErrorReasonEnum)[keyof typeof redactionRuleErrorReasonEnum];
+
+export type RedactionRuleErrorReason = RedactionRuleErrorReasonEnumKey;
+
+/**
+ * @description The refused rule: `ruleIndex` is zero-based and absent for errors about\nthe whole set.
+*/
+export type InvalidRedactionRuleDto = {
+    /**
+     * @type string
+    */
+    reason: RedactionRuleErrorReason;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    ruleIndex?: number | null;
+};
+
 export const issueSourceAccessEnum = {
     open: "open",
     paused: "paused",
@@ -11507,6 +11539,52 @@ export type RecoveryLocation = {
      * @type string,null
     */
     config_file?: string | null;
+};
+
+export const redactionMatchTypeEnum = {
+    pattern: "pattern",
+    field: "field"
+} as const;
+
+export type RedactionMatchTypeEnumKey = (typeof redactionMatchTypeEnum)[keyof typeof redactionMatchTypeEnum];
+
+export type RedactionMatchType = RedactionMatchTypeEnumKey;
+
+export type RedactionRuleDto = {
+    /**
+     * @description Placeholder kind: `<redacted:{kind}>`.
+     * @type string
+    */
+    kind: string;
+    /**
+     * @type string
+    */
+    matchType: RedactionMatchType;
+    /**
+     * @description The pattern or the field name.
+     * @type string
+    */
+    value: string;
+};
+
+export type RedactionRulesDto = {
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    revision: number;
+    /**
+     * @type array
+    */
+    rules: RedactionRuleDto[];
+};
+
+/**
+ * @description A save result: the saved rules, or the rule that failed validation.
+*/
+export type RedactionRulesUpdateDto = {
+    invalidRule?: (null | InvalidRedactionRuleDto);
+    rules?: (null | RedactionRulesDto);
 };
 
 export type RedeemCodeParams = {
@@ -16029,6 +16107,58 @@ export type RestResponseRecoveryLocation = {
          * @type string,null
         */
         config_file?: string | null;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseRedactionRulesDto = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        revision: number;
+        /**
+         * @type array
+        */
+        rules: RedactionRuleDto[];
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseRedactionRulesUpdateDto = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @description A save result: the saved rules, or the rule that failed validation.
+     * @type object | undefined
+    */
+    data?: {
+        invalidRule?: (null | InvalidRedactionRuleDto);
+        rules?: (null | RedactionRulesDto);
     };
     /**
      * @type string,null
@@ -20650,6 +20780,18 @@ export type UpdateGoalBudgetPolicy = {
     ownerQuestionTimeoutMs: number;
 };
 
+export type UpdateRedactionRulesRequest = {
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    expectedRevision: number;
+    /**
+     * @type array
+    */
+    rules: RedactionRuleDto[];
+};
+
 export type UpdateScheduleBudgetPolicy = {
     /**
      * @minLength 0
@@ -21212,6 +21354,27 @@ export type TestIssueConnectionMutationResponse = TestIssueConnection200;
 export type TestIssueConnectionMutation = {
     Response: TestIssueConnection200;
     PathParams: TestIssueConnectionPathParams;
+    Errors: any;
+};
+
+export type GetRedactionRules200 = RestResponseRedactionRulesDto;
+
+export type GetRedactionRulesQueryResponse = GetRedactionRules200;
+
+export type GetRedactionRulesQuery = {
+    Response: GetRedactionRules200;
+    Errors: any;
+};
+
+export type UpdateRedactionRules200 = RestResponseRedactionRulesUpdateDto;
+
+export type UpdateRedactionRulesMutationRequest = UpdateRedactionRulesRequest;
+
+export type UpdateRedactionRulesMutationResponse = UpdateRedactionRules200;
+
+export type UpdateRedactionRulesMutation = {
+    Response: UpdateRedactionRules200;
+    Request: UpdateRedactionRulesMutationRequest;
     Errors: any;
 };
 

@@ -26,6 +26,8 @@ hmac = { workspace = true }
 async-trait = { workspace = true }
 # Shared secret-redaction pattern set (security model §9); pure logic, no platform dep.
 regex = { workspace = true }
+# Pattern analysis (minimum match length) for platform-defined rules.
+regex-syntax = { workspace = true }
 url = { workspace = true }
 unicode-normalization = "0.1"
 

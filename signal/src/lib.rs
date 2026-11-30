@@ -55,6 +55,7 @@ pub mod model_metrics;
 pub mod model_provider;
 mod owned_task;
 pub mod permission_resume_executor;
+pub mod redaction_rules_config;
 pub mod remote_access;
 pub mod remote_tool_edge;
 pub mod request_remote_authorizer;

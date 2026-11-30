@@ -795,44 +795,48 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
     // Credentials are hidden last, after every reference has been projected
     // and every notice appended, so preparation, send checks and the wire
     // body all see the same text.
+    let custom = request.custom_redaction.clone();
     for message in &mut request.messages {
-        redact_message(message, request.use_case);
+        redact_message(message, request.use_case, &custom);
     }
     for tool in &mut request.tools {
-        redact_tool_descriptions(tool);
+        redact_tool_descriptions(tool, &custom);
     }
     request
 }
 
 /// Hide credentials in a tool's description and in every `description`
 /// keyword of its schema. Names, enum values and references stay unchanged.
-fn redact_tool_descriptions(tool: &mut crate::chat::ToolSpec) {
-    fn walk(schema: &mut Value) {
+fn redact_tool_descriptions(
+    tool: &mut crate::chat::ToolSpec,
+    custom: &crate::redaction::CustomRules,
+) {
+    fn walk(schema: &mut Value, custom: &crate::redaction::CustomRules) {
         match schema {
             Value::Object(map) => {
                 for (key, value) in map.iter_mut() {
                     match value {
                         Value::String(text) if key == "description" => {
                             if let std::borrow::Cow::Owned(redacted) =
-                                crate::redaction::redact_model_text(text)
+                                crate::redaction::redact_model_text(text, custom)
                             {
                                 *text = redacted;
                             }
                         }
-                        _ => walk(value),
+                        _ => walk(value, custom),
                     }
                 }
             }
-            Value::Array(items) => items.iter_mut().for_each(walk),
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, custom)),
             _ => {}
         }
     }
     if let std::borrow::Cow::Owned(redacted) =
-        crate::redaction::redact_model_text(&tool.description)
+        crate::redaction::redact_model_text(&tool.description, custom)
     {
         tool.description = redacted;
     }
-    walk(&mut tool.parameters_schema);
+    walk(&mut tool.parameters_schema, custom);
 }
 
 /// Tell the model which of its input fields the server ignored or treated as
@@ -922,14 +926,18 @@ fn candidate_span(text: &str) -> Option<(usize, usize)> {
 /// Hide credentials in one model-visible message. A review candidate is
 /// scanned as JSON (encoded members such as `action_json` included) and its
 /// wrapper text as plain text.
-fn redact_message(message: &mut ChatMessage, use_case: crate::model_profile::ModelUseCase) {
+fn redact_message(
+    message: &mut ChatMessage,
+    use_case: crate::model_profile::ModelUseCase,
+    custom: &crate::redaction::CustomRules,
+) {
     if use_case == crate::model_profile::ModelUseCase::Approval
         && message.role != ChatRole::Assistant
         && let Some((start, end)) = candidate_span(&message.text)
     {
         let text = &message.text;
         let parts = [&text[..start], &text[start..end], &text[end..]]
-            .map(crate::redaction::redact_model_text);
+            .map(|part| crate::redaction::redact_model_text(part, custom));
         if parts
             .iter()
             .any(|part| matches!(part, std::borrow::Cow::Owned(_)))
@@ -939,7 +947,7 @@ fn redact_message(message: &mut ChatMessage, use_case: crate::model_profile::Mod
         }
         return;
     }
-    message.redact_credentials();
+    message.redact_credentials(custom);
 }
 
 fn project_review_message(

@@ -245,6 +245,10 @@ export const router = createBrowserRouter([
                         lazy: async () => ({ Component: (await import('@/features/settings/context-management-settings')).ContextManagementSettings }),
                     },
                     {
+                        path: 'redaction-rules',
+                        lazy: async () => ({ Component: (await import('@/features/settings/redaction-rules-settings')).RedactionRulesSettings }),
+                    },
+                    {
                         path: 'model-metrics-settings',
                         lazy: async () => ({ Component: (await import('@/features/settings/model-metrics-settings')).default }),
                     },

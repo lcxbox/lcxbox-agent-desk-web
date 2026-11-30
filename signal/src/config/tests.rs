@@ -705,3 +705,106 @@ fn file_policy_errors_name_the_field_and_small_read_budgets_remain_valid() {
             .contains("history_retention_days")
     );
 }
+
+#[tokio::test]
+async fn redaction_rules_are_file_owned_revisioned_and_survive_restarts() {
+    use crate::redaction_rules_config::{WriteError, read, update};
+    use desk_signal_facade::redaction_rules::{
+        RedactionMatchType, RedactionRuleDto, UpdateRedactionRulesRequest,
+    };
+    let rule = |value: &str| RedactionRuleDto {
+        kind: "acme_token".into(),
+        match_type: RedactionMatchType::Pattern,
+        value: value.into(),
+    };
+    let request = |expected_revision, rules| UpdateRedactionRulesRequest {
+        expected_revision,
+        rules,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("signal.sqlite");
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let file = path.with_extension("config.toml");
+    let db = test_support::Database::connect(&url).await.unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    assert_eq!(read(&db).await.revision, 0);
+
+    // An invalid set leaves the file and the live rules unchanged.
+    let before = std::fs::read_to_string(&file).unwrap();
+    let Err(WriteError::Invalid(error)) = update(&db, &request(0, vec![rule("a")])).await else {
+        panic!("expected an invalid rule");
+    };
+    assert_eq!(error.index, Some(0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+    let (saved, compiled) = update(&db, &request(0, vec![rule("acme_[a-z0-9]{16}")]))
+        .await
+        .unwrap();
+    assert_eq!((saved.revision, compiled.revision()), (1, 1));
+    assert!(matches!(
+        update(&db, &request(0, vec![])).await,
+        Err(WriteError::Conflict)
+    ));
+    let document = std::fs::read_to_string(&file).unwrap();
+    assert!(document.contains("[[redaction.rules]]"), "{document}");
+    assert!(document.contains("pattern = \"acme_[a-z0-9]{16}\""));
+    // Other sections still save; their validation never runs these rules.
+    crate::terminal_completion_config::update(
+        &db,
+        &desk_signal_facade::terminal_completion::UpdateTerminalCompletionRequest {
+            expected_revision: 0,
+            max_output_tokens: 32768,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(db.config_read().await.redaction_compiled.revision(), 1);
+
+    // A restart and a rebuilt runtime database keep the file-owned rules.
+    db.close().await.unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let db = test_support::Database::connect(&url).await.unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    assert_eq!(read(&db).await, saved);
+    assert_eq!(db.config_read().await.redaction_compiled.revision(), 1);
+
+    // Clearing is a new revision and stays empty after a restart.
+    let (cleared, compiled) = update(&db, &request(1, vec![])).await.unwrap();
+    assert_eq!((cleared.revision, cleared.rules.len()), (2, 0));
+    assert!(compiled.is_empty());
+    db.close().await.unwrap();
+    let db = test_support::Database::connect(&url).await.unwrap();
+    assert_eq!(read(&db).await, cleared);
+    assert!(db.config_read().await.redaction_compiled.is_empty());
+}
+
+#[test]
+fn redaction_section_defaults_to_empty_and_file_edits_advance_its_revision() {
+    let mut config = GlobalConfig::default();
+    config.initialize_metadata().unwrap();
+    let mut table: toml::Table = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+    // A document written before the section existed loads as empty rules.
+    table.remove("redaction");
+    let mut reopened: GlobalConfig = toml::from_str(&toml::to_string(&table).unwrap()).unwrap();
+    assert!(reopened.redaction.rules.is_empty());
+    reopened.initialize_metadata().unwrap();
+    assert_eq!(reopened.redaction.revision, 0);
+
+    // A stopped-service edit is coordinated like any other section.
+    let section = |pattern: &str| {
+        toml::from_str::<toml::Value>(&format!(
+            "revision = \"0\"\n[[rules]]\nkind = \"acme_token\"\npattern = '{pattern}'\n"
+        ))
+        .unwrap()
+    };
+    table.insert("redaction".into(), section("acme_[a-z0-9]{16}"));
+    let mut edited: GlobalConfig = toml::from_str(&toml::to_string(&table).unwrap()).unwrap();
+    assert!(edited.initialize_metadata().unwrap());
+    assert_eq!(edited.redaction.revision, 1);
+    assert_eq!(edited.redaction_compiled.revision(), 1);
+    assert!(!edited.redaction_compiled.is_empty());
+
+    // An invalid rule refuses the whole document.
+    table.insert("redaction".into(), section("a"));
+    assert!(toml::from_str::<GlobalConfig>(&toml::to_string(&table).unwrap()).is_err());
+}

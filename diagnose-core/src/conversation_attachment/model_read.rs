@@ -130,11 +130,14 @@ fn text_page_impl(
     super::read::verify_observed(&part.metadata, &part.content, observation)?;
     let mut projected = project_json_part(part, references.as_deref())?;
     // Credentials are hidden in the whole view before search, line split and
-    // paging, so a multi-line key is recognized as one block. Page text is
-    // processed again with the request; that pass can only hide more.
+    // paging, so a multi-line key is recognized as one block. This view uses
+    // the built-in rules only; page text is processed again with the request
+    // and its platform rules, a pass that can only hide more.
     let view = std::str::from_utf8(&projected.as_ref().unwrap_or(part).content)
         .map_err(|_| invalid("Invalid attachment encoding"))?;
-    if let std::borrow::Cow::Owned(redacted) = crate::redaction::redact_model_text(view) {
+    if let std::borrow::Cow::Owned(redacted) =
+        crate::redaction::redact_model_text(view, &crate::redaction::CustomRules::none())
+    {
         let mut derived = projected.take().unwrap_or_else(|| part.clone());
         derived.content = redacted.into_bytes();
         derived.metadata.size_bytes = derived.content.len() as u64;
@@ -961,7 +964,10 @@ mod tests {
             // Paging reproduces the derived view exactly.
             assert_eq!(
                 text,
-                crate::redaction::redact_model_text(&credential_text())
+                crate::redaction::redact_model_text(
+                    &credential_text(),
+                    &crate::redaction::CustomRules::none()
+                )
             );
             assert!(text.contains("<redacted:private_key>\ntoken <redacted:aws_access_key> end\npassword=<redacted:password>\n"));
         }
@@ -1017,8 +1023,11 @@ mod tests {
         let text = "password=x\n".repeat(super::super::MAX_TEXT_BYTES / 11 + 10);
         let (part, mut input) = text_attachment(text);
         assert!(part.metadata.storage_truncated);
-        let view = crate::redaction::redact_model_text(std::str::from_utf8(&part.content).unwrap())
-            .into_owned();
+        let view = crate::redaction::redact_model_text(
+            std::str::from_utf8(&part.content).unwrap(),
+            &crate::redaction::CustomRules::none(),
+        )
+        .into_owned();
         assert!(view.len() > super::super::MAX_TEXT_BYTES);
         input.max_bytes = Some(32768);
         let (content, receipt) = text_page(

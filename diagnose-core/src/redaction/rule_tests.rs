@@ -2,7 +2,7 @@ use super::*;
 use serde_json::{Value, json};
 
 fn model(text: &str) -> String {
-    redact_model_text(text).into_owned()
+    redact_model_text(text, &custom::EMPTY).into_owned()
 }
 
 fn full(text: &str) -> Redacted {
@@ -77,7 +77,10 @@ fn http_credentials_keep_their_prefix() {
     );
     // A URL without user information is not touched.
     let plain = "see https://example.com:8443/path?q=1";
-    assert!(matches!(redact_model_text(plain), Cow::Borrowed(_)));
+    assert!(matches!(
+        redact_model_text(plain, &custom::EMPTY),
+        Cow::Borrowed(_)
+    ));
 }
 
 #[test]
@@ -137,7 +140,10 @@ fn base64_private_keys_are_replaced_but_public_certificates_are_not() {
     }
     let certificate = encode("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----");
     let text = format!("client-certificate-data: {certificate}");
-    assert!(matches!(redact_model_text(&text), Cow::Borrowed(_)));
+    assert!(matches!(
+        redact_model_text(&text, &custom::EMPTY),
+        Cow::Borrowed(_)
+    ));
 }
 
 #[test]
@@ -261,7 +267,10 @@ fn structural_counterexamples_stay_unchanged_at_every_level() {
         let level2 = json!({"wrapped": encode(&level1)});
         for encoded in [text.to_string(), level1.to_string(), level2.to_string()] {
             assert!(
-                matches!(redact_model_text(&encoded), Cow::Borrowed(_)),
+                matches!(
+                    redact_model_text(&encoded, &custom::EMPTY),
+                    Cow::Borrowed(_)
+                ),
                 "{encoded}"
             );
             assert_eq!(full(&encoded).text, encoded);
@@ -317,7 +326,10 @@ fn json_embedded_in_plain_text_is_still_recognized() {
 #[test]
 fn object_reference_tokens_stay_distinct_but_manager_tokens_are_hidden() {
     let refs = r#"{"dirs":[{"object_kind":"directory","token":"d1"},{"object_kind":"directory","token":"d2"},{"token":"native-handle-0x1"},{"token":"native-handle-0x2"}]}"#;
-    assert!(matches!(redact_model_text(refs), Cow::Borrowed(_)));
+    assert!(matches!(
+        redact_model_text(refs, &custom::EMPTY),
+        Cow::Borrowed(_)
+    ));
     let manager = fake("ladm_", "a1b2c3d4", 4);
     assert_eq!(
         model(&format!(r#"{{"token":"{manager}"}}"#)),
@@ -337,7 +349,10 @@ fn object_reference_tokens_stay_distinct_but_manager_tokens_are_hidden() {
 fn the_secrets_group_keeps_paths_and_server_ids() {
     let text =
         r#"{"path":"C:\\Users\\alice\\.ssh\\id_rsa","approval_id":"ap-1","session_id":"s-2"}"#;
-    assert!(matches!(redact_model_text(text), Cow::Borrowed(_)));
+    assert!(matches!(
+        redact_model_text(text, &custom::EMPTY),
+        Cow::Borrowed(_)
+    ));
     let redacted = full(text).text;
     assert!(!redacted.contains("alice"));
     assert!(!redacted.contains("ap-1"));
@@ -358,7 +373,7 @@ fn redaction_is_idempotent() {
         let once = model(&sample);
         assert_ne!(once, sample);
         assert!(
-            matches!(redact_model_text(&once), Cow::Borrowed(_)),
+            matches!(redact_model_text(&once, &custom::EMPTY), Cow::Borrowed(_)),
             "{once}"
         );
         let full_once = full(&sample);
@@ -396,7 +411,7 @@ fn ordinary_identifiers_are_not_mistaken_for_credentials() {
         r#"{"max_tokens":4096,"token_count":3,"tokens":[1,2]}"#,
     ] {
         assert!(
-            matches!(redact_model_text(text), Cow::Borrowed(_)),
+            matches!(redact_model_text(text, &custom::EMPTY), Cow::Borrowed(_)),
             "{text}"
         );
     }

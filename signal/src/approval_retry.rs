@@ -131,7 +131,10 @@ pub(crate) async fn advance(
     }
     let output = u64::try_from(config.gateway.runtime_max_output_tokens).map_err(|_| invalid())?;
     let tokens = desk_diagnose_core::approval_usage::reviewer_token_reservation(
-        &claim.authorized.prompt,
+        &claim
+            .authorized
+            .model_request_for_attempt(candidate, &next)
+            .map_err(|_| invalid())?,
         u64::try_from(config.gateway.max_context_bytes.unwrap_or(131072)).map_err(|_| invalid())?,
         output,
     )

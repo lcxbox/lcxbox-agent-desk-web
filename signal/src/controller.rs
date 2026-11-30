@@ -13,6 +13,7 @@ pub mod exec_pty;
 pub mod goal_budget_policy;
 pub mod issue_connections;
 pub mod model_provider;
+pub mod redaction_rules;
 pub mod schedule_budget_policy;
 pub mod signaling;
 pub mod subagent_policy;

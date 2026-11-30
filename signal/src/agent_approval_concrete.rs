@@ -489,7 +489,9 @@ async fn claim_inner(
     let mut delegation = crate::agent_approval_store::decode(&stored)?;
     let authorized = prepared.authorized.as_ref().ok_or_else(invalid)?;
     let reserved_tokens = desk_diagnose_core::approval_usage::reviewer_token_reservation(
-        &authorized.prompt,
+        &authorized
+            .model_request_for_attempt(candidate, &Default::default())
+            .map_err(|_| invalid())?,
         prepared.max_context_bytes,
         prepared.runtime_max_output_tokens,
     )

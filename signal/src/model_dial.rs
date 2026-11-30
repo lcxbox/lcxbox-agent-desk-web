@@ -2033,6 +2033,50 @@ mod tests {
     }
 
     #[test]
+    fn both_wire_bodies_redact_with_the_request_rule_snapshot() {
+        use desk_diagnose_core::chat::{ChatMessage, ChatRole};
+        use desk_diagnose_core::redaction::{CustomMatcher, CustomRule, CustomRules};
+        let token = "acme_0123456789abcdef0123456789abcdef";
+        let mut request = desk_diagnose_core::seam::ModelRequest::text_only(
+            vec![
+                ChatMessage::public_system("s", "you are a diagnostician"),
+                ChatMessage::text(
+                    "u",
+                    ChatRole::User,
+                    format!("use {token} and x-acme-key=abcdefgh"),
+                ),
+            ],
+            desk_diagnose_core::prompt::ResponseFormatSpec::None,
+        );
+        request.custom_redaction = std::sync::Arc::new(
+            CustomRules::compile(
+                1,
+                &[
+                    CustomRule {
+                        kind: "acme_token".into(),
+                        matcher: CustomMatcher::Pattern("acme_[0-9a-f]{32}".into()),
+                    },
+                    CustomRule {
+                        kind: "acme_key".into(),
+                        matcher: CustomMatcher::Field("X_Acme_Key".into()),
+                    },
+                ],
+            )
+            .unwrap(),
+        );
+        for body in [
+            build_openai_body("model", &request),
+            build_anthropic_body("model", &request),
+        ] {
+            let text = body.to_string();
+            assert!(!text.contains(token), "{text}");
+            assert!(!text.contains("abcdefgh"), "{text}");
+            assert!(text.contains("<redacted:acme_token>"), "{text}");
+            assert!(text.contains("x-acme-key=<redacted:acme_key>"), "{text}");
+        }
+    }
+
+    #[test]
     fn a_new_credential_never_replays_the_previous_account_reasoning() {
         let config = ModelProviderConfig {
             base_url: Some("http://127.0.0.1:9".into()),
@@ -2727,6 +2771,7 @@ mod tests {
             compression_identity: None,
             issue_reply: None,
             caller_output_hard_cap: None,
+            custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
         }
     }
 
@@ -3719,6 +3764,7 @@ mod tests {
                 compression_identity: None,
                 issue_reply: None,
                 caller_output_hard_cap: Some(1024),
+                custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             let started = std::time::Instant::now();
@@ -4137,6 +4183,7 @@ mod tests {
                 compression_identity: None,
                 issue_reply: None,
                 caller_output_hard_cap: Some(1024),
+                custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             seam.call(request, &mut sink).await.unwrap()
