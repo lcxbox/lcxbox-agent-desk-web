@@ -62,7 +62,15 @@ pub fn preflight_capacity(
     };
     let (pending, _) = crate::file_scope::transaction::prepare(session, &update, now_unix_ms)
         .map_err(|_| ApprovalReviewError::InvalidContext)?;
-    let mut candidate = candidate(&pending, &request_id, delegation, goal, now_unix_ms)?;
+    // The requesting turn is still running and pauses on this request only
+    // after it is saved, so the pause checks of `pending` do not apply yet.
+    let record = pending
+        .file_scope
+        .records()
+        .iter()
+        .find(|record| record.proposal.request_id == request_id)
+        .ok_or(ApprovalReviewError::InvalidContext)?;
+    let mut candidate = record_candidate(&pending, record, delegation, goal, now_unix_ms)?;
     fit_review_context(&mut candidate, &pending, configured_bytes)
 }
 
@@ -205,10 +213,19 @@ pub fn candidate(
     goal: Option<&GoalRun>,
     now: u64,
 ) -> Result<ApprovalReviewCandidate, ApprovalReviewError> {
-    let record = pending(session, id)?;
+    record_candidate(session, pending(session, id)?, delegation, goal, now)
+}
+
+fn record_candidate(
+    session: &PersistedAgentSession,
+    record: &DirectoryConsent,
+    delegation: &ApprovalDelegation,
+    goal: Option<&GoalRun>,
+    now: u64,
+) -> Result<ApprovalReviewCandidate, ApprovalReviewError> {
     let expires = deadline(record)?.min(goal.map_or(u64::MAX, |goal| goal.deadline_unix_ms));
     let source = ApprovalSource::DirectoryProposal {
-        request_id: id.into(),
+        request_id: record.proposal.request_id.clone(),
     };
     source_review_candidate(SourceReviewInput {
         session,
@@ -457,6 +474,37 @@ mod tests {
         )
         .unwrap();
         (session, delegation, destination, now, id)
+    }
+
+    #[test]
+    fn capacity_preflight_runs_while_the_requesting_turn_is_running() {
+        let (paused_session, delegation, _, now, id) = fixture();
+        let proposal = paused_session.file_scope.records()[0].proposal.clone();
+        // The state the request tool sees: running turn, nothing proposed yet.
+        let mut session = paused_session;
+        session.turn_state = TurnState::Running;
+        session.decision_pause = None;
+        session.file_scope = Default::default();
+        assert_eq!(
+            preflight_capacity(
+                &session,
+                "device",
+                proposal.clone(),
+                &delegation,
+                None,
+                MAX_APPROVAL_CONTEXT_BYTES,
+                now
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            preflight_capacity(&session, "device", proposal, &delegation, None, 1, now),
+            Err(ApprovalReviewError::ContextCapacity)
+        );
+        assert_eq!(
+            pending(&session, &id).map(|_| ()),
+            Err(ApprovalReviewError::InvalidContext)
+        );
     }
 
     #[test]
