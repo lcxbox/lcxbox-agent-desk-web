@@ -102,8 +102,25 @@ fn project_decided(messages: &mut [ChatMessage], pair: &DecidedPair) -> Result<(
             roots: Vec::new(),
         };
         let found = label.provenance.source_envelope_ids.iter().all(|id| {
-            if let Some(found) = label_in(earlier, id) {
-                parents.labels.push(found.clone());
+            // A provider result is a parent as the receipt's model received it.
+            if let Some(found) = earlier
+                .iter()
+                .find(|message| {
+                    message
+                        .data_envelope
+                        .as_ref()
+                        .is_some_and(|parent| parent.envelope_id == *id)
+                })
+                .and_then(|message| {
+                    crate::proposal_review::provenance::delivered_label(
+                        earlier,
+                        message,
+                        message.data_envelope.clone()?,
+                        &label.allowed_destinations,
+                    )
+                })
+            {
+                parents.labels.push(found);
                 true
             } else if let Some(root) = roots.iter().find(|root| root.label.envelope_id == *id) {
                 parents.roots.push(root.clone());
@@ -165,7 +182,14 @@ mod tests {
 
     /// The paused session decided by AI with `reason` and its receipt label.
     fn decided(verifiable: bool, evidence: &[&str]) -> Vec<ChatMessage> {
-        let mut session = paused_session();
+        decided_in(paused_session(), verifiable, evidence)
+    }
+
+    fn decided_in(
+        mut session: crate::session::PersistedAgentSession,
+        verifiable: bool,
+        evidence: &[&str],
+    ) -> Vec<ChatMessage> {
         session.conversation[2].text = serde_json::json!({"proposal_id":"p1",
             "status":"pending","awaiting_decision":true})
         .to_string();
@@ -221,6 +245,40 @@ mod tests {
             assert_eq!(label.provenance.source_envelope_ids.len(), 3);
         }
         assert!(draft.text.contains("\"awaiting_decision\":false"));
+    }
+
+    #[test]
+    fn a_reason_citing_a_device_result_stays_exportable_to_the_proposing_model() {
+        // The proposing model called a reader whose result binds no
+        // destination at rest; the reviewer cited that result.
+        let mut session = paused_session();
+        let mut reader = ChatMessage::agent_tool_calls(
+            "reader",
+            "",
+            vec![crate::chat::ToolCallRef {
+                id: "screen-call".into(),
+                name: "read_current_screen".into(),
+                arguments_json: "{}".into(),
+            }],
+        );
+        reader.data_envelope = Some(crate::proposal_review::provenance::tests::label(
+            "reader", "m",
+        ));
+        let mut screen = ChatMessage::tool_result("screen", "screen-call", "screen");
+        let mut screen_label = crate::proposal_review::provenance::tests::label("screen", "m");
+        screen_label.allowed_destinations.clear();
+        screen_label.provenance.source_tool_name = "read_current_screen".into();
+        screen.data_envelope = Some(screen_label);
+        session.conversation.extend([reader, screen]);
+        let mut messages = decided_in(session, true, &["owner", "screen"]);
+        let proposing = messages[1].data_envelope.clone().unwrap();
+        project_decisions(&mut messages).unwrap();
+        let draft = &messages[2];
+        assert!(reason_visible(draft), "{}", draft.text);
+        assert_eq!(
+            draft.data_envelope.as_ref().unwrap().allowed_destinations,
+            proposing.allowed_destinations
+        );
     }
 
     #[test]

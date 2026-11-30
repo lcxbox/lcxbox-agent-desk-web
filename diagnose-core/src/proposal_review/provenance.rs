@@ -301,7 +301,12 @@ pub fn review_reason_parents(
             return None;
         }
         let label = collapse_status_label(session, message.data_envelope.as_ref()?)?;
-        let label = delivered_label(session, message, label, proposing)?;
+        let label = delivered_label(
+            &session.conversation,
+            message,
+            label,
+            &proposing.allowed_destinations,
+        )?;
         parents.insert(label.envelope_id.clone(), label);
     }
     // Stored text the reviewer read is bound to the proposing output's model.
@@ -337,27 +342,25 @@ pub fn review_reason_parents(
     Some(ReasonParents { labels, roots })
 }
 
-/// `label` as the proposing model received it. A provider result binds no
-/// destination at rest; it reaches the model under the authority of the
-/// output whose exact call produced it, so it counts for the proposing
-/// output's destinations only when that output may reach all of them. Its
+/// `label` as a model with `destinations` received it. A provider result
+/// binds no destination at rest; it reaches the model under the authority of
+/// the output whose exact call produced it in `conversation`, so it counts for
+/// `destinations` only when that output may reach all of them. Its
 /// sensitivity and retention are kept.
-fn delivered_label(
-    session: &PersistedAgentSession,
+pub(crate) fn delivered_label(
+    conversation: &[crate::chat::ChatMessage],
     message: &crate::chat::ChatMessage,
     label: DataEnvelope,
-    proposing: &DataEnvelope,
+    destinations: &[desk_agent_protocol::data_lineage::DestinationIdentity],
 ) -> Option<DataEnvelope> {
     if !label.allowed_destinations.is_empty() || message.data_envelope.as_ref() != Some(&label) {
         return Some(label);
     }
-    let index = session
-        .conversation
+    let index = conversation
         .iter()
         .position(|candidate| candidate.message_id == message.message_id)?;
-    let authority =
-        crate::model_egress::issuing_call_label(&session.conversation[..index], message)?;
-    if !proposing.allowed_destinations.iter().all(|destination| {
+    let authority = crate::model_egress::issuing_call_label(&conversation[..index], message)?;
+    if !destinations.iter().all(|destination| {
         authority
             .allowed_destinations
             .iter()
@@ -366,7 +369,7 @@ fn delivered_label(
         return None;
     }
     Some(DataEnvelope {
-        allowed_destinations: proposing.allowed_destinations.clone(),
+        allowed_destinations: destinations.to_vec(),
         ..label
     })
 }
@@ -523,7 +526,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn label(id: &str, model: &str) -> DataEnvelope {
+    pub(crate) fn label(id: &str, model: &str) -> DataEnvelope {
         model_bound_user_message(id.into(), id.into(), destination(model))
             .unwrap()
             .data_envelope
