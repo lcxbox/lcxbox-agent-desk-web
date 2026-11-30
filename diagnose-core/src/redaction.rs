@@ -52,15 +52,19 @@ pub trait Redactor: Send + Sync {
     fn redact(&self, input: &str) -> Result<Redacted, RedactionError>;
 }
 
+pub mod custom;
 mod rules;
 mod scanner;
 
+pub use custom::{CustomMatcher, CustomRule, CustomRules, RuleError, RuleErrorReason};
+
 /// Replace recognizable credentials in model-visible text with
-/// `<redacted:kind>` placeholders. Paths, server identifiers and protocol
-/// object references are left untouched so they keep resolving. Returns the
-/// input unchanged when nothing matched; the result is idempotent.
-pub fn redact_model_text(text: &str) -> Cow<'_, str> {
-    scanner::redact(text, rules::Group::Secrets, &mut Vec::new())
+/// `<redacted:kind>` placeholders: the built-in rules first, then the
+/// platform rules in `custom`. Paths, server identifiers and protocol object
+/// references are left untouched so they keep resolving. Returns the input
+/// unchanged when nothing matched; existing placeholders are never rewritten.
+pub fn redact_model_text<'a>(text: &'a str, custom: &CustomRules) -> Cow<'a, str> {
+    scanner::redact(text, rules::Group::Secrets, custom, &mut Vec::new())
 }
 
 /// The full rule set used for device evidence, terminal context, history
@@ -68,7 +72,7 @@ pub fn redact_model_text(text: &str) -> Cow<'_, str> {
 ///
 /// JSON values are scanned by string span and plain text runs the same rules,
 /// so a JSON credential value is replaced as a whole and structure is never
-/// rewritten. Beyond [`redact_model_text`], it also hides Windows account
+/// rewritten. Platform-defined rules never apply here. Beyond [`redact_model_text`], it also hides Windows account
 /// names, SSH key paths, server authority ids and bare `token` fields.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RegexRedactor;
@@ -82,7 +86,8 @@ impl RegexRedactor {
 impl Redactor for RegexRedactor {
     fn redact(&self, input: &str) -> Result<Redacted, RedactionError> {
         let mut kinds = Vec::new();
-        let text = scanner::redact(input, rules::Group::Full, &mut kinds).into_owned();
+        let text =
+            scanner::redact(input, rules::Group::Full, &custom::EMPTY, &mut kinds).into_owned();
         Ok(Redacted {
             text,
             kinds: kinds.into_iter().map(str::to_owned).collect(),
@@ -90,6 +95,8 @@ impl Redactor for RegexRedactor {
     }
 }
 
+#[cfg(test)]
+mod custom_tests;
 #[cfg(test)]
 mod rule_tests;
 

@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 
+use super::custom::CustomRules;
 use super::rules::{self, Group};
 
 /// Encoded JSON nested deeper than this inside strings is read as plain text.
@@ -16,14 +17,16 @@ const MAX_STRING_DEPTH: u8 = 16;
 pub(super) fn redact<'a>(
     text: &'a str,
     group: Group,
+    custom: &CustomRules,
     kinds: &mut Vec<&'static str>,
 ) -> Cow<'a, str> {
-    redact_at(text, group, 0, kinds)
+    redact_at(text, group, custom, 0, kinds)
 }
 
 fn redact_at<'a>(
     text: &'a str,
     group: Group,
+    custom: &CustomRules,
     depth: u8,
     kinds: &mut Vec<&'static str>,
 ) -> Cow<'a, str> {
@@ -32,14 +35,14 @@ fn redact_at<'a>(
         && matches!(text.as_bytes().get(start), Some(b'{' | b'['))
         && let Some((end, tokens)) = lex(text, start)
     {
-        let value = rewrite(&text[..end], &tokens, group, depth, kinds);
-        let rest = rules::plain_text(&text[end..], group, kinds);
+        let value = rewrite(&text[..end], &tokens, group, custom, depth, kinds);
+        let rest = rules::plain_text(&text[end..], group, custom, kinds);
         return match (value, rest) {
             (Cow::Borrowed(_), Cow::Borrowed(_)) => Cow::Borrowed(text),
             (value, rest) => Cow::Owned(value.into_owned() + &rest),
         };
     }
-    rules::plain_text(text, group, kinds)
+    rules::plain_text(text, group, custom, kinds)
 }
 
 fn is_json_space(c: char) -> bool {
@@ -296,42 +299,52 @@ fn lex_scalar(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
     Some((index, false))
 }
 
-/// Write back only the literals whose content changes.
+/// Write back only the literals whose content changes. A member value is
+/// replaced whole when its name is a built-in credential field, or a custom
+/// field and the value is long enough; member names run the format rules.
 fn rewrite<'a>(
     value: &'a str,
     tokens: &[Token<'_>],
     group: Group,
+    custom: &CustomRules,
     depth: u8,
     kinds: &mut Vec<&'static str>,
 ) -> Cow<'a, str> {
     let mut out = String::new();
     let mut last = 0;
     for token in tokens {
-        let name = |member: Option<usize>| {
-            member
-                .map(|index| tokens[index].decoded.as_ref())
-                .and_then(|name| rules::credential_field(name, group))
-        };
+        let name = |member: Option<usize>| member.map(|index| tokens[index].decoded.as_ref());
+        let builtin = |member| name(member).and_then(|name| rules::credential_field(name, group));
+        let custom_field =
+            |member, bytes| name(member).and_then(|name| custom.field_placeholder(name, bytes));
         let replacement = match token.role {
-            Role::Key => match rules::format_rules(&token.decoded, kinds) {
+            Role::Key => match custom.apply_formats(rules::format_rules(&token.decoded, kinds)) {
                 Cow::Owned(changed) => Some(changed),
                 Cow::Borrowed(_) => None,
             },
-            Role::Value { member } => match name(member) {
+            Role::Value { member } => match builtin(member) {
                 Some(kind) => (!token.decoded.is_empty() && !rules::is_placeholder(&token.decoded))
                     .then(|| {
                         kinds.push(kind);
                         rules::placeholder(kind)
                     }),
-                None => match redact_at(&token.decoded, group, depth + 1, kinds) {
-                    Cow::Owned(changed) => Some(changed),
-                    Cow::Borrowed(_) => None,
+                None => match custom_field(member, token.decoded.len())
+                    .filter(|_| !rules::is_placeholder(&token.decoded))
+                {
+                    Some(placeholder) => Some(placeholder.to_owned()),
+                    None => match redact_at(&token.decoded, group, custom, depth + 1, kinds) {
+                        Cow::Owned(changed) => Some(changed),
+                        Cow::Borrowed(_) => None,
+                    },
                 },
             },
-            Role::Scalar { member } => name(member).map(|kind| {
-                kinds.push(kind);
-                rules::placeholder(kind)
-            }),
+            Role::Scalar { member } => match builtin(member) {
+                Some(kind) => {
+                    kinds.push(kind);
+                    Some(rules::placeholder(kind))
+                }
+                None => custom_field(member, token.end - token.start).map(str::to_owned),
+            },
         };
         if let Some(replacement) = replacement {
             out.push_str(&value[last..token.start]);

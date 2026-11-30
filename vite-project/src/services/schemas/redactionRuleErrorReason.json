@@ -1,0 +1,1 @@
+{"type":"string","enum":["too_many_rules","invalid_kind","kind_matches_builtin","pattern_too_long","invalid_pattern","pattern_too_large","pattern_too_short","invalid_field","duplicate_field","reserved_field"],"x-readme-ref-name":"RedactionRuleErrorReason"}

@@ -7,6 +7,7 @@ pub mod grant;
 #[cfg(feature = "mcp-client")]
 pub mod mcp_client;
 pub mod model;
+pub mod redaction_rules;
 pub mod service;
 pub mod terminal_completion;
 pub mod web_fetch;

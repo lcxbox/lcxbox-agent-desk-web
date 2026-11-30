@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useQueryServerInfo } from "@/services/hooks/systemController/useQueryServerInfo";
 import { startupModeEnum } from "@/services/types";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Settings, FileText, Server, Key, Shield, ShieldCheck, Network, Monitor, KeyRound, Link2, Search, CalendarClock, Target, Layers3, Repeat, Globe, BarChart3, BookOpen } from "lucide-react";
+import { Settings, FileText, Server, Key, Shield, ShieldCheck, Network, Monitor, KeyRound, Link2, Search, CalendarClock, Target, Layers3, EyeOff, Repeat, Globe, BarChart3, BookOpen } from "lucide-react";
 import { AiAgentIcon } from '@/components/ai-agent-icon';
 
 export function SettingsOverview() {
@@ -239,6 +239,17 @@ export function SettingsOverview() {
                                         <CardTitle className="text-lg">{t('pages.contextManagement.title')}</CardTitle>
                                     </div>
                                     <CardDescription className="mt-2 line-clamp-2">{t('pages.settings.overview.contextManagementDescription')}</CardDescription>
+                                </CardHeader>
+                            </Card>
+                        </Link>
+                        <Link to="/system/redaction-rules" className="block outline-none">
+                            <Card className="hover:bg-muted/50 transition-colors h-full cursor-pointer">
+                                <CardHeader>
+                                    <div className="flex items-center gap-2">
+                                        <EyeOff className="h-5 w-5 text-primary" />
+                                        <CardTitle className="text-lg">{t('pages.redactionRules.title')}</CardTitle>
+                                    </div>
+                                    <CardDescription className="mt-2 line-clamp-2">{t('pages.settings.overview.redactionRulesDescription')}</CardDescription>
                                 </CardHeader>
                             </Card>
                         </Link>

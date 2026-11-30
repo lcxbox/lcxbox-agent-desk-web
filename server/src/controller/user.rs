@@ -149,6 +149,8 @@ mod tests {
                         .service(
                             desk_signal::controller::context_management::update_context_management,
                         )
+                        .service(desk_signal::controller::redaction_rules::get_redaction_rules)
+                        .service(desk_signal::controller::redaction_rules::update_redaction_rules)
                         .service(desk_signal::controller::web_search::update_web_search)
                         .service(desk_signal::controller::web_search::test_web_search)
                         .service(
@@ -215,6 +217,14 @@ mod tests {
             (
                 actix_web::http::Method::PUT,
                 "/api/admin/system/ai-context-management",
+            ),
+            (
+                actix_web::http::Method::GET,
+                "/api/admin/system/redaction-rules",
+            ),
+            (
+                actix_web::http::Method::PUT,
+                "/api/admin/system/redaction-rules",
             ),
             (actix_web::http::Method::GET, "/api/admin/system/web-search"),
             (actix_web::http::Method::PUT, "/api/admin/system/web-search"),

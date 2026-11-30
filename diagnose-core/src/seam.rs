@@ -63,6 +63,9 @@ pub struct ModelRequest {
     /// Trusted admission receipt carried to the audited provider boundary. It
     /// never becomes a wire parameter or a model-controlled tool argument.
     pub delegation_call: Option<crate::subagent::reservation::DelegationCallReservation>,
+    /// Host-only platform credential rules taken when the request is built;
+    /// preparation, cost and the wire body all redact with this one snapshot.
+    pub custom_redaction: std::sync::Arc<crate::redaction::CustomRules>,
 }
 
 /// Content-free size and cardinality measurements captured immediately before
@@ -173,6 +176,7 @@ impl ModelRequest {
             previous_cache_projection: None,
             delegation_call: None,
             caller_output_hard_cap: None,
+            custom_redaction: crate::redaction::custom::installed(),
         }
     }
 
@@ -1764,6 +1768,7 @@ mod tests {
             compression_identity: None,
             issue_reply: None,
             caller_output_hard_cap: None,
+            custom_redaction: crate::redaction::CustomRules::none(),
         };
 
         assert!(request.requirements().image_input);

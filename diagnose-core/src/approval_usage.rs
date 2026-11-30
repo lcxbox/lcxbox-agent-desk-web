@@ -4,22 +4,24 @@ use serde::{Deserialize, Serialize};
 
 const APPROVAL_REVIEW_FRAME_BYTE_RESERVE: u64 = 8 * 1_024;
 
-/// Bound the complete reviewer request before dialing a provider. The prompt
-/// is measured after credential placeholders replace recognized values, as
-/// the provider receives it.
+/// Bound the complete reviewer request before dialing a provider. Every
+/// message is measured after the wire projection, including credential
+/// placeholders from the request's own rule snapshot, as the provider
+/// receives it; a fixed reserve covers the protocol framing.
 pub fn reviewer_token_reservation(
-    prompt: &str,
+    request: &crate::seam::ModelRequest,
     model_context_bytes: u64,
     runtime_max_output_tokens: u64,
 ) -> Option<u64> {
     if runtime_max_output_tokens == 0 {
         return None;
     }
-    let input_upper = u64::try_from(crate::redaction::redact_model_text(prompt).len())
-        .ok()?
-        .checked_add(
-            u64::try_from(crate::approval_review::APPROVAL_REVIEW_SYSTEM_PROMPT.len()).ok()?,
-        )?
+    let input_upper = crate::ui_model_ids::project_request(request)
+        .messages
+        .iter()
+        .try_fold(0u64, |total, message| {
+            total.checked_add(u64::try_from(message.text.len()).ok()?)
+        })?
         .checked_add(APPROVAL_REVIEW_FRAME_BYTE_RESERVE)?;
     if input_upper > model_context_bytes {
         return None;
@@ -115,44 +117,96 @@ pub fn sum_review_usage(
     }
 }
 
+/// A reviewer-shaped request around `prompt` for reservation tests.
+#[cfg(test)]
+pub(crate) fn review_request(prompt: &str) -> crate::seam::ModelRequest {
+    let mut request = crate::seam::ModelRequest::text_only(
+        vec![
+            crate::chat::ChatMessage::public_system(
+                "review-system",
+                crate::approval_review::APPROVAL_REVIEW_SYSTEM_PROMPT.to_owned(),
+            ),
+            crate::chat::ChatMessage::text("review-user", crate::chat::ChatRole::User, prompt),
+        ],
+        crate::prompt::ResponseFormatSpec::JsonObject,
+    );
+    request.use_case = crate::model_profile::ModelUseCase::Approval;
+    request
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn reservations_bound_the_context_without_prices() {
-        let reserved = reviewer_token_reservation("review", 32768, 128_000).unwrap();
+        let reserved =
+            reviewer_token_reservation(&review_request("review"), 32768, 128_000).unwrap();
         assert!(reserved > 128_000);
-        assert!(reviewer_token_reservation("review", 100, 128_000).is_none());
+        assert!(reviewer_token_reservation(&review_request("review"), 100, 128_000).is_none());
     }
 
     #[test]
     fn reservations_measure_the_prompt_after_credential_placeholders() {
         let prompt = "password=x\n".repeat(100);
-        let redacted = crate::redaction::redact_model_text(&prompt).len() as u64;
+        let none = crate::redaction::CustomRules::none();
+        let redacted = crate::redaction::redact_model_text(&prompt, &none).len() as u64;
         assert!(redacted > prompt.len() as u64);
-        let fixed = (crate::approval_review::APPROVAL_REVIEW_SYSTEM_PROMPT.len() as u64)
-            + APPROVAL_REVIEW_FRAME_BYTE_RESERVE;
+        let request = review_request(&prompt);
+        let system = request.messages[0].text.len() as u64;
+        let fixed = system + APPROVAL_REVIEW_FRAME_BYTE_RESERVE;
         assert_eq!(
-            reviewer_token_reservation(&prompt, 32768, 2048),
+            reviewer_token_reservation(&request, 32768, 2048),
             Some(redacted + fixed + 2048)
         );
         // A prompt that fits only before replacement grows past the context.
-        assert!(reviewer_token_reservation(&prompt, prompt.len() as u64 + fixed, 2048).is_none());
+        assert!(reviewer_token_reservation(&request, prompt.len() as u64 + fixed, 2048).is_none());
+    }
+
+    #[test]
+    fn reservations_use_the_request_rule_snapshot() {
+        use crate::redaction::{CustomMatcher, CustomRule, CustomRules};
+        // Short field values replaced by a long placeholder, nested in an
+        // encoded JSON string, grow the text the provider receives.
+        let rules = CustomRules::compile(
+            1,
+            &[CustomRule {
+                kind: "acme_corporate_credential_value".into(),
+                matcher: CustomMatcher::Field("x-acme-key".into()),
+            }],
+        )
+        .unwrap();
+        let inner = serde_json::json!({"x-acme-key": "12345678"}).to_string();
+        let prompt = serde_json::json!({ "action_json": inner })
+            .to_string()
+            .repeat(50);
+        let mut request = review_request(&prompt);
+        let builtin = reviewer_token_reservation(&request, 1 << 20, 2048).unwrap();
+        request.custom_redaction = std::sync::Arc::new(rules);
+        let projected = crate::ui_model_ids::project_request(&request);
+        assert!(
+            projected.messages[1]
+                .text
+                .contains("<redacted:acme_corporate_credential_value>")
+        );
+        let reserved = reviewer_token_reservation(&request, 1 << 20, 2048).unwrap();
+        let sent: u64 = projected.messages.iter().map(|m| m.text.len() as u64).sum();
+        assert!(reserved >= sent + 2048);
+        assert!(reserved > builtin);
     }
 
     #[test]
     fn reservations_follow_the_runtime_output_budget_and_reject_invalid_bounds() {
-        let small = reviewer_token_reservation("review", 32768, 2048).unwrap();
-        let large = reviewer_token_reservation("review", 32768, 128_000).unwrap();
+        let small = reviewer_token_reservation(&review_request("review"), 32768, 2048).unwrap();
+        let large = reviewer_token_reservation(&review_request("review"), 32768, 128_000).unwrap();
         assert_eq!(large - small, 128_000 - 2048);
-        assert!(reviewer_token_reservation("review", 32768, 0).is_none());
-        assert!(reviewer_token_reservation("review", 32768, u64::MAX).is_none());
+        assert!(reviewer_token_reservation(&review_request("review"), 32768, 0).is_none());
+        assert!(reviewer_token_reservation(&review_request("review"), 32768, u64::MAX).is_none());
     }
 
     #[test]
     fn goal_usage_keeps_the_configured_input_and_output_reservations() {
-        let tokens = reviewer_token_reservation("review", 32768, 128_000).unwrap();
+        let tokens = reviewer_token_reservation(&review_request("review"), 32768, 128_000).unwrap();
         let usage = reviewer_goal_usage(tokens, 128_000, 240_000).unwrap();
         assert_eq!(usage.output_tokens, 128_000);
         assert_eq!(usage.input_tokens, tokens - 128_000);

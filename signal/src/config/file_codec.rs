@@ -69,6 +69,7 @@ fn raw(config: &GlobalConfig) -> Result<Map<String, Value>, DbErr> {
         ),
         ("usage_retention".into(), value(&config.usage_retention)?),
         ("model_metrics".into(), value(&config.model_metrics)?),
+        ("redaction".into(), value(&config.redaction)?),
         ("oss_config_metadata".into(), value(&config.metadata)?),
     ]))
 }
@@ -204,7 +205,7 @@ impl<'de> Deserialize<'de> for GlobalConfig {
             }
         }
         let mut take = |name: &str| defaults.remove(name).expect("known section");
-        let config = Self {
+        let mut config = Self {
             access_code_protection: decode(
                 take("access_code_protection"),
                 "access_code_protection",
@@ -256,10 +257,19 @@ impl<'de> Deserialize<'de> for GlobalConfig {
                 .map_err(serde::de::Error::custom)?,
             model_metrics: decode(take("model_metrics"), "model_metrics")
                 .map_err(serde::de::Error::custom)?,
+            redaction: decode(take("redaction"), "redaction").map_err(serde::de::Error::custom)?,
+            redaction_compiled: desk_diagnose_core::redaction::CustomRules::none(),
             metadata: serde_json::from_value::<Metadata>(take("oss_config_metadata"))
                 .map_err(|_| serde::de::Error::custom("invalid OSS configuration metadata"))?,
         };
         config.validate().map_err(serde::de::Error::custom)?;
+        // The rules are compiled here once; other sections never validate them.
+        config.redaction_compiled = std::sync::Arc::new(
+            config
+                .redaction
+                .compile()
+                .map_err(|_| serde::de::Error::custom(invalid("redaction")))?,
+        );
         Ok(config)
     }
 }
@@ -386,6 +396,7 @@ pub(super) fn revision(config: &GlobalConfig, key: &str) -> String {
         "model_metrics" => config.model_metrics.revision.clone(),
         "approval_trace" => config.approval_trace.revision.clone(),
         "approval_runtime" => config.approval_runtime.revision.clone(),
+        "redaction" => config.redaction.revision.to_string(),
         _ => unreachable!("known versioned section"),
     }
 }
@@ -456,6 +467,7 @@ pub(super) fn advance_revision(
             "web_research_policy" => config.web_research_policy.revision = next,
             "goal_budget_policy" => config.goal_budget_policy.revision = next,
             "schedule_budget_policy" => config.schedule_budget_policy.revision = next,
+            "redaction" => config.redaction.revision = next,
             _ => unreachable!("known policy revision"),
         }
     }

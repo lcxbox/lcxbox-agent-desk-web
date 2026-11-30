@@ -41,6 +41,10 @@ pub struct AuthorizedApprovalReview {
     pub source_audit: SinkProjectionAudit,
     /// The exact derived prompt authorized for the independent reviewer.
     pub prompt_audit: SinkProjectionAudit,
+    /// Platform credential rules taken when the review is claimed. The
+    /// reservation and the request sent for one attempt both use them, so the
+    /// reserved text is exactly the text sent.
+    pub custom_redaction: std::sync::Arc<crate::redaction::CustomRules>,
 }
 
 impl AuthorizedApprovalReview {
@@ -89,6 +93,7 @@ impl AuthorizedApprovalReview {
             .collect();
         request.ui_references = Some(self.ui_references.with_evidence_sources(&evidence));
         request.result_locators = self.result_locators.clone();
+        request.custom_redaction = self.custom_redaction.clone();
         request
             .messages
             .get_mut(1)
@@ -576,6 +581,7 @@ fn authorize_review_sources(
         prompt_envelope,
         source_audit,
         prompt_audit,
+        custom_redaction: crate::redaction::custom::installed(),
     })
 }
 

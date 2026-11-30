@@ -28,7 +28,7 @@ use crate::{
     usage_retention::UsageRetentionConfig,
 };
 
-pub const SECTION_NAMES: [&str; 22] = [
+pub const SECTION_NAMES: [&str; 23] = [
     "ai_gateway",
     "approval_gateway",
     "approval_trace",
@@ -50,6 +50,7 @@ pub const SECTION_NAMES: [&str; 22] = [
     "schedule_budget_policy",
     "usage_retention",
     "model_metrics",
+    "redaction",
     "oss_config_metadata",
 ];
 
@@ -87,6 +88,10 @@ pub struct GlobalConfig {
     pub schedule_budget_policy: ScheduleBudgetPolicy,
     pub usage_retention: UsageRetentionConfig,
     pub model_metrics: MetricsSettings,
+    /// Platform credential rules for model-bound text.
+    pub redaction: desk_signal_facade::redaction_rules::RedactionRulesConfig,
+    /// `redaction` compiled once when it is loaded or saved.
+    pub redaction_compiled: Arc<desk_diagnose_core::redaction::CustomRules>,
     pub metadata: Metadata,
 }
 
@@ -117,6 +122,8 @@ impl Default for GlobalConfig {
             schedule_budget_policy: desk_diagnose_core::schedule::policy::initial(),
             usage_retention: UsageRetentionConfig::default(),
             model_metrics: MetricsSettings::defaults(false),
+            redaction: Default::default(),
+            redaction_compiled: desk_diagnose_core::redaction::CustomRules::none(),
             metadata: Metadata::default(),
         }
     }
@@ -234,6 +241,11 @@ impl GlobalConfig {
             return Err(invalid("oss_config_metadata.instance"));
         }
         self.reconcile_fingerprints(true)?;
+        // A stopped-service edit of the rules advances their revision.
+        if self.redaction_compiled.revision() != self.redaction.revision {
+            self.redaction_compiled =
+                Arc::new(self.redaction.compile().map_err(|_| invalid("redaction"))?);
+        }
         Ok(before
             != serde_json::to_vec(&self.metadata).map_err(|_| invalid("oss_config_metadata"))?)
     }

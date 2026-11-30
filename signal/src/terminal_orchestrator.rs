@@ -144,6 +144,7 @@ pub(crate) async fn reject_completion(
 async fn dial(
     db: &DatabaseConnection,
     messages: Vec<ChatMessage>,
+    custom_redaction: std::sync::Arc<desk_diagnose_core::redaction::CustomRules>,
     sink: &mut dyn TurnSink,
 ) -> Result<
     (
@@ -153,7 +154,8 @@ async fn dial(
     ),
     AgentError,
 > {
-    let request = ModelRequest::text_only(messages, ResponseFormatSpec::None);
+    let mut request = ModelRequest::text_only(messages, ResponseFormatSpec::None);
+    request.custom_redaction = custom_redaction;
     dial_request(db, request, sink).await
 }
 
@@ -212,14 +214,25 @@ async fn dial_configured_request(
 /// the model.
 fn redact_agent_context(
     redactor: &dyn Redactor,
+    custom: &desk_diagnose_core::redaction::CustomRules,
     ask: &mut TerminalAiAgentAsk,
 ) -> Result<(), String> {
     // The control-end-supplied conversation history is replayed into the prompt on
     // the stateless path, so it is redacted fail-closed exactly like the live
     // context — a secret echoed into an earlier turn never reaches the model.
+    // Replayed answers become assistant messages, which the request egress
+    // leaves verbatim, so the platform rules of this request apply here, before
+    // the history is truncated.
     for turn in &mut ask.history {
         turn.user = redactor.redact(&turn.user).map_err(|e| e.reason)?.text;
         turn.agent = redactor.redact(&turn.agent).map_err(|e| e.reason)?.text;
+        for text in [&mut turn.user, &mut turn.agent] {
+            if let std::borrow::Cow::Owned(redacted) =
+                desk_diagnose_core::redaction::redact_model_text(text, custom)
+            {
+                *text = redacted;
+            }
+        }
     }
     let ctx = &mut ask.context;
     ctx.recent_output = redactor
@@ -314,7 +327,8 @@ async fn run_terminal_agent_turn(
     sink: &mut AgentStreamSink<impl TerminalAgentFrameSink>,
 ) {
     let redactor = RegexRedactor::new();
-    if let Err(reason) = redact_agent_context(&redactor, &mut ask) {
+    let custom_redaction = desk_diagnose_core::redaction::custom::installed();
+    if let Err(reason) = redact_agent_context(&redactor, &custom_redaction, &mut ask) {
         log::warn!("[agent] redaction failed, aborting before model dial: {reason}");
         sink.emit_error(redaction_failed_error());
         return;
@@ -327,7 +341,7 @@ async fn run_terminal_agent_turn(
     let mut messages = vec![build_agent_system_message(ask.mode, ask.locale.as_deref())];
     messages.extend(build_agent_history_messages(&ask.history));
     messages.push(build_agent_user_message(&ask));
-    match dial(db, messages, sink).await {
+    match dial(db, messages, custom_redaction, sink).await {
         Ok((turn, model, observation)) => {
             let (answer, _outcome) = parse_agent_answer_observed(
                 &turn,
@@ -631,7 +645,12 @@ mod tests {
             "export AWS_KEY=AKIAIOSFODNN7EXAMPLE",
             Some("token=ghp_secretsecretsecretsecretsecret1234 failed"),
         );
-        redact_agent_context(&redactor, &mut ask).expect("redaction succeeds");
+        redact_agent_context(
+            &redactor,
+            &desk_diagnose_core::redaction::CustomRules::none(),
+            &mut ask,
+        )
+        .expect("redaction succeeds");
         assert!(!ask.context.recent_output.contains("AKIAIOSFODNN7EXAMPLE"));
         assert!(
             !ask.context
@@ -651,11 +670,27 @@ mod tests {
         let mut ask = agent_ask("clean", None);
         ask.history = vec![AgentHistoryTurn {
             user: "export AWS_KEY=AKIAIOSFODNN7EXAMPLE".into(),
-            agent: "token=ghp_secretsecretsecretsecretsecret1234 leaked".into(),
+            agent: "token=ghp_secretsecretsecretsecretsecret1234 leaked acme_0123456789abcdef"
+                .into(),
         }];
-        redact_agent_context(&redactor, &mut ask).expect("redaction succeeds");
+        let custom = desk_diagnose_core::redaction::CustomRules::compile(
+            1,
+            &[desk_diagnose_core::redaction::CustomRule {
+                kind: "acme_token".into(),
+                matcher: desk_diagnose_core::redaction::CustomMatcher::Pattern(
+                    "acme_[0-9a-f]{16}".into(),
+                ),
+            }],
+        )
+        .unwrap();
+        redact_agent_context(&redactor, &custom, &mut ask).expect("redaction succeeds");
         assert!(!ask.history[0].user.contains("AKIAIOSFODNN7EXAMPLE"));
         assert!(!ask.history[0].agent.contains("ghp_secret"));
+        assert!(
+            ask.history[0]
+                .agent
+                .ends_with("leaked <redacted:acme_token>")
+        );
     }
 
     /// With no provider configured the seam build fails closed, so the streaming

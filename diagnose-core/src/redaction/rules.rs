@@ -8,6 +8,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::custom::CustomRules;
+
 /// Which rule set a caller applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Group {
@@ -22,6 +24,28 @@ pub(super) enum Group {
 
 pub(super) fn placeholder(kind: &str) -> String {
     format!("<redacted:{kind}>")
+}
+
+/// The end offset of a complete placeholder opening at `start`.
+pub(super) fn placeholder_end(text: &str, start: usize) -> Option<usize> {
+    let rest = text.get(start..)?.strip_prefix("<redacted:")?;
+    let kind = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .count();
+    (kind > 0 && rest.as_bytes().get(kind) == Some(&b'>'))
+        .then_some(start + "<redacted:".len() + kind + 1)
+}
+
+/// The first complete placeholder at or after `from`, as `(start, end)`.
+pub(super) fn next_placeholder(text: &str, mut from: usize) -> Option<(usize, usize)> {
+    loop {
+        let start = from + text.get(from..)?.find("<redacted:")?;
+        if let Some(end) = placeholder_end(text, start) {
+            return Some((start, end));
+        }
+        from = start + 1;
+    }
 }
 
 pub(super) fn is_placeholder(value: &str) -> bool {
@@ -40,19 +64,7 @@ pub(super) fn is_placeholder(value: &str) -> bool {
 /// `key=value` / `key: value` assignments. Spelling variants (`api-key`,
 /// `api_key`, `apiKey`) are equivalent. Returns the placeholder kind.
 pub(super) fn credential_field(name: &str, group: Group) -> Option<&'static str> {
-    if name.is_empty()
-        || name.len() > 128
-        || !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
-        return None;
-    }
-    let normalized = name
-        .bytes()
-        .filter(u8::is_ascii_alphanumeric)
-        .map(|byte| char::from(byte.to_ascii_lowercase()))
-        .collect::<String>();
+    let normalized = normalized_field(name)?;
     let ends = |suffixes: &[&str]| suffixes.iter().any(|suffix| normalized.ends_with(suffix));
     if group == Group::Full
         && ends(&[
@@ -83,6 +95,25 @@ pub(super) fn credential_field(name: &str, group: Group) -> Option<&'static str>
     } else {
         None
     }
+}
+
+/// A field name reduced to its lowercase ASCII letters and digits, or `None`
+/// when it is not a field name (1-128 bytes of ASCII letters, digits, `_-.`).
+pub(super) fn normalized_field(name: &str) -> Option<String> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return None;
+    }
+    Some(
+        name.bytes()
+            .filter(u8::is_ascii_alphanumeric)
+            .map(|byte| char::from(byte.to_ascii_lowercase()))
+            .collect(),
+    )
 }
 
 /// A format rule replaces the whole match (`group == 0`) or only one capture
@@ -200,18 +231,21 @@ pub(super) fn format_rules<'a>(text: &'a str, kinds: &mut Vec<&'static str>) -> 
     text
 }
 
-/// Every rule of `group` over plain text.
+/// Every rule of `group` over plain text. The built-in rules run first; the
+/// custom field names extend the assignment pass and the custom formats run
+/// last, so they never narrow what the built-in rules hide.
 pub(super) fn plain_text<'a>(
     text: &'a str,
     group: Group,
+    custom: &CustomRules,
     kinds: &mut Vec<&'static str>,
 ) -> Cow<'a, str> {
     let mut text = format_rules(text, kinds);
-    let env = assignments(&text, &RULES.env, group, true, kinds);
+    let env = assignments(&text, &RULES.env, group, true, custom, kinds);
     if let Some(changed) = env {
         text = Cow::Owned(changed);
     }
-    let assigned = assignments(&text, &RULES.assignment, group, false, kinds);
+    let assigned = assignments(&text, &RULES.assignment, group, false, custom, kinds);
     if let Some(changed) = assigned {
         text = Cow::Owned(changed);
     }
@@ -220,7 +254,7 @@ pub(super) fn plain_text<'a>(
             apply(&mut text, rule, kinds);
         }
     }
-    text
+    custom.apply_formats(text)
 }
 
 fn apply(text: &mut Cow<'_, str>, rule: &FormatRule, kinds: &mut Vec<&'static str>) {
@@ -249,12 +283,14 @@ fn apply(text: &mut Cow<'_, str>, rule: &FormatRule, kinds: &mut Vec<&'static st
 
 /// Replace the values of credential assignments matched by `names`. `env`
 /// selects the `.env` reading: any variable the pattern names is a
-/// credential and an unquoted value runs to the next whitespace.
+/// credential and an unquoted value runs to the next whitespace. Otherwise a
+/// name that no built-in field matches may still be a custom field.
 fn assignments(
     text: &str,
     names: &Regex,
     group: Group,
     env: bool,
+    custom: &CustomRules,
     kinds: &mut Vec<&'static str>,
 ) -> Option<String> {
     let mut out = String::new();
@@ -267,10 +303,11 @@ fn assignments(
         let Some(name) = (1..=3).find_map(|index| captures.get(index)) else {
             continue;
         };
-        let kind = match (credential_field(name.as_str(), group), env) {
-            (Some(kind), _) => kind,
-            (None, true) => "credential",
-            (None, false) => continue,
+        let builtin = match (credential_field(name.as_str(), group), env) {
+            (Some(kind), _) => Some(kind),
+            (None, true) => Some("credential"),
+            (None, false) if custom.fields_empty() => continue,
+            (None, false) => None,
         };
         let Some((start, end)) = value_span(text, whole.end(), env) else {
             continue;
@@ -278,10 +315,19 @@ fn assignments(
         if start == end || is_placeholder(&text[start..end]) {
             continue;
         }
+        let replacement = match builtin {
+            Some(kind) => {
+                kinds.push(kind);
+                Cow::Owned(placeholder(kind))
+            }
+            None => match custom.field_placeholder(name.as_str(), end - start) {
+                Some(custom) => Cow::Borrowed(custom),
+                None => continue,
+            },
+        };
         out.push_str(&text[last..start]);
-        out.push_str(&placeholder(kind));
+        out.push_str(&replacement);
         last = end;
-        kinds.push(kind);
     }
     (last != 0).then(|| {
         out.push_str(&text[last..]);
@@ -291,7 +337,8 @@ fn assignments(
 
 /// The byte range of an assigned value starting at `start`: the inside of a
 /// quoted value, or an unquoted run. An unterminated quote hides the rest of
-/// its line.
+/// its line. An unquoted run continues across complete placeholders, so text
+/// around a placeholder left by a format rule is part of the same value.
 fn value_span(text: &str, start: usize, env: bool) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let line_end = text[start..]
@@ -309,16 +356,25 @@ fn value_span(text: &str, start: usize, env: bool) -> Option<(usize, usize)> {
             }
             Some((start + 1, line_end))
         }
-        b'<' | b'{' | b'[' => None,
+        b'<' if placeholder_end(text, start).is_none() => None,
+        b'{' | b'[' => None,
         byte if byte.is_ascii_whitespace() => None,
         _ => {
             let stop = |c: char| {
                 c.is_whitespace()
                     || (!env && matches!(c, ';' | ',' | '"' | '\'' | '<' | '&' | '}' | ']'))
             };
-            let end = text[start..]
-                .find(stop)
-                .map_or(text.len(), |offset| start + offset);
+            let mut index = start;
+            let end = loop {
+                let Some(offset) = text[index..].find(stop) else {
+                    break text.len();
+                };
+                let at = index + offset;
+                match placeholder_end(text, at) {
+                    Some(after) => index = after,
+                    None => break at,
+                }
+            };
             Some((start, end))
         }
     }

@@ -547,6 +547,8 @@ pub fn configure_api_surface(
                     .service(desk_signal::controller::web_search::get_web_search)
                     .service(desk_signal::controller::context_management::get_context_management)
                     .service(desk_signal::controller::context_management::update_context_management)
+                    .service(desk_signal::controller::redaction_rules::get_redaction_rules)
+                    .service(desk_signal::controller::redaction_rules::update_redaction_rules)
                     .service(desk_signal::controller::terminal_completion::get_terminal_completion)
                     .service(desk_signal::controller::terminal_completion::update_terminal_completion)
                     .service(desk_signal::controller::schedule_budget_policy::get_schedule_budget_policy)
