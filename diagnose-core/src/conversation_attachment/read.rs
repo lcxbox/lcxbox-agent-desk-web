@@ -200,6 +200,15 @@ pub(crate) fn read_verified_page(
             break;
         }
         let rest = &line[position.byte_offset..];
+        // A line that fits an empty page is never split at the end of a
+        // non-empty one, so a token on it reaches the model in one piece.
+        if position.byte_offset == 0
+            && !page.lines.is_empty()
+            && rest.len() <= request.max_bytes
+            && rest.len() > request.max_bytes - page.body_bytes
+        {
+            break;
+        }
         let take = utf8_end(rest, request.max_bytes - page.body_bytes);
         if take == 0 {
             break;
