@@ -1,5 +1,5 @@
 use super::*;
-use read::{ReadMode, ReadRequest, read_page};
+use read::{ReadMode, ReadPage, ReadRequest, read_page};
 
 fn metadata(id: &str, kind: ContentKind, content: &str) -> AttachmentMetadata {
     AttachmentMetadata {
@@ -446,4 +446,84 @@ fn json_cursor_continues_on_the_same_view_and_expires_when_the_view_is_regenerat
     let regenerated = content.replace("bravo-2", "bravo-9");
     assert_eq!(regenerated.len(), content.len());
     assert!(read_page(&meta, regenerated.as_bytes(), &req).is_err());
+}
+
+fn read_all(meta: &AttachmentMetadata, content: &str, mut req: ReadRequest) -> Vec<ReadPage> {
+    let mut pages = Vec::new();
+    for _ in 0..1000 {
+        let page = read_page(meta, content.as_bytes(), &req).unwrap();
+        req.cursor = page.cursor.clone();
+        let more = page.has_more;
+        pages.push(page);
+        if !more {
+            return pages;
+        }
+    }
+    panic!("paging did not finish");
+}
+
+#[test]
+fn a_line_that_fits_a_page_moves_to_the_next_page_whole() {
+    let token = "acme_0123456789ABCDEF";
+    let content = format!(
+        "{}\n{token} tail\n{}\nend\n",
+        "a".repeat(23),
+        "b".repeat(70)
+    );
+    let meta = metadata("a", ContentKind::Text, &content);
+    let mut req = request();
+    req.max_bytes = 32;
+    let pages = read_all(&meta, &content, req);
+    // The first page holds only the first line; the token line follows whole.
+    assert_eq!(pages[0].lines.len(), 1);
+    assert_eq!(pages[0].body_bytes, 24);
+    assert_eq!(pages[1].lines[0].text, format!("{token} tail\n"));
+    assert!(pages[1].lines[0].line_complete);
+    // A line longer than a page is still split inside the line.
+    let long = pages
+        .iter()
+        .flat_map(|page| &page.lines)
+        .filter(|line| line.line == 3)
+        .collect::<Vec<_>>();
+    assert!(long.len() > 1);
+    let recovered: String = pages
+        .iter()
+        .flat_map(|page| &page.lines)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(recovered, content);
+}
+
+#[test]
+fn a_search_hit_deferred_to_the_next_page_is_read_once() {
+    let content = format!(
+        "{}\nfind {}\nafter\nfind again\n",
+        "x".repeat(20),
+        "y".repeat(10)
+    );
+    let meta = metadata("a", ContentKind::Text, &content);
+    let mut req = request();
+    req.selection = ReadMode::Search {
+        queries: vec!["find".into()],
+        ignore_case: false,
+        before_context: 1,
+        after_context: 1,
+    };
+    req.limit = 1;
+    req.max_bytes = 32;
+    let pages = read_all(&meta, &content, req);
+    let lines = pages
+        .iter()
+        .flat_map(|page| &page.lines)
+        .filter(|line| line.byte_offset_in_line == 0)
+        .map(|line| (line.line, line.context))
+        .collect::<Vec<_>>();
+    assert_eq!(lines, vec![(1, true), (2, false), (3, true), (4, false)]);
+    // The hit line was not split across the first page boundary.
+    assert!(
+        pages
+            .iter()
+            .flat_map(|page| &page.lines)
+            .all(|line| line.line_complete)
+    );
 }
