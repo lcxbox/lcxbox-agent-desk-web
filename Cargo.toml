@@ -155,7 +155,7 @@ openh264 = "0.9.3"
 # through Encoder::raw_api().
 openh264-sys2 = "0.9.6"
 shiguredo_svt_av1 = "2026.1.0"
-vpx-encode = { git = "https://github.com/lcxl/vpx-encode.git", tag = "v0.8.1", features = [
+vpx-encode = { git = "https://github.com/lcxl/vpx-encode.git", tag = "v0.8.2", features = [
     "vp9",
 ] }
 opusic-c = "1.5"
