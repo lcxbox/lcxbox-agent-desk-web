@@ -12898,8 +12898,8 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vpx-encode"
-version = "0.8.1"
-source = "git+https://github.com/lcxl/vpx-encode.git?tag=v0.8.1#aa8b3b12260163158f1dc8c67c1681dc7c01c745"
+version = "0.8.2"
+source = "git+https://github.com/lcxl/vpx-encode.git?tag=v0.8.2#dbb1f30896b728e5c30cd7b8bc9bbb6104219f1f"
 dependencies = [
  "env-libvpx-sys",
  "thiserror 1.0.69",

@@ -80,6 +80,12 @@ impl VpxEncoder {
 }
 
 impl VideoEncoder for VpxEncoder {
+    /// vpx-encode configures libvpx with `g_lag_in_frames = 0`, so both VP8
+    /// and VP9 return each frame from the call that submitted it.
+    fn is_zero_delay(&self) -> bool {
+        true
+    }
+
     fn encode(
         &mut self,
         image_info: &dyn ImageInfo,
