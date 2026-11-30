@@ -31,7 +31,12 @@ pub(super) async fn list_directories(
         while let Some(entry) = entries.next_entry().await? {
             // Resolve directory links for browsing; agent consent separately
             // validates the canonical identity and containment before granting access.
-            if fs::metadata(entry.path()).await?.is_dir() {
+            // Entries that cannot be resolved (dangling links, no permission)
+            // are not browsable directories and are left out.
+            if fs::metadata(entry.path())
+                .await
+                .is_ok_and(|metadata| metadata.is_dir())
+            {
                 directories.push(FileInfo::new(entry.path())?);
             }
         }
@@ -99,6 +104,40 @@ mod tests {
         assert!(list_files(params.clone(), None).await.is_err());
         params.page_no = 0;
         assert!(list_files(params, None).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dangling_links_are_left_out_instead_of_failing_the_listing() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("dir")).await.unwrap();
+        fs::symlink(root.path().join("missing"), root.path().join("dangling"))
+            .await
+            .unwrap();
+        fs::symlink(root.path().join("dir"), root.path().join("linked"))
+            .await
+            .unwrap();
+        let listed = list_files(
+            FileListParams {
+                path: root.path().to_string_lossy().into(),
+                page_no: 1,
+                page_count: 10,
+                directories_only: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed.total_count, 2);
+        assert_eq!(
+            listed
+                .file_info_list
+                .iter()
+                .map(|f| f.name.as_str())
+                .collect::<Vec<_>>(),
+            ["dir", "linked"]
+        );
     }
 
     #[tokio::test]
