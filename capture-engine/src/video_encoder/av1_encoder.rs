@@ -36,6 +36,10 @@ pub struct Av1Encoder {
     pub width: u32,
     pub height: u32,
     yuv_buffer: Option<PersistentYuvBuffer>,
+    /// RTC mode (CBR, low-delay prediction) returns each frame from the call
+    /// that submitted it; the random-access mode holds frames back for its
+    /// look-ahead window.
+    rtc: bool,
 }
 
 impl Av1Encoder {
@@ -98,6 +102,7 @@ impl Av1Encoder {
             width: width as u32,
             height: height as u32,
             yuv_buffer: None,
+            rtc: setting.rtc,
         })
     }
 }
@@ -154,6 +159,10 @@ impl Av1Encoder {
 }
 
 impl VideoEncoder for Av1Encoder {
+    fn is_zero_delay(&self) -> bool {
+        self.rtc
+    }
+
     fn encode(
         &mut self,
         image_info: &dyn ImageInfo,
@@ -419,5 +428,61 @@ mod tests {
             total += encoder.encode(&frame, false).expect("encode frame").len();
         }
         assert!(total > 0, "encoder must emit packets after fps fallback");
+    }
+
+    /// Pushes alternating frames through the encoder's own input/output path
+    /// and reports the timestamps of the packets each call returned.
+    fn output_timestamps(encoder: &mut Av1Encoder, calls: usize) -> Vec<Vec<i64>> {
+        let (w, h) = (encoder.width as usize, encoder.height as usize);
+        let uv = vec![0x80u8; w.div_ceil(2) * h.div_ceil(2)];
+        (0..calls)
+            .map(|i| {
+                let y = vec![if i % 2 == 0 { 0x20u8 } else { 0xD0 }; w * h];
+                encoder
+                    .enc
+                    .encode(
+                        &FrameData::I420 {
+                            y: &y,
+                            u: &uv,
+                            v: &uv,
+                        },
+                        &EncodeOptions::default(),
+                    )
+                    .expect("encode frame");
+                let mut packets = Vec::new();
+                while let Some(packet) = encoder.enc.next_frame() {
+                    packets.push(packet.pts());
+                }
+                packets
+            })
+            .collect()
+    }
+
+    /// RTC mode answers every call with the frame that call submitted, so
+    /// its output can be attributed to the input for latency sampling.
+    #[test]
+    fn rtc_mode_returns_each_frame_from_its_own_call() {
+        let mut encoder = Av1Encoder::new(default_setting(), &display_info(256, 256), 60)
+            .expect("create av1 encoder");
+        assert!(encoder.is_zero_delay());
+        for (i, packets) in output_timestamps(&mut encoder, 30).iter().enumerate() {
+            assert_eq!(packets, &vec![i as i64], "call {i}");
+        }
+        let frame = StubBgraImage::new(256, 256);
+        for _ in 0..5 {
+            assert_eq!(encoder.encode(&frame, false).expect("encode").len(), 1);
+        }
+    }
+
+    #[test]
+    fn random_access_mode_holds_frames_back_and_is_not_zero_delay() {
+        let setting = Av1EncoderSettings {
+            rtc: false,
+            ..default_setting()
+        };
+        let mut encoder =
+            Av1Encoder::new(setting, &display_info(256, 256), 60).expect("create av1 encoder");
+        assert!(!encoder.is_zero_delay());
+        assert!(output_timestamps(&mut encoder, 1)[0].is_empty());
     }
 }
