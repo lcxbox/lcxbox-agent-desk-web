@@ -239,6 +239,16 @@ impl AgentRole {
         }
     }
 
+    /// The conversation whose owner secrets this conversation may use, and
+    /// the root conversation or workbench whose deletion removes them. A
+    /// subagent uses its root conversation's secrets.
+    pub fn secret_scope<'a>(&'a self, conversation_id: &'a str) -> (&'a str, &'a str) {
+        let scope = self.subagent().map_or(conversation_id, |identity| {
+            identity.root_conversation_id.as_str()
+        });
+        (scope, self.workbench_id().unwrap_or(scope))
+    }
+
     pub fn subagent(&self) -> Option<&SubAgentIdentity> {
         match self {
             Self::SubAgent { identity } => Some(identity),
@@ -281,6 +291,27 @@ mod tests {
                 issue_source: None,
             }),
         }
+    }
+
+    #[test]
+    fn secrets_are_scoped_to_the_root_and_removed_with_the_root_or_workbench() {
+        assert_eq!(AgentRole::Main.secret_scope("main"), ("main", "main"));
+        assert_eq!(subagent().secret_scope("child"), ("root", "root"));
+        let work = AgentRole::Coordinator {
+            workbench_id: "workbench".into(),
+            request_id: Some("request".into()),
+            issue_source: None,
+        };
+        assert_eq!(work.secret_scope("work"), ("work", "workbench"));
+        let work_child = AgentRole::SubAgent {
+            identity: Box::new(SubAgentIdentity {
+                subagent_id: "subagent".into(),
+                root_conversation_id: "work".into(),
+                workbench_id: Some("workbench".into()),
+                issue_source: None,
+            }),
+        };
+        assert_eq!(work_child.secret_scope("child"), ("work", "workbench"));
     }
 
     #[test]

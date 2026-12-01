@@ -325,6 +325,7 @@ impl SignalMainRequestExecutor {
             None,
             None,
             Some(queue),
+            Vec::new(),
         )
         .await;
         Ok(Attempt::Ran(result.err()))

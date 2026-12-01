@@ -54,6 +54,46 @@ pub const SECTION_NAMES: [&str; 23] = [
     "oss_config_metadata",
 ];
 
+/// The `config.toml` section holding the owner-secret encryption key. It is
+/// file-only like [`SECTION_NAMES`] but no settings interface reads or writes
+/// it.
+pub const SECRET_STORE_SECTION: &str = "secret_store";
+
+/// The key that encrypts owner secrets at rest: base64 of 32 bytes, generated
+/// on the first start. `Debug` never prints it.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecretStoreConfig {
+    pub key: String,
+}
+
+impl std::fmt::Debug for SecretStoreConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretStoreConfig(..)")
+    }
+}
+
+impl SecretStoreConfig {
+    fn generate() -> Self {
+        Self {
+            key: desk_agent_data_store::secret_store::SecretKey::generate().to_base64(),
+        }
+    }
+
+    /// The configured key; `None` when none is configured.
+    pub fn secret_key(&self) -> Option<desk_agent_data_store::secret_store::SecretKey> {
+        desk_agent_data_store::secret_store::SecretKey::from_base64(&self.key)
+    }
+
+    fn validate(&self) -> Result<(), DbErr> {
+        if self.key.is_empty() || self.secret_key().is_some() {
+            Ok(())
+        } else {
+            Err(invalid(SECRET_STORE_SECTION))
+        }
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Metadata {
@@ -92,6 +132,8 @@ pub struct GlobalConfig {
     pub redaction: desk_signal_facade::redaction_rules::RedactionRulesConfig,
     /// `redaction` compiled once when it is loaded or saved.
     pub redaction_compiled: Arc<desk_diagnose_core::redaction::CustomRules>,
+    /// The owner-secret encryption key.
+    pub secret_store: SecretStoreConfig,
     pub metadata: Metadata,
 }
 
@@ -124,6 +166,7 @@ impl Default for GlobalConfig {
             model_metrics: MetricsSettings::defaults(false),
             redaction: Default::default(),
             redaction_compiled: desk_diagnose_core::redaction::CustomRules::none(),
+            secret_store: SecretStoreConfig::default(),
             metadata: Metadata::default(),
         }
     }
@@ -224,6 +267,7 @@ impl GlobalConfig {
         self.model_metrics
             .validate()
             .map_err(|_| invalid("model_metrics"))?;
+        self.secret_store.validate()?;
         Ok(())
     }
 
@@ -241,13 +285,21 @@ impl GlobalConfig {
             return Err(invalid("oss_config_metadata.instance"));
         }
         self.reconcile_fingerprints(true)?;
+        // The first start generates the owner-secret key; the caller saves it
+        // with the metadata.
+        let key_generated = self.secret_store.key.is_empty();
+        if key_generated {
+            self.secret_store = SecretStoreConfig::generate();
+        }
         // A stopped-service edit of the rules advances their revision.
         if self.redaction_compiled.revision() != self.redaction.revision {
             self.redaction_compiled =
                 Arc::new(self.redaction.compile().map_err(|_| invalid("redaction"))?);
         }
-        Ok(before
-            != serde_json::to_vec(&self.metadata).map_err(|_| invalid("oss_config_metadata"))?)
+        Ok(key_generated
+            || before
+                != serde_json::to_vec(&self.metadata)
+                    .map_err(|_| invalid("oss_config_metadata"))?)
     }
 
     pub fn reconcile_fingerprints(&mut self, manual_edit: bool) -> Result<(), DbErr> {

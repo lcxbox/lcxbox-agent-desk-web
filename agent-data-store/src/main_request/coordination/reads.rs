@@ -179,7 +179,13 @@ impl Batch {
                     Err(_) => r#"{"status":"unavailable"}"#.into(),
                 }
             } else if call.name == READ_PENDING {
-                match self.pending_call(db, call, &read_devices).await? {
+                match self
+                    .pending_call(db, call, &read_devices)
+                    .await?
+                    .map(|mut result| {
+                        result.body = self.protect(&result.request_id, result.body);
+                        result
+                    }) {
                     Some(result) if result.body.len() <= remaining => {
                         remaining -= result.body.len();
                         labels.push(result.label.clone());
@@ -195,7 +201,10 @@ impl Batch {
                     .issue_call(db, issue_reader, call)
                     .await
                     .map_err(|_| AgentStoreError::Inaccessible)?
-                {
+                    .map(|mut result| {
+                        result.content = self.protect(&result.source.request_id, result.content);
+                        result
+                    }) {
                     Some(result) if result.content.len() <= remaining => {
                         remaining -= result.content.len();
                         labels.push(result.label);

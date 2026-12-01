@@ -604,6 +604,7 @@ pub(super) async fn dispatch_edge_exec_plan(
             plan,
             audit_source_request_id: Some(request_id.to_string()),
             file_recovery,
+            secrets: Default::default(),
         };
         ctx.worker_mgr
             .send_to_exec_target(&target, ServiceToWorker::ExecPlan(payload))

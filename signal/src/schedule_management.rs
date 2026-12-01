@@ -964,6 +964,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn management_refuses_task_prompts_with_secrets() {
+        let db = fixture().await;
+        for prompt in [
+            "Call the API with <secret:abcdefghijklmnop>".to_owned(),
+            format!("Call the API with sk-proj-{}", "Q7".repeat(14)),
+        ] {
+            let mut request = draft();
+            request.prompt = prompt;
+            assert!(matches!(
+                manage(&db, 1, Request::CreateTask { task: request }).await,
+                Err(ScheduleStoreError::CredentialInPrompt)
+            ));
+        }
+        assert_eq!(row::Entity::find().count(&db).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
     async fn management_creates_enabled_tasks_projects_public_identity_and_preserves_owner_cas() {
         let db = fixture().await;
         let original = task(

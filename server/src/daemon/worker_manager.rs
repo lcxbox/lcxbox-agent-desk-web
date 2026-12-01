@@ -4691,6 +4691,7 @@ pub(crate) fn worker_settings_json(
     settings.system.session_secret_key = None;
     settings.turn.static_auth_secret = None;
     settings.turn.static_credentials = Default::default();
+    settings.global_config.secret_store = Default::default();
     if profile == WorkerProfile::RestrictedDesktop {
         settings.system.tauri_ipc_token = None;
     }

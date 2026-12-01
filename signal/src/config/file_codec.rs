@@ -1,6 +1,6 @@
 //! Current document encoding: decimal revisions, explicit disabled limits and JSON options.
 
-use super::{GlobalConfig, Metadata, SECTION_NAMES, invalid};
+use super::{GlobalConfig, Metadata, SECRET_STORE_SECTION, SECTION_NAMES, invalid};
 use sea_orm::DbErr;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -70,6 +70,7 @@ fn raw(config: &GlobalConfig) -> Result<Map<String, Value>, DbErr> {
         ("usage_retention".into(), value(&config.usage_retention)?),
         ("model_metrics".into(), value(&config.model_metrics)?),
         ("redaction".into(), value(&config.redaction)?),
+        (SECRET_STORE_SECTION.into(), value(&config.secret_store)?),
         ("oss_config_metadata".into(), value(&config.metadata)?),
     ]))
 }
@@ -194,7 +195,7 @@ impl<'de> Deserialize<'de> for GlobalConfig {
             }
             encode_fields(section, path, true);
         }
-        for name in SECTION_NAMES {
+        for name in SECTION_NAMES.into_iter().chain([SECRET_STORE_SECTION]) {
             if let Some(section) = provided.get(name) {
                 merge(
                     defaults.get_mut(name).expect("known section"),
@@ -259,6 +260,8 @@ impl<'de> Deserialize<'de> for GlobalConfig {
                 .map_err(serde::de::Error::custom)?,
             redaction: decode(take("redaction"), "redaction").map_err(serde::de::Error::custom)?,
             redaction_compiled: desk_diagnose_core::redaction::CustomRules::none(),
+            secret_store: decode(take(SECRET_STORE_SECTION), SECRET_STORE_SECTION)
+                .map_err(serde::de::Error::custom)?,
             metadata: serde_json::from_value::<Metadata>(take("oss_config_metadata"))
                 .map_err(|_| serde::de::Error::custom("invalid OSS configuration metadata"))?,
         };
@@ -352,7 +355,11 @@ pub(super) fn business_values(config: &GlobalConfig) -> Result<BTreeMap<String, 
     for (name, mut section) in raw(config)? {
         if matches!(
             name.as_str(),
-            "ai_gateway" | "approval_gateway" | "oss_config_metadata" | "usage_retention"
+            "ai_gateway"
+                | "approval_gateway"
+                | "oss_config_metadata"
+                | "usage_retention"
+                | SECRET_STORE_SECTION
         ) {
             continue;
         }

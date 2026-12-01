@@ -79,12 +79,23 @@ pub enum SecretStoreError {
     TooLong,
     /// A stored value cannot be decrypted with the current key.
     Unavailable,
+    /// A referenced secret is not bound to the scope or was deleted.
+    NotFound,
     Backend(DbErr),
 }
 
 impl From<DbErr> for SecretStoreError {
     fn from(error: DbErr) -> Self {
         Self::Backend(error)
+    }
+}
+
+impl From<SecretStoreError> for DbErr {
+    fn from(error: SecretStoreError) -> Self {
+        match error {
+            SecretStoreError::Backend(error) => error,
+            _ => DbErr::Custom("owner secret store operation failed".into()),
+        }
     }
 }
 
@@ -103,6 +114,30 @@ impl SecretKey {
     /// `None` unless `bytes` is exactly 32 bytes long.
     pub fn from_slice(bytes: &[u8]) -> Option<Self> {
         bytes.try_into().ok().map(Self)
+    }
+
+    /// A fresh random key.
+    pub fn generate() -> Self {
+        use aes_gcm::aead::rand_core::RngCore;
+        let mut bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut bytes);
+        Self(bytes)
+    }
+
+    /// The key from its configured form: standard base64 of 32 bytes.
+    pub fn from_base64(encoded: &str) -> Option<Self> {
+        use base64::Engine;
+        Self::from_slice(
+            &base64::engine::general_purpose::STANDARD
+                .decode(encoded.trim())
+                .ok()?,
+        )
+    }
+
+    /// The configured form read by [`Self::from_base64`].
+    pub fn to_base64(&self) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(self.0)
     }
 
     fn cipher(&self) -> Aes256Gcm {
@@ -372,17 +407,17 @@ pub async fn delete_secret(
     Ok(result.rows_affected == 1)
 }
 
-/// Remove the rows of a deleted or expired conversation: those it may use and
-/// those it is responsible for, such as every work of a workbench.
-pub async fn delete_for_scope_or_container(
+/// Remove the rows of deleted or expired conversations: those they may use
+/// and those they are responsible for, such as every work of a workbench.
+pub async fn delete_for_scope_or_container<'a>(
     db: &impl ConnectionTrait,
-    id: &str,
+    ids: impl IntoIterator<Item = &'a str> + Clone,
 ) -> Result<u64, SecretStoreError> {
     Ok(secret::Entity::delete_many()
         .filter(
             Condition::any()
-                .add(secret::Column::ScopeId.eq(id))
-                .add(secret::Column::ContainerId.eq(id)),
+                .add(secret::Column::ScopeId.is_in(ids.clone()))
+                .add(secret::Column::ContainerId.is_in(ids)),
         )
         .exec(db)
         .await?
@@ -451,9 +486,48 @@ pub async fn load_known(
     owner: &str,
     scope_id: &str,
 ) -> Result<KnownSecrets, SecretStoreError> {
+    known_where(
+        db,
+        key,
+        owner,
+        Condition::all().add(secret::Column::ScopeId.eq(scope_id)),
+    )
+    .await
+}
+
+/// The values the materials of one queued request may hold: the secrets its
+/// input entered and those bound to the conversation it activates in.
+pub async fn load_for_request(
+    db: &impl ConnectionTrait,
+    key: &SecretKey,
+    owner: &str,
+    request_id: &str,
+    scope_id: &str,
+) -> Result<KnownSecrets, SecretStoreError> {
+    known_where(
+        db,
+        key,
+        owner,
+        Condition::any()
+            .add(secret::Column::ScopeId.eq(scope_id))
+            .add(
+                Condition::all()
+                    .add(secret::Column::RequestId.eq(request_id))
+                    .add(secret::Column::ScopeId.is_null()),
+            ),
+    )
+    .await
+}
+
+async fn known_where(
+    db: &impl ConnectionTrait,
+    key: &SecretKey,
+    owner: &str,
+    rows: Condition,
+) -> Result<KnownSecrets, SecretStoreError> {
     let rows = secret::Entity::find()
         .filter(secret::Column::OwnerUserId.eq(owner))
-        .filter(secret::Column::ScopeId.eq(scope_id))
+        .filter(rows)
         .filter(secret::Column::Deleted.eq(false))
         .all(db)
         .await?;
@@ -468,6 +542,75 @@ pub async fn load_known(
             .ok()?;
         Some((row.secret_ref, value))
     })))
+}
+
+/// Decrypt exactly the secrets `refs` names for one dispatch: each must be
+/// bound to `scope_id` and not deleted.
+pub async fn release(
+    db: &impl ConnectionTrait,
+    key: &SecretKey,
+    owner: &str,
+    scope_id: &str,
+    refs: &[&str],
+) -> Result<std::collections::BTreeMap<String, String>, SecretStoreError> {
+    let rows = secret::Entity::find()
+        .filter(secret::Column::OwnerUserId.eq(owner))
+        .filter(secret::Column::ScopeId.eq(scope_id))
+        .filter(secret::Column::Deleted.eq(false))
+        .filter(secret::Column::SecretRef.is_in(refs.iter().copied()))
+        .all(db)
+        .await?;
+    let mut values = std::collections::BTreeMap::new();
+    for reference in refs {
+        let row = rows
+            .iter()
+            .find(|row| row.secret_ref == *reference)
+            .ok_or(SecretStoreError::NotFound)?;
+        let (Some(nonce), Some(ciphertext)) = (&row.nonce, &row.ciphertext) else {
+            return Err(SecretStoreError::Unavailable);
+        };
+        values.insert(
+            row.secret_ref.clone(),
+            key.open(owner, reference, nonce, ciphertext)?,
+        );
+    }
+    Ok(values)
+}
+
+/// Where the owner entered one live secret bound to a scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretSource {
+    pub secret_ref: String,
+    pub kind: String,
+    pub conversation_id: String,
+    pub message_id: String,
+}
+
+/// The sources of the live secrets among `refs` bound to `scope_id`. A
+/// reference without a live bound secret is missing from the result.
+pub async fn sources(
+    db: &impl ConnectionTrait,
+    owner: &str,
+    scope_id: &str,
+    refs: &[&str],
+) -> Result<Vec<SecretSource>, SecretStoreError> {
+    Ok(secret::Entity::find()
+        .filter(secret::Column::OwnerUserId.eq(owner))
+        .filter(secret::Column::ScopeId.eq(scope_id))
+        .filter(secret::Column::Deleted.eq(false))
+        .filter(secret::Column::SecretRef.is_in(refs.iter().copied()))
+        .all(db)
+        .await?
+        .into_iter()
+        .filter_map(|row| {
+            Some(SecretSource {
+                conversation_id: row.source_conversation_id?,
+                message_id: row.source_message_id?,
+                secret_ref: row.secret_ref,
+                kind: row.kind,
+            })
+        })
+        .collect())
 }
 
 /// One bound secret as the owner's list shows it; never its value.

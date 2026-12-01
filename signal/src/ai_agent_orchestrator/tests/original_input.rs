@@ -142,6 +142,7 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
         owner,
         String::new(),
         ask.clone(),
+        Vec::new(),
     )
     .await;
     if !workbench {
@@ -298,6 +299,7 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
                 client_message_id: id.into(),
                 ..ask.clone()
             },
+            Vec::new(),
         )
         .await;
     }
@@ -574,6 +576,7 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
                 read_context: Some(frozen.reads),
                 message,
                 created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                entered_secret_refs: Vec::new(),
             };
             SignalAgentRunEventStore::new(db.clone())
                 .admit_user_input(
@@ -1573,6 +1576,7 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                 owner,
                 String::new(),
                 ask,
+                Vec::new(),
             )
             .await;
             main_requests::SignalMainRequestExecutor::new(
@@ -1716,6 +1720,7 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
             )
             .unwrap(),
             created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            entered_secret_refs: Vec::new(),
         };
         let request_id = if retired {
             None
@@ -2519,6 +2524,7 @@ async fn personal_input_reads_selected_devices_then_runs_the_queued_followup() {
         owner,
         String::new(),
         followup.clone(),
+        Vec::new(),
     )
     .await;
     let [row]: [_; 1] = main_request::recovery_heads(&db, 0, 2)

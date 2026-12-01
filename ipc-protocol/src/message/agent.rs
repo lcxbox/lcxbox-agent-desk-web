@@ -157,6 +157,10 @@ pub struct ExecPlanPayload {
     /// derived by the daemon from the authorized frame, never from the plan.
     #[serde(default)]
     pub file_recovery: Option<ExecFileRecoveryBinding>,
+    /// Values of the owner secrets the plan's script references, released by
+    /// the central host for this dispatch; empty for a direct ConfirmExec.
+    #[serde(default)]
+    pub secrets: desk_agent_protocol::edge_exec::SecretValues,
 }
 
 /// Backup scope of an AI command's snapshot. Together with the device-resolved

@@ -216,7 +216,7 @@ mod tests {
         let other = enqueue(&db, "owner", "other", &selected("d", "linux"), None, 4, ms)
             .await
             .unwrap();
-        let (batch, request) = reserve(&db, &mut session, &mac, ms, &[], None)
+        let (batch, request) = reserve(&db, &mut session, &mac, ms, &[], None, None)
             .await
             .unwrap()
             .batch()

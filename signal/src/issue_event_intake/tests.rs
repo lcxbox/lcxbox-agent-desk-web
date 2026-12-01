@@ -326,6 +326,7 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
         read_context: Some(frozen.reads.clone()),
         message,
         created_at: now.clone(),
+        entered_secret_refs: Vec::new(),
     };
     let store = SignalAgentRunEventStore::new(db.clone());
     assert!(

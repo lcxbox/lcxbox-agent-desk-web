@@ -357,6 +357,7 @@ async fn setup_with_subscription(
         now.timestamp_millis(),
         &[],
         None,
+        None,
     )
     .await
     .unwrap()

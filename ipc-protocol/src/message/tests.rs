@@ -1603,6 +1603,7 @@ fn service_to_worker_all_variants_round_trip() {
             plan: sample_exec_plan(),
             audit_source_request_id: Some("frame-req".to_string()),
             file_recovery: None,
+            secrets: Default::default(),
         }),
         ServiceToWorker::UpdateSecurityPolicy(UpdateSecurityPolicyPayload {
             operation_id: "op-policy".to_string(),
@@ -2650,6 +2651,7 @@ fn exec_plan_and_result_round_trip_wincode() {
         plan: sample_exec_plan(),
         audit_source_request_id: Some("frame-req-9".to_string()),
         file_recovery: None,
+        secrets: Default::default(),
     });
     match wincode_round_trip(&plan_msg) {
         ServiceToWorker::ExecPlan(p) => {
@@ -2757,8 +2759,24 @@ fn exec_snapshot_binding_and_file_changes_round_trip_wincode() {
         plan: plan.clone(),
         audit_source_request_id: None,
         file_recovery: Some(binding),
+        secrets: desk_agent_protocol::edge_exec::SecretValues(
+            [("abcdefghijklmnop".to_owned(), "sk-private-value".to_owned())]
+                .into_iter()
+                .collect(),
+        ),
     })) {
         ServiceToWorker::ExecPlan(payload) => {
+            // Released secrets reach the worker, and the payload's Debug
+            // output names only their references.
+            assert_eq!(
+                payload
+                    .secrets
+                    .0
+                    .get("abcdefghijklmnop")
+                    .map(String::as_str),
+                Some("sk-private-value")
+            );
+            assert!(!format!("{payload:?}").contains("sk-private-value"));
             assert_eq!(payload.plan.snapshot_roots, plan.snapshot_roots);
             assert_eq!(payload.plan.sandbox_mode, plan.sandbox_mode);
             let binding = payload.file_recovery.expect("binding survives the wire");

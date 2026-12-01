@@ -136,14 +136,8 @@ pub fn rewrite_mdns_candidate_with_ip(
     signaling_model: &SignalingModel,
     fallback_ip: IpAddr,
 ) -> Option<SignalingModel> {
-    let data = match signaling_model.get_raw_data() {
-        Some(d) => d.clone(),
-        None => return None,
-    };
-    let mut obj = match data.as_object() {
-        Some(o) => o.clone(),
-        None => return None,
-    };
+    let data = signaling_model.get_raw_data().clone()?;
+    let mut obj = data.as_object()?.clone();
 
     let candidate_value = obj.get("candidate")?;
     let candidate_str = candidate_value.as_str()?;

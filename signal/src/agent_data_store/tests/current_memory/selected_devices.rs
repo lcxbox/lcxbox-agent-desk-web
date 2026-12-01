@@ -81,6 +81,7 @@ async fn personal_input_selects_current_facts_by_device_and_rechecks_before_mode
         )
         .unwrap(),
         created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+        entered_secret_refs: Vec::new(),
     };
     let inputs = SignalAgentRunEventStore::new(store.db.clone());
     let receipt = inputs.append_user_followup(&input).await.unwrap();

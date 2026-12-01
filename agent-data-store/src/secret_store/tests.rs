@@ -450,7 +450,7 @@ async fn deletion_follows_the_conversation_its_requests_and_the_owner() {
         .unwrap();
     // Deleting the workbench removes every work's secrets.
     assert_eq!(
-        delete_for_scope_or_container(&db, "workbench")
+        delete_for_scope_or_container(&db, ["workbench"])
             .await
             .unwrap(),
         2
@@ -462,7 +462,218 @@ async fn deletion_follows_the_conversation_its_requests_and_the_owner() {
         1
     );
     assert_eq!(rows(&db).await.len(), 2);
-    assert_eq!(delete_for_scope_or_container(&db, "main").await.unwrap(), 1);
+    assert_eq!(
+        delete_for_scope_or_container(&db, ["main"]).await.unwrap(),
+        1
+    );
     assert_eq!(delete_for_owner(&db, OWNER).await.unwrap(), 1);
     assert!(rows(&db).await.is_empty());
+}
+
+#[test]
+fn a_configured_key_round_trips_through_base64_and_rejects_other_lengths() {
+    let key = SecretKey::generate();
+    let encoded = key.to_base64();
+    let decoded = SecretKey::from_base64(&format!(" {encoded}\n")).unwrap();
+    let sealed = key.seal(OWNER, "abcdefghijklmnop", "value");
+    assert_eq!(
+        decoded
+            .open(OWNER, "abcdefghijklmnop", &sealed.nonce, &sealed.ciphertext)
+            .unwrap(),
+        "value"
+    );
+    assert_ne!(SecretKey::generate().to_base64(), encoded);
+    assert!(SecretKey::from_base64("c2hvcnQ=").is_none());
+    assert!(SecretKey::from_base64("not base64").is_none());
+    assert!(!format!("{key:?}").contains(&encoded));
+}
+
+#[tokio::test]
+async fn a_dispatch_releases_exactly_the_live_referenced_secrets_of_its_scope() {
+    let db = db().await;
+    let entered = prepare(
+        &db,
+        &ask("message-1"),
+        &["<secret:in1> and <secret:in2>"],
+        &["first-value", "second-value"],
+        0,
+    )
+    .await
+    .unwrap()
+    .entered_refs;
+    let other = prepare(
+        &db,
+        &ask("message-2"),
+        &["<secret:in1>"],
+        &["third-value"],
+        0,
+    )
+    .await
+    .unwrap()
+    .entered_refs;
+    bind_entered(&db, OWNER, &entered, &binding("conv"), 1)
+        .await
+        .unwrap();
+    bind_entered(&db, OWNER, &other, &binding("other"), 1)
+        .await
+        .unwrap();
+    let released = release(&db, &key(), OWNER, "conv", &[entered[1].as_str()])
+        .await
+        .unwrap();
+    assert_eq!(
+        released.into_iter().collect::<Vec<_>>(),
+        [(entered[1].clone(), "second-value".to_owned())]
+    );
+    // Another scope's secret, a deleted one and an unknown reference release
+    // nothing.
+    assert!(matches!(
+        release(&db, &key(), OWNER, "conv", &[other[0].as_str()]).await,
+        Err(SecretStoreError::NotFound)
+    ));
+    assert!(
+        delete_secret(&db, OWNER, "conv", &entered[0])
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        release(
+            &db,
+            &key(),
+            OWNER,
+            "conv",
+            &[entered[0].as_str(), entered[1].as_str()]
+        )
+        .await,
+        Err(SecretStoreError::NotFound)
+    ));
+    // A changed key cannot open the stored value.
+    assert!(matches!(
+        release(
+            &db,
+            &SecretKey::new([9; 32]),
+            OWNER,
+            "conv",
+            &[entered[1].as_str()]
+        )
+        .await,
+        Err(SecretStoreError::Unavailable)
+    ));
+    // The source of the live secret names where the owner entered it.
+    let found = sources(
+        &db,
+        OWNER,
+        "conv",
+        &[entered[0].as_str(), entered[1].as_str()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        found,
+        [SecretSource {
+            secret_ref: entered[1].clone(),
+            kind: "password".into(),
+            conversation_id: "conv".into(),
+            message_id: "message".into(),
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_queued_request_material_sees_its_own_and_its_scope_values_only() {
+    let db = db().await;
+    let own = prepare(
+        &db,
+        &ask("queued-a"),
+        &["<secret:in1>"],
+        &["same-long-value"],
+        0,
+    )
+    .await
+    .unwrap()
+    .entered_refs;
+    let theirs = prepare(
+        &db,
+        &ask("queued-b"),
+        &["<secret:in1>"],
+        &["same-long-value"],
+        0,
+    )
+    .await
+    .unwrap()
+    .entered_refs;
+    let bound = prepare(
+        &db,
+        &ask("admitted"),
+        &["<secret:in1>"],
+        &["bound-long-value"],
+        0,
+    )
+    .await
+    .unwrap()
+    .entered_refs;
+    link_request(&db, OWNER, &own, "request-a").await.unwrap();
+    link_request(&db, OWNER, &theirs, "request-b")
+        .await
+        .unwrap();
+    bind_entered(&db, OWNER, &bound, &binding("conv"), 1)
+        .await
+        .unwrap();
+    let known = load_for_request(&db, &key(), OWNER, "request-a", "conv")
+        .await
+        .unwrap();
+    assert!(known.contains(&own[0]) && known.contains(&bound[0]));
+    assert!(!known.contains(&theirs[0]));
+    // Equal values of two requests keep their own references.
+    let other = load_for_request(&db, &key(), OWNER, "request-b", "conv")
+        .await
+        .unwrap();
+    assert_eq!(
+        known.replace("issue body: same-long-value"),
+        format!("issue body: <secret:{}>", own[0])
+    );
+    assert_eq!(
+        other.replace("issue body: same-long-value"),
+        format!("issue body: <secret:{}>", theirs[0])
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_conversation_queue_removes_the_secrets_its_requests_carry() {
+    let db = db().await;
+    let pending = prepare(
+        &db,
+        &ask("pending-1"),
+        &["<secret:in1>"],
+        &["pending-value"],
+        0,
+    )
+    .await
+    .unwrap()
+    .entered_refs;
+    let admitted = prepare(
+        &db,
+        &ask("admitted-1"),
+        &["<secret:in1>"],
+        &["admitted-val"],
+        0,
+    )
+    .await
+    .unwrap()
+    .entered_refs;
+    link_request(&db, OWNER, &pending, "request-pending")
+        .await
+        .unwrap();
+    bind_entered(&db, OWNER, &admitted, &binding("other"), 1)
+        .await
+        .unwrap();
+    queue(&db, "request-pending", crate::main_request::QUEUED).await;
+    crate::main_request::delete_for_conversation(&db, OWNER, "conv")
+        .await
+        .unwrap();
+    let left: Vec<_> = rows(&db)
+        .await
+        .into_iter()
+        .map(|row| row.secret_ref)
+        .collect();
+    assert_eq!(left, admitted);
 }

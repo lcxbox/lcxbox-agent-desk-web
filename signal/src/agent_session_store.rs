@@ -3936,6 +3936,7 @@ mod tests {
             read_context: None,
             message,
             created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            entered_secret_refs: Vec::new(),
         }
     }
 

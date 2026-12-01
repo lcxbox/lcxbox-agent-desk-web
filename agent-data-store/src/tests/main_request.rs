@@ -242,11 +242,12 @@ async fn coordination_preserves_native_fences_and_defers_omissions_independently
     let d = queue::enqueue(&txn, "owner", "root", &other, None, 4, now)
         .await
         .unwrap();
-    let (batch, projection) = queue::coordination::reserve(&txn, &mut session, &b, now, &[], None)
-        .await
-        .unwrap()
-        .batch()
-        .unwrap();
+    let (batch, projection) =
+        queue::coordination::reserve(&txn, &mut session, &b, now, &[], None, None)
+            .await
+            .unwrap()
+            .batch()
+            .unwrap();
     assert!(batch.is_current(&session, now));
     assert_eq!(session.input_revision, 4);
     assert_eq!(session.focus_epoch.input_revision, 4);
@@ -271,7 +272,7 @@ async fn coordination_preserves_native_fences_and_defers_omissions_independently
         .unwrap();
     assert!(!batch.is_current(&rival, now + 61_000));
     assert!(
-        queue::coordination::reserve(&txn, &mut session, &b, now + 1, &[], None)
+        queue::coordination::reserve(&txn, &mut session, &b, now + 1, &[], None, None)
             .await
             .unwrap()
             .batch()
@@ -368,6 +369,94 @@ async fn coordination_preserves_native_fences_and_defers_omissions_independently
 }
 
 #[tokio::test]
+async fn coordination_protects_each_request_material_with_its_own_secrets() {
+    use crate::secret_store::{self, SecretKey, SecretOrigin};
+    use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession};
+    let TestStore { db } = setup().await;
+    let key = SecretKey::new([3; 32]);
+    let now = jiff::Timestamp::now().as_millisecond();
+    let scope = desk_agent_protocol::AgentScope {
+        granted: vec![],
+        expires_at: None,
+        policy_name: None,
+    };
+    let mut session = PersistedAgentSession::new("root", "owner", "", 1, scope, "now");
+    session.surface = AgentSessionSurface::AiAgent;
+    session.input_revision = 4;
+    session.focus_epoch.input_revision = 4;
+    let txn = db.begin().await.unwrap();
+    // Two queued requests each entered the same value and got their own
+    // references; their stored texts still show it, as an issue body would.
+    let b = queue::enqueue(
+        &txn,
+        "owner",
+        "root",
+        &input("b", "use same-long-value"),
+        None,
+        4,
+        now,
+    )
+    .await
+    .unwrap();
+    let c = queue::enqueue(
+        &txn,
+        "owner",
+        "root",
+        &input("c", "also same-long-value"),
+        None,
+        4,
+        now,
+    )
+    .await
+    .unwrap();
+    let mut refs = Vec::new();
+    for (row, origin) in [(&b, "origin-b"), (&c, "origin-c")] {
+        let entered = secret_store::prepare_owner_input(
+            &txn,
+            &key,
+            "owner",
+            &SecretOrigin::Ask {
+                owner_request_id: origin,
+            },
+            &["<secret:in1>"],
+            &["same-long-value".to_owned()],
+            &desk_diagnose_core::redaction::CustomRules::none(),
+            |_| true,
+            now,
+        )
+        .await
+        .unwrap()
+        .entered_refs;
+        secret_store::link_request(&txn, "owner", &entered, &row.request_id)
+            .await
+            .unwrap();
+        refs.push(entered[0].clone());
+    }
+    assert_ne!(refs[0], refs[1]);
+    let (_, projection) =
+        queue::coordination::reserve(&txn, &mut session, &b, now, &[], None, Some(&key))
+            .await
+            .unwrap()
+            .batch()
+            .unwrap();
+    assert_eq!(
+        projection.messages[1].text,
+        format!("use <secret:{}>", refs[0])
+    );
+    assert_eq!(
+        projection.messages[2].text,
+        format!("also <secret:{}>", refs[1])
+    );
+    assert!(projection.known_secrets.is_empty());
+    let sent = desk_diagnose_core::ui_model_ids::project_request(&projection);
+    assert!(
+        sent.messages
+            .iter()
+            .all(|message| !message.text.contains("same-long-value"))
+    );
+}
+
+#[tokio::test]
 async fn coordination_attempts_survive_a_lost_lease() {
     use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession};
     let TestStore { db } = setup().await;
@@ -412,7 +501,7 @@ async fn coordination_attempts_survive_a_lost_lease() {
     for attempt in 1..=3 {
         let txn = db.begin().await.unwrap();
         let time = now + i64::from(attempt) * 61_000;
-        queue::coordination::reserve(&txn, &mut session, &head, time, &[], None)
+        queue::coordination::reserve(&txn, &mut session, &head, time, &[], None, None)
             .await
             .unwrap()
             .batch()
@@ -427,7 +516,7 @@ async fn coordination_attempts_survive_a_lost_lease() {
     assert!(queue::coordination::exhausted(&head));
     let txn = db.begin().await.unwrap();
     assert!(
-        queue::coordination::reserve(&txn, &mut session, &head, now + 244_000, &[], None)
+        queue::coordination::reserve(&txn, &mut session, &head, now + 244_000, &[], None, None)
             .await
             .unwrap()
             .batch()
@@ -689,7 +778,7 @@ async fn workbench_dispatch_proposals_are_scoped_and_activation_is_atomic() {
     let c = queue::enqueue(&txn, "owner", "root", &input("c", "Work C"), None, 4, ms)
         .await
         .unwrap();
-    let (batch, request) = queue::coordination::reserve(&txn, &mut root, &b, ms, &[], None)
+    let (batch, request) = queue::coordination::reserve(&txn, &mut root, &b, ms, &[], None, None)
         .await
         .unwrap()
         .batch()

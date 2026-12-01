@@ -537,6 +537,11 @@ async fn resume_completion_turn_inner(
         store: sessions.clone(),
     };
     let clock = || desk_utils::datetime::rfc3339(jiff::Timestamp::now());
+    let (secret_scope, _) = session.agent_role.secret_scope(&session.conversation_id);
+    let known_secrets = desk_diagnose_core::future::boxed(|| {
+        crate::agent_secrets::known_for(&db, &session.actor_id, secret_scope)
+    })
+    .await?;
     let claim = ClaimTurnParams {
         conversation_id: session.conversation_id,
         actor_id: session.actor_id,
@@ -572,7 +577,7 @@ async fn resume_completion_turn_inner(
             .min(AUTO_FOLLOW_UP_MAX_STEPS),
         clock: &clock,
         heartbeat: Some(&heartbeat),
-        known_secrets: Default::default(),
+        known_secrets,
     };
     let mut sink = DiscardTurnSink;
     resume_agent_turn(&deps, claim, &mut sink).await

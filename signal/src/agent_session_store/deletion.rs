@@ -243,6 +243,11 @@ async fn delete_live_session_on(
         .exec(txn)
         .await
         .map_err(save_backend)?;
+    // The owner secrets this conversation uses or, as a workbench, holds for
+    // its works.
+    desk_agent_data_store::secret_store::delete_for_scope_or_container(txn, [id])
+        .await
+        .map_err(|error| save_backend(error.into()))?;
     // Do not cascade authorization or execution lineage. Late native and
     // provider receipts still need their original immutable bindings.
     // End every goal of this conversation; a running segment's worker gets

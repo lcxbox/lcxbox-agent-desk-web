@@ -435,7 +435,17 @@ async fn send_frame(target: &ConnectionState, frame: &SignalingModel) -> Result<
             format!("encode signaling frame: {e}"),
         )
     })?;
-    target.session.write().await.text(text).await.map_err(|e| {
+    // A retired connection is never written to: the check runs under the
+    // write lock, so a frame carrying secret values cannot reach a connection
+    // replaced after its declaration was checked.
+    let mut session = target.session.write().await;
+    target.ensure_active().map_err(|_| {
+        safe(
+            AgentErrorKind::TargetOffline,
+            "the target connection changed before the frame was sent",
+        )
+    })?;
+    session.text(text).await.map_err(|e| {
         safe(
             AgentErrorKind::TransportError,
             format!("send signaling frame: {e}"),
@@ -456,6 +466,7 @@ fn build_exec_frame(
     file_recovery: Option<ExecFileRecovery>,
     plan: &ExecPlan,
     validation_input: &ExecInput,
+    secrets: desk_agent_protocol::edge_exec::SecretValues,
 ) -> Result<SignalingModel, AgentError> {
     // Only a plan with snapshot roots stores anything in the backup vault.
     let file_recovery = file_recovery.filter(|_| !plan.snapshot_roots.is_empty());
@@ -499,6 +510,7 @@ fn build_exec_frame(
         validation_input: validation_input.clone(),
         session_connection_id,
         carrier_id,
+        secrets,
     })
     .map_err(|error| {
         safe(
@@ -628,6 +640,44 @@ impl SignalAgentTools {
         query_state_on(&self.pending, &target, execution_generation).await
     }
 
+    /// The values of the owner secrets the plan's script references. A plan
+    /// without placeholders releases nothing. One with placeholders needs a
+    /// release from an AI-reviewed or owner-decided authorization, a
+    /// non-interactive plan and a target connection that declared it can
+    /// receive secrets; only then are the current values decrypted.
+    async fn released_secrets(
+        &self,
+        target: &ConnectionState,
+        plan: &ExecPlan,
+        release: Option<&crate::agent_secrets::SecretRelease>,
+    ) -> Result<desk_agent_protocol::edge_exec::SecretValues, AgentError> {
+        use desk_diagnose_core::redaction::user_secrets::{mentions_secret, secret_refs};
+        if !plan.argv.iter().any(|arg| mentions_secret(arg)) {
+            return Ok(Default::default());
+        }
+        let not_allowed = |message: &str| AgentError {
+            kind: AgentErrorKind::PermissionDenied,
+            message: message.into(),
+            retryable: false,
+            safe_for_model: true,
+            error_code: Some(desk_utils::error::DeskErrorCode::AI_SECRET_NOT_ALLOWED.code()),
+        };
+        let Some(release) = release.filter(|_| !plan.io_mode.is_pty()) else {
+            return Err(not_allowed(
+                "secret_not_allowed: a command using <secret:REF> placeholders runs only after AI review or the owner's decision, without a PTY. Nothing was executed.",
+            ));
+        };
+        if !target.model.exec_capabilities.receives_secrets {
+            return Err(not_allowed(
+                "secret_not_allowed: the device's current connection cannot receive secrets; it must connect over wss:// or a local link. Nothing was executed.",
+            ));
+        }
+        let mut refs: Vec<&str> = plan.argv.iter().flat_map(|arg| secret_refs(arg)).collect();
+        refs.sort_unstable();
+        refs.dedup();
+        crate::agent_secrets::release_values(&self.db, release, &refs).await
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn dispatch(
         &self,
@@ -639,6 +689,7 @@ impl SignalAgentTools {
         file_recovery: Option<ExecFileRecovery>,
         ctx: &ExecContext,
         preclaimed: bool,
+        secret_release: Option<&crate::agent_secrets::SecretRelease>,
     ) -> Result<SignalDispatch, AgentError> {
         let target = self.connection(&self.target_connection_id).await?;
         let request_id = plan.execution_generation.clone();
@@ -706,6 +757,22 @@ impl SignalAgentTools {
             ));
         };
         let dispatch_carrier_id = carrier_id.clone();
+        // Secret values are decrypted only for a released dispatch to a
+        // connection that declared it can receive them; anything else is
+        // settled as not sent.
+        let secrets = match self.released_secrets(&target, &plan, secret_release).await {
+            Ok(secrets) => secrets,
+            Err(error) => {
+                self.pending.cancel_result(&request_id);
+                if let Err(store_error) = exec_store.mark_unsent(&request_id).await {
+                    log::warn!(
+                        "[agent-exec] could not settle a task whose secrets were not released: {}",
+                        store_error.message
+                    );
+                }
+                return Err(error);
+            }
+        };
         let frame = build_exec_frame(
             &target,
             &self.target_connection_id,
@@ -718,6 +785,7 @@ impl SignalAgentTools {
             file_recovery,
             &plan,
             &validation_input,
+            secrets,
         )?;
         if let Some(carrier_id) = dispatch_carrier_id.as_deref()
             && !crate::exec_pty_carrier::global_exec_pty_carriers().bind_for_dispatch(
@@ -820,6 +888,7 @@ impl SignalAgentTools {
         execution_generation: String,
         approval_id: ApprovalId,
         authorization: desk_agent_protocol::exec::ExecAuthorization,
+        secret_release: Option<crate::agent_secrets::SecretRelease>,
     ) -> Result<ExecOutcome, AgentError> {
         desk_diagnose_core::exec_tools::apply_exec_runtime_ceiling(
             &mut validation_input,
@@ -967,6 +1036,7 @@ impl SignalAgentTools {
                 file_recovery,
                 ctx,
                 true,
+                secret_release.as_ref(),
             )
             .await?
         {
@@ -1078,6 +1148,17 @@ impl ToolSeam for SignalAgentTools {
             &mut validation_input,
             self.max_command_runtime_ms,
         );
+        // This confirmation dialog has no exact authorization record, so it
+        // never releases owner secrets.
+        if desk_diagnose_core::redaction::user_secrets::mentions_secret(&validation_input.command) {
+            return Err(AgentError {
+                kind: AgentErrorKind::PermissionDenied,
+                message: "secret_not_allowed: this command path cannot use <secret:REF> placeholders. Nothing was executed.".into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: Some(desk_utils::error::DeskErrorCode::AI_SECRET_NOT_ALLOWED.code()),
+            });
+        }
         self.observed(call).stage(
             desk_diagnose_core::model_observability::Stage::Preflight,
             desk_diagnose_core::model_observability::StageOutcome::Passed,
@@ -1295,6 +1376,7 @@ impl ToolSeam for SignalAgentTools {
                 None,
                 ctx,
                 false,
+                None,
             )
             .await?
         {
@@ -1589,10 +1671,279 @@ mod tests {
             file_recovery,
             &plan,
             &confirmation.validation_input,
+            Default::default(),
         )
         .unwrap();
         let wrapper: AuthorizedControlPayload<serde_json::Value> = frame.get_data().unwrap();
         (plan, wrapper.authz)
+    }
+
+    /// A plan for `command`, prepared under the owner test policy.
+    fn prepared_plan(command: &str) -> (ExecPlan, ExecInput) {
+        let policy = desk_diagnose_core::command_confirmation::test_policy();
+        let input = serde_json::json!({"schema_version":2, "shell":"bash",
+            "command":command, "timeout_ms":1000})
+        .to_string();
+        let confirmation = policy.prepare(&input, 1).unwrap();
+        (
+            ExecPlan::from_draft(
+                ExecRequestId("secret-command".into()),
+                "secret-generation".to_string(),
+                ApprovalId("approval".into()),
+                confirmation.plan.clone(),
+            ),
+            confirmation.validation_input,
+        )
+    }
+
+    /// A host connection whose registration declared `receives_secrets`.
+    async fn host(declared: bool) -> ConnectionState {
+        let mut host =
+            crate::command_policy::tests::owner_host("host", "device-1", &["bash"], None).await;
+        let mut model = host.model.as_ref().clone();
+        model.exec_capabilities.receives_secrets = declared;
+        host.model = model.into();
+        host
+    }
+
+    /// Two secrets bound to the conversation `conv`; returns their references.
+    async fn bound_secrets(db: &DatabaseConnection) -> Vec<String> {
+        use desk_agent_data_store::secret_store::{self, SecretBinding, SecretOrigin};
+        let key = crate::agent_secrets::key(db).await.unwrap();
+        let refs = secret_store::prepare_owner_input(
+            db,
+            &key,
+            "1",
+            &SecretOrigin::Ask {
+                owner_request_id: "release-test",
+            },
+            &["<secret:in1> <secret:in2>"],
+            &[
+                "first-secret-value".to_owned(),
+                "second-secret-value".to_owned(),
+            ],
+            &desk_diagnose_core::redaction::CustomRules::none(),
+            |_| true,
+            0,
+        )
+        .await
+        .unwrap()
+        .entered_refs;
+        secret_store::bind_entered(
+            db,
+            "1",
+            &refs,
+            &SecretBinding {
+                scope_id: "conv",
+                container_id: "conv",
+                source_conversation_id: "conv",
+                source_message_id: "message",
+            },
+            1,
+        )
+        .await
+        .unwrap();
+        refs
+    }
+
+    fn release() -> crate::agent_secrets::SecretRelease {
+        crate::agent_secrets::SecretRelease {
+            owner: "1".into(),
+            scope: "conv".into(),
+        }
+    }
+
+    async fn tools(db: &DatabaseConnection) -> SignalAgentTools {
+        SignalAgentTools::new(
+            db.clone(),
+            Arc::new(SharedConnectionMap::new()),
+            Arc::new(SignalAgentExecPending::new()),
+            "host".into(),
+            EvidenceSnapshot::record("secrets", "", "", Vec::new()),
+            ExecAdmissionPolicy::OwnerInteractive,
+            RiskLevel::Critical,
+            vec!["bash".into()],
+            60_000,
+        )
+    }
+
+    fn error_code(error: &AgentError) -> Option<i32> {
+        error.error_code
+    }
+
+    #[actix_web::test]
+    async fn only_a_released_dispatch_to_a_declared_connection_carries_referenced_values() {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        let refs = bound_secrets(&db).await;
+        let tools = tools(&db).await;
+        let (plain, _) = prepared_plan("echo ready");
+        let (plan, input) = prepared_plan(&format!(
+            "curl -H \"Authorization: Bearer <secret:{}>\" https://api.example.com",
+            refs[0]
+        ));
+        // A plan without placeholders never releases anything.
+        assert!(
+            tools
+                .released_secrets(&host(false).await, &plain, None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let not_allowed = Some(desk_utils::error::DeskErrorCode::AI_SECRET_NOT_ALLOWED.code());
+        // No release (an exemption, scheduled or unattended grant) or an
+        // undeclared connection decrypts nothing.
+        let refused = tools
+            .released_secrets(&host(true).await, &plan, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&refused), not_allowed);
+        let refused = tools
+            .released_secrets(&host(false).await, &plan, Some(&release()))
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(&refused), not_allowed);
+        // Released: only the referenced secret travels, in this frame only.
+        let declared = host(true).await;
+        let secrets = tools
+            .released_secrets(&declared, &plan, Some(&release()))
+            .await
+            .unwrap();
+        assert_eq!(
+            secrets.0.into_iter().collect::<Vec<_>>(),
+            [(refs[0].clone(), "first-secret-value".to_owned())]
+        );
+        let frame = build_exec_frame(
+            &declared,
+            "host",
+            1,
+            AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            ExecAdmissionPolicy::OwnerInteractive,
+            RiskLevel::Critical,
+            None,
+            None,
+            None,
+            &plan,
+            &input,
+            tools
+                .released_secrets(&declared, &plan, Some(&release()))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let wrapper: AuthorizedControlPayload<serde_json::Value> = frame.get_data().unwrap();
+        assert_eq!(
+            wrapper.inner["secrets"],
+            serde_json::json!({refs[0].clone(): "first-secret-value"})
+        );
+        assert!(!format!("{frame:?}").contains("first-secret-value"));
+        // A secret deleted while the action waited is not released.
+        desk_agent_data_store::secret_store::delete_secret(&db, "1", "conv", &refs[0])
+            .await
+            .unwrap();
+        let missing = tools
+            .released_secrets(&declared, &plan, Some(&release()))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error_code(&missing),
+            Some(desk_utils::error::DeskErrorCode::AI_SECRET_NOT_FOUND.code())
+        );
+    }
+
+    #[actix_web::test]
+    async fn a_retired_connection_receives_no_frame() {
+        let target = host(true).await;
+        let frame = SignalingModel::new(
+            "frame",
+            SignalingType::ExecuteEdgePlan,
+            None,
+            Some("host".into()),
+            Some(serde_json::json!({})),
+            None,
+        );
+        assert!(send_frame(&target, &frame).await.is_ok());
+        target.lifecycle.retire();
+        let error = send_frame(&target, &frame).await.unwrap_err();
+        assert_eq!(error.kind, AgentErrorKind::TargetOffline);
+    }
+
+    #[actix_web::test]
+    async fn a_refused_release_sends_nothing_and_leaves_no_result_waiter() {
+        use sea_orm::EntityTrait;
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        let refs = bound_secrets(&db).await;
+        let connections = Arc::new(SharedConnectionMap::new());
+        let target = host(false).await;
+        connections.write().await.insert("host".into(), target);
+        let pending = Arc::new(SignalAgentExecPending::new());
+        let tools = SignalAgentTools::new(
+            db.clone(),
+            connections,
+            pending.clone(),
+            "host".into(),
+            EvidenceSnapshot::record("secrets", "", "", Vec::new()),
+            ExecAdmissionPolicy::OwnerInteractive,
+            RiskLevel::Critical,
+            vec!["bash".into()],
+            60_000,
+        );
+        let (plan, input) = prepared_plan(&format!("printf \"%s\" \"<secret:{}>\"", refs[1]));
+        let ctx = ExecContext {
+            agent_turn_fence: None,
+            conversation_id: "conv".into(),
+            turn_id: "turn".into(),
+            tool_call_id: "call".into(),
+            actor_id: "1".into(),
+            policy_revision: 1,
+            scope: AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            connection_id: None,
+        };
+        let generation = plan.execution_generation.clone();
+        let error = match tools
+            .dispatch(
+                1,
+                ctx.scope.clone(),
+                plan,
+                input,
+                None,
+                None,
+                &ctx,
+                false,
+                Some(&release()),
+            )
+            .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("an undeclared connection must not receive secrets"),
+        };
+        assert_eq!(
+            error.error_code,
+            Some(desk_utils::error::DeskErrorCode::AI_SECRET_NOT_ALLOWED.code())
+        );
+        // The task settled as not sent and the result waiter is gone.
+        let task = crate::entity::agent_exec_task::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.status, crate::agent_exec_store::STATUS_DONE);
+        assert!(pending.register_result(generation, "host".into()).is_some());
+        // Neither the execution record nor the outbox holds the value.
+        assert!(!format!("{task:?}").contains("second-secret-value"));
     }
 
     fn recovery() -> ExecFileRecovery {

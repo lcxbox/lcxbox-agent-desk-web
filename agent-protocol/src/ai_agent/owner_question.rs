@@ -54,6 +54,63 @@ pub enum OwnerQuestionAction {
     },
 }
 
+impl OwnerQuestionAction {
+    /// The texts the owner typed: every text answer in order, or the reply.
+    pub fn texts(&self) -> Vec<&str> {
+        match self {
+            Self::Answer { answers, .. } => answers
+                .iter()
+                .filter_map(|answer| match answer {
+                    OwnerAnswer::Text { value } => Some(value.as_str()),
+                    OwnerAnswer::Choice { .. } | OwnerAnswer::Skipped => None,
+                })
+                .collect(),
+            Self::Reply { text, .. } => vec![text.as_str()],
+            Self::Interact {} | Self::Decline => Vec::new(),
+        }
+    }
+
+    pub fn secret_inputs(&self) -> &[String] {
+        match self {
+            Self::Answer { secret_inputs, .. } | Self::Reply { secret_inputs, .. } => secret_inputs,
+            Self::Interact {} | Self::Decline => &[],
+        }
+    }
+
+    /// Put converted texts back in the order of [`Self::texts`] and drop the
+    /// inserted values. `None` when the count differs.
+    pub fn with_converted_texts(mut self, texts: Vec<String>) -> Option<Self> {
+        let mut texts = texts.into_iter();
+        match &mut self {
+            Self::Answer {
+                answers,
+                secret_inputs,
+            } => {
+                for answer in answers {
+                    if let OwnerAnswer::Text { value } = answer {
+                        *value = texts.next()?;
+                    }
+                }
+                secret_inputs.clear();
+            }
+            Self::Reply {
+                text,
+                secret_inputs,
+            } => {
+                *text = texts.next()?;
+                secret_inputs.clear();
+            }
+            Self::Interact {} | Self::Decline => {}
+        }
+        texts.next().is_none().then_some(self)
+    }
+}
+
+/// Whether `text` is a valid text answer or reply as typed.
+pub fn valid_answer_text(text: &str) -> bool {
+    valid_text(text, MAX_ANSWER_CHARS)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerQuestionResult {
@@ -244,6 +301,68 @@ mod tests {
                 json!({"kind":"reply","text":"x","secret_inputs":"x"})
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn converted_texts_replace_only_text_answers_and_drop_inserted_values() {
+        let answer = OwnerQuestionAction::Answer {
+            answers: vec![
+                OwnerAnswer::Text {
+                    value: "<secret:in1>".into(),
+                },
+                OwnerAnswer::Choice { value: "A".into() },
+                OwnerAnswer::Skipped,
+                OwnerAnswer::Text {
+                    value: "again <secret:in1>".into(),
+                },
+            ],
+            secret_inputs: vec!["pa ss".into()],
+        };
+        assert_eq!(answer.texts(), ["<secret:in1>", "again <secret:in1>"]);
+        assert_eq!(answer.secret_inputs(), ["pa ss"]);
+        let converted = answer
+            .clone()
+            .with_converted_texts(vec!["<secret:x>".into(), "again <secret:x>".into()])
+            .unwrap();
+        assert_eq!(
+            converted,
+            OwnerQuestionAction::Answer {
+                answers: vec![
+                    OwnerAnswer::Text {
+                        value: "<secret:x>".into()
+                    },
+                    OwnerAnswer::Choice { value: "A".into() },
+                    OwnerAnswer::Skipped,
+                    OwnerAnswer::Text {
+                        value: "again <secret:x>".into()
+                    },
+                ],
+                secret_inputs: vec![],
+            }
+        );
+        assert!(answer.clone().with_converted_texts(vec![]).is_none());
+        assert!(
+            answer
+                .with_converted_texts(vec!["a".into(), "b".into(), "c".into()])
+                .is_none()
+        );
+        let reply = OwnerQuestionAction::Reply {
+            text: "<secret:in1>".into(),
+            secret_inputs: vec!["v".into()],
+        };
+        assert_eq!(
+            reply.with_converted_texts(vec!["done".into()]).unwrap(),
+            OwnerQuestionAction::Reply {
+                text: "done".into(),
+                secret_inputs: vec![]
+            }
+        );
+        assert!(OwnerQuestionAction::Decline.texts().is_empty());
+        assert!(
+            valid_answer_text("ok")
+                && !valid_answer_text(" ")
+                && !valid_answer_text(&"x".repeat(1025))
         );
     }
 

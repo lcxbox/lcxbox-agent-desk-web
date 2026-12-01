@@ -408,6 +408,7 @@ mod tests {
                 current_authority: vec![],
                 skipped_calls: vec![],
                 omitted_evidence_count: 0,
+                secret_sources: Vec::new(),
             },
             request_sha256: "b".repeat(64),
             model_destination: desk_agent_protocol::data_lineage::DestinationIdentity::Model {

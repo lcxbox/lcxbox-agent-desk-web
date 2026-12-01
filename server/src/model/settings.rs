@@ -52,7 +52,8 @@ impl Source for HostEnvironment {
 
 fn retain_host_environment(values: &mut config::Map<String, config::Value>) {
     values.retain(|key, _| {
-        !std::iter::once("user")
+        !["user", desk_signal::config::SECRET_STORE_SECTION]
+            .into_iter()
             .chain(desk_signal::config::SECTION_NAMES.iter().copied())
             .any(|section| {
                 key == section
@@ -450,7 +451,10 @@ mod tests {
     #[test]
     fn central_sections_are_file_only_and_host_environment_is_preserved() {
         let mut values = config::Map::new();
-        for section in desk_signal::config::SECTION_NAMES {
+        for section in desk_signal::config::SECTION_NAMES
+            .into_iter()
+            .chain([desk_signal::config::SECRET_STORE_SECTION])
+        {
             values.insert(section.to_owned(), config::Value::from("ignored"));
             values.insert(format!("{section}.enabled"), config::Value::from(true));
             values.insert(format!("{section}_enabled"), config::Value::from(true));

@@ -157,7 +157,9 @@ async fn directory_cost() -> Vec<serde_json::Value> {
 #[actix_web::test]
 #[ignore = "Explicit release performance evidence; run alone with process inspection permission"]
 async fn registration_and_cleanup_performance() {
-    assert!(!cfg!(debug_assertions), "use --release");
+    if cfg!(debug_assertions) {
+        panic!("use --release");
+    }
     const SAMPLES: usize = 1024;
     let mut cases = Vec::new();
     let mut resource_curve = vec![resources("initial")];

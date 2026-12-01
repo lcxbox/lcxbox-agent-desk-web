@@ -1243,6 +1243,7 @@ fn edge_exec_payload() -> desk_agent_protocol::edge_exec::EdgeExecRequestPayload
         validation_input: edge_exec_validation_input(),
         session_connection_id: Some("controller-1".into()),
         carrier_id: None,
+        secrets: Default::default(),
     }
 }
 

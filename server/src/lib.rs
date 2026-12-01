@@ -383,6 +383,8 @@ pub fn configure_api_surface(
                         .service(desk_signal::controller::ai_agent_session::delete_agent_attachments)
                         .service(get_agent_image)
                         .service(delete_agent_image)
+                        .service(desk_signal::controller::ai_agent_session::list_ai_agent_secrets)
+                        .service(desk_signal::controller::ai_agent_session::delete_ai_agent_secret)
                         .service(desk_signal::controller::file_recovery::manage_device_file_recovery)
                         .service(desk_signal::controller::file_recovery::list_file_recovery_cleanup)
                         .service(desk_signal::controller::file_recovery::retry_file_recovery_cleanup)
@@ -1855,6 +1857,7 @@ mod tests {
                     max_ai_command_runtime_ms: Some(
                         desk_agent_protocol::exec_policy::DEFAULT_TIMEOUT_MS,
                     ),
+                    receives_secrets: false,
                 },
                 ai_agent_settings: desk_agent_protocol::ai_agent::AiAgentSettings {
                     revision: 0,

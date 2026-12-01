@@ -341,15 +341,16 @@ impl SignalControlAuthorizer {
         target: Option<(String, String)>,
     ) -> ControlFrameOutcome {
         let (target_connection, device_id) = target.unwrap_or_default();
-        let ask = match model.get_data::<AiAgentAsk>() {
+        // The decode error is not echoed: the payload may carry secrets.
+        let mut ask = match model.get_data::<AiAgentAsk>() {
             Ok(ask) => ask,
-            Err(e) => {
+            Err(_) => {
                 return self
                     .reject_frame(
                         actor,
                         model,
                         DeskErrorCode::INVALID_PARAMS,
-                        format!("invalid AiAgentAsk payload: {e}"),
+                        "invalid AiAgentAsk payload".into(),
                     )
                     .await;
             }
@@ -386,6 +387,39 @@ impl SignalControlAuthorizer {
                 )
                 .await;
         }
+        // Convert the owner's secrets before anything copies or stores the
+        // ask; the raw input already passed the size checks above.
+        let actor_id = actor_user_id.to_string();
+        let entered_secret_refs = match crate::ai_agent_orchestrator::owner_submission_conversation(
+            &actor_id,
+            &device_id,
+            &ask,
+            &model.request_id,
+        ) {
+            Ok(conversation) => {
+                match crate::agent_secrets::prepare_ask(
+                    &self.db,
+                    &actor_id,
+                    &conversation,
+                    &mut ask,
+                    limits.question_bytes as usize,
+                )
+                .await
+                {
+                    Ok(refs) => refs,
+                    Err(refused) => {
+                        return self
+                            .reject_frame(actor, model, refused.code, refused.message.into())
+                            .await;
+                    }
+                }
+            }
+            Err(error) => {
+                return self
+                    .reject_frame(actor, model, DeskErrorCode::INVALID_PARAMS, error.message)
+                    .await;
+            }
+        };
         let cancellation =
             crate::ai_agent_orchestrator::cancellation::register(actor_user_id, &model.request_id);
         let turn = crate::ai_agent_orchestrator::submit_owner_turn(
@@ -397,6 +431,7 @@ impl SignalControlAuthorizer {
             actor_user_id,
             device_id,
             ask,
+            entered_secret_refs,
         );
         actix_web::rt::spawn(async move {
             let _cancellation = cancellation;
@@ -1383,6 +1418,101 @@ mod tests {
                     .await,
                 ControlFrameOutcome::Forward(_)
             ));
+        }
+
+        async fn secret_rows(db: &DatabaseConnection) -> usize {
+            use sea_orm::EntityTrait;
+            desk_agent_data_store::entity::agent_secret::Entity::find()
+                .all(db)
+                .await
+                .unwrap()
+                .len()
+        }
+
+        fn ask_frame(data: serde_json::Value) -> SignalingModel {
+            SignalingModel::new(
+                "secret-ask",
+                SignalingType::AskAiAgent,
+                None,
+                None,
+                Some(data),
+                None,
+            )
+        }
+
+        #[actix_web::test]
+        async fn the_ask_entry_converts_secrets_only_after_the_raw_size_check() {
+            let map = web::Data::new(SharedConnectionMap::new());
+            let (mut body, actor) = actor(
+                &map,
+                AuthContext::cookie(SINGLE_ACCOUNT_USER_ID, RemoteDeskTypeEnum::Browser),
+            )
+            .await;
+            let authorizer = authorizer(&map).await;
+            crate::db::initialize_schema(&authorizer.db).await.unwrap();
+            let limit = crate::agent_data_config::policy(&authorizer.db)
+                .await
+                .limits
+                .conversation
+                .question_bytes as usize;
+            let key = format!("sk-proj-{}", "Z9".repeat(400));
+            let ask = |question: String, inputs: Vec<&str>| {
+                serde_json::json!({
+                    "question": question,
+                    "client_message_id": format!("message-{}", question.len()),
+                    "client_timezone": "UTC",
+                    "conversation_id": "secret-conversation",
+                    "secret_inputs": inputs,
+                })
+            };
+            let mut refused = async |data: serde_json::Value| {
+                assert!(matches!(
+                    authorizer
+                        .start_ai_agent_turn(&actor, &ask_frame(data), SINGLE_ACCOUNT_USER_ID, None)
+                        .await,
+                    ControlFrameOutcome::Handled
+                ));
+                next_text(&mut body).await.unwrap()
+            };
+            // A decode error never repeats the payload.
+            let reply = refused(serde_json::json!({
+                "question": "q", "client_message_id": "m", "client_timezone": "UTC",
+                "secret_inputs": "sk-private-value",
+            }))
+            .await;
+            assert!(!reply.contains("sk-private-value"), "{reply}");
+            // Too long as typed, even though the conversion would shorten it.
+            let raw = format!("{} {key}", "a".repeat(limit - 100));
+            assert!(raw.len() > limit);
+            let reply = refused(ask(raw, vec![])).await;
+            assert!(reply.contains("byte limit"), "{reply}");
+            // Within the limit as typed, too long once converted.
+            let markers = (1..=16)
+                .map(|n| format!("<secret:in{n}>"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let raw = format!("{} {markers}", "a".repeat(limit - markers.len() - 1));
+            assert!(raw.len() <= limit);
+            let values: Vec<String> = (1..=16).map(|n| format!("value-{n}")).collect();
+            let reply = refused(ask(raw, values.iter().map(String::as_str).collect())).await;
+            assert!(reply.contains("byte limit"), "{reply}");
+            // An unreferenced inserted value is refused without echo.
+            let reply = refused(ask("plain question".into(), vec!["lonely-secret-value"])).await;
+            assert!(!reply.contains("lonely-secret-value"), "{reply}");
+            assert_eq!(secret_rows(&authorizer.db).await, 0);
+            // An accepted input stores its secrets before the turn starts.
+            assert!(matches!(
+                authorizer
+                    .start_ai_agent_turn(
+                        &actor,
+                        &ask_frame(ask(format!("use {key} and <secret:in1>"), vec!["pa ss"])),
+                        SINGLE_ACCOUNT_USER_ID,
+                        None,
+                    )
+                    .await,
+                ControlFrameOutcome::Handled
+            ));
+            assert_eq!(secret_rows(&authorizer.db).await, 2);
         }
     }
 

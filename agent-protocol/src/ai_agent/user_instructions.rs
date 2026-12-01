@@ -178,4 +178,7 @@ pub struct AgentDataPolicyUpdate {
 pub struct AgentDataSettingsView {
     pub settings: AgentDataSettings,
     pub policy: AgentDataPolicy,
+    /// Whether owner secrets can be inserted: the host has an encryption key.
+    #[serde(default)]
+    pub secrets_available: bool,
 }

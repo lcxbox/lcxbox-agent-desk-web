@@ -82,6 +82,7 @@ pub async fn get_agent_data_settings() -> Result<HttpResponse, DeskSignalError> 
     Ok(reply(AgentDataSettingsView {
         settings: agent_data_config::settings(db).await,
         policy: agent_data_config::policy(db).await,
+        secrets_available: crate::agent_secrets::key(db).await.is_some(),
     }))
 }
 #[utoipa::path(tag = TAG, request_body = AgentDataSettingsUpdate, responses((status = 200, body = RestResponse<AgentDataSettingsView>)))]
@@ -94,6 +95,7 @@ pub async fn update_agent_data_settings(
         Ok(settings) => reply(AgentDataSettingsView {
             settings,
             policy: agent_data_config::policy(db).await,
+            secrets_available: crate::agent_secrets::key(db).await.is_some(),
         }),
         Err(error) => failure(error),
     })

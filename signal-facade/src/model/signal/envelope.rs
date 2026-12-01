@@ -32,7 +32,7 @@ impl SignalingResponseState {
     }
 }
 /// Signaling model
-#[derive(Clone, Debug, Deserialize, Serialize, IntoParams, ToSchema)]
+#[derive(Clone, Deserialize, Serialize, IntoParams, ToSchema)]
 pub struct SignalingModel {
     /// Request id
     pub request_id: String,
@@ -46,6 +46,35 @@ pub struct SignalingModel {
     signaling_data: Option<serde_json::Value>,
     /// Signaling response state. Some means this is a response message.
     pub response_state: Option<SignalingResponseState>,
+}
+
+/// Frames whose data may carry owner secret values or owner input text; their
+/// `Debug` output leaves the data out.
+fn data_is_private(signaling_type: SignalingType) -> bool {
+    matches!(
+        signaling_type,
+        SignalingType::ExecuteEdgePlan | SignalingType::AskAiAgent
+    )
+}
+
+impl std::fmt::Debug for SignalingModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("SignalingModel");
+        debug
+            .field("request_id", &self.request_id)
+            .field("signaling_type", &self.signaling_type)
+            .field("from_connection_id", &self.from_connection_id)
+            .field("to_connection_id", &self.to_connection_id);
+        if data_is_private(self.signaling_type) {
+            debug.field(
+                "signaling_data",
+                &self.signaling_data.as_ref().map(|_| "<omitted>"),
+            );
+        } else {
+            debug.field("signaling_data", &self.signaling_data);
+        }
+        debug.field("response_state", &self.response_state).finish()
+    }
 }
 
 impl SignalingModel {
@@ -294,4 +323,39 @@ pub trait ForwardSignalingSender {
     ) -> impl std::future::Future<Output = Result<SignalingModel, DeskSignalFacadeError>> + Send
     where
         T: ?Sized + Serialize + Sync;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_leaves_out_secret_and_owner_input_data() {
+        let secret = serde_json::json!({
+            "inner": {"source": "agentic", "secrets": {"abcdefghijklmnop": "sk-private-value"}},
+        });
+        for signaling_type in [SignalingType::ExecuteEdgePlan, SignalingType::AskAiAgent] {
+            let model = SignalingModel::new(
+                "request",
+                signaling_type,
+                None,
+                Some("target".into()),
+                Some(secret.clone()),
+                None,
+            );
+            let printed = format!("{model:?}");
+            assert!(!printed.contains("sk-private-value"), "{signaling_type}");
+            assert!(printed.contains("<omitted>"));
+            assert!(printed.contains("request"));
+        }
+        let ordinary = SignalingModel::new(
+            "request",
+            SignalingType::ExecutionCompleted,
+            None,
+            None,
+            Some(serde_json::json!({"visible": "value"})),
+            None,
+        );
+        assert!(format!("{ordinary:?}").contains("visible"));
+    }
 }

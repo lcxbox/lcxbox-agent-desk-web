@@ -19,6 +19,10 @@ pub struct HostExecCapabilities {
     pub exec_pty: bool,
     pub exec_pty_elevation: bool,
     pub max_ai_command_runtime_ms: Option<u32>,
+    /// Whether this connection may carry owner secret values: the device
+    /// declares it for the address it actually dialed. Absent means no.
+    #[serde(default)]
+    pub receives_secrets: bool,
 }
 
 /// Private node registration, consumed before publishing the public connection model.
@@ -61,6 +65,7 @@ pub struct PeerQuery {
     pub max_ai_command_runtime_ms: Option<u32>,
     pub ai_agent_revision: Option<u64>,
     pub ai_agent_enabled: Option<bool>,
+    pub receives_secrets: Option<bool>,
 }
 
 impl PeerQuery {
@@ -109,6 +114,7 @@ impl PeerQuery {
                         self.max_ai_command_runtime_ms
                             .ok_or("Missing node limits")?,
                     ),
+                    receives_secrets: self.receives_secrets.unwrap_or(false),
                 },
                 ai_agent_settings: AiAgentSettings {
                     revision: self.ai_agent_revision.ok_or("Missing device settings")?,
@@ -144,6 +150,7 @@ impl SignalingPeer {
                 .and_then(|s| s.exec_capabilities.max_ai_command_runtime_ms),
             ai_agent_revision: server.map(|s| s.ai_agent_settings.revision),
             ai_agent_enabled: server.map(|s| s.ai_agent_settings.enabled),
+            receives_secrets: server.map(|s| s.exec_capabilities.receives_secrets),
         };
         let peer = serde_urlencoded::to_string(&query)?;
         match &self.version_info {
@@ -223,6 +230,7 @@ mod tests {
             model.exec_capabilities.max_ai_command_runtime_ms,
             Some(12345)
         );
+        assert!(!model.exec_capabilities.receives_secrets);
         assert_eq!(
             model.ai_agent_settings,
             Some(AiAgentSettings {
@@ -244,6 +252,33 @@ mod tests {
         );
         assert!(json.get("client_id").is_none());
         assert!(json.get("token").is_none());
+    }
+
+    #[test]
+    fn a_declared_secret_capable_connection_round_trips_and_absence_means_no() {
+        let peer = query(&format!("{HOST}&receives_secrets=true"))
+            .into_peer(Some(version()), RemoteDeskTypeEnum::Server, None)
+            .unwrap();
+        assert!(
+            peer.server
+                .as_ref()
+                .unwrap()
+                .exec_capabilities
+                .receives_secrets
+        );
+        let encoded = peer.to_query_string().unwrap();
+        assert!(encoded.contains("receives_secrets=true"));
+        let (_, model) = query(&encoded)
+            .into_peer(Some(version()), RemoteDeskTypeEnum::Server, None)
+            .unwrap()
+            .into_connection_model("connection".into(), None);
+        assert!(model.exec_capabilities.receives_secrets);
+        // A browser never registers the capability.
+        let browser = query(&format!("{HOST}&receives_secrets=true"))
+            .into_peer(None, RemoteDeskTypeEnum::Browser, Some("account".into()))
+            .unwrap();
+        let (_, model) = browser.into_connection_model("browser".into(), None);
+        assert!(!model.exec_capabilities.receives_secrets);
     }
 
     #[test]

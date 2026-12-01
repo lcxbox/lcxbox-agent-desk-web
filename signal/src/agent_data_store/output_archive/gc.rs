@@ -225,7 +225,7 @@ async fn held_on<C: ConnectionTrait>(
     now: i64,
 ) -> Result<bool, AgentStoreError> {
     // Later calls in a conversation may reference any earlier output.
-    if archived::Entity::find()
+    Ok(archived::Entity::find()
         .filter(archived::Column::ActorId.eq(&row.actor_id))
         .filter(archived::Column::ConversationId.eq(&row.conversation_id))
         .filter(archived::Column::Id.gt(row.id))
@@ -250,9 +250,5 @@ async fn held_on<C: ConnectionTrait>(
             .filter(history::Column::ExpiresAtMs.gt(now))
             .count(db)
             .await?
-            > 0
-    {
-        return Ok(true);
-    }
-    Ok(false)
+            > 0)
 }

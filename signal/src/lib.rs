@@ -15,6 +15,7 @@ pub(crate) mod agent_model;
 pub mod agent_owner_attention;
 pub mod agent_run_event_store;
 pub mod agent_runtime;
+pub(crate) mod agent_secrets;
 pub mod agent_session_store;
 pub mod agent_skill_scan;
 pub mod agent_skills;
