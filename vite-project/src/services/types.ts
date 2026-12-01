@@ -5048,6 +5048,11 @@ export type AiAgentWorkbenchView = {
 */
 export type AiExecutionPolicyPublic = {
     /**
+     * @description Whether plaintext `ws://` connections to a private address may receive\nthe owner\'s secret values.
+     * @type boolean
+    */
+    allow_secrets_over_lan_plain_ws: boolean;
+    /**
      * @type boolean
     */
     exec_enabled: boolean;
@@ -5100,6 +5105,11 @@ export type AiExecutionPolicyPublic = {
  * @description Update body for `POST /api/desk/settings/ai-policy`.
 */
 export type AiExecutionPolicyUpdate = {
+    /**
+     * @description `None` leaves the value unchanged. A change reconnects the upstream\nconnections whose secret declaration it affects.
+     * @type boolean,null
+    */
+    allow_secrets_over_lan_plain_ws?: boolean | null;
     /**
      * @description `None` leaves the local command switch unchanged.
      * @type boolean,null
@@ -13324,6 +13334,11 @@ export type RestResponseAiExecutionPolicyPublic = {
      * @type object | undefined
     */
     data?: {
+        /**
+         * @description Whether plaintext `ws://` connections to a private address may receive\nthe owner\'s secret values.
+         * @type boolean
+        */
+        allow_secrets_over_lan_plain_ws: boolean;
         /**
          * @type boolean
         */
