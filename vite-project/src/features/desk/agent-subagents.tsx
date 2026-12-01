@@ -1,4 +1,5 @@
 import { ApprovalReviews } from '@/features/approval/reviews';
+import { SecretText } from '@/components/secret-placeholder';
 import { useFollowLatest } from '@/hooks/use-follow-latest';
 import { AgentTranscript } from './agent-transcript';
 import { AgentContextMeter } from './agent-context-meter';
@@ -79,13 +80,13 @@ function AgentSubagentTask({ task, disabled, onCancel }: {
     const { t } = useTranslation();
     return <li className="space-y-1 rounded-md border p-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="min-w-0 flex-1 break-words text-sm font-medium">{task.title}</span>
+            <span className="min-w-0 flex-1 break-words text-sm font-medium"><SecretText text={task.title} /></span>
             <Badge variant={taskIsEnded(task) ? 'outline' : 'secondary'}>{t(`pages.aiAgent.subagents.taskStates.${task.state}`)}</Badge>
             {!taskIsEnded(task) && <Button type="button" size="sm" variant="ghost" disabled={disabled}
                 onClick={() => onCancel(task)}>{t('pages.aiAgent.subagents.cancelTask')}</Button>}
         </div>
         <Disclosure title={t('pages.aiAgent.subagents.taskDetails')} summaryClassName="text-xs text-muted-foreground">
-            <p className="mt-1 whitespace-pre-wrap break-words text-sm">{task.details}</p>
+            <p className="mt-1 whitespace-pre-wrap break-words text-sm"><SecretText text={task.details} /></p>
             {task.acceptance_criteria.length > 0 && <ul className="mt-1 list-disc space-y-1 pl-5 text-xs text-muted-foreground">
                 {task.acceptance_criteria.map((criterion, index) => <li key={index}>{criterion}</li>)}
             </ul>}

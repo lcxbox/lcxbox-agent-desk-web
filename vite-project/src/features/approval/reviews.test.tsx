@@ -39,6 +39,15 @@ describe('approval details and platform statistics', () => {
         expect(screen.getByText(/Recording is incomplete/)).toBeTruthy();
         expect(value.list).toHaveBeenCalledWith(expect.objectContaining({ include_children: true, session: 'root' }), expect.anything());
     });
+    it('shows owner secret placeholders in the readable input as chips', async () => {
+        const value = api();
+        vi.mocked(value.parts).mockResolvedValue({ parts: [{ attempt_index: 0, sequence: 0, kind: 'input', at_ms: 1000,
+            text: JSON.stringify({ messages: [{ role: 'user', content: 'curl -u "admin:<secret:abcdefghij234567>"' }] }) }],
+            next_after: null, recording_state: 'partial' });
+        const view = mount(<ApprovalReviews session="root" open api={value}/>);
+        fireEvent.click(await screen.findByRole('button', { name: /root/ }));
+        await waitFor(() => expect(view.container.querySelector('[data-secret-placeholder="<secret:abcdefghij234567>"]')).not.toBeNull());
+    });
     it('clears detail content when part authorization is revoked and when the account changes', async () => {
         const value = api(); vi.mocked(value.parts).mockRejectedValue({ code: deskErrorCodeEnum.PERMISSION_ERROR });
         const view = mount(<ApprovalReviews session="root" open api={value}/>);

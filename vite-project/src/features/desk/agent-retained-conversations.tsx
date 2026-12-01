@@ -1,4 +1,5 @@
 import { agentSourceHref } from '@/components/markdown-source-links';
+import { SecretText } from '@/components/secret-placeholder';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -45,7 +46,7 @@ export function AgentRetainedConversations() {
         {page?.conversations.map(item => <Card key={item.conversation_id}><CardContent className="space-y-2 pt-4">
             <p className="text-xs text-muted-foreground">{item.source.source_device?.current_name ?? item.source.source_device?.recorded_name}
                 {' · '}{t(item.execution_available ? 'pages.aiAgent.historySearch.executionAvailable' : 'pages.aiAgent.historySearch.readonly')}</p>
-            <p className="line-clamp-3 whitespace-pre-wrap text-sm">{item.source.content}</p>
+            <p className="line-clamp-3 whitespace-pre-wrap text-sm"><SecretText text={item.source.content} /></p>
             <div className="flex gap-2"><Button variant="link" asChild><Link to={agentSourceHref(item.source.source_id, item.source.revision)}>
                 {t('pages.aiAgent.memory.openOriginal')}</Link></Button>
                 <Button variant="ghost" disabled={loading || sending} onClick={() => setTarget(item.conversation_id)}>{t('pages.aiAgent.historySearch.delete')}</Button></div>

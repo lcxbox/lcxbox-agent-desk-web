@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { SecretText } from '@/components/secret-placeholder';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Bot, FileSearch, ArrowLeft, RefreshCw } from 'lucide-react';
@@ -33,10 +34,10 @@ function AttemptParts({ parts, kind, readable, complete }: { parts: ApprovalTrac
             }
         } catch { /* Incomplete protocol chunks remain literal text. */ }
     }
-    if (input) return <>{input.map((message, index) => <Card key={index}><CardHeader className="py-3"><CardTitle className="text-sm">{t(`approval.role.${message.role ?? 'unknown'}`, { defaultValue: t('approval.unknown') })}</CardTitle></CardHeader><CardContent><pre className="whitespace-pre-wrap break-words text-xs">{typeof message.content === 'string' ? message.content : JSON.stringify(message.content, null, 2)}</pre></CardContent></Card>)}</>;
+    if (input) return <>{input.map((message, index) => <Card key={index}><CardHeader className="py-3"><CardTitle className="text-sm">{t(`approval.role.${message.role ?? 'unknown'}`, { defaultValue: t('approval.unknown') })}</CardTitle></CardHeader><CardContent><pre className="whitespace-pre-wrap break-words text-xs"><SecretText text={typeof message.content === 'string' ? message.content : JSON.stringify(message.content, null, 2)} /></pre></CardContent></Card>)}</>;
     return <>{parts.map(part => <pre key={part.sequence} className="max-w-full whitespace-pre-wrap break-words rounded border bg-muted/30 p-3 text-xs">{kind === 'event' ? part.text.split('\n').filter(Boolean).map(line => {
         try { const event = JSON.parse(line) as { stage: string; origin?: string; at_ms: number }; return `${time(event.at_ms)} · ${t(`approval.origin.${event.origin ?? 'server'}`)} · ${t(`approval.stage.${event.stage}`, { defaultValue: t('approval.unknown') })}`; } catch { return t('approval.recording.partial'); }
-    }).join('\n') : part.text}</pre>)}</>;
+    }).join('\n') : kind === 'input' && !readable ? part.text : <SecretText text={part.text} />}</pre>)}</>;
 }
 function ReviewParts({ session, record, identity, api, onAccessLost, kind }: { session: string; record: ApprovalReviewDto; identity: string; api: ApprovalApi; onAccessLost: () => void; kind: string }) {
     const { t } = useTranslation();

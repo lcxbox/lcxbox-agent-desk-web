@@ -1,4 +1,5 @@
 import { agentSourceHref } from '@/components/markdown-source-links';
+import { SecretText } from '@/components/secret-placeholder';
 import { Link } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -119,8 +120,8 @@ export default function AiAgentMemories() {
             {page?.memories.map(memory => <Card key={`${memory.memory_id}:${memory.revision}`}>
                 <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0 pb-3">
                     <div className="min-w-0 flex-1 space-y-2">
-                        <CardTitle className="whitespace-pre-wrap break-words text-base font-medium">{memory.content}</CardTitle>
-                        {memory.context && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{memory.context}</p>}
+                        <CardTitle className="whitespace-pre-wrap break-words text-base font-medium"><SecretText text={memory.content} /></CardTitle>
+                        {memory.context && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground"><SecretText text={memory.context} /></p>}
                     </div>
                     <Button variant="ghost" size="sm" disabled={loading || saving}
                         onClick={() => setIntent({ kind: 'delete', operationId: agentDataControlId(), memory })}>
@@ -153,7 +154,7 @@ export default function AiAgentMemories() {
                     <AlertDialogTitle>{t(intent?.kind === 'clear' ? 'pages.aiAgent.memory.clearConfirm' : 'pages.aiAgent.memory.deleteConfirm')}</AlertDialogTitle>
                     <AlertDialogDescription>{t('pages.aiAgent.memory.historyKept')}</AlertDialogDescription>
                 </AlertDialogHeader>
-                {intent?.kind === 'delete' && <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-sm">{intent.memory.content}</p>}
+                {intent?.kind === 'delete' && <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-sm"><SecretText text={intent.memory.content} /></p>}
                 {intent?.kind === 'clear' && <p className="text-sm">{t('pages.aiAgent.memory.clearExplanation')}</p>}
                 {error && <p role="alert" className="text-sm text-destructive">{t(error)}</p>}
                 <AlertDialogFooter>
@@ -181,7 +182,7 @@ export default function AiAgentMemories() {
                 {source?.statement_timezone && <p className="text-sm text-muted-foreground">
                     {t('pages.aiAgent.memory.statementTimezone', { timezone: source.statement_timezone })}
                 </p>}
-                {source?.content && <pre className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap break-words font-sans text-sm">{source.content}</pre>}
+                {source?.content && <pre className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap break-words font-sans text-sm"><SecretText text={source.content} /></pre>}
                 {source?.availability === 'partial' && <p className="text-sm text-muted-foreground">{t('pages.aiAgent.memory.sourcePartial')}</p>}
                 {source?.availability === 'redacted' && <p className="text-sm text-muted-foreground">{t('pages.aiAgent.memory.sourceRedacted')}</p>}
                 <AlertDialogFooter>
