@@ -3192,6 +3192,7 @@ async fn prepare_composed_turn(
             max_same_tool_per_turn: config.max_same_tool_calls_per_turn,
             clock: &clock,
             heartbeat: Some(heartbeat.as_ref()),
+            known_secrets: Default::default(),
         };
                                         if let Some(runtime) = delegated {
                                             // The loop dependencies stay on the heap rather than

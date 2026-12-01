@@ -2772,6 +2772,7 @@ mod tests {
             issue_reply: None,
             caller_output_hard_cap: None,
             custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
+            known_secrets: Default::default(),
         }
     }
 
@@ -3765,6 +3766,7 @@ mod tests {
                 issue_reply: None,
                 caller_output_hard_cap: Some(1024),
                 custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
+                known_secrets: Default::default(),
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             let started = std::time::Instant::now();
@@ -4184,6 +4186,7 @@ mod tests {
                 issue_reply: None,
                 caller_output_hard_cap: Some(1024),
                 custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
+                known_secrets: Default::default(),
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             seam.call(request, &mut sink).await.unwrap()

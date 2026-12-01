@@ -4,6 +4,7 @@ mod goal_continuation;
 mod grant_exposure;
 mod schedule_review;
 mod scheduled_continuation;
+mod secrets;
 use super::*;
 use crate::chat::{ChatRole, ModelTurn, StopReason, ToolCall, ToolCallRef, ToolSpec};
 use crate::model_profile::WireProtocol;
@@ -1354,6 +1355,7 @@ fn deps<'a>(
         max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
         clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     }
 }
 
@@ -1824,6 +1826,7 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
         max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
         clock: &clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     };
     let outcome = run_agent_turn(
         &deps,
@@ -2748,6 +2751,11 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         seam: &safety,
         context: safety_context(),
     };
+    let secrets = std::sync::Arc::new(crate::redaction::KnownSecrets::new([(
+        "abcdefghijklmnop".to_owned(),
+        "value-absent-from-this-turn".to_owned(),
+    )]));
+    loop_deps.known_secrets = secrets.clone();
     // Records the compression lifecycle the browser stream observes.
     struct CompressionEvents(Vec<String>, String);
     impl TurnSink for CompressionEvents {
@@ -2771,6 +2779,12 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
     assert_eq!(sink.0, ["compressing:1", "compacted:1"]);
     let requests = requests.borrow();
     assert_eq!(requests.len(), 2);
+    // The compression call and the main call use the turn's secret snapshot.
+    assert!(
+        requests
+            .iter()
+            .all(|request| std::sync::Arc::ptr_eq(&request.known_secrets, &secrets))
+    );
     assert_eq!(
         requests[0].use_case,
         crate::model_profile::ModelUseCase::ContextCompression
@@ -2957,6 +2971,7 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
         max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
         clock: &clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     };
 
     let outcome = run_agent_turn(
@@ -4490,6 +4505,7 @@ fn exec_deps<'a>(
         max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
         clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     }
 }
 
@@ -5455,6 +5471,7 @@ async fn mutating_backend_error_fails_turn() {
         max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
         clock: &clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     };
     let err = run_agent_turn(&deps, exec_claim(), user, &mut sink)
         .await
@@ -5658,6 +5675,7 @@ async fn retryable_mutating_error_returns_to_model_for_correction() {
         max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
         clock: &clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     };
 
     let outcome = run_agent_turn(&deps, exec_claim(), user, &mut sink)
@@ -6747,6 +6765,7 @@ async fn rejected_tool_image_is_not_persisted_and_remaining_calls_are_paired() {
         max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
         clock: &clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     };
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let outcome = run_agent_turn(

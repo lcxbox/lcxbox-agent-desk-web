@@ -66,6 +66,10 @@ pub struct ModelRequest {
     /// Host-only platform credential rules taken when the request is built;
     /// preparation, cost and the wire body all redact with this one snapshot.
     pub custom_redaction: std::sync::Arc<crate::redaction::CustomRules>,
+    /// Host-only values of the owner's secrets bound to this conversation,
+    /// frozen with `custom_redaction`; the egress projection puts their
+    /// placeholders back. Never serialized.
+    pub known_secrets: std::sync::Arc<crate::redaction::KnownSecrets>,
 }
 
 /// Content-free size and cardinality measurements captured immediately before
@@ -177,6 +181,7 @@ impl ModelRequest {
             delegation_call: None,
             caller_output_hard_cap: None,
             custom_redaction: crate::redaction::custom::installed(),
+            known_secrets: Default::default(),
         }
     }
 
@@ -1769,6 +1774,7 @@ mod tests {
             issue_reply: None,
             caller_output_hard_cap: None,
             custom_redaction: crate::redaction::CustomRules::none(),
+            known_secrets: Default::default(),
         };
 
         assert!(request.requirements().image_input);

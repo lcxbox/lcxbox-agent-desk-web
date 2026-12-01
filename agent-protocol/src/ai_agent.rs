@@ -152,6 +152,11 @@ pub struct AiAgentAsk {
     /// account and native identities before durable admission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selected_issues: Vec<crate::external_tools::IssueSelection>,
+    /// Values the owner inserted as secrets, referenced in `question` as
+    /// `<secret:in1>`, `<secret:in2>`... in order. The host converts them into
+    /// stored secrets before anything else reads the input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_inputs: Vec<String>,
 }
 
 /// Browser to central brain: independently reconcile the durable context
@@ -511,9 +516,11 @@ mod tests {
             start_goal: false,
             previous_completed_goal_id: None,
             selected_issues: Vec::new(),
+            secret_inputs: Vec::new(),
         };
         let value = serde_json::to_value(&ask).unwrap();
         assert!(value.get("action").is_none());
+        assert!(value.get("secret_inputs").is_none());
         assert!(value.get("approval").is_none());
         let back: AiAgentAsk = serde_json::from_value(value).unwrap();
         assert_eq!(back, ask);
@@ -535,6 +542,25 @@ mod tests {
         );
         ask.target_refs.push("mac".into());
         assert!(ask.validate().is_err());
+    }
+
+    #[test]
+    fn inserted_secrets_travel_next_to_the_question() {
+        let wire = serde_json::json!({
+            "question": "log in with <secret:in1>",
+            "client_message_id": "message-3",
+            "client_timezone": "UTC",
+            "secret_inputs": ["pa ss\"word"]
+        });
+        let ask: AiAgentAsk = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(ask.secret_inputs, ["pa ss\"word"]);
+        assert_eq!(
+            serde_json::to_value(&ask).unwrap()["secret_inputs"],
+            wire["secret_inputs"]
+        );
+        let mut wrong = wire;
+        wrong["secret_inputs"] = serde_json::json!("pa ss");
+        assert!(serde_json::from_value::<AiAgentAsk>(wrong).is_err());
     }
 
     #[test]

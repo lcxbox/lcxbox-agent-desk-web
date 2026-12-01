@@ -11,6 +11,9 @@ schema-sync = ["sea-orm/schema-sync"]
 
 [dependencies]
 jiff.workspace = true
+# Owner secrets at rest; the same version as the device-side bridge cipher.
+aes-gcm = "=0.10.3"
+hmac = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 desk-agent-protocol = { workspace = true }

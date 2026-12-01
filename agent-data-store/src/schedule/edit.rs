@@ -156,6 +156,10 @@ pub async fn edit_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     prompt: Option<&str>,
     delete: bool,
 ) -> Result<entity::Model, ScheduleStoreError> {
+    // Checked before anything else, an unchanged prompt included.
+    if let Some(prompt) = prompt {
+        super::check_prompt(prompt)?;
+    }
     let now = database_now(txn).await?;
     let row = entity::Entity::find()
         .filter(entity::Column::OwnerUserId.eq(owner))
@@ -342,4 +346,57 @@ pub async fn edit_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         record_decision_on(host, txn, &result, Some(&ProposalDecider::Owner)).await?;
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity_table::EntityTableExt;
+    use crate::schedule::test_host::Recorder;
+    use sea_orm::{Database, Schema};
+
+    #[tokio::test]
+    async fn a_prompt_change_carrying_a_secret_or_credential_is_refused() {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.execute(&Schema::new(db.get_database_backend()).entity_table(entity::Entity))
+            .await
+            .unwrap();
+        let host = Recorder::new(desk_diagnose_core::session::PersistedAgentSession::new(
+            "source",
+            "1",
+            "device",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-11-13T00:00:00Z",
+        ));
+        for prompt in [
+            "Call the API with <secret:abcdefghijklmnop>",
+            "Log in with <secret:in1>",
+            "Use password=hunter2 to log in",
+        ] {
+            assert!(matches!(
+                edit_on(&host, &db, 1, "task", 1, None, Some(prompt), false).await,
+                Err(ScheduleStoreError::CredentialInPrompt)
+            ));
+        }
+        assert!(matches!(
+            edit_on(
+                &host,
+                &db,
+                1,
+                "task",
+                1,
+                None,
+                Some("Write a report"),
+                false
+            )
+            .await,
+            Err(ScheduleStoreError::NotFound)
+        ));
+        assert!(host.calls().is_empty());
+    }
 }

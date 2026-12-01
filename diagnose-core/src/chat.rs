@@ -391,16 +391,21 @@ impl ChatMessage {
         self.text = text;
     }
 
-    /// Replaces recognizable credentials in a model-visible copy with
-    /// `<redacted:kind>` placeholders, using the built-in rules and `custom`.
-    /// Assistant messages are replayed verbatim (signatures and prefix
-    /// bindings) and keep their text.
-    pub fn redact_credentials(&mut self, custom: &crate::redaction::CustomRules) {
+    /// Replaces the owner's known secret values with their `<secret:REF>`
+    /// placeholders and recognizable credentials with `<redacted:kind>`
+    /// placeholders in a model-visible copy, using the built-in rules and
+    /// `custom`. Assistant messages are replayed verbatim (signatures and
+    /// prefix bindings) and keep their text.
+    pub fn redact_credentials(
+        &mut self,
+        custom: &crate::redaction::CustomRules,
+        known: &crate::redaction::KnownSecrets,
+    ) {
         if self.role == ChatRole::Assistant {
             return;
         }
         if let std::borrow::Cow::Owned(text) =
-            crate::redaction::redact_model_text(&self.text, custom)
+            crate::redaction::redact_model_egress(&self.text, custom, known)
         {
             self.replace_identifiers(text);
         }

@@ -223,6 +223,25 @@ impl CustomRules {
             .map(|field| field.placeholder.as_str())
     }
 
+    /// The kind of a value of field `name` that is `value_bytes` long, when
+    /// `name` is a custom field and the value is long enough.
+    pub(super) fn field_kind(&self, name: &str, value_bytes: usize) -> Option<&str> {
+        self.field_placeholder(name, value_bytes).map(kind_of)
+    }
+
+    /// Every match of every custom pattern in `text` as `(start, end, kind)`.
+    pub(super) fn pattern_hits<'s>(
+        &'s self,
+        text: &'s str,
+    ) -> impl Iterator<Item = (usize, usize, &'s str)> + 's {
+        self.patterns.iter().flat_map(move |pattern| {
+            pattern
+                .re
+                .find_iter(text)
+                .map(|found| (found.start(), found.end(), kind_of(&pattern.placeholder)))
+        })
+    }
+
     /// Replace every custom format match in one streaming pass. Text between
     /// complete placeholders is matched segment by segment, so an existing
     /// placeholder is never rewritten. Within a segment each rule keeps only
@@ -288,6 +307,11 @@ impl CustomRules {
             next[index] = pattern.re.find_at(haystack, cursor);
         }
     }
+}
+
+/// The kind inside a `<redacted:kind>` placeholder.
+fn kind_of(placeholder: &str) -> &str {
+    &placeholder["<redacted:".len()..placeholder.len() - 1]
 }
 
 /// The rule set a host has installed. Installation only moves forward by

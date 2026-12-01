@@ -149,13 +149,11 @@ impl RetrievalQuerySnapshot {
                     admitted_generation,
                     history_id,
                     ..
-                } => {
-                    if *admitted_generation == 0
-                        || *admitted_generation > self.corpus_generation
-                        || *history_id <= 0
-                    {
-                        return Err("invalid retrieval window position");
-                    }
+                } if *admitted_generation == 0
+                    || *admitted_generation > self.corpus_generation
+                    || *history_id <= 0 =>
+                {
+                    return Err("invalid retrieval window position");
                 }
                 _ => {}
             }

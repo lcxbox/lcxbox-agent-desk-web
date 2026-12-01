@@ -672,6 +672,47 @@ mod tests {
         }
     }
 
+    /// A secret placeholder never matches a template, so a command that
+    /// carries one is never exempt from review.
+    #[test]
+    fn a_secret_placeholder_never_matches_a_template() {
+        let placeholder = "<secret:abcdefghijklmnop>";
+        let bash = |command: String| ExecInput {
+            target: ExecTarget::Shell {
+                shell: "bash".to_string(),
+            },
+            ..shell_input(&command)
+        };
+        for input in [
+            shell_input(&format!("Get-Service -Name {placeholder}")),
+            shell_input(&format!("Get-Service -Name \"{placeholder}\"")),
+            shell_input(&format!("Get-Service -Name '{placeholder}'")),
+            bash(format!("docker ps --filter \"name={placeholder}\"")),
+            bash(format!("ls \"{placeholder}\"")),
+            bash(format!("cat {placeholder}")),
+        ] {
+            for out in [
+                classify_command(&input),
+                classify_command_with_policy(
+                    &input,
+                    &[],
+                    builtin_blocklist(),
+                    ExecAdmissionPolicy::OwnerInteractive,
+                ),
+            ] {
+                assert_eq!(
+                    out.classification.matched_template, None,
+                    "{}",
+                    input.command
+                );
+                if let Some(draft) = &out.draft {
+                    assert_ne!(draft.execution_basis, ExecExecutionBasis::Template);
+                    assert!(approval_exemption(draft).is_none());
+                }
+            }
+        }
+    }
+
     #[test]
     fn whitelist_match_is_confirm_required_with_draft() {
         let out = classify_command(&shell_input("Get-Service -Name Spooler"));

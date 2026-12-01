@@ -345,3 +345,64 @@ fn a_request_projects_with_its_own_snapshot() {
         &request.custom_redaction
     ));
 }
+
+#[test]
+fn a_request_puts_its_known_secrets_back_before_the_rules() {
+    use crate::chat::{ChatMessage, ChatRole};
+    use crate::redaction::KnownSecrets;
+    let reference = "abcdefghijklmnop";
+    let value = "owner-entered-pa\"ss";
+    let candidate = format!(
+        "review <candidate_json>{}</candidate_json> {value}",
+        serde_json::json!({"command": format!("curl -u u:{value} x")})
+    );
+    let mut request = crate::seam::ModelRequest::text_only(
+        vec![
+            ChatMessage::text(
+                "u1",
+                ChatRole::User,
+                format!("use {value} and password=abc"),
+            ),
+            ChatMessage::text("a1", ChatRole::Assistant, format!("saw {value}")),
+            ChatMessage::text(
+                "t1",
+                ChatRole::Tool,
+                format!(r#"{{"out":{}}}"#, serde_json::json!(value)),
+            ),
+            ChatMessage::text("r1", ChatRole::User, candidate),
+        ],
+        crate::prompt::ResponseFormatSpec::None,
+    );
+    let unprotected = crate::ui_model_ids::project_request(&request);
+    assert!(unprotected.messages[0].text.contains(value));
+    request.known_secrets = Arc::new(KnownSecrets::new([(
+        reference.to_owned(),
+        value.to_owned(),
+    )]));
+    let placeholder = format!("<secret:{reference}>");
+    for use_case in [
+        crate::model_profile::ModelUseCase::Agent,
+        crate::model_profile::ModelUseCase::Approval,
+    ] {
+        request.use_case = use_case;
+        let projected = crate::ui_model_ids::project_request(&request);
+        assert_eq!(
+            projected.messages[0].text,
+            format!("use {placeholder} and password=<redacted:password>")
+        );
+        // Assistant replay stays verbatim.
+        assert!(projected.messages[1].text.contains(value));
+        // The JSON-escaped form is found too.
+        assert_eq!(
+            projected.messages[2].text,
+            format!(r#"{{"out":"{placeholder}"}}"#)
+        );
+        assert!(!projected.messages[3].text.contains("pa\\\"ss"));
+        assert!(!projected.messages[3].text.contains(value));
+        assert_eq!(projected.messages[3].text.matches(&placeholder).count(), 2);
+        assert!(Arc::ptr_eq(
+            &projected.known_secrets,
+            &request.known_secrets
+        ));
+    }
+}

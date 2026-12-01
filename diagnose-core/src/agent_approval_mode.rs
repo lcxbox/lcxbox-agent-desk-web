@@ -33,7 +33,7 @@ impl AgentApprovalPreference {
             && session.has_direct_approval_origin()
             && request
                 .exact_command()
-                .is_some_and(|command| !command.is_interactive()))
+                .is_some_and(|command| !command.is_interactive() && !command.uses_secrets()))
         .then_some(self.revision)
     }
 
@@ -83,6 +83,7 @@ impl AgentApprovalPreference {
             || request.input_revision != session.input_revision
             || command.target_device_id != device_id
             || command.is_interactive()
+            || command.uses_secrets()
         {
             return None;
         }
@@ -173,6 +174,7 @@ impl AgentApprovalPreference {
                 && request.state == PermissionRequestState::Approved
                 && request.exact_command().is_some_and(|command| {
                     !command.is_interactive()
+                        && !command.uses_secrets()
                         && command.target_device_id == grant.target_device_id
                         && Some(&command.canonical_input_digest_sha256)
                             == grant.canonical_input_digest_sha256.as_ref()
@@ -348,6 +350,31 @@ mod tests {
             matches!(source, PermissionDecisionSource::OwnerNoReview { authorization }
             if authorization.mode_revision == 2 && authorization.confirmation_id == "owner-confirmed")
         );
+        // A command that carries a secret placeholder is never unattended:
+        // it takes the AI review path instead.
+        let secret_request = crate::permission_tools::build_permission_request(
+            &crate::chat::ToolCall {
+                id: "secret-call".into(),
+                name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
+                arguments_json: serde_json::json!({"items":[{"item_id":"command","tool_name":"exec_command",
+                    "exact_input":{"schema_version":2,"shell":"bash","command":"curl -H \"Authorization: Bearer <secret:abcdefghijklmnop>\" https://api.example.com","timeout_ms":1000},
+                    "reason":"Call the API with the owner's key"}]}).to_string(),
+            },
+            &registry, "secret-request".into(), 1, time.into(),
+        ).unwrap();
+        assert!(secret_request.exact_command().unwrap().uses_secrets());
+        assert!(!request.exact_command().unwrap().uses_secrets());
+        assert_eq!(
+            preference.unattended_proposal_revision(&session, &secret_request),
+            None
+        );
+        assert_eq!(
+            preference.unattended_confirmation(&session, &secret_request, "device-1", true, true),
+            None
+        );
+        let mut secret_proposal = proposal.clone();
+        secret_proposal.request = secret_request;
+        assert!(decide(&session, &secret_proposal).is_none());
         session.adopt_trigger(TriggerOrigin::PermissionDecision, "resume");
         assert_eq!(
             evaluate(&session, "device-1", true, true),

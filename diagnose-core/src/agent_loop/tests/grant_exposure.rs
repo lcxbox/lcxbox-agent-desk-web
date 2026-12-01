@@ -1778,6 +1778,56 @@ async fn two_determinable_calls_get_one_group_and_both_run() {
     }
 }
 
+/// A released call is admitted again with the resumed turn's secrets; a call
+/// that may not carry a placeholder is closed without running, and the rest
+/// of the step still runs.
+#[tokio::test]
+async fn a_released_call_is_admitted_again_before_it_runs() {
+    let (session, providers, snapshot, inventory, registry, scope) = group_case(None);
+    let model = ScriptModel {
+        turns: RefCell::new([load_reads(), grouped_step(), answer("done")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let tools = GrantTools {
+        snapshot: RefCell::new(snapshot),
+        reads: std::cell::Cell::new(0),
+    };
+    let clock = || "1970-01-01T00:00:00.500Z".to_string();
+    let mut deps = deps(&session, &model, &tools, &registry, &clock);
+    deps.provider_registry = Some(&providers);
+    deps.capability_inventory = Some(&inventory);
+    let held = pause_grouped_step(&session, &deps, scope.clone(), &mut NullTurnSink).await;
+    {
+        let mut stored = session.inner.borrow_mut();
+        let stored = stored.as_mut().unwrap();
+        let member = stored.permission_requests[1].request_id.clone();
+        decide(stored, &held, "a", true);
+        decide(stored, &member, "b", true);
+        assert!(stored.release_awaiting_permission(&member).unwrap());
+        // The frozen call now names a secret in a field that never takes one.
+        let issuing = stored
+            .conversation
+            .iter_mut()
+            .find(|message| message.tool_calls.iter().any(|call| call.id == "a"))
+            .unwrap();
+        let call = issuing
+            .tool_calls
+            .iter_mut()
+            .find(|call| call.id == "a")
+            .unwrap();
+        call.arguments_json =
+            serde_json::json!({"display": "<secret:abcdefghijklmnop>"}).to_string();
+    }
+    tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
+    resume(&deps, &scope).await;
+    assert_eq!(tools.reads.get(), 1, "only the untouched call ran");
+    let stored = session.inner.borrow();
+    let stored = stored.as_ref().unwrap();
+    assert!(tool_result(stored, "a").starts_with("secret_not_allowed"));
+    assert!(tool_result(stored, "b").contains("immutable observation"));
+    assert!(stored.released_permission_call.is_none());
+}
+
 #[tokio::test]
 async fn approve_one_deny_other() {
     let (session, providers, snapshot, inventory, registry, scope) = group_case(None);

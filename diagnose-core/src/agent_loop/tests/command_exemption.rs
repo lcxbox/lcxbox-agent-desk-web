@@ -445,6 +445,27 @@ async fn a_free_command_becomes_a_proposal_under_the_policy_it_was_judged_with()
 }
 
 #[tokio::test]
+async fn a_command_carrying_a_secret_is_never_exempt() {
+    let store = Store::default();
+    let tools = CommandTools::new(&store, Outcome::Executed);
+    let call = command(
+        "c1",
+        "docker ps --filter \"name=<secret:abcdefghijklmnop>\"",
+    );
+    let mut session = selected_session(&[&call]);
+    let mut events = Events::default();
+    let (result, grant_required) = run(&tools, &mut session, &call, &mut events).await;
+    assert!(result.unwrap().is_none());
+    assert!(
+        grant_required.is_some(),
+        "the command is proposed for review"
+    );
+    assert!(tools.authorities.borrow().is_empty());
+    assert!(session.command_exemptions.is_empty());
+    assert!(events.started.is_empty());
+}
+
+#[tokio::test]
 async fn a_closed_call_id_gets_no_record_and_is_not_dispatched() {
     let store = Store::default();
     let tools = CommandTools::new(&store, Outcome::Executed);

@@ -96,6 +96,11 @@ pub async fn handle(
             ScheduleStoreError::ExceedsSessionRetention { max_delay_seconds } => {
                 ScheduleManagementFailure::exceeds_session_retention(max_delay_seconds)
             }
+            ScheduleStoreError::CredentialInPrompt => (
+                DeskErrorCode::INVALID_PARAMS,
+                "task prompt must not contain secrets or credentials",
+            )
+                .into(),
             ScheduleStoreError::Backend(_) => {
                 (DeskErrorCode::SYSTEM_ERROR, "task management unavailable").into()
             }

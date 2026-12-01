@@ -27,6 +27,7 @@ pub async fn create_task_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         return Err(ScheduleStoreError::Invalid);
     }
     let request = normalize_creation(request).map_err(|_| ScheduleStoreError::Invalid)?;
+    super::check_prompt(&request.prompt)?;
     desk_diagnose_core::future::send_phase(|| {
         persist_normalized_task_on(host, db, owner, request, now_ms, original)
     })
@@ -377,6 +378,65 @@ mod tests {
     };
     use desk_diagnose_core::session::PersistedAgentSession;
     use sea_orm::{Database, Schema};
+
+    #[tokio::test]
+    async fn a_prompt_carrying_a_secret_or_credential_is_never_stored() {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.execute(&Schema::new(db.get_database_backend()).entity_table(entity::Entity))
+            .await
+            .unwrap();
+        let session = PersistedAgentSession::new(
+            "source",
+            "1",
+            "device",
+            1,
+            AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-11-13T00:00:00Z",
+        );
+        let host = Recorder::new(session.clone());
+        for (source, original) in [
+            (ScheduleCreationSource::Manual, None),
+            // An AI proposal creates through the same point.
+            (ScheduleCreationSource::AiProposal, Some(&session)),
+        ] {
+            for prompt in [
+                "Call the API with <secret:abcdefghijklmnop>",
+                "Log in with <secret:in1>",
+                "Use password=hunter2 to log in",
+                "Deploy with sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX",
+            ] {
+                let request = ScheduleCreation {
+                    client_create_key: "create-1".into(),
+                    kind: ScheduledTaskKind::FreshTask,
+                    target_device_id: "device".into(),
+                    title: "Report".into(),
+                    prompt: prompt.into(),
+                    locale: None,
+                    model_id: None,
+                    spec: ScheduleSpec {
+                        schema_version: 1,
+                        rule: ScheduleRule::Daily {
+                            utc_time: "06:00:00".into(),
+                        },
+                    },
+                    time_confirmation: None,
+                    source_conversation_id: None,
+                    requirement_revision: None,
+                    creation_source: source,
+                };
+                assert!(matches!(
+                    create_task_on(&host, &db, 1, &request, 1000, original).await,
+                    Err(ScheduleStoreError::CredentialInPrompt)
+                ));
+            }
+        }
+        assert!(host.calls().is_empty());
+        assert!(entity::Entity::find().all(&db).await.unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn a_source_consent_locks_the_conversation_before_reading_the_personal_source() {

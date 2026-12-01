@@ -366,6 +366,7 @@ fn deps<'a>(store: &'a Store, clock: &'a dyn Fn() -> String) -> LoopDeps<'a> {
         max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
         clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     }
 }
 

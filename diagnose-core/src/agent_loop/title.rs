@@ -47,6 +47,7 @@ async fn try_generate(
         maximum,
     ));
     request.context_conversation_id = Some(session.conversation_id.clone());
+    request.known_secrets = deps.known_secrets.clone();
     let identity = format!(
         "title:{}",
         crate::conversation_title::call_identity(&request)

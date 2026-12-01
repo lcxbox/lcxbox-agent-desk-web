@@ -221,6 +221,11 @@ async fn publication_uses_original_physical_budget_and_replay_skips_generation()
         let clock = || "2026-11-05T00:00:00Z".to_string();
         let mut deps = deps(&sessions.sessions, &model, &tools, &[], &clock);
         deps.session_seam = &sessions;
+        let secrets = std::sync::Arc::new(crate::redaction::KnownSecrets::new([(
+            "abcdefghijklmnop".to_owned(),
+            "PRIVATE_OWNER_INPUT".to_owned(),
+        )]));
+        deps.known_secrets = secrets.clone();
         let output = Rc::new(RefCell::new(String::new()));
         let mut sink = Collector(output.clone());
         let mut input = claim();
@@ -239,6 +244,13 @@ async fn publication_uses_original_physical_budget_and_replay_skips_generation()
         assert!(!output.borrow().contains("PUBLICATION_TEXT"));
         let requests = model.inner.requests.borrow();
         assert_eq!(requests.len(), if existing || denied { 2 } else { 3 });
+        // Every call of the turn, the publication included, uses the turn's
+        // secret snapshot.
+        assert!(
+            requests
+                .iter()
+                .all(|request| std::sync::Arc::ptr_eq(&request.known_secrets, &secrets))
+        );
         assert!(
             requests[0]
                 .tools

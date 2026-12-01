@@ -30,6 +30,7 @@ pub mod projection;
 pub mod proposal_review;
 pub mod retrieval_cache;
 pub mod schedule;
+pub mod secret_store;
 pub mod skill_package;
 pub mod skill_store;
 pub mod source_lifecycle;

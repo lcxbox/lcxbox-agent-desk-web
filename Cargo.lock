@@ -2857,11 +2857,13 @@ dependencies = [
 name = "desk-agent-data-store"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "async-trait",
  "base64 0.22.1",
  "desk-agent-protocol",
  "desk-diagnose-core",
  "desk-utils",
+ "hmac 0.12.1",
  "jiff 1.0.2",
  "sea-orm",
  "serde",

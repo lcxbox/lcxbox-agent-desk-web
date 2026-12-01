@@ -122,7 +122,25 @@ pub enum ScheduleStoreError {
     ExceedsSessionRetention {
         max_delay_seconds: u64,
     },
+    /// The prompt carries a secret placeholder or a recognizable credential;
+    /// a stored task prompt never holds one.
+    CredentialInPrompt,
     Backend(DbErr),
+}
+
+/// Model-facing explanation of [`ScheduleStoreError::CredentialInPrompt`].
+pub const CREDENTIAL_IN_PROMPT: &str = "The task prompt must not contain a <secret:REF> placeholder or a credential. Scheduled runs never receive the owner's secrets; describe the task without them.";
+
+/// Refuse a task prompt that carries a secret placeholder or a credential the
+/// installed model egress rules recognize.
+pub(crate) fn check_prompt(prompt: &str) -> Result<(), ScheduleStoreError> {
+    if desk_diagnose_core::redaction::user_secrets::contains_credentials(
+        prompt,
+        &desk_diagnose_core::redaction::custom::installed(),
+    ) {
+        return Err(ScheduleStoreError::CredentialInPrompt);
+    }
+    Ok(())
 }
 impl From<DbErr> for ScheduleStoreError {
     fn from(error: DbErr) -> Self {

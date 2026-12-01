@@ -152,6 +152,8 @@ async fn plan_call(
         crate::model_input::validate_format_reported(&call.name, &spec.parameters_schema, &input)
             .ok()?;
     }
+    // A call refused for its secret placeholders gets its error when it runs.
+    crate::secret_admission::admit_call(call, &deps.known_secrets).ok()?;
     if !needs_request(deps, session, call, tool, context, planning).await? {
         return None;
     }

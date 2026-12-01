@@ -1,7 +1,8 @@
 //! Credential rules applied to plain text and to decoded JSON string content.
 //!
-//! Every rule only rewrites the bytes it recognizes and never matches its own
-//! `<redacted:kind>` placeholder, so applying the rules again changes nothing.
+//! Every rule only rewrites the bytes it recognizes and never matches a
+//! `<redacted:kind>` or `<secret:REF>` placeholder, so applying the rules
+//! again changes nothing and owner secret references survive.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -26,9 +27,30 @@ pub(super) fn placeholder(kind: &str) -> String {
     format!("<redacted:{kind}>")
 }
 
-/// The end offset of a complete placeholder opening at `start`.
+/// Prefix of a user secret placeholder `<secret:REF>`.
+pub const SECRET_PREFIX: &str = "<secret:";
+/// A secret reference is this many lowercase base32 characters.
+pub const SECRET_REF_LEN: usize = 16;
+
+/// Whether `reference` is a secret reference: lowercase base32 (`a-z`, `2-7`)
+/// of [`SECRET_REF_LEN`] characters.
+pub fn is_secret_ref(reference: &str) -> bool {
+    reference.len() == SECRET_REF_LEN
+        && reference
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || (b'2'..=b'7').contains(&byte))
+}
+
+/// The end offset of a complete placeholder opening at `start`: either a
+/// credential placeholder `<redacted:kind>` or a user secret `<secret:REF>`.
 pub(super) fn placeholder_end(text: &str, start: usize) -> Option<usize> {
-    let rest = text.get(start..)?.strip_prefix("<redacted:")?;
+    let rest = text.get(start..)?;
+    if let Some(rest) = rest.strip_prefix(SECRET_PREFIX) {
+        let reference = rest.get(..SECRET_REF_LEN)?;
+        return (is_secret_ref(reference) && rest.as_bytes().get(SECRET_REF_LEN) == Some(&b'>'))
+            .then_some(start + SECRET_PREFIX.len() + SECRET_REF_LEN + 1);
+    }
+    let rest = rest.strip_prefix("<redacted:")?;
     let kind = rest
         .bytes()
         .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
@@ -40,7 +62,7 @@ pub(super) fn placeholder_end(text: &str, start: usize) -> Option<usize> {
 /// The first complete placeholder at or after `from`, as `(start, end)`.
 pub(super) fn next_placeholder(text: &str, mut from: usize) -> Option<(usize, usize)> {
     loop {
-        let start = from + text.get(from..)?.find("<redacted:")?;
+        let start = from + text.get(from..)?.find('<')?;
         if let Some(end) = placeholder_end(text, start) {
             return Some((start, end));
         }
@@ -49,15 +71,47 @@ pub(super) fn next_placeholder(text: &str, mut from: usize) -> Option<(usize, us
 }
 
 pub(super) fn is_placeholder(value: &str) -> bool {
-    value
-        .strip_prefix("<redacted:")
-        .and_then(|rest| rest.strip_suffix('>'))
-        .is_some_and(|kind| {
-            !kind.is_empty()
-                && kind
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        })
+    placeholder_end(value, 0) == Some(value.len())
+}
+
+/// The end offset and number `N` of an input marker `<secret:inN>` opening at
+/// `start`. `N` is 1-99 without a leading zero.
+pub(super) fn input_marker(text: &str, start: usize) -> Option<(usize, usize)> {
+    let rest = text
+        .get(start..)?
+        .strip_prefix(SECRET_PREFIX)?
+        .strip_prefix("in")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if !(1..=2).contains(&digits)
+        || rest.starts_with('0')
+        || rest.as_bytes().get(digits) != Some(&b'>')
+    {
+        return None;
+    }
+    let number = rest[..digits].parse().ok()?;
+    Some((start + SECRET_PREFIX.len() + 2 + digits + 1, number))
+}
+
+/// Whether a name match at `at` is the prefix word of a placeholder or of a
+/// reference to the placeholder syntax, such as `secret` in `<secret:REF>`.
+fn opens_placeholder(text: &str, at: usize) -> bool {
+    at > 0
+        && text.as_bytes()[at - 1] == b'<'
+        && (text[at..].starts_with(&SECRET_PREFIX[1..]) || placeholder_end(text, at - 1).is_some())
+}
+
+/// The first placeholder or input marker at or after `from`: text that no
+/// rule may rewrite or include in a recognized value.
+pub(super) fn next_protected(text: &str, mut from: usize) -> Option<(usize, usize)> {
+    loop {
+        let start = from + text.get(from..)?.find('<')?;
+        if let Some(end) =
+            placeholder_end(text, start).or_else(|| input_marker(text, start).map(|(end, _)| end))
+        {
+            return Some((start, end));
+        }
+        from = start + 1;
+    }
 }
 
 /// The shared credential field-name predicate used for JSON member names and
@@ -257,6 +311,71 @@ pub(super) fn plain_text<'a>(
     custom.apply_formats(text)
 }
 
+/// A recognized credential value at its byte range in the scanned text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Hit {
+    pub start: usize,
+    pub end: usize,
+    pub kind: String,
+}
+
+/// Every `Secrets` rule hit in `text`, offset by `base`. Unlike
+/// [`plain_text`], each rule matches the original text independently, so hits
+/// may nest or cross; the caller resolves them. `text` holds no placeholder or
+/// input marker. `formats_only` runs only the format rules, as for member
+/// names.
+pub(super) fn segment_hits(
+    text: &str,
+    base: usize,
+    custom: &CustomRules,
+    formats_only: bool,
+    hits: &mut Vec<Hit>,
+) {
+    let mut push = |start: usize, end: usize, kind: &str| {
+        if start < end {
+            hits.push(Hit {
+                start: base + start,
+                end: base + end,
+                kind: kind.to_owned(),
+            });
+        }
+    };
+    for rule in &RULES.format {
+        for captures in rule.re.captures_iter(text) {
+            if let Some(target) = captures.get(rule.group) {
+                push(target.start(), target.end(), rule.kind);
+            }
+        }
+    }
+    if !formats_only {
+        for (names, env) in [(&RULES.env, true), (&RULES.assignment, false)] {
+            for captures in names.captures_iter(text) {
+                let (Some(whole), Some(name)) = (
+                    captures.get(0),
+                    (1..=3).find_map(|index| captures.get(index)),
+                ) else {
+                    continue;
+                };
+                let Some((start, end)) = value_span(text, whole.end(), env) else {
+                    continue;
+                };
+                let kind = match credential_field(name.as_str(), Group::Secrets) {
+                    Some(kind) => kind,
+                    None if env => "credential",
+                    None => match custom.field_kind(name.as_str(), end - start) {
+                        Some(kind) => kind,
+                        None => continue,
+                    },
+                };
+                push(start, end, kind);
+            }
+        }
+    }
+    for (start, end, kind) in custom.pattern_hits(text) {
+        push(start, end, kind);
+    }
+}
+
 fn apply(text: &mut Cow<'_, str>, rule: &FormatRule, kinds: &mut Vec<&'static str>) {
     if !rule.re.is_match(text) {
         return;
@@ -297,7 +416,7 @@ fn assignments(
     let mut last = 0;
     for captures in names.captures_iter(text) {
         let whole = captures.get(0)?;
-        if whole.start() < last {
+        if whole.start() < last || opens_placeholder(text, whole.start()) {
             continue;
         }
         let Some(name) = (1..=3).find_map(|index| captures.get(index)) else {

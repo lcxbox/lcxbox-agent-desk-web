@@ -1170,6 +1170,7 @@ async fn owner_question_closes_once_at_its_server_deadline_and_resumes_the_same_
             answers: vec![OwnerAnswer::Text {
                 value: "UTC".into(),
             }],
+            secret_inputs: vec![],
         };
         let now_ms = deadline + offset;
         assert_eq!(
@@ -1407,6 +1408,7 @@ async fn directed_goal_reply_proposes_a_revision_and_requires_the_owner_decision
                 "Keep the original report"
             }
             .into(),
+            secret_inputs: vec![],
         };
         assert_eq!(
             crate::decision_resume::settle_question(

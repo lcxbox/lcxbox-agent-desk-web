@@ -358,3 +358,150 @@ fn rewrite<'a>(
     out.push_str(&value[last..]);
     Cow::Owned(out)
 }
+
+/// Every `Secrets` rule hit in `text` at its original byte range, for turning
+/// recognized values of an owner input into secret references. JSON string
+/// content is decoded, scanned like [`redact`] does and mapped back to its
+/// escaped source; a member value of a credential field is one hit. Complete
+/// placeholders and input markers split the scan, so no hit covers one.
+pub(super) fn hits(text: &str, custom: &CustomRules) -> Vec<rules::Hit> {
+    let mut hits = Vec::new();
+    hits_at(text, custom, 0, &mut hits);
+    hits
+}
+
+fn hits_at(text: &str, custom: &CustomRules, depth: u8, hits: &mut Vec<rules::Hit>) {
+    let start = text.len() - text.trim_start_matches(is_json_space).len();
+    if depth < MAX_STRING_DEPTH
+        && matches!(text.as_bytes().get(start), Some(b'{' | b'['))
+        && let Some((end, tokens)) = lex(text, start)
+    {
+        json_hits(text, &tokens, custom, depth, hits);
+        plain_hits(&text[end..], end, custom, false, hits);
+        return;
+    }
+    plain_hits(text, 0, custom, false, hits);
+}
+
+/// Scan the text between protected spans, offset by `base`.
+fn plain_hits(
+    text: &str,
+    base: usize,
+    custom: &CustomRules,
+    formats_only: bool,
+    hits: &mut Vec<rules::Hit>,
+) {
+    let mut from = 0;
+    loop {
+        let protected = rules::next_protected(text, from);
+        let end = protected.map_or(text.len(), |(start, _)| start);
+        if from < end {
+            rules::segment_hits(&text[from..end], base + from, custom, formats_only, hits);
+        }
+        match protected {
+            Some((_, after)) => from = after,
+            None => break,
+        }
+    }
+}
+
+fn json_hits(
+    text: &str,
+    tokens: &[Token<'_>],
+    custom: &CustomRules,
+    depth: u8,
+    hits: &mut Vec<rules::Hit>,
+) {
+    let field_kind = |member: Option<usize>, bytes: usize| {
+        let name = tokens[member?].decoded.as_ref();
+        rules::credential_field(name, Group::Secrets)
+            .or_else(|| custom.field_kind(name, bytes))
+            .map(str::to_owned)
+    };
+    for token in tokens {
+        match token.role {
+            Role::Key => decoded_hits(text, token, hits, |decoded, inner| {
+                plain_hits(decoded, 0, custom, true, inner)
+            }),
+            Role::Value { member } => {
+                let (start, end) = (token.start + 1, token.end - 1);
+                if let Some(kind) = field_kind(member, token.decoded.len())
+                    && !token.decoded.is_empty()
+                    && rules::next_protected(&token.decoded, 0).is_none()
+                {
+                    hits.push(rules::Hit { start, end, kind });
+                    continue;
+                }
+                decoded_hits(text, token, hits, |decoded, inner| {
+                    hits_at(decoded, custom, depth + 1, inner)
+                });
+            }
+            Role::Scalar { member } => {
+                if let Some(kind) = field_kind(member, token.end - token.start) {
+                    hits.push(rules::Hit {
+                        start: token.start,
+                        end: token.end,
+                        kind,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Collect hits in the decoded content of string `token` and map them back to
+/// the escaped source. A decoded boundary always falls between whole escape
+/// sequences, so a mapped range never splits one.
+fn decoded_hits(
+    text: &str,
+    token: &Token<'_>,
+    hits: &mut Vec<rules::Hit>,
+    collect: impl FnOnce(&str, &mut Vec<rules::Hit>),
+) {
+    let mut inner = Vec::new();
+    collect(&token.decoded, &mut inner);
+    if inner.is_empty() {
+        return;
+    }
+    let content = token.start + 1;
+    let offsets = match &token.decoded {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(_) => Some(decoded_offsets(&text[content..token.end - 1])),
+    };
+    let map = |at: usize| content + offsets.as_ref().map_or(at, |offsets| offsets[at]);
+    hits.extend(inner.into_iter().map(|hit| rules::Hit {
+        start: map(hit.start),
+        end: map(hit.end),
+        kind: hit.kind,
+    }));
+}
+
+/// For each byte of the decoded content of a lexed string literal, the offset
+/// in `raw` (the escaped content) where its character starts, plus one final
+/// entry for the end.
+fn decoded_offsets(raw: &str) -> Vec<usize> {
+    let bytes = raw.as_bytes();
+    let mut offsets = Vec::with_capacity(raw.len() + 1);
+    let mut index = 0;
+    while index < raw.len() {
+        let (raw_len, decoded_len, escaped) = if bytes[index] == b'\\' {
+            if bytes.get(index + 1) == Some(&b'u') {
+                let high = hex4(bytes, index + 2).unwrap_or(0);
+                if (0xD800..0xDC00).contains(&high) {
+                    (12, 4, true)
+                } else {
+                    (6, char::from_u32(high).map_or(1, char::len_utf8), true)
+                }
+            } else {
+                (2, 1, true)
+            }
+        } else {
+            let width = raw[index..].chars().next().map_or(1, char::len_utf8);
+            (width, width, false)
+        };
+        offsets.extend((0..decoded_len).map(|byte| if escaped { index } else { index + byte }));
+        index += raw_len;
+    }
+    offsets.push(raw.len());
+    offsets
+}

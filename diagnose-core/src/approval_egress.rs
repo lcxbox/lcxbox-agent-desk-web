@@ -45,6 +45,9 @@ pub struct AuthorizedApprovalReview {
     /// reservation and the request sent for one attempt both use them, so the
     /// reserved text is exactly the text sent.
     pub custom_redaction: std::sync::Arc<crate::redaction::CustomRules>,
+    /// The owner's secrets bound to the reviewed conversation, frozen by the
+    /// host with `custom_redaction` for the reservation and the request.
+    pub known_secrets: std::sync::Arc<crate::redaction::KnownSecrets>,
 }
 
 impl AuthorizedApprovalReview {
@@ -94,6 +97,7 @@ impl AuthorizedApprovalReview {
         request.ui_references = Some(self.ui_references.with_evidence_sources(&evidence));
         request.result_locators = self.result_locators.clone();
         request.custom_redaction = self.custom_redaction.clone();
+        request.known_secrets = self.known_secrets.clone();
         request
             .messages
             .get_mut(1)
@@ -582,6 +586,7 @@ fn authorize_review_sources(
         source_audit,
         prompt_audit,
         custom_redaction: crate::redaction::custom::installed(),
+        known_secrets: Default::default(),
     })
 }
 
@@ -1323,6 +1328,28 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
+        // The host's secret snapshot travels with the authorized review into
+        // every attempt's request and its egress projection.
+        assert!(authorized.known_secrets.is_empty());
+        let mut with_secrets = authorized.clone();
+        with_secrets.known_secrets = std::sync::Arc::new(crate::redaction::KnownSecrets::new([(
+            "abcdefghijklmnop".to_owned(),
+            "Update the report".to_owned(),
+        )]));
+        let secret_request = with_secrets
+            .model_request_for_attempt(&candidate, &first)
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &secret_request.known_secrets,
+            &with_secrets.known_secrets
+        ));
+        let projected = crate::ui_model_ids::project_request(&secret_request);
+        assert!(
+            projected.messages[1]
+                .text
+                .contains("<secret:abcdefghijklmnop>")
+        );
+        assert!(!projected.messages[1].text.contains("Update the report"));
         let sources = state["entries"]["att1"]["sources"].as_array().unwrap();
         assert!(sources.contains(&serde_json::json!({"Message":"ev2"})));
         assert!(sources.contains(&serde_json::json!({"Message":quoted})));

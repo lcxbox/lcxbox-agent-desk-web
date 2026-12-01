@@ -104,14 +104,15 @@ async fn exercise_with_error(
         },
     );
     let user = user.unwrap();
-    let outcome = run_agent_turn(
-        &deps(&store, &model, &tools, &[], &clock),
-        params,
-        user,
-        &mut sink,
-    )
-    .await
-    .unwrap();
+    let secrets = std::sync::Arc::new(crate::redaction::KnownSecrets::new([(
+        "abcdefghijklmnop".to_owned(),
+        "my report".to_owned(),
+    )]));
+    let mut loop_deps = deps(&store, &model, &tools, &[], &clock);
+    loop_deps.known_secrets = secrets.clone();
+    let outcome = run_agent_turn(&loop_deps, params, user, &mut sink)
+        .await
+        .unwrap();
     assert_eq!(outcome, LoopOutcome::Answered("The original answer".into()));
     assert_eq!(store.title.borrow().as_deref(), expected_title);
     let saved = store.inner.borrow();
@@ -134,6 +135,16 @@ async fn exercise_with_error(
     assert_eq!(request.messages[1].message_id, "original-input");
     assert_eq!(request.messages[1].text, "Find my report");
     assert!(request.tools.is_empty());
+    // The naming call projects with the turn's secret snapshot.
+    assert!(
+        requests
+            .iter()
+            .all(|request| std::sync::Arc::ptr_eq(&request.known_secrets, &secrets))
+    );
+    assert_eq!(
+        crate::ui_model_ids::project_request(request).messages[1].text,
+        "Find <secret:abcdefghijklmnop>"
+    );
     let events = events.borrow();
     let [terminal]: [_; 1] = events
         .iter()
