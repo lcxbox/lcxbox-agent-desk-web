@@ -62,6 +62,47 @@ beforeEach(() => {
 })
 
 describe("AiPolicySettings", () => {
+    const lanSwitch = () => screen.getByRole("switch", { name: "Receive secrets over unencrypted LAN connections" })
+    const savePolicy = async () => {
+        fireEvent.click(screen.getAllByText("Save Settings")[0])
+        await waitFor(() => expect(h.policyMutateAsync).toHaveBeenCalled())
+        return (h.policyMutateAsync.mock.calls[0][0] as { data: Record<string, unknown> }).data
+    }
+
+    it("asks before receiving secrets over unencrypted LAN connections and keeps it off when cancelled", async () => {
+        render(<AiPolicySettings />)
+        fireEvent.click(lanSwitch())
+        expect(await screen.findByText(/Other devices on the same LAN may intercept secrets/)).toBeInTheDocument()
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+        await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+        expect(lanSwitch()).toHaveAttribute("aria-checked", "false")
+        expect((await savePolicy()).allow_secrets_over_lan_plain_ws).toBe(false)
+    })
+
+    it("turns LAN secrets on only after confirmation and reports the reconnection", async () => {
+        render(<AiPolicySettings />)
+        fireEvent.click(lanSwitch())
+        fireEvent.click(await screen.findByRole("button", { name: "Turn on" }))
+        await waitFor(() => expect(lanSwitch()).toHaveAttribute("aria-checked", "true"))
+        expect((await savePolicy()).allow_secrets_over_lan_plain_ws).toBe(true)
+        await waitFor(() => expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({
+            description: "Turned on. Affected connections are reconnecting.",
+        })))
+    })
+
+    it("turns LAN secrets off without confirmation", async () => {
+        h.policyData = { ...h.policyData, allow_secrets_over_lan_plain_ws: true }
+        render(<AiPolicySettings />)
+        await waitFor(() => expect(lanSwitch()).toHaveAttribute("aria-checked", "true"))
+        fireEvent.click(lanSwitch())
+        expect(screen.queryByRole("alertdialog")).toBeNull()
+        expect(lanSwitch()).toHaveAttribute("aria-checked", "false")
+        expect((await savePolicy()).allow_secrets_over_lan_plain_ws).toBe(false)
+        await waitFor(() => expect(h.toast).toHaveBeenCalledWith(expect.objectContaining({
+            description: expect.stringMatching(/^Turned off\. Affected connections are reconnecting/),
+        })))
+    })
+
     it("saves the Desk Server command switch from its own form", async () => {
         render(<AiPolicySettings />)
         await waitFor(() => expect(screen.getByDisplayValue("7")).toBeInTheDocument())

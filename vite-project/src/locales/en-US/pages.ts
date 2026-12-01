@@ -3682,4 +3682,11 @@ export default {
     "pages.agentError.aiSecretsDisabled": "Secrets are not enabled on this deployment.",
     "pages.agentError.aiSecretNotAllowed": "Secrets cannot be used here.",
     "pages.agentError.aiSecretOverlap": "Recognized secrets overlap. Use Insert secret to enter them instead.",
+    "pages.aiPolicy.lanSecrets": "Receive secrets over unencrypted LAN connections",
+    "pages.aiPolicy.lanSecrets.description": "By default, secrets arrive only over encrypted or local connections. When on, unencrypted connections to private-network addresses can receive them too.",
+    "pages.aiPolicy.lanSecrets.confirmTitle": "Receive secrets over unencrypted LAN connections?",
+    "pages.aiPolicy.lanSecrets.confirmDescription": "Other devices on the same LAN may intercept secrets sent over an unencrypted connection. This affects only connections to private-network addresses; unencrypted public connections never receive secrets.",
+    "pages.aiPolicy.lanSecrets.confirm": "Turn on",
+    "pages.aiPolicy.lanSecrets.enabledReconnecting": "Turned on. Affected connections are reconnecting.",
+    "pages.aiPolicy.lanSecrets.disabledReconnecting": "Turned off. Affected connections are reconnecting; until they finish, secrets already on the way may still arrive over the old connection.",
 };
