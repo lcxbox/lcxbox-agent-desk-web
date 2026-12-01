@@ -41,6 +41,43 @@ fn issue_connection_arrays_round_trip_credentials_and_detect_manual_withdrawal()
     assert!(edited.issue_connections.public().connections[0].has_token);
 }
 
+#[test]
+fn the_first_start_generates_a_secret_key_that_stays_in_the_file() {
+    let mut config = GlobalConfig::default();
+    assert!(config.secret_store.secret_key().is_none());
+    // Generating the key asks the caller to save the document.
+    assert!(config.initialize_metadata().unwrap());
+    let key = config.secret_store.secret_key().expect("generated key");
+    let document = toml::to_string(&config).unwrap();
+    let value: toml::Value = toml::from_str(&document).unwrap();
+    assert_eq!(
+        value[SECRET_STORE_SECTION]["key"].as_str(),
+        Some(config.secret_store.key.as_str())
+    );
+    let mut reopened: GlobalConfig = toml::from_str(&document).unwrap();
+    // A key already in the file is kept and needs no save.
+    assert!(!reopened.initialize_metadata().unwrap());
+    assert_eq!(reopened.secret_store.key, config.secret_store.key);
+    assert_eq!(
+        reopened.secret_store.secret_key().unwrap().to_base64(),
+        key.to_base64()
+    );
+    // The key is neither a versioned settings section nor printed.
+    assert!(!SECTION_NAMES.contains(&SECRET_STORE_SECTION));
+    assert!(
+        !reopened
+            .metadata
+            .fingerprints
+            .keys()
+            .any(|name| name.starts_with(SECRET_STORE_SECTION))
+    );
+    assert!(!format!("{:?}", reopened.secret_store).contains(&config.secret_store.key));
+    // A malformed key refuses to load instead of disabling encryption.
+    let mut broken = value.clone();
+    broken[SECRET_STORE_SECTION]["key"] = toml::Value::String("not-a-key".into());
+    assert!(toml::from_str::<GlobalConfig>(&toml::to_string(&broken).unwrap()).is_err());
+}
+
 #[tokio::test]
 async fn agent_settings_and_limits_survive_runtime_database_recreation_in_the_original_config_file()
 {

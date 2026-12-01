@@ -110,6 +110,7 @@ async fn live_wire_replays_first_receipts_and_returns_correlated_rejections() {
                                     exec_pty: false,
                                     exec_pty_elevation: false,
                                     max_ai_command_runtime_ms: None,
+                                    receives_secrets: false,
                                 },
                                 ai_agent_settings: desk_agent_protocol::ai_agent::AiAgentSettings {
                                     revision: 0,

@@ -139,10 +139,18 @@ impl SignalMainRequestExecutor {
         }
         let now_ms = jiff::Timestamp::now().as_millisecond();
         let disabled_skills = crate::agent_skills::disabled_bundled(&txn).await;
-        let reservation =
-            coordination::reserve(&txn, &mut session, head, now_ms, &disabled_skills, claim)
-                .await
-                .map_err(|error| error.into_agent_error())?;
+        let secret_key = crate::agent_secrets::key(&txn).await;
+        let reservation = coordination::reserve(
+            &txn,
+            &mut session,
+            head,
+            now_ms,
+            &disabled_skills,
+            claim,
+            secret_key.as_ref(),
+        )
+        .await
+        .map_err(|error| error.into_agent_error())?;
         if matches!(reservation, Reservation::Reserved(_)) {
             store_session(&txn, &row, &mut session).await?;
             txn.commit().await.map_err(storage)?;

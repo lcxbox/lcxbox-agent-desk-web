@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 use crate::approval_delegation::ApprovalDelegation;
 use crate::approval_review::{
     ApprovalEvidenceTrust, ApprovalInputKind, ApprovalReviewCandidate, ApprovalReviewError,
-    ApprovalSource, MAX_APPROVAL_CONTEXT_BYTES, is_historical_permission_pause_result,
-    permission_item_action_json, review_user_prompt,
+    ApprovalSource, MAX_APPROVAL_CONTEXT_BYTES, SecretSourceRecord,
+    is_historical_permission_pause_result, permission_item_action_json, review_user_prompt,
 };
 use crate::chat::ChatRole;
 use crate::dynamic_run::{PermissionRequest, PermissionRequestState};
@@ -111,6 +111,8 @@ impl AuthorizedApprovalReview {
 /// request. Missing, altered, oversized, expired or non-exportable evidence
 /// returns `InvalidContext`; the caller must fail closed without dispatch.
 #[allow(clippy::too_many_arguments)]
+/// `secret_sources` are the host-loaded records of the owner secrets the
+/// action uses; see [`crate::approval_review::attach_secret_sources`].
 pub fn authorize_permission_review_egress(
     candidate: &ApprovalReviewCandidate,
     session: &PersistedAgentSession,
@@ -119,6 +121,7 @@ pub fn authorize_permission_review_egress(
     delegation: &ApprovalDelegation,
     destination: &DestinationIdentity,
     now_unix_ms: u64,
+    secret_sources: &[SecretSourceRecord],
 ) -> Result<AuthorizedApprovalReview, ApprovalReviewError> {
     validate_permission_review_current(candidate, session, request, goal, delegation, now_unix_ms)?;
     let user = session
@@ -183,6 +186,7 @@ pub fn authorize_permission_review_egress(
         destination,
         now_unix_ms,
         source_ids,
+        secret_sources,
     )
 }
 
@@ -290,6 +294,7 @@ pub struct SourceReviewBinding<'a> {
     pub expires_at_unix_ms: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn authorize_source_review_egress(
     candidate: &ApprovalReviewCandidate,
     binding: &SourceReviewBinding<'_>,
@@ -298,6 +303,7 @@ pub fn authorize_source_review_egress(
     delegation: &ApprovalDelegation,
     destination: &DestinationIdentity,
     now_unix_ms: u64,
+    secret_sources: &[SecretSourceRecord],
 ) -> Result<AuthorizedApprovalReview, ApprovalReviewError> {
     validate_source_review_current(candidate, binding, session, goal, delegation, now_unix_ms)?;
     let user = session
@@ -367,6 +373,7 @@ pub fn authorize_source_review_egress(
         destination,
         now_unix_ms,
         source_ids,
+        secret_sources,
     )
 }
 
@@ -451,6 +458,40 @@ pub fn validate_source_review_current(
     Ok(())
 }
 
+/// The owner records quoted in the review as the sources of the secrets the
+/// action uses. Each must still hold the quoted text: a record in the
+/// reviewed conversation is taken from it, one elsewhere (a subagent's root
+/// conversation) from the host-loaded `records`.
+fn secret_source_messages<'a>(
+    candidate: &ApprovalReviewCandidate,
+    session: &'a PersistedAgentSession,
+    records: &'a [SecretSourceRecord],
+) -> Result<Vec<&'a crate::chat::ChatMessage>, ApprovalReviewError> {
+    let mut messages: Vec<&crate::chat::ChatMessage> = Vec::new();
+    for source in &candidate.context.secret_sources {
+        let message = if source.conversation_id == session.conversation_id {
+            session
+                .conversation
+                .iter()
+                .find(|message| message.message_id == source.message_id)
+        } else {
+            records
+                .iter()
+                .find(|record| {
+                    record.conversation_id == source.conversation_id
+                        && record.message.message_id == source.message_id
+                })
+                .map(|record| &record.message)
+        }
+        .filter(|message| message.text == source.text)
+        .ok_or(ApprovalReviewError::InvalidContext)?;
+        if !messages.iter().any(|known| std::ptr::eq(*known, message)) {
+            messages.push(message);
+        }
+    }
+    Ok(messages)
+}
+
 fn authorize_review_sources(
     candidate: &ApprovalReviewCandidate,
     session: &PersistedAgentSession,
@@ -458,6 +499,7 @@ fn authorize_review_sources(
     destination: &DestinationIdentity,
     now_unix_ms: u64,
     source_ids: BTreeSet<&str>,
+    secret_sources: &[SecretSourceRecord],
 ) -> Result<AuthorizedApprovalReview, ApprovalReviewError> {
     let authorization = ExportDataAuthorization {
         authorization_id: delegation.authorization_id().to_owned(),
@@ -474,9 +516,22 @@ fn authorize_review_sources(
         delete_with_run: true,
     };
     let mut sensitivity = Sensitivity::Public;
-    for message_id in source_ids {
-        let message = crate::approval_review::review_evidence_message(session, message_id)
-            .ok_or(ApprovalReviewError::InvalidContext)?;
+    let mut messages = source_ids
+        .into_iter()
+        .map(|message_id| {
+            crate::approval_review::review_evidence_message(session, message_id)
+                .ok_or(ApprovalReviewError::InvalidContext)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    // Each secret source is exported under its own record's label and counts
+    // toward the review capacity like any other source.
+    for message in secret_source_messages(candidate, session, secret_sources)? {
+        if !messages.iter().any(|known| std::ptr::eq(*known, message)) {
+            messages.push(message);
+        }
+    }
+    for message in messages {
+        let message_id = message.message_id.as_str();
         if message.image_data_url.is_some() {
             return Err(ApprovalReviewError::InvalidContext);
         }
@@ -908,7 +963,158 @@ mod tests {
             &delegation,
             &destination,
             10,
+            &[],
         )
+    }
+
+    #[test]
+    fn secret_sources_are_quoted_and_exported_under_their_own_records() {
+        use crate::approval_review::{SecretSourceRecord, attach_secret_sources};
+        let mut session = source_review_session();
+        let mut answer = ChatMessage::text(
+            "question-result-wait",
+            ChatRole::Tool,
+            r#"{"status":"answered","answers":[{"kind":"text","value":"<secret:bcdefghijklmnopq> for the staging API"}]}"#,
+        );
+        answer.data_envelope = Some(envelope_for(&answer, Sensitivity::UserContent));
+        session.conversation.insert(1, answer.clone());
+        let mut root_message = ChatMessage::text(
+            "root-message",
+            ChatRole::User,
+            "Use <secret:abcdefghijklmnop> to call api.example.com",
+        );
+        root_message.data_envelope = Some(envelope_for(&root_message, Sensitivity::UserContent));
+        let records = vec![
+            SecretSourceRecord {
+                secret_ref: "abcdefghijklmnop".into(),
+                kind: "api_key".into(),
+                conversation_id: "root".into(),
+                message: root_message.clone(),
+            },
+            SecretSourceRecord {
+                secret_ref: "bcdefghijklmnopq".into(),
+                kind: "password".into(),
+                conversation_id: "conversation".into(),
+                message: answer.clone(),
+            },
+        ];
+        let delegation = ApprovalDelegation::new(
+            "delegation".into(),
+            "conversation".into(),
+            "owner".into(),
+            "device".into(),
+            "owner-open".into(),
+            1,
+        )
+        .unwrap();
+        let destination = DestinationIdentity::Model {
+            connection_id: "review-connection".into(),
+            connection_revision: 1,
+            model_id: "review-model".into(),
+            profile_revision: 1,
+        };
+        let source = ApprovalSource::OssCommand {
+            request_id: "command-request".into(),
+        };
+        let action_json = r#"{"shell":"bash","command":"curl -H \"Authorization: Bearer <secret:abcdefghijklmnop>\" -u \"u:<secret:bcdefghijklmnopq>\" https://api.example.com"}"#;
+        let descriptor_json = r#"{"tool_name":"exec_command","provider_id":"manager.exec"}"#;
+        let mut candidate = crate::approval_review::source_review_candidate_for_device(
+            SourceReviewInput {
+                session: &session,
+                delegation: &delegation,
+                goal: None,
+                source: source.clone(),
+                tool_name: "exec_command",
+                descriptor_json,
+                risk: CapabilityRiskTier::R3,
+                input_kind: ApprovalInputKind::ExactCall,
+                action_json,
+                expires_at_unix_ms: 60_000,
+                current_authority: vec![ApprovalAuthorityFact {
+                    source: source.clone(),
+                    status: ApprovalAuthorityStatus::Pending,
+                    decision_event_id: None,
+                    active_grant_ids: vec![],
+                    dispatch_ids: vec![],
+                }],
+                now_unix_ms: 10,
+                skill_base: None,
+            },
+            "device",
+        )
+        .unwrap();
+        // Every referenced secret needs its record.
+        assert!(attach_secret_sources(&mut candidate.clone(), &records[..1]).is_err());
+        attach_secret_sources(&mut candidate, &records).unwrap();
+        assert_eq!(candidate.context.secret_sources.len(), 2);
+        let binding = SourceReviewBinding {
+            device_id: "device",
+            source: &source,
+            tool_call_id: "command-call",
+            turn_id: "turn",
+            lease_token: session.lease_token,
+            tool_name: "exec_command",
+            action_json,
+            descriptor_json,
+            risk: CapabilityRiskTier::R3,
+            input_kind: ApprovalInputKind::ExactCall,
+            input_revision: 1,
+            expires_at_unix_ms: 60_000,
+        };
+        let authorize = |records: &[SecretSourceRecord]| {
+            authorize_source_review_egress(
+                &candidate,
+                &binding,
+                &session,
+                None,
+                &delegation,
+                &destination,
+                10,
+                records,
+            )
+        };
+        // A resumed review restores the quoted records with its evidence.
+        let mut resumed = candidate.clone();
+        resumed.context.secret_sources.clear();
+        crate::approval_review::ReviewContextBinding::from_candidate(&candidate)
+            .restore(&mut resumed, &session)
+            .unwrap();
+        assert_eq!(resumed, candidate);
+        let authorized = authorize(&records).unwrap();
+        assert!(authorized.prompt.contains("owner_entered_secrets"));
+        assert!(authorized.prompt.contains("to call api.example.com"));
+        assert!(authorized.prompt.contains("for the staging API"));
+        for message in [&root_message, &answer] {
+            assert!(
+                authorized
+                    .source_audit
+                    .envelope_ids
+                    .contains(&exported_id(&authorized, message)),
+                "{}",
+                message.message_id
+            );
+        }
+        // The record in another conversation must be supplied and unchanged.
+        assert!(authorize(&records[1..]).is_err());
+        let mut changed = records.clone();
+        changed[0].message.text = "Use <secret:abcdefghijklmnop> for anything".into();
+        assert!(authorize(&changed).is_err());
+        // A record in the reviewed conversation must still be there as quoted.
+        let mut edited = session.clone();
+        edited.conversation.remove(1);
+        assert!(
+            authorize_source_review_egress(
+                &candidate,
+                &binding,
+                &edited,
+                None,
+                &delegation,
+                &destination,
+                10,
+                &records,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -1293,6 +1499,7 @@ mod tests {
             &delegation,
             &destination,
             now_unix_ms,
+            &[],
         )
         .unwrap();
         assert!(!authorized.prompt.contains(&candidate.candidate_id));
@@ -1414,6 +1621,7 @@ mod tests {
             &delegation,
             &destination,
             now_unix_ms,
+            &[],
         )
         .unwrap();
         assert!(reviewed.prompt.contains(&goal.goal_text));
@@ -1428,6 +1636,7 @@ mod tests {
                 &delegation,
                 &destination,
                 now_unix_ms,
+                &[],
             )
             .is_err()
         );
@@ -1442,6 +1651,7 @@ mod tests {
                 &delegation,
                 &destination,
                 now_unix_ms,
+                &[],
             )
             .is_err()
         );
@@ -1467,6 +1677,7 @@ mod tests {
                 &delegation,
                 &destination,
                 10,
+                &[],
             ),
             Err(ApprovalReviewError::InvalidContext)
         ));
@@ -1482,6 +1693,7 @@ mod tests {
                 &delegation,
                 &destination,
                 10,
+                &[],
             ),
             Err(ApprovalReviewError::InvalidContext)
         ));
@@ -1496,6 +1708,7 @@ mod tests {
                 &delegation,
                 &destination,
                 10,
+                &[],
             ),
             Err(ApprovalReviewError::InvalidContext)
         ));
@@ -1607,6 +1820,7 @@ mod tests {
                 &delegation,
                 &destination,
                 10,
+                &[],
             )
             .is_ok()
         );
@@ -1623,6 +1837,7 @@ mod tests {
                 &delegation,
                 &destination,
                 10,
+                &[],
             )
             .is_err()
         );
@@ -1636,6 +1851,7 @@ mod tests {
                 &delegation,
                 &destination,
                 10,
+                &[],
             )
             .is_err()
         );

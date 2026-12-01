@@ -183,6 +183,7 @@ mod tests {
                         exec_pty: false,
                         exec_pty_elevation: false,
                         max_ai_command_runtime_ms: None,
+                        receives_secrets: false,
                     },
                     ai_agent_settings: desk_agent_protocol::ai_agent::AiAgentSettings {
                         revision: 0,

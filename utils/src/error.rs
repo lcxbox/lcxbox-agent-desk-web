@@ -514,6 +514,21 @@ desk_error_codes! {
     /// The subagent was deleted, or never belonged to this conversation. A
     /// client showing it closes its tab after refreshing the snapshot.
     AI_AGENT_SUBAGENT_DELETED = 116,
+    /// A stored owner secret cannot be decrypted with the current key; the
+    /// owner enters it again.
+    AI_SECRET_UNAVAILABLE = 117,
+    /// The secret a placeholder names does not exist in this conversation or
+    /// was deleted.
+    AI_SECRET_NOT_FOUND = 118,
+    /// Owner secrets are not enabled on this host: no encryption key is
+    /// configured, so inserted secrets are refused.
+    AI_SECRETS_DISABLED = 119,
+    /// A secret placeholder appears where it may not be used, or the action
+    /// carrying it cannot release secrets.
+    AI_SECRET_NOT_ALLOWED = 120,
+    /// Two recognized secrets in one input partially overlap; the owner
+    /// inserts the secret explicitly instead.
+    AI_SECRET_OVERLAP = 121,
 
     ACTION_NEED_RETRY = 1001,
 

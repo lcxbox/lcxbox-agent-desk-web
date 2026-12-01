@@ -321,6 +321,7 @@ async fn create_latest_schema<C: ConnectionTrait + crate::config::ConfigConnecti
     create_entity(db, &schema, crate::entity::agent_runtime::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_device_roster::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_main_request::Entity).await?;
+    create_entity(db, &schema, crate::entity::agent_secret::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_issue_reply::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_issue_subscription::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_issue_admission::Entity).await?;
@@ -682,6 +683,7 @@ async fn validate_latest_schema<C: ConnectionTrait + crate::config::ConfigConnec
     check_entity!(agent_runtime);
     check_entity!(agent_device_roster);
     check_entity!(agent_main_request);
+    check_entity!(agent_secret);
     check_entity!(agent_issue_reply);
     check_entity!(agent_issue_subscription);
     check_entity!(agent_issue_admission);
@@ -1146,6 +1148,7 @@ pub(crate) async fn ensure_lifecycle_tables(db: &DatabaseConnection) {
     for mut statement in [
         schema.entity_table(agent_device_roster::Entity),
         schema.entity_table(agent_main_request::Entity),
+        schema.entity_table(agent_secret::Entity),
         schema.entity_table(agent_issue_reply::Entity),
         schema.entity_table(agent_issue_subscription::Entity),
         schema.entity_table(agent_issue_admission::Entity),

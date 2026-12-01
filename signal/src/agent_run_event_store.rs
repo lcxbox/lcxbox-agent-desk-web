@@ -48,6 +48,10 @@ pub struct AppendUserFollowupParams {
     pub read_context: Option<ReadContextSelection>,
     pub message: ChatMessage,
     pub created_at: String,
+    /// The owner secrets this input entered. A native admission binds them to
+    /// the conversation; an enqueued input links them to its request, which
+    /// binds them when it is activated.
+    pub entered_secret_refs: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -391,6 +395,16 @@ impl SignalAgentRunEventStore {
                     })
                     .await
                     .map_err(|error| error.into_agent_error())?;
+                    // The request carries the input's secrets until it is
+                    // activated and binds them.
+                    desk_agent_data_store::secret_store::link_request(
+                        &txn,
+                        &params.actor_id,
+                        &params.entered_secret_refs,
+                        &queued.request_id,
+                    )
+                    .await
+                    .map_err(|_| internal("queued input secrets could not be linked"))?;
                     let waiting = desk_diagnose_core::future::boxed(|| {
                         main_requests::queued_waiting(
                             &txn,
@@ -645,6 +659,10 @@ impl SignalAgentRunEventStore {
             })
             .await
             .map_err(|_| internal("agent input history could not be committed"))?;
+            desk_diagnose_core::future::boxed(|| {
+                bind_input_secrets_on(&txn, params, &session, activation.as_ref(), now)
+            })
+            .await?;
             txn.commit()
                 .await
                 .map_err(|error| internal(format!("commit user follow-up: {error}")))?;
@@ -823,6 +841,51 @@ async fn insert_input_event_on(
         ..Default::default()
     };
     Ok(event_row.insert(txn).await.is_ok())
+}
+
+/// Bind the secrets of the admitted input to its conversation, in the
+/// admission transaction: a native input binds the secrets it entered, an
+/// activated queued request those it carried since it was queued.
+async fn bind_input_secrets_on(
+    txn: &DatabaseTransaction,
+    params: &AppendUserFollowupParams,
+    session: &PersistedAgentSession,
+    activation: Option<&desk_agent_data_store::entity::agent_main_request::Model>,
+    now: sea_orm::prelude::DateTimeUtc,
+) -> Result<(), AgentError> {
+    use desk_agent_data_store::secret_store::{self, SecretBinding};
+    let (scope_id, container_id) = session.agent_role.secret_scope(&params.run_id);
+    let binding = SecretBinding {
+        scope_id,
+        container_id,
+        source_conversation_id: &params.run_id,
+        source_message_id: &params.message.message_id,
+    };
+    let bound = match activation {
+        Some(queued) => {
+            secret_store::bind_request(
+                txn,
+                &params.actor_id,
+                &queued.request_id,
+                &binding,
+                now.timestamp_millis(),
+            )
+            .await
+        }
+        None => {
+            secret_store::bind_entered(
+                txn,
+                &params.actor_id,
+                &params.entered_secret_refs,
+                &binding,
+                now.timestamp_millis(),
+            )
+            .await
+        }
+    };
+    bound
+        .map(|_| ())
+        .map_err(|_| internal("input secrets could not be bound"))
 }
 
 // Owned Goal after-image for the original input transaction. Preparing this
@@ -1395,6 +1458,7 @@ pub(super) async fn record_goal_reply_on(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod secrets;
     use super::*;
     use desk_agent_protocol::data_lineage::DestinationIdentity;
     use desk_agent_protocol::data_lineage::{
@@ -1462,6 +1526,7 @@ pub(crate) mod tests {
             read_context: None,
             message,
             created_at: "2026-08-25T00:00:00Z".into(),
+            entered_secret_refs: Vec::new(),
         }
     }
 

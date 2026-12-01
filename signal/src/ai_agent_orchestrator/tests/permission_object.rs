@@ -243,6 +243,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                                             exec_pty: false,
                                             exec_pty_elevation: false,
                                             max_ai_command_runtime_ms: None,
+                                            receives_secrets: false,
                                         },
                                         ai_agent_settings:
                                             desk_agent_protocol::ai_agent::AiAgentSettings {
@@ -1076,6 +1077,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                         )
                         .unwrap(),
                         created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                        entered_secret_refs: Vec::new(),
                     })
                     .await
                     .unwrap();

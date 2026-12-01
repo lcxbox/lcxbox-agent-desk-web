@@ -58,6 +58,7 @@ pub(super) fn agentic_exec_model_for_session(
         validation_input: validation_input.clone(),
         session_connection_id: session_connection_id.map(str::to_string),
         carrier_id: None,
+        secrets: Default::default(),
     };
     SignalingModel::new(
         request_id,
@@ -1063,6 +1064,7 @@ pub(super) async fn an_exempt_plan_is_rechecked_on_the_local_classification() {
             session_connection_id: None,
             // A PTY plan brings the owner's carrier, which an exemption never uses.
             carrier_id: input.io_mode.is_pty().then(|| "carrier-1".into()),
+            secrets: Default::default(),
         };
         let frame = SignalingModel::new(
             "exempt-command",

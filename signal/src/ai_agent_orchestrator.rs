@@ -1009,6 +1009,7 @@ pub async fn run_turn(
         target_device_id,
         ask,
         None,
+        Vec::new(),
     )
     .await;
 }
@@ -1023,6 +1024,7 @@ pub(crate) async fn submit_owner_turn(
     actor_user_id: i32,
     target_device_id: String,
     ask: AiAgentAsk,
+    entered_secret_refs: Vec<String>,
 ) {
     let queue = main_request::accepts_owner_ask(&ask).then(|| {
         Box::new(OwnerQueueTurn::Submit {
@@ -1040,6 +1042,7 @@ pub(crate) async fn submit_owner_turn(
         target_device_id,
         ask,
         queue,
+        entered_secret_refs,
     )
     .await;
 }
@@ -1055,6 +1058,7 @@ async fn run_incoming_turn(
     target_device_id: String,
     ask: AiAgentAsk,
     owner_queue: Option<Box<OwnerQueueTurn>>,
+    entered_secret_refs: Vec<String>,
 ) {
     log::info!(
         "[agent-input] received request_id={} message_id={} conversation_id={:?}",
@@ -1073,6 +1077,7 @@ async fn run_incoming_turn(
         ask,
         None,
         owner_queue,
+        entered_secret_refs,
     )
     .await;
 }
@@ -1131,6 +1136,7 @@ pub async fn resume_after_permission_decision(
             decision: None,
         }),
         None,
+        Vec::new(),
     )
     .await;
 }
@@ -1172,6 +1178,7 @@ pub async fn resume_after_decision(
             }),
         }),
         None,
+        Vec::new(),
     )
     .await;
 }
@@ -1297,6 +1304,7 @@ async fn run_turn_inner(
         ask,
         resume_conversation_id,
         None,
+        Vec::new(),
     )
     .await;
 }
@@ -1313,6 +1321,7 @@ async fn run_turn_inner_with_queue(
     ask: AiAgentAsk,
     resume_conversation_id: Option<PermissionResume>,
     owner_queue: Option<Box<OwnerQueueTurn>>,
+    entered_secret_refs: Vec<String>,
 ) {
     let result = compose_turn_with_queue(
         connections.clone(),
@@ -1328,6 +1337,7 @@ async fn run_turn_inner_with_queue(
         None,
         None,
         owner_queue,
+        entered_secret_refs,
     )
     .await;
     if let Err(error) = result {
@@ -1379,6 +1389,7 @@ fn compose_turn(
         goal_resume,
         delegated,
         None,
+        Vec::new(),
     )
 }
 
@@ -1398,6 +1409,7 @@ fn compose_turn_with_queue(
     goal_resume: Option<desk_diagnose_core::goal::GoalRun>,
     delegated: Option<crate::agent_subagent_store::SubAgentTurn>,
     owner_queue: Option<Box<OwnerQueueTurn>>,
+    entered_secret_refs: Vec<String>,
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<Option<LoopOutcome>, AgentError>>>>
 {
     let preparation = desk_diagnose_core::future::boxed(|| {
@@ -1415,6 +1427,7 @@ fn compose_turn_with_queue(
             goal_resume,
             delegated,
             owner_queue,
+            entered_secret_refs,
         )
     });
     Box::pin(async move {
@@ -1444,6 +1457,40 @@ enum PreparationStep {
     Ready(Option<PreparedTurn>),
 }
 
+/// The conversation an owner message is submitted to: the personal
+/// conversation its continuation id names, or the device conversation its
+/// continuation id (or, without one, its transport request id) names. A
+/// workbench submission names the workbench; its work conversation is only
+/// chosen when the queued request is activated. The input's queue identity
+/// and its secret references derive from this conversation.
+pub(crate) fn owner_submission_conversation(
+    actor_id: &str,
+    target_device_id: &str,
+    ask: &AiAgentAsk,
+    request_id: &str,
+) -> Result<String, AgentError> {
+    if target_device_id.is_empty() {
+        let client_conversation_id = ask
+            .conversation_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| is_valid_client_conversation_id(id))
+            .ok_or_else(|| transport_error("targetless input requires a valid continuation id"))?;
+        Ok(derive_agent_conversation_key(
+            actor_id,
+            AgentConversationScope::Personal,
+            client_conversation_id,
+        ))
+    } else {
+        Ok(derive_conversation_key(
+            actor_id,
+            target_device_id,
+            ask.conversation_id.as_deref(),
+            request_id,
+        ))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn prepare_composed_turn(
     connections: web::Data<SharedConnectionMap>,
@@ -1459,6 +1506,7 @@ async fn prepare_composed_turn(
     goal_resume: Option<desk_diagnose_core::goal::GoalRun>,
     delegated: Option<crate::agent_subagent_store::SubAgentTurn>,
     owner_queue: Option<Box<OwnerQueueTurn>>,
+    entered_secret_refs: Vec<String>,
 ) -> Result<PreparationStep, AgentError> {
     let targetless = target_device_id.is_empty();
     if targetless
@@ -1632,13 +1680,7 @@ async fn prepare_composed_turn(
                 },
             ),
             None => (
-                derive_agent_conversation_key(
-                    &actor_id,
-                    AgentConversationScope::Personal,
-                    client_conversation_id.as_deref().ok_or_else(|| {
-                        transport_error("targetless input requires a valid continuation id")
-                    })?,
-                ),
+                owner_submission_conversation(&actor_id, "", &ask, &request_id)?,
                 TargetlessEntry::Input,
             ),
         };
@@ -1670,14 +1712,10 @@ async fn prepare_composed_turn(
                     .as_ref()
                     .map(|goal| goal.conversation_id.clone())
             })
-            .unwrap_or_else(|| {
-                derive_conversation_key(
-                    &actor_id,
-                    &target_device_id,
-                    ask.conversation_id.as_deref(),
-                    &request_id,
-                )
-            })
+            .map_or_else(
+                || owner_submission_conversation(&actor_id, &target_device_id, &ask, &request_id),
+                Ok,
+            )?
     };
     let now_unix_ms = u64::try_from(jiff::Timestamp::now().as_millisecond())
         .expect("current time is after the Unix epoch");
@@ -3157,6 +3195,16 @@ async fn prepare_composed_turn(
                                             transport_error("AI approval denial receipt is invalid")
                                         })?;
                                     }
+                                    // The owner secrets of this conversation scope, frozen
+                                    // for the turn; a subagent uses its root's.
+                                    let known_secrets = desk_diagnose_core::future::boxed(|| {
+                                        crate::agent_secrets::known_for_conversation(
+                                            &db,
+                                            &actor_id,
+                                            &conversation_id,
+                                        )
+                                    })
+                                    .await?;
                                     Ok(PreparationStep::Ready(Some(Box::pin(async move {
                                         let _cancel_registration = cancel_registration;
                                         let deps = LoopDeps {
@@ -3192,7 +3240,7 @@ async fn prepare_composed_turn(
             max_same_tool_per_turn: config.max_same_tool_calls_per_turn,
             clock: &clock,
             heartbeat: Some(heartbeat.as_ref()),
-            known_secrets: Default::default(),
+            known_secrets,
         };
                                         if let Some(runtime) = delegated {
                                             // The loop dependencies stay on the heap rather than
@@ -3609,6 +3657,7 @@ async fn prepare_composed_turn(
             read_context: Some(read_context.clone()),
             message: *user,
             created_at: accepted_at.clone(),
+            entered_secret_refs,
         });
         let event_store = crate::agent_run_event_store::SignalAgentRunEventStore::new(db.clone());
         let admission = owner_queue.as_deref().map_or(OwnerAdmission::Native, OwnerQueueTurn::admission);
@@ -3721,8 +3770,14 @@ async fn prepare_composed_turn(
                 request_id.clone(), input.message.message_id.clone(),
             );
         }
+        // The admitted input bound its own secrets; the turn uses them too.
+        let known_secrets = desk_diagnose_core::future::boxed(|| {
+            crate::agent_secrets::known_for(&db, &actor_id, &conversation_id)
+        })
+        .await?;
         let deps = LoopDeps {
             session_seam: &input_sessions,
+            known_secrets,
             ..deps
         };
         if ack.already_handled {

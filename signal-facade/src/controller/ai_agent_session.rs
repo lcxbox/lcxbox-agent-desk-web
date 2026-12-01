@@ -3279,6 +3279,31 @@ pub struct AgentImageQuery {
     pub before: Option<String>,
 }
 
+/// Selects the conversation whose owner secrets are listed.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct AgentSecretQuery {
+    pub session_id: String,
+}
+
+/// One secret the owner entered in a conversation; never its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSecretView {
+    pub secret_ref: String,
+    pub kind: String,
+    /// Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// Delete one secret of a conversation; its placeholder stops working.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteAgentSecret {
+    pub session_id: String,
+    pub secret_ref: String,
+}
+
 /// Raw image response; the HTTP body contains bytes rather than a JSON array.
 #[derive(utoipa::ToSchema)]
 #[schema(value_type = String, format = Binary)]

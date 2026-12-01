@@ -1180,6 +1180,7 @@ async fn owner_question_closes_once_at_its_server_deadline_and_resumes_the_same_
                 &row,
                 &pause.id,
                 Some(("submit-zone", &action)),
+                &[],
                 now_ms
             )
             .await
@@ -1193,6 +1194,7 @@ async fn owner_question_closes_once_at_its_server_deadline_and_resumes_the_same_
                 &row,
                 &pause.id,
                 Some(("submit-zone", &action)),
+                &[],
                 deadline + 1,
             )
             .await

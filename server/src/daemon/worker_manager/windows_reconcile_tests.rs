@@ -206,6 +206,8 @@ fn workers_receive_settings_without_the_daemon_secrets() {
     settings.system.manager_api_token = Some("secret-manager-value".into());
     settings.system.tauri_ipc_token = Some("ipc-secret-value".into());
     settings.turn.static_auth_secret = Some("secret-turn-value".into());
+    let secret_key = desk_agent_data_store::secret_store::SecretKey::generate().to_base64();
+    settings.global_config.secret_store.key = secret_key.clone();
     for profile in [WorkerProfile::SessionUser, WorkerProfile::RestrictedDesktop] {
         let json = worker_settings_json(&settings, profile).unwrap();
         for secret in [
@@ -215,6 +217,7 @@ fn workers_receive_settings_without_the_daemon_secrets() {
             "secret-signaling-value",
             "secret-manager-value",
             "secret-turn-value",
+            &secret_key,
         ] {
             assert!(!json.contains(secret), "{profile:?} received {secret}");
         }

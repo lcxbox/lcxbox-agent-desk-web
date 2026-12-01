@@ -791,6 +791,7 @@ async fn authorize_claim_on(
             ) {
                 return Err(invalid().into());
             }
+            let records = secret_records_on(txn, session, candidate).await?;
             authorize_permission_review_egress(
                 candidate,
                 session,
@@ -799,6 +800,7 @@ async fn authorize_claim_on(
                 delegation,
                 destination,
                 now_unix_ms,
+                &records,
             )
             .map_err(|_| {
                 ReviewStartError::Unavailable(
@@ -806,7 +808,37 @@ async fn authorize_claim_on(
                 )
             })?
         };
+    let mut authorized = authorized;
+    let (scope, _) = session.agent_role.secret_scope(&session.conversation_id);
+    authorized.known_secrets = desk_diagnose_core::future::boxed(|| {
+        crate::agent_secrets::known_for(txn, &session.actor_id, scope)
+    })
+    .await
+    .map_err(|_| invalid())?;
     Ok(authorized)
+}
+
+/// The current source records of the secrets a candidate quotes. A record
+/// that no longer exists makes the review unavailable.
+pub(crate) async fn secret_records_on(
+    txn: &DatabaseTransaction,
+    session: &PersistedAgentSession,
+    candidate: &desk_diagnose_core::approval_review::ApprovalReviewCandidate,
+) -> Result<Vec<desk_diagnose_core::approval_review::SecretSourceRecord>, ReviewStartError> {
+    let refs: Vec<&str> = candidate
+        .context
+        .secret_sources
+        .iter()
+        .map(|source| source.secret_ref.as_str())
+        .collect();
+    if refs.is_empty() {
+        return Ok(Vec::new());
+    }
+    crate::agent_secrets::source_records_on(txn, session, &refs)
+        .await?
+        .ok_or(ReviewStartError::Unavailable(
+            desk_diagnose_core::approval_observation::ReviewReason::SourceChanged,
+        ))
 }
 
 /// Charge one claimed review and record its bounded verdict. An approve row is
@@ -2119,6 +2151,23 @@ pub async fn prepare_permission_review_batch(
         })
         .map_err(|_| invalid())?;
         if !restore_review_context_on(&txn, &mut candidate, &session).await? {
+            // A command using owner secrets quotes the records that entered
+            // them; when one is gone the owner decides the request.
+            let refs = desk_diagnose_core::approval_review::action_secret_refs(&candidate);
+            if !refs.is_empty() {
+                let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+                let Some(records) =
+                    crate::agent_secrets::source_records_on(&txn, &session, &refs).await?
+                else {
+                    txn.commit().await?;
+                    return Ok(Vec::new());
+                };
+                desk_diagnose_core::approval_review::attach_secret_sources(
+                    &mut candidate,
+                    &records,
+                )
+                .map_err(|_| invalid())?;
+            }
             desk_diagnose_core::approval_review::fit_review_context(
                 &mut candidate,
                 &session,

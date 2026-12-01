@@ -61,7 +61,41 @@ pub enum EdgeExecRequestPayload {
         /// PTY and forbidden for non-interactive execution.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         carrier_id: Option<String>,
+        /// Values of the owner secrets the plan's script references as
+        /// `<secret:REF>`, keyed by reference. Only the central host fills it,
+        /// for the one released dispatch frame; the device substitutes them
+        /// through environment variables.
+        #[serde(default, skip_serializing_if = "SecretValues::is_empty")]
+        secrets: SecretValues,
     },
+}
+
+/// Owner secret values keyed by reference. Serialized as a plain map; `Debug`
+/// prints only the references.
+#[derive(
+    Clone,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    wincode::SchemaWrite,
+    wincode::SchemaRead,
+    ToSchema,
+)]
+#[serde(transparent)]
+pub struct SecretValues(pub std::collections::BTreeMap<String, String>);
+
+impl SecretValues {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl std::fmt::Debug for SecretValues {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
 }
 
 impl EdgeExecRequestPayload {
@@ -94,6 +128,12 @@ impl EdgeExecRequestPayload {
     pub fn carrier_id(&self) -> Option<&str> {
         match self {
             EdgeExecRequestPayload::Agentic { carrier_id, .. } => carrier_id.as_deref(),
+        }
+    }
+
+    pub fn secrets(&self) -> &SecretValues {
+        match self {
+            EdgeExecRequestPayload::Agentic { secrets, .. } => secrets,
         }
     }
 }
@@ -635,6 +675,7 @@ mod tests {
             validation_input: sample_input(),
             session_connection_id: Some("controller-1".into()),
             carrier_id: None,
+            secrets: Default::default(),
         };
         let json = serde_json::to_string(&agentic).expect("encode");
         let back: EdgeExecRequestPayload = serde_json::from_str(&json).expect("decode");
@@ -652,6 +693,39 @@ mod tests {
         removed["source"] = serde_json::Value::from("fleet");
         removed.as_object_mut().unwrap().remove("validation_input");
         assert!(serde_json::from_value::<EdgeExecRequestPayload>(removed).is_err());
+        // No secrets: the field is absent on the wire.
+        assert!(!json.contains("secrets"));
+    }
+
+    #[test]
+    fn released_secrets_travel_as_a_plain_map_and_never_print() {
+        let secrets = SecretValues(
+            [("abcdefghijklmnop".to_owned(), "sk-private-value".to_owned())]
+                .into_iter()
+                .collect(),
+        );
+        let agentic = EdgeExecRequestPayload::Agentic {
+            plan: sample_plan(),
+            validation_input: sample_input(),
+            session_connection_id: None,
+            carrier_id: None,
+            secrets: secrets.clone(),
+        };
+        let value = serde_json::to_value(&agentic).unwrap();
+        assert_eq!(
+            value["secrets"],
+            serde_json::json!({"abcdefghijklmnop": "sk-private-value"})
+        );
+        let back: EdgeExecRequestPayload = serde_json::from_value(value).unwrap();
+        assert_eq!(back.secrets(), &secrets);
+        let printed = format!("{agentic:?}");
+        assert!(printed.contains("abcdefghijklmnop"));
+        assert!(!printed.contains("sk-private-value"));
+        let wire = wincode::serialize(&secrets).unwrap();
+        assert_eq!(
+            wincode::deserialize::<SecretValues>(&wire).unwrap(),
+            secrets
+        );
     }
 
     /// A command lost with its worker settles exactly like an unavailable

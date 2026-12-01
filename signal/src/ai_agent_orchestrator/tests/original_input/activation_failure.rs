@@ -80,6 +80,7 @@ impl Host {
                 client_timezone: "UTC".into(),
                 ..Default::default()
             },
+            Vec::new(),
         )
         .await;
         request::Entity::find()
@@ -610,6 +611,7 @@ async fn a_device_bound_activation_keeps_its_frozen_read_scope() {
             client_timezone: "UTC".into(),
             ..Default::default()
         },
+        Vec::new(),
     )
     .await;
     let row = request::Entity::find()
@@ -734,6 +736,7 @@ async fn an_admitted_device_request_resumes_with_its_usual_tools() {
             client_timezone: "UTC".into(),
             ..Default::default()
         },
+        Vec::new(),
     )
     .await;
     let row = request::Entity::find()
@@ -775,6 +778,7 @@ async fn an_admitted_device_request_resumes_with_its_usual_tools() {
         )
         .unwrap(),
         created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+        entered_secret_refs: Vec::new(),
     };
     SignalAgentRunEventStore::new(host.db.clone())
         .admit_user_input(

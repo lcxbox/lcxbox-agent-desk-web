@@ -2627,7 +2627,8 @@ impl SignalAiAgentTools {
                             ExecRequestId(server_call_id.clone()),
                             dispatch_id.clone(),
                             ApprovalId(grant_id),
-                            grant.issued_by.into(),
+                            grant.issued_by.clone().into(),
+                            secret_release(&session, &grant.issued_by),
                         )
                         .await
                 })
@@ -7666,9 +7667,81 @@ async fn record_computer_action_pre_send_failure(
         })
 }
 
+/// The owner secrets a consumed command grant may release: only an AI-reviewed
+/// or owner-decided grant does, for the conversation scope of its session.
+/// Exemptions, scheduled runs, unattended and policy grants release nothing.
+fn secret_release(
+    session: &desk_diagnose_core::session::PersistedAgentSession,
+    issued_by: &desk_agent_protocol::capability_grant::CapabilityGrantIssuer,
+) -> Option<crate::agent_secrets::SecretRelease> {
+    use desk_agent_protocol::capability_grant::CapabilityGrantIssuer;
+    matches!(
+        issued_by,
+        CapabilityGrantIssuer::AiApproval(_) | CapabilityGrantIssuer::UserDecision
+    )
+    .then(|| crate::agent_secrets::SecretRelease {
+        owner: session.actor_id.clone(),
+        scope: session
+            .agent_role
+            .secret_scope(&session.conversation_id)
+            .0
+            .to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_ai_reviewed_or_owner_decided_grants_release_secrets() {
+        use desk_agent_protocol::capability_grant::CapabilityGrantIssuer;
+        let mut session = desk_diagnose_core::session::PersistedAgentSession::new(
+            "child",
+            "1",
+            "device",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-01T00:00:00Z",
+        );
+        session.agent_role = desk_diagnose_core::subagent::AgentRole::subagent_for_test("root");
+        assert_eq!(
+            secret_release(&session, &CapabilityGrantIssuer::UserDecision),
+            Some(crate::agent_secrets::SecretRelease {
+                owner: "1".into(),
+                scope: "root".into(),
+            })
+        );
+        let ai = CapabilityGrantIssuer::AiApproval(
+            desk_agent_protocol::capability_grant::AiApprovalGrantProvenance {
+                delegation_id: "delegation".into(),
+                delegation_revision: 1,
+                model_config_revision: 1,
+                candidate_id: "candidate".into(),
+                decision_event_id: "decision".into(),
+                goal_id: None,
+                goal_revision: None,
+            },
+        );
+        assert!(secret_release(&session, &ai).is_some());
+        for issuer in [
+            CapabilityGrantIssuer::PolicyAuto,
+            CapabilityGrantIssuer::OwnerNoReview(
+                desk_agent_protocol::capability_grant::NoReviewGrantProvenance {
+                    root_conversation_id: "root".into(),
+                    mode_revision: 2,
+                    confirmation_id: "confirmation".into(),
+                    decision_event_id: "decision".into(),
+                },
+            ),
+        ] {
+            assert_eq!(secret_release(&session, &issuer), None, "{issuer:?}");
+        }
+    }
     #[test]
     fn file_restores_target_the_directory_they_restore_into() {
         let directory = ObjectRef {

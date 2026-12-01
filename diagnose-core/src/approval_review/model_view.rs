@@ -22,6 +22,17 @@ struct ReviewModelContext<'a> {
     skipped_call_count: usize,
     evidence: Vec<ReviewEvidence<'a>>,
     omitted_evidence_count: usize,
+    /// The owner records that entered the secrets the action uses.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    owner_entered_secrets: Vec<ReviewSecretSource<'a>>,
+}
+
+/// One secret the action uses and the owner record that entered it.
+#[derive(Serialize)]
+struct ReviewSecretSource<'a> {
+    placeholder: String,
+    kind: &'a str,
+    owner_record: &'a str,
 }
 
 /// Evidence as the reviewer sees it: event ids are call-local numbers
@@ -235,6 +246,16 @@ impl<'a> ReviewModelView<'a> {
                     })
                     .collect(),
                 omitted_evidence_count: candidate.context.omitted_evidence_count,
+                owner_entered_secrets: candidate
+                    .context
+                    .secret_sources
+                    .iter()
+                    .map(|source| ReviewSecretSource {
+                        placeholder: crate::redaction::secret_placeholder(&source.secret_ref),
+                        kind: &source.kind,
+                        owner_record: &source.text,
+                    })
+                    .collect(),
             },
         })
     }

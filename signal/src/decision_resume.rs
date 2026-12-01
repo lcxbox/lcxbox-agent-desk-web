@@ -421,6 +421,22 @@ pub(crate) async fn settle_question(
         &desk_agent_protocol::ai_agent::owner_question::OwnerQuestionAction,
     )>,
 ) -> Result<String, DbErr> {
+    settle_answer(db, actor, conversation, wait_id, submission, &[]).await
+}
+
+/// Settle an owner question with a submission whose secrets `entered_refs`
+/// are bound when it is answered or replied.
+pub(crate) async fn settle_answer(
+    db: &DatabaseConnection,
+    actor: &str,
+    conversation: &str,
+    wait_id: &str,
+    submission: Option<(
+        &str,
+        &desk_agent_protocol::ai_agent::owner_question::OwnerQuestionAction,
+    )>,
+    entered_refs: &[String],
+) -> Result<String, DbErr> {
     use desk_agent_data_store::schedule::session::{OrgMode, SessionKey, SessionRows};
     let host = crate::schedule_store::SignalScheduleHost;
     let txn = crate::db::begin_write(db, agent_session::Entity).await?;
@@ -441,6 +457,7 @@ pub(crate) async fn settle_question(
             &row,
             wait_id,
             submission,
+            entered_refs,
             jiff::Timestamp::now().as_millisecond(),
         )
     })

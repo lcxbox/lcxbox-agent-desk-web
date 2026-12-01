@@ -312,6 +312,19 @@ async fn prepare_on_inner(
         return Err(invalid());
     }
     if frozen.is_none() {
+        // A call using owner secrets quotes the records that entered them; it
+        // is never reviewed without them.
+        let refs = desk_diagnose_core::approval_review::action_secret_refs(&candidate);
+        if !refs.is_empty() {
+            let refs: Vec<&str> = refs.iter().map(String::as_str).collect();
+            let records = desk_diagnose_core::future::boxed(|| {
+                crate::agent_secrets::source_records_on(txn, &session, &refs)
+            })
+            .await?
+            .ok_or_else(invalid)?;
+            desk_diagnose_core::approval_review::attach_secret_sources(&mut candidate, &records)
+                .map_err(|_| invalid())?;
+        }
         desk_diagnose_core::approval_review::fit_review_context(
             &mut candidate,
             &session,
@@ -345,6 +358,18 @@ async fn prepare_on_inner(
         .map_err(|_| invalid())?;
         None
     } else {
+        let records = crate::agent_approval_store::secret_records_on(txn, &session, &candidate)
+            .await
+            .map_err(|_| invalid())?;
+        let known_secrets = desk_diagnose_core::future::boxed(|| {
+            crate::agent_secrets::known_for(
+                txn,
+                &session.actor_id,
+                session.agent_role.secret_scope(&session.conversation_id).0,
+            )
+        })
+        .await
+        .map_err(|_| invalid())?;
         Some(
             authorize_source_review_egress(
                 &candidate,
@@ -367,7 +392,12 @@ async fn prepare_on_inner(
                 &delegation,
                 &destination,
                 now_unix_ms,
+                &records,
             )
+            .map(|mut authorized| {
+                authorized.known_secrets = known_secrets;
+                authorized
+            })
             .map_err(|_| invalid())?,
         )
     };

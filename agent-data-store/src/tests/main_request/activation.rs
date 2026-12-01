@@ -314,7 +314,7 @@ async fn coordination_and_paused_deferrals_keep_an_activation_backoff_separate()
     enqueue_at(&db, "b", now).await;
     let mut session = agent_session();
     let txn = db.begin().await.unwrap();
-    let (batch, _) = queue::coordination::reserve(&txn, &mut session, &a, now, &[], None)
+    let (batch, _) = queue::coordination::reserve(&txn, &mut session, &a, now, &[], None, None)
         .await
         .unwrap()
         .batch()
@@ -401,11 +401,12 @@ async fn an_old_scan_loses_to_a_paused_deferral_a_reservation_and_a_selected_rou
         .unwrap();
     workbench.surface = desk_diagnose_core::session::AgentSessionSurface::AiAgent;
     let txn = db.begin().await.unwrap();
-    let (batch, request) = queue::coordination::reserve(&txn, &mut workbench, &b, now, &[], None)
-        .await
-        .unwrap()
-        .batch()
-        .unwrap();
+    let (batch, request) =
+        queue::coordination::reserve(&txn, &mut workbench, &b, now, &[], None, None)
+            .await
+            .unwrap()
+            .batch()
+            .unwrap();
     txn.commit().await.unwrap();
     assert_eq!(
         record(&db, &b, now + 1).await,
@@ -475,7 +476,7 @@ async fn an_unreadable_follower_ends_the_batch_and_later_fails_as_its_own_head()
     let mut session = agent_session();
     let txn = db.begin().await.unwrap();
     assert!(matches!(
-        queue::coordination::reserve(&txn, &mut session, &a, now, &[], None)
+        queue::coordination::reserve(&txn, &mut session, &a, now, &[], None, None)
             .await
             .unwrap(),
         Reservation::Unbatched
@@ -520,7 +521,7 @@ async fn a_head_that_cannot_be_projected_fails_its_reservation_alone() {
     let mut session = agent_session();
     let txn = db.begin().await.unwrap();
     assert!(matches!(
-        queue::coordination::reserve(&txn, &mut session, &a, now, &[], None).await,
+        queue::coordination::reserve(&txn, &mut session, &a, now, &[], None, None).await,
         Err(AgentStoreError::Invalid(_))
     ));
     txn.rollback().await.unwrap();
@@ -551,7 +552,7 @@ async fn a_candidate_changed_after_its_read_rolls_the_reservation_back() {
     let mut session = agent_session();
     let txn = db.begin().await.unwrap();
     assert!(matches!(
-        queue::coordination::reserve(&txn, &mut session, &a, now, &[], None)
+        queue::coordination::reserve(&txn, &mut session, &a, now, &[], None, None)
             .await
             .unwrap(),
         Reservation::Changed
@@ -569,7 +570,7 @@ async fn a_candidate_changed_after_its_read_rolls_the_reservation_back() {
         .unwrap();
     let txn = db.begin().await.unwrap();
     assert!(
-        queue::coordination::reserve(&txn, &mut session, &a, now, &[], None)
+        queue::coordination::reserve(&txn, &mut session, &a, now, &[], None, None)
             .await
             .unwrap()
             .batch()
@@ -592,7 +593,7 @@ async fn a_candidate_changed_after_its_read_rolls_the_reservation_back() {
         .await
         .unwrap();
     assert!(matches!(
-        queue::coordination::reserve(&txn, &mut other, &c, now, &[], None)
+        queue::coordination::reserve(&txn, &mut other, &c, now, &[], None, None)
             .await
             .unwrap(),
         Reservation::Unbatched
@@ -879,7 +880,7 @@ async fn a_stale_claim_cannot_reserve_or_settle_the_heads_coordination() {
     let mut session = agent_session();
     let txn = db.begin().await.unwrap();
     assert!(matches!(
-        queue::coordination::reserve(&txn, &mut session, &a, now, &[], Some(older))
+        queue::coordination::reserve(&txn, &mut session, &a, now, &[], Some(older), None)
             .await
             .unwrap(),
         Reservation::Changed
@@ -891,11 +892,12 @@ async fn a_stale_claim_cannot_reserve_or_settle_the_heads_coordination() {
     // The current attempt reserves; a newer claim then takes the head over,
     // and the reserving attempt's settlement leaves the head untouched.
     let txn = db.begin().await.unwrap();
-    let (batch, _) = queue::coordination::reserve(&txn, &mut session, &a, now, &[], Some(newer))
-        .await
-        .unwrap()
-        .batch()
-        .unwrap();
+    let (batch, _) =
+        queue::coordination::reserve(&txn, &mut session, &a, now, &[], Some(newer), None)
+            .await
+            .unwrap()
+            .batch()
+            .unwrap();
     txn.commit().await.unwrap();
     let reserved = reload(&db, &a).await;
     assert_eq!(reserved.coordination_attempts, 3);

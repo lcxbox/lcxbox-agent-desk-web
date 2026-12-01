@@ -112,6 +112,7 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
                                                 exec_pty: false,
                                                 exec_pty_elevation: false,
                                                 max_ai_command_runtime_ms: None,
+                                                receives_secrets: false,
                                             },
                                             ai_agent_settings:
                                                 desk_agent_protocol::ai_agent::AiAgentSettings {

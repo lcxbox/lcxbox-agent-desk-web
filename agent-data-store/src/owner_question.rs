@@ -142,12 +142,16 @@ pub async fn replay_on(
     )
 }
 
+/// Settle an open question. `entered_refs` are the secrets the submitted
+/// answer entered; an answered or replied question binds them to the root
+/// conversation with the answer record as their source.
 pub async fn settle_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
     row: &SessionRow<H::Row>,
     id: &str,
     submission: Option<(&str, &OwnerQuestionAction)>,
+    entered_refs: &[String],
     now: i64,
 ) -> Result<String, ScheduleStoreError> {
     use ScheduleStoreError::{Conflict, Invalid};
@@ -171,6 +175,7 @@ pub async fn settle_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     let expired = stored.deadline_ms.is_some_and(|d| now >= d);
     let action = submission.filter(|_| !expired).map(|(_, action)| action);
     let interacting = matches!(action, Some(OwnerQuestionAction::Interact {}));
+    let mut answer_record = None;
     let status = if interacting {
         if question.goal.is_none() {
             return Err(Invalid);
@@ -188,7 +193,8 @@ pub async fn settle_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
                 Err(Conflict)
             };
         }
-        let status = close_question(&mut session, id, action)?;
+        let (status, record) = close_question(&mut session, id, action)?;
+        answer_record = record;
         let question = session.owner_question.as_deref_mut().ok_or(Conflict)?;
         question.open = false;
         question.needs_adjustment = status == "declined";
@@ -243,6 +249,26 @@ pub async fn settle_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     if interacting {
         return Ok(status.into());
     }
+    if let Some(record) = &answer_record {
+        let (scope_id, container_id) = session.agent_role.secret_scope(&row.conversation_id);
+        crate::secret_store::bind_entered(
+            txn,
+            &row.actor_id,
+            entered_refs,
+            &crate::secret_store::SecretBinding {
+                scope_id,
+                container_id,
+                source_conversation_id: &row.conversation_id,
+                source_message_id: record,
+            },
+            now,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::secret_store::SecretStoreError::Backend(error) => error.into(),
+            _ => Invalid,
+        })?;
+    }
     decision_resume::insert_on(
         txn,
         &session,
@@ -255,11 +281,13 @@ pub async fn settle_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     Ok(status.into())
 }
 
+/// Close the question with `action`. Returns the status and, for an answer or
+/// reply, the id of the conversation record holding the owner's text.
 fn close_question(
     session: &mut PersistedAgentSession,
     id: &str,
     action: Option<&OwnerQuestionAction>,
-) -> Result<&'static str, ScheduleStoreError> {
+) -> Result<(&'static str, Option<String>), ScheduleStoreError> {
     use ScheduleStoreError::{Conflict, Invalid};
     let question = session.owner_question.as_deref().ok_or(Conflict)?;
     let issuing = session
@@ -299,13 +327,16 @@ fn close_question(
                 OwnerQuestionResult::TimedOut { .. } => ("timed_out", None),
             };
             insert_result(session, &result, label.as_ref()).map_err(|_| Invalid)?;
-            status
+            let record = (status == "answered").then(|| format!("question-result-{id}"));
+            (status, record)
         }
         OwnerPrompt::FollowUp { .. } => match action {
             Some(OwnerQuestionAction::Reply { text, .. }) if question.accepts_reply(text) => {
                 let message = label_owner(text.clone())?;
-                if question.goal.is_some() {
+                let record = if question.goal.is_some() {
+                    let record = message.message_id.clone();
                     session.conversation.push(message);
+                    record
                 } else {
                     let owner = message.data_envelope.ok_or(Invalid)?;
                     let content = desk_diagnose_core::owner_question::owner_content(
@@ -316,16 +347,18 @@ fn close_question(
                     )
                     .map_err(|_| Invalid)?;
                     let reply = question_event(issuing, id, &content)?;
+                    let record = reply.message_id.clone();
                     session.conversation.push(reply);
-                }
-                "replied"
+                    record
+                };
+                ("replied", Some(record))
             }
             None => {
                 let content =
                     desk_diagnose_core::owner_question::timeout_content().map_err(|_| Invalid)?;
                 let event = question_event(issuing, id, &content)?;
                 session.conversation.push(event);
-                "timed_out"
+                ("timed_out", None)
             }
             _ => return Err(Invalid),
         },

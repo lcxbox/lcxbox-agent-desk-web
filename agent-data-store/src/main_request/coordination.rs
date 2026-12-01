@@ -63,9 +63,26 @@ pub struct Batch {
     input_revision: u64,
     control_revision: u64,
     lease_token: u64,
+    /// Per request, the owner secret values its materials may hold. Each
+    /// material is protected with its own request's values before it joins
+    /// the shared model request, so equal values of different requests keep
+    /// their own references.
+    secrets: BTreeMap<String, std::sync::Arc<desk_diagnose_core::redaction::KnownSecrets>>,
 }
 
 impl Batch {
+    /// `text` with the secret values of request `request_id` put back as
+    /// their placeholders.
+    pub(super) fn protect(&self, request_id: &str, text: String) -> String {
+        match self.secrets.get(request_id) {
+            Some(known) => match known.replace(&text) {
+                std::borrow::Cow::Borrowed(_) => text,
+                std::borrow::Cow::Owned(replaced) => replaced,
+            },
+            None => text,
+        }
+    }
+
     pub fn is_current(&self, session: &PersistedAgentSession, now_ms: i64) -> bool {
         !session.main_stopped
             && session.actor_id == self.actor_id
@@ -138,6 +155,7 @@ async fn candidate(
     device: &str,
     workbench: bool,
     now_ms: i64,
+    known: &desk_diagnose_core::redaction::KnownSecrets,
 ) -> Result<Option<Candidate>, AgentStoreError> {
     let frozen = FrozenRequestInput::decode(&row)?;
     if !desk_diagnose_core::model_egress::same_recipient(&frozen.destination, destination)
@@ -157,7 +175,7 @@ async fn candidate(
     } else {
         model_bound_user_message(
             frozen.ask.client_message_id,
-            frozen.ask.question,
+            known.replace(&frozen.ask.question).into_owned(),
             destination.clone(),
         )
     }
@@ -196,6 +214,10 @@ async fn candidate(
 /// and subject. A lone or oversized input can take the normal execution path.
 /// A later request whose stored data cannot be projected ends the batch before
 /// it; only the head's own errors and storage errors are returned.
+///
+/// `secret_key` decrypts the owner secrets each request's materials are
+/// protected with; without one, no material is protected beyond the
+/// built-in rules.
 pub async fn reserve(
     txn: &impl ConnectionTrait,
     session: &mut PersistedAgentSession,
@@ -203,6 +225,7 @@ pub async fn reserve(
     now_ms: i64,
     disabled_bundled_skills: &[String],
     claim: Option<i64>,
+    secret_key: Option<&crate::secret_store::SecretKey>,
 ) -> Result<Reservation, AgentStoreError> {
     if session.actor_id != head.actor_id
         || session.conversation_id != head.conversation_id
@@ -235,17 +258,33 @@ pub async fn reserve(
     let mut messages = Vec::new();
     let mut target_scopes = Vec::new();
     let mut items = Vec::new();
+    let mut secrets = BTreeMap::new();
     let mut bytes = 0;
     for row in std::iter::once(first).chain(rows) {
         if has_route(&row) || exhausted(&row) {
             break;
         }
         let is_head = row.id == head.id;
+        let known = match secret_key {
+            Some(key) => std::sync::Arc::new(
+                crate::secret_store::load_for_request(
+                    txn,
+                    key,
+                    &row.actor_id,
+                    &row.request_id,
+                    &session.conversation_id,
+                )
+                .await
+                .map_err(|_| AgentStoreError::Inaccessible)?,
+            ),
+            None => Default::default(),
+        };
+        let request_id = row.request_id.clone();
         let Candidate {
             message,
             target_scope,
             mut item,
-        } = match candidate(txn, row, &destination, &device, workbench, now_ms).await {
+        } = match candidate(txn, row, &destination, &device, workbench, now_ms, &known).await {
             Ok(Some(candidate)) => candidate,
             Ok(None) => break,
             Err(error @ AgentStoreError::Backend(_)) => return Err(error),
@@ -260,6 +299,7 @@ pub async fn reserve(
             break;
         }
         bytes += item_bytes;
+        secrets.insert(request_id, known);
         messages.push(message);
         target_scopes.push(target_scope);
         items.push(item);
@@ -356,6 +396,7 @@ pub async fn reserve(
             lease_token,
             input_revision: session.input_revision,
             control_revision: session.control_revision,
+            secrets,
         },
         input,
     ))))

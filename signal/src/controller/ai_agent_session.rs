@@ -46,8 +46,10 @@ pub use issue_subscriptions::{
 mod directories;
 mod main_requests;
 mod questions;
+mod secrets;
 mod stop;
 pub use questions::respond_to_owner_question;
+pub use secrets::{delete_ai_agent_secret, list_ai_agent_secrets};
 mod subagents;
 mod workbenches;
 pub use directories::control_ai_agent_directory;

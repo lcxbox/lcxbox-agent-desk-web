@@ -550,11 +550,22 @@ pub fn failure_error(reason: MainRequestFailure) -> desk_agent_protocol::AgentEr
     }
 }
 
+/// Remove the queued requests of a deleted conversation and the secrets that
+/// requests not yet activated still carry.
 pub async fn delete_for_conversation(
     txn: &impl ConnectionTrait,
     actor_id: &str,
     conversation_id: &str,
 ) -> Result<(), sea_orm::DbErr> {
+    let request_ids: Vec<String> = request::Entity::find()
+        .select_only()
+        .column(request::Column::RequestId)
+        .filter(request::Column::ActorId.eq(actor_id))
+        .filter(request::Column::ConversationId.eq(conversation_id))
+        .into_tuple()
+        .all(txn)
+        .await?;
+    crate::secret_store::delete_for_requests(txn, &request_ids).await?;
     request::Entity::delete_many()
         .filter(request::Column::ActorId.eq(actor_id))
         .filter(request::Column::ConversationId.eq(conversation_id))

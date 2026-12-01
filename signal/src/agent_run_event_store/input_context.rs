@@ -455,6 +455,7 @@ async fn original_with_time_on(
         read_context: selection.clone(),
         message,
         created_at: event.event.created_at,
+        entered_secret_refs: Vec::new(),
     };
     validate_replay(row, &params, session)?;
 

@@ -81,6 +81,7 @@ async fn real_socket_observer_rejects_wrong_subject_and_frame_then_commits_origi
                                             exec_pty: false,
                                             exec_pty_elevation: false,
                                             max_ai_command_runtime_ms: None,
+                                            receives_secrets: false,
                                         },
                                         ai_agent_settings:
                                             desk_agent_protocol::ai_agent::AiAgentSettings {

@@ -344,6 +344,7 @@ pub fn authorize(
         delegation,
         destination,
         now,
+        &[],
     )
 }
 

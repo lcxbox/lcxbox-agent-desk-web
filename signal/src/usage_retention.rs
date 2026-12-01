@@ -652,6 +652,23 @@ async fn delete_expired_session_candidates(
             .filter(agent_run_event::Column::RunId.is_in(run_ids.clone()))
             .exec(&txn)
             .await?;
+        // Owner secrets go with their conversation, and with queued requests
+        // that were never activated.
+        let queued: Vec<String> = crate::entity::agent_main_request::Entity::find()
+            .select_only()
+            .column(crate::entity::agent_main_request::Column::RequestId)
+            .filter(
+                crate::entity::agent_main_request::Column::ConversationId.is_in(run_ids.clone()),
+            )
+            .into_tuple()
+            .all(&txn)
+            .await?;
+        desk_agent_data_store::secret_store::delete_for_requests(&txn, &queued).await?;
+        desk_agent_data_store::secret_store::delete_for_scope_or_container(
+            &txn,
+            run_ids.iter().map(String::as_str),
+        )
+        .await?;
         crate::entity::agent_main_request::Entity::delete_many()
             .filter(
                 crate::entity::agent_main_request::Column::ConversationId.is_in(run_ids.clone()),
@@ -723,6 +740,12 @@ pub async fn cleanup_once(
         )),
     )
     .await?;
+    // Secrets no conversation admitted and no queued request carries expire.
+    if let Err(error) =
+        desk_agent_data_store::secret_store::purge_unbound_expired(db, now.timestamp_millis()).await
+    {
+        log::warn!("Unbound owner secret cleanup failed: {error:?}");
+    }
     let (settled, sessions) = cleanup_agent_sessions(
         db,
         now - desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_hours(
@@ -1338,6 +1361,87 @@ mod tests {
             .collect();
         remaining.sort();
         assert_eq!(remaining, ["timer-running", "unknown-status"]);
+    }
+
+    #[tokio::test]
+    async fn expired_conversations_take_their_secrets_and_unbound_ones_expire() {
+        use desk_agent_data_store::secret_store::{self, SecretBinding, SecretOrigin};
+        let db = cleanup_db().await;
+        seed_session(&db, "recent", days_ago(5), false, None).await;
+        seed_session(&db, "old-settled", days_ago(40), false, None).await;
+        crate::entity::agent_main_request::ActiveModel {
+            request_id: Set("request-old".into()),
+            conversation_id: Set("old-settled".into()),
+            actor_id: Set("1".into()),
+            client_message_id: Set("message".into()),
+            submission_sha256: Set("0".repeat(64)),
+            state: Set("cancelled".into()),
+            coordinated: Set(false),
+            coordination_attempts: Set(0),
+            pending_input_json: Set(None),
+            input_revision: Set(None),
+            accepted_at_ms: Set(days_ago(40).timestamp_millis()),
+            updated_at_ms: Set(days_ago(40).timestamp_millis()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let key = crate::agent_secrets::key(&db).await.unwrap();
+        let mut refs = Vec::new();
+        for (origin, created) in [
+            ("recent", now().timestamp_millis()),
+            ("old", days_ago(40).timestamp_millis()),
+            ("queued", days_ago(1).timestamp_millis()),
+            ("orphan", days_ago(2).timestamp_millis()),
+        ] {
+            refs.push(
+                secret_store::prepare_owner_input(
+                    &db,
+                    &key,
+                    "1",
+                    &SecretOrigin::Ask {
+                        owner_request_id: origin,
+                    },
+                    &["<secret:in1>"],
+                    &[format!("{origin}-value")],
+                    &desk_diagnose_core::redaction::CustomRules::none(),
+                    |_| true,
+                    created,
+                )
+                .await
+                .unwrap()
+                .entered_refs,
+            );
+        }
+        for (entered, scope) in [(&refs[0], "recent"), (&refs[1], "old-settled")] {
+            secret_store::bind_entered(
+                &db,
+                "1",
+                entered,
+                &SecretBinding {
+                    scope_id: scope,
+                    container_id: scope,
+                    source_conversation_id: scope,
+                    source_message_id: "message",
+                },
+                1,
+            )
+            .await
+            .unwrap();
+        }
+        secret_store::link_request(&db, "1", &refs[2], "request-old")
+            .await
+            .unwrap();
+        cleanup_once(&db, now()).await.unwrap();
+        let left: Vec<_> = desk_agent_data_store::entity::agent_secret::Entity::find()
+            .all(&db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.secret_ref)
+            .collect();
+        assert_eq!(left, refs[0]);
     }
 
     #[tokio::test]

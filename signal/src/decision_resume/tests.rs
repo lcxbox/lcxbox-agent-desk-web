@@ -186,3 +186,191 @@ async fn owner_question_deadline_scan_moves_past_unsettled_and_tied_deadlines() 
         "c"
     );
 }
+
+/// A device conversation paused on one owner question with a text and a
+/// choice question.
+async fn paused_question(db: &DatabaseConnection, conversation: &str, wait_id: &str) {
+    let mut session = PersistedAgentSession::new(
+        conversation,
+        "1",
+        "host",
+        1,
+        AgentScope {
+            granted: vec![],
+            expires_at: None,
+            policy_name: None,
+        },
+        "2026-12-01T00:00:00Z",
+    );
+    session.adopt_client_metadata(Some("client-question"), AgentSessionSurface::AiAgent);
+    session.begin_focus_epoch(1, Vec::<String>::new()).unwrap();
+    session.input_revision = 1;
+    session.current_turn_id = Some("question-turn".into());
+    let call = ToolCall {
+        id: format!("{wait_id}-call"),
+        name: owner_question::TOOL.into(),
+        arguments_json: r#"{"questions":[{"question":"Which key?"},{"question":"Where?","options":["staging","production"]},{"question":"Note?"}]}"#.into(),
+    };
+    let mut issuer = ChatMessage::agent_tool_calls("issuer", "", vec![call.to_ref()])
+        .with_turn_id("question-turn");
+    issuer.data_envelope = desk_diagnose_core::model_message_labels::model_bound_user_message(
+        "issuer-label".into(),
+        "label".into(),
+        desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+            connection_id: "gateway".into(),
+            connection_revision: 1,
+            model_id: "model".into(),
+            profile_revision: 1,
+        },
+    )
+    .unwrap()
+    .data_envelope;
+    session.conversation.push(issuer);
+    session.decision_pause = Some(
+        owner_question::publish(
+            &mut session,
+            &call,
+            "issuer",
+            wait_id.into(),
+            1,
+            None,
+            owner_question::parse(&call).unwrap(),
+        )
+        .unwrap(),
+    );
+    let now = desk_agent_data_store::datetime::utc_now();
+    agent_session::ActiveModel {
+        conversation_id: Set(session.conversation_id.clone()),
+        actor_id: Set(session.actor_id.clone()),
+        device_id: Set(session.device_id.clone()),
+        conversation_schema_version: Set(Some(i32::from(
+            desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
+        ))),
+        state_json: Set(session.encode_json_for_storage().unwrap()),
+        version: Set(session.version),
+        lease_token: Set(0),
+        lease_deadline: Set(None),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    desk_agent_data_store::owner_question::publish_on(db, &session)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_stores_placeholders_and_binds_its_secrets_only_when_settled() {
+    use desk_agent_data_store::entity::agent_secret;
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    paused_question(&db, "answered-conversation", "answered-wait").await;
+    paused_question(&db, "declined-conversation", "declined-wait").await;
+    let answer = OwnerQuestionAction::Answer {
+        answers: vec![
+            OwnerAnswer::Text {
+                value: "the key is <secret:in1>".into(),
+            },
+            OwnerAnswer::Choice {
+                value: "staging".into(),
+            },
+            OwnerAnswer::Text {
+                value: "same as above: pa ss-word-77".into(),
+            },
+        ],
+        secret_inputs: vec!["pa ss-word-77".into()],
+    };
+    let (converted, entered) =
+        crate::agent_secrets::prepare_answer(&db, "1", "answered-wait", "submit-1", answer.clone())
+            .await
+            .unwrap();
+    // Every text answer shares the inserted value's reference; the choice
+    // stays as chosen.
+    assert_eq!(entered.len(), 1);
+    let placeholder = format!("<secret:{}>", entered[0]);
+    assert_eq!(
+        converted,
+        OwnerQuestionAction::Answer {
+            answers: vec![
+                OwnerAnswer::Text {
+                    value: format!("the key is {placeholder}"),
+                },
+                OwnerAnswer::Choice {
+                    value: "staging".into(),
+                },
+                OwnerAnswer::Text {
+                    value: format!("same as above: {placeholder}"),
+                },
+            ],
+            secret_inputs: vec![],
+        }
+    );
+    // Converting the same submission again yields the same answer.
+    let (again, again_entered) =
+        crate::agent_secrets::prepare_answer(&db, "1", "answered-wait", "submit-1", answer)
+            .await
+            .unwrap();
+    assert_eq!((&again, &again_entered), (&converted, &entered));
+    let rows = || async { agent_secret::Entity::find().all(&db).await.unwrap() };
+    assert!(rows().await[0].scope_id.is_none());
+    // A refused settlement binds nothing.
+    assert!(
+        settle_answer(
+            &db,
+            "1",
+            "declined-conversation",
+            "answered-wait",
+            Some(("submit-1", &converted)),
+            &entered,
+        )
+        .await
+        .is_err()
+    );
+    assert!(rows().await[0].scope_id.is_none());
+    assert_eq!(
+        settle_answer(
+            &db,
+            "1",
+            "answered-conversation",
+            "answered-wait",
+            Some(("submit-1", &converted)),
+            &entered,
+        )
+        .await
+        .unwrap(),
+        "answered"
+    );
+    let bound = rows().await;
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0].scope_id.as_deref(), Some("answered-conversation"));
+    assert_eq!(
+        bound[0].source_message_id.as_deref(),
+        Some("question-result-answered-wait")
+    );
+    // A decline settles without binding anything.
+    assert_eq!(
+        settle_answer(
+            &db,
+            "1",
+            "declined-conversation",
+            "declined-wait",
+            Some(("decline", &OwnerQuestionAction::Decline)),
+            &entered,
+        )
+        .await
+        .unwrap(),
+        "declined"
+    );
+    assert_eq!(
+        rows().await[0].scope_id.as_deref(),
+        Some("answered-conversation")
+    );
+    for row in agent_session::Entity::find().all(&db).await.unwrap() {
+        assert!(!row.state_json.contains("pa ss-word-77"));
+    }
+}

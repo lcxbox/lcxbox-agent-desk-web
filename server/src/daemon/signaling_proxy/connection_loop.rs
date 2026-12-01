@@ -134,6 +134,7 @@ pub(super) async fn maintain_proxy_connection(
                 exec_pty: advertised_exec_pty_capabilities.exec_pty,
                 exec_pty_elevation: advertised_exec_pty_capabilities.exec_pty_elevation,
                 max_ai_command_runtime_ms: Some(advertised_ai_command_runtime_ms),
+                receives_secrets: false,
             },
             ai_agent_settings: advertised_ai_agent_settings,
         }),

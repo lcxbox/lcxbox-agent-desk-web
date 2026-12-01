@@ -2077,6 +2077,48 @@ mod tests {
     }
 
     #[test]
+    fn both_wire_bodies_put_known_owner_secrets_back_as_placeholders() {
+        use desk_diagnose_core::chat::{ChatMessage, ChatRole};
+        let request = |known| {
+            let mut request = desk_diagnose_core::seam::ModelRequest::text_only(
+                vec![
+                    ChatMessage::public_system("s", "you are a diagnostician"),
+                    ChatMessage::text(
+                        "u",
+                        ChatRole::User,
+                        "the output echoed pa\"ss-value-123 and abc",
+                    ),
+                ],
+                desk_diagnose_core::prompt::ResponseFormatSpec::None,
+            );
+            request.known_secrets = std::sync::Arc::new(known);
+            request
+        };
+        let known = desk_diagnose_core::redaction::KnownSecrets::new([
+            ("abcdefghijklmnop".to_owned(), "pa\"ss-value-123".to_owned()),
+            // Shorter values are never matched at the egress.
+            ("bcdefghijklmnopq".to_owned(), "abc".to_owned()),
+        ]);
+        let protected = request(known);
+        let unprotected = request(Default::default());
+        assert!(
+            build_openai_body("model", &unprotected)
+                .to_string()
+                .contains("ss-value-123")
+        );
+        for body in [
+            build_openai_body("model", &protected),
+            build_anthropic_body("model", &protected),
+        ] {
+            let text = body.to_string();
+            assert!(!text.contains("ss-value-123"), "{text}");
+            assert!(text.contains("<secret:abcdefghijklmnop>"), "{text}");
+            assert!(!text.contains("<secret:bcdefghijklmnopq>"), "{text}");
+            assert!(text.contains(" and abc"), "{text}");
+        }
+    }
+
+    #[test]
     fn a_new_credential_never_replays_the_previous_account_reasoning() {
         let config = ModelProviderConfig {
             base_url: Some("http://127.0.0.1:9".into()),

@@ -587,6 +587,7 @@ mod tests {
                     max_ai_command_runtime_ms: Some(
                         desk_agent_protocol::exec_policy::DEFAULT_TIMEOUT_MS,
                     ),
+                    receives_secrets: false,
                 },
                 ai_agent_settings: desk_agent_protocol::ai_agent::AiAgentSettings {
                     revision: 0,
