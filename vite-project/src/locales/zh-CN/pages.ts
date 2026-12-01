@@ -3669,4 +3669,11 @@ export default {
     "pages.agentError.aiSecretsDisabled": "当前部署未启用密钥功能。",
     "pages.agentError.aiSecretNotAllowed": "这里不能使用密钥。",
     "pages.agentError.aiSecretOverlap": "识别出的密钥相互重叠，请改用“插入密钥”录入。",
+    "pages.aiPolicy.lanSecrets": "允许经局域网未加密连接接收密钥",
+    "pages.aiPolicy.lanSecrets.description": "默认只经加密连接或本机连接接收密钥。开启后，连到私有网段地址的未加密连接也能接收。",
+    "pages.aiPolicy.lanSecrets.confirmTitle": "允许经局域网未加密连接接收密钥？",
+    "pages.aiPolicy.lanSecrets.confirmDescription": "同一局域网内的其他设备可能截获经未加密连接发送的密钥。此设置只影响连到私有网段地址的连接；公网未加密连接始终不会收到密钥。",
+    "pages.aiPolicy.lanSecrets.confirm": "开启",
+    "pages.aiPolicy.lanSecrets.enabledReconnecting": "已开启，受影响的连接正在重新连接。",
+    "pages.aiPolicy.lanSecrets.disabledReconnecting": "已关闭，受影响的连接正在重新连接。重连完成前，已在途的密钥仍可能经旧连接送达。",
 };

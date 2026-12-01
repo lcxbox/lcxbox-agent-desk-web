@@ -19,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { useConfirm } from "@/components/confirm-dialog"
 import { useToast } from "@/hooks/use-toast"
 import { FileRecoverySettings } from './file-recovery-settings';
 import { ComputerUseApplicationPolicySettings } from './computer-use-application-policy';
@@ -53,6 +54,7 @@ const policySchema = z.object({
         .int()
         .min(MIN_LABEL_IDLE_MINUTES)
         .max(MAX_LABEL_IDLE_MINUTES),
+    allow_secrets_over_lan_plain_ws: z.boolean(),
 })
 
 type PolicyFormValues = z.infer<typeof policySchema>
@@ -77,6 +79,7 @@ export function AiPolicySettings() {
     const agentSettings = useQueryAiAgentSettings()
     const agentSettingsMutation = useUpdateAiAgentSettings()
     const revokeLabels = useRevokeExecSandboxLabels()
+    const { confirm, dialog: confirmDialog } = useConfirm()
 
     const policyForm = useForm<PolicyFormValues>({
         resolver: zodResolver(policySchema),
@@ -87,6 +90,7 @@ export function AiPolicySettings() {
             exec_pty_enabled: true,
             interactive_elevation_enabled: false,
             windows_sandbox_label_idle_minutes: DEFAULT_LABEL_IDLE_MINUTES,
+            allow_secrets_over_lan_plain_ws: false,
         },
     })
     const collectionForm = useForm<CollectionPolicyFormValues>({
@@ -107,6 +111,7 @@ export function AiPolicySettings() {
                     policyResponse.data.interactive_elevation_enabled ?? false,
                 windows_sandbox_label_idle_minutes:
                     policyResponse.data.windows_sandbox_label_idle_minutes ?? DEFAULT_LABEL_IDLE_MINUTES,
+                allow_secrets_over_lan_plain_ws: policyResponse.data.allow_secrets_over_lan_plain_ws ?? false,
             })
         }
     }, [policyResponse?.data, isPolicyLoading, policyForm])
@@ -134,14 +139,20 @@ export function AiPolicySettings() {
             windows_sandbox_label_idle_minutes: labelIdleSupported
                 ? values.windows_sandbox_label_idle_minutes
                 : undefined,
+            allow_secrets_over_lan_plain_ws: values.allow_secrets_over_lan_plain_ws,
         }
+        // The device reconnects the upstream links the switch affects.
+        const lanSecretsChanged = values.allow_secrets_over_lan_plain_ws
+            !== (policyResponse?.data?.allow_secrets_over_lan_plain_ws ?? false)
         try {
             await updatePolicy({ data: payload })
             saved = true
             await refetchPolicy({ throwOnError: true })
             toast({
                 title: t("pages.system.settings.success"),
-                description: t("pages.aiPolicy.updateSucceedMessage"),
+                description: t(!lanSecretsChanged ? "pages.aiPolicy.updateSucceedMessage"
+                    : values.allow_secrets_over_lan_plain_ws ? "pages.aiPolicy.lanSecrets.enabledReconnecting"
+                        : "pages.aiPolicy.lanSecrets.disabledReconnecting"),
             })
         } catch {
             toast({
@@ -465,6 +476,35 @@ export function AiPolicySettings() {
                                     </FormItem>
                                 )}
                             />
+                            <FormField
+                                control={policyForm.control}
+                                name="allow_secrets_over_lan_plain_ws"
+                                render={({ field }) => (
+                                    <FormItem className="flex flex-row items-center justify-between rounded-lg border p-3 shadow-sm">
+                                        <div className="space-y-0.5">
+                                            <FormLabel>{t("pages.aiPolicy.lanSecrets")}</FormLabel>
+                                            <FormDescription>{t("pages.aiPolicy.lanSecrets.description")}</FormDescription>
+                                        </div>
+                                        <FormControl>
+                                            <Switch
+                                                aria-label={t("pages.aiPolicy.lanSecrets")}
+                                                checked={field.value}
+                                                onCheckedChange={async (checked) => {
+                                                    // Turning it on widens where secret values may travel: confirm the risk first.
+                                                    if (checked && !await confirm({
+                                                        title: t("pages.aiPolicy.lanSecrets.confirmTitle"),
+                                                        description: t("pages.aiPolicy.lanSecrets.confirmDescription"),
+                                                        confirmLabel: t("pages.aiPolicy.lanSecrets.confirm"),
+                                                        destructive: true,
+                                                    })) return
+                                                    field.onChange(checked)
+                                                }}
+                                            />
+                                        </FormControl>
+                                    </FormItem>
+                                )}
+                            />
+                            {confirmDialog}
                             <div className="flex justify-end">
                                 <Button type="submit" disabled={isPolicyUpdating || policyForm.formState.isSubmitting}>
                                     {isPolicyUpdating || policyForm.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
