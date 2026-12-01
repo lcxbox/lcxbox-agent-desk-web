@@ -169,28 +169,49 @@ fn admit_command(arguments: &Value, known: &KnownSecrets) -> Result<(), SecretAd
     if io_mode != Some("non_interactive") {
         return Err(SecretAdmissionError::Interactive);
     }
-    let refs = secret_refs(command);
+    let shell = match map
+        .get("shell")
+        .and_then(Value::as_str)
+        .and_then(crate::exec_tools::canonical_exec_shell)
+    {
+        Some("powershell" | "pwsh") => ScriptShell::PowerShell,
+        // bash, sh and an unspecified shell take the stricter bash rules.
+        _ => ScriptShell::Posix,
+    };
+    let refs = admit_script(command, shell)?;
+    if refs.iter().any(|reference| !known.contains(reference)) {
+        return Err(SecretAdmissionError::UnknownSecret);
+    }
+    Ok(())
+}
+
+/// The quoting rules a command script's placeholders follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptShell {
+    /// bash or sh.
+    Posix,
+    PowerShell,
+}
+
+/// Admit the placeholders of one command script: every `<secret:` text is a
+/// complete placeholder, quoted by the rules of `shell`. Returns the
+/// references in order of appearance. The center admits a model's command
+/// with it, and the device rechecks the sealed script with it.
+pub fn admit_script(script: &str, shell: ScriptShell) -> Result<Vec<&str>, SecretAdmissionError> {
+    let refs = secret_refs(script);
     if refs.len()
-        != command
+        != script
             .matches(crate::redaction::user_secrets::SECRET_PREFIX)
             .count()
     {
         return Err(SecretAdmissionError::Malformed);
     }
-    if refs.iter().any(|reference| !known.contains(reference)) {
-        return Err(SecretAdmissionError::UnknownSecret);
-    }
-    let shell = map
-        .get("shell")
-        .and_then(Value::as_str)
-        .and_then(crate::exec_tools::canonical_exec_shell);
     let quoted = match shell {
-        Some("powershell" | "pwsh") => powershell_placeholders_quoted(command),
-        // bash, sh and an unspecified shell take the stricter bash rules.
-        _ => posix_placeholders_quoted(command),
+        ScriptShell::PowerShell => powershell_placeholders_quoted(script),
+        ScriptShell::Posix => posix_placeholders_quoted(script),
     };
     if quoted {
-        Ok(())
+        Ok(refs)
     } else {
         Err(SecretAdmissionError::UnsafeShellSyntax)
     }

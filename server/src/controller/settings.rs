@@ -722,6 +722,7 @@ mod tests {
         let coordinator = web::Data::from(Arc::new(
             SettingsCoordinator::from_settings(Arc::clone(&shared)).await,
         ));
+        let ai_policy_changes = coordinator.subscribe_ai_policy();
 
         let app = test::init_service(
             App::new()
@@ -740,12 +741,16 @@ mod tests {
                 exec_pty_enabled: Some(true),
                 interactive_elevation_enabled: Some(true),
                 windows_sandbox_label_idle_minutes: None,
+                allow_secrets_over_lan_plain_ws: Some(true),
             })
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), 200);
+        // The upstream connections hear about the save at once.
+        assert!(ai_policy_changes.has_changed().unwrap());
 
         let stored = shared.read().await;
+        assert!(stored.ai_policy.allow_secrets_over_lan_plain_ws);
         assert!(stored.ai_policy.exec_enabled);
         assert!(stored.ai_policy.exec_pty_enabled);
         assert!(!stored.ai_policy.interactive_elevation_enabled);

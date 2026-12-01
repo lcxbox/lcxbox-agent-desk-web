@@ -80,6 +80,12 @@ pub struct AiExecutionPolicy {
     /// Windows only: minutes an unused sandbox label may stay on a directory
     /// before the worker revokes it. Read but unused on other platforms.
     pub windows_sandbox_label_idle_minutes: u32,
+    /// Whether an upstream connection over plaintext `ws://` to a private
+    /// address (an IPv4 private range or an IPv6 ULA) may receive the owner's
+    /// secret values for approved commands. Off by default: another machine on
+    /// the same network could read them. Encrypted and loopback connections
+    /// receive them regardless; plaintext to any other address never does.
+    pub allow_secrets_over_lan_plain_ws: bool,
 }
 
 impl Default for AiExecutionPolicy {
@@ -91,6 +97,7 @@ impl Default for AiExecutionPolicy {
             exec_pty_enabled: true,
             interactive_elevation_enabled: false,
             windows_sandbox_label_idle_minutes: DEFAULT_WINDOWS_SANDBOX_LABEL_IDLE_MINUTES,
+            allow_secrets_over_lan_plain_ws: false,
         }
     }
 }
@@ -109,6 +116,7 @@ impl AiExecutionPolicy {
             exec_pty_enabled: self.exec_pty_enabled,
             interactive_elevation_enabled: self.interactive_elevation_enabled,
             windows_sandbox_label_idle_minutes: self.windows_sandbox_label_idle_minutes(),
+            allow_secrets_over_lan_plain_ws: self.allow_secrets_over_lan_plain_ws,
             exec_pty_supported,
             interactive_elevation_supported,
             windows_sandbox_label_idle_supported: cfg!(windows),
@@ -149,6 +157,9 @@ impl AiExecutionPolicy {
                 MAX_WINDOWS_SANDBOX_LABEL_IDLE_MINUTES,
             );
         }
+        if let Some(allow) = update.allow_secrets_over_lan_plain_ws {
+            self.allow_secrets_over_lan_plain_ws = allow;
+        }
     }
 
     /// The label idle time, clamped: a hand-edited `config.toml` value never
@@ -177,6 +188,9 @@ pub struct AiExecutionPolicyPublic {
     /// Windows command sandbox: minutes an unused Low label stays on a
     /// directory before it is revoked.
     pub windows_sandbox_label_idle_minutes: u32,
+    /// Whether plaintext `ws://` connections to a private address may receive
+    /// the owner's secret values.
+    pub allow_secrets_over_lan_plain_ws: bool,
     /// Whether this host build/runtime can execute an ordinary one-shot PTY.
     pub exec_pty_supported: bool,
     /// Whether this host currently has the root ServiceDaemon containment
@@ -205,6 +219,9 @@ pub struct AiExecutionPolicyUpdate {
     pub interactive_elevation_enabled: Option<bool>,
     /// `None` leaves the value unchanged. Clamped into 5..=1440 minutes.
     pub windows_sandbox_label_idle_minutes: Option<u32>,
+    /// `None` leaves the value unchanged. A change reconnects the upstream
+    /// connections whose secret declaration it affects.
+    pub allow_secrets_over_lan_plain_ws: Option<bool>,
 }
 
 #[cfg(test)]
@@ -392,5 +409,27 @@ mod tests {
 
         assert!(!policy.exec_pty_enabled);
         assert!(!policy.interactive_elevation_enabled);
+    }
+
+    #[test]
+    fn the_lan_plaintext_secret_switch_defaults_off_and_updates_only_when_given() {
+        let missing: AiExecutionPolicy = toml::from_str("exec_enabled = true").unwrap();
+        assert!(!missing.allow_secrets_over_lan_plain_ws);
+        let mut policy = AiExecutionPolicy::default();
+        assert!(!policy.allow_secrets_over_lan_plain_ws);
+        policy.apply_update(AiExecutionPolicyUpdate {
+            allow_secrets_over_lan_plain_ws: Some(true),
+            ..Default::default()
+        });
+        assert!(policy.allow_secrets_over_lan_plain_ws);
+        assert!(
+            policy
+                .public_view(true, false)
+                .allow_secrets_over_lan_plain_ws
+        );
+        policy.apply_update(AiExecutionPolicyUpdate::default());
+        assert!(policy.allow_secrets_over_lan_plain_ws);
+        let saved: AiExecutionPolicy = toml::from_str(&toml::to_string(&policy).unwrap()).unwrap();
+        assert!(saved.allow_secrets_over_lan_plain_ws);
     }
 }

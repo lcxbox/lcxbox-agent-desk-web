@@ -43,7 +43,10 @@ pub(super) async fn handle_edge_exec_request_inbound(
                 EdgeExecDisposition::RejectedBeforeDispatch {
                     error: agent_error(
                         AgentErrorKind::InvalidInput,
-                        &format!("pep_rejected:malformed_plan:{e}"),
+                        &format!(
+                            "pep_rejected:malformed_plan:{}",
+                            crate::daemon::frame_decode::payload_error_summary(&e)
+                        ),
                         false,
                         true,
                     ),
@@ -242,8 +245,20 @@ pub(super) async fn handle_edge_exec_request_inbound(
     let EdgeExecRequestPayload::Agentic {
         plan,
         validation_input,
+        secrets,
         ..
     } = &payload;
+    if let Some(reason) = pep_secret_checks(plan, secrets, ctx.receives_secrets) {
+        log::warn!("[edge-exec] PEP rejected plan for request {request_id}: {reason}");
+        send_edge_execution_completed(
+            &ctx.outbound_tx,
+            &request_id,
+            EdgeExecDisposition::RejectedBeforeDispatch {
+                error: agent_error(AgentErrorKind::PermissionDenied, &reason, false, true),
+            },
+        );
+        return Ok(());
+    }
     let mut validation_input = validation_input.clone();
     desk_diagnose_core::exec_tools::apply_exec_runtime_ceiling(
         &mut validation_input,
@@ -277,13 +292,16 @@ pub(super) async fn handle_edge_exec_request_inbound(
     // platform session key.
     let session_connection_id = payload.session_connection_id().map(str::to_string);
     let file_recovery = exec_file_recovery_binding(ctx, &authz, payload.plan());
+    // The released secret values travel beside the plan to the worker only.
+    let EdgeExecRequestPayload::Agentic { plan, secrets, .. } = payload;
     dispatch_edge_exec_plan(
         ctx,
         &request_id,
-        payload.into_plan(),
+        plan,
         session_connection_id.as_deref(),
         carrier_id,
         file_recovery,
+        secrets,
     )
     .await;
     Ok(())
@@ -344,6 +362,7 @@ pub(super) async fn dispatch_edge_exec_plan(
     session_connection_id: Option<&str>,
     carrier_id: Option<String>,
     file_recovery: Option<desk_ipc_protocol::message::ExecFileRecoveryBinding>,
+    secrets: desk_agent_protocol::edge_exec::SecretValues,
 ) {
     // A ServiceDaemon can host several independently ready desktop sessions.
     // Resolve the execution anchor before claiming the at-most-once ledger: an
@@ -604,7 +623,7 @@ pub(super) async fn dispatch_edge_exec_plan(
             plan,
             audit_source_request_id: Some(request_id.to_string()),
             file_recovery,
-            secrets: Default::default(),
+            secrets,
         };
         ctx.worker_mgr
             .send_to_exec_target(&target, ServiceToWorker::ExecPlan(payload))

@@ -143,11 +143,13 @@ impl Fixture {
     ) -> (ExecOutput, ExecSpawnReport) {
         let report = Arc::new(std::sync::Mutex::new(None));
         let sink = Arc::clone(&report);
+        let no_secrets = desk_agent_protocol::edge_exec::SecretValues::default();
         let outcome = self
             .snapshots
             .run(plan, binding, &self.sandbox, |started, launch| {
                 crate::worker::exec::execute_plan_cancellable(
                     plan,
+                    &no_secrets,
                     launch,
                     move |report| {
                         if matches!(report, ExecSpawnReport::Started { .. }) {
@@ -162,6 +164,36 @@ impl Fixture {
         let report = report.lock().unwrap().take().expect("a spawn report");
         match outcome {
             AgentOutcome::Ok(OperationOutput::Exec(output)) => (output, report),
+            other => panic!("expected exec output, got {other:?}"),
+        }
+    }
+
+    /// Run `plan` with released secret values the way the worker does: the
+    /// command through the snapshot path, then the report scrubbed.
+    async fn run_with_secrets(
+        &self,
+        plan: &ExecPlan,
+        secrets: &desk_agent_protocol::edge_exec::SecretValues,
+    ) -> ExecOutput {
+        let mut outcome = self
+            .snapshots
+            .run(plan, Some(binding()), &self.sandbox, |started, launch| {
+                crate::worker::exec::execute_plan_cancellable(
+                    plan,
+                    secrets,
+                    launch,
+                    move |report| {
+                        if matches!(report, ExecSpawnReport::Started { .. }) {
+                            started.store(true, Ordering::Release);
+                        }
+                    },
+                    None,
+                )
+            })
+            .await;
+        crate::worker::exec_secrets::scrub_file_changes(&mut outcome, secrets);
+        match outcome {
+            AgentOutcome::Ok(OperationOutput::Exec(output)) => output,
             other => panic!("expected exec output, got {other:?}"),
         }
     }
@@ -423,9 +455,10 @@ async fn system_identity_and_root_pty_take_no_snapshot() {
     let fixture = Fixture::new();
     let snapshots = ExecSnapshots(Availability::SystemIdentity);
     let plan = fixture.plan("printf 'x\\n' > x.txt", 10_000);
+    let no_secrets = desk_agent_protocol::edge_exec::SecretValues::default();
     let outcome = snapshots
         .run(&plan, Some(binding()), &fixture.sandbox, |_, launch| {
-            crate::worker::exec::execute_plan_cancellable(&plan, launch, |_| {}, None)
+            crate::worker::exec::execute_plan_cancellable(&plan, &no_secrets, launch, |_| {}, None)
         })
         .await;
     let AgentOutcome::Ok(OperationOutput::Exec(output)) = outcome else {
@@ -880,4 +913,92 @@ async fn product_configuration_and_data_are_unreadable_in_the_sandbox() {
         "{stdout}"
     );
     assert!(stdout.ends_with('t') || stdout.ends_with("t\n"), "{stdout}");
+}
+
+fn secret_values(value: &str) -> desk_agent_protocol::edge_exec::SecretValues {
+    desk_agent_protocol::edge_exec::SecretValues(
+        [("abcdefghijklmnop".to_owned(), value.to_owned())]
+            .into_iter()
+            .collect(),
+    )
+}
+
+/// A command without output creates a file named after the secret: the
+/// change is left out and the report says it is incomplete, while the other
+/// change stays.
+#[tokio::test]
+async fn a_file_named_after_a_secret_is_left_out_of_the_change_report() {
+    let _lock = file_store_test_lock();
+    let fixture = Fixture::new();
+    let plan = ExecPlan {
+        shell: ExecShellKind::Sh,
+        ..fixture.plan("touch \"<secret:abcdefghijklmnop>.txt\" plain.txt", 10_000)
+    };
+    let output = fixture
+        .run_with_secrets(&plan, &secret_values("synthetic-secret-name"))
+        .await;
+    assert!(output.failure.is_none(), "{output:?}");
+    assert!(fixture.read("synthetic-secret-name.txt").is_some());
+    match &output.streams {
+        desk_agent_protocol::ExecOutputStreams::Split { stdout, .. } => assert!(stdout.is_empty()),
+        other => panic!("unexpected streams {other:?}"),
+    }
+    let report = output.file_changes.expect("a change report");
+    assert_eq!(report.snapshot, ExecSnapshotOutcome::Taken);
+    assert!(report.truncated);
+    let paths: Vec<_> = report.changes.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(paths, ["plain.txt"]);
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("synthetic-secret-name")
+    );
+}
+
+/// A working directory whose path holds the value takes the whole report
+/// with it: the report's roots must equal the sealed roots, so they cannot
+/// be rewritten.
+#[tokio::test]
+async fn a_working_directory_naming_a_secret_omits_the_change_report() {
+    let _lock = file_store_test_lock();
+    let fixture = Fixture::new();
+    let directory = fixture
+        .work
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let plan = ExecPlan {
+        shell: ExecShellKind::Sh,
+        ..fixture.plan("touch \"<secret:abcdefghijklmnop>-copy\"", 10_000)
+    };
+    let output = fixture
+        .run_with_secrets(&plan, &secret_values(&directory))
+        .await;
+    assert!(output.failure.is_none(), "{output:?}");
+    assert!(fixture.read(&format!("{directory}-copy")).is_some());
+    assert!(output.file_changes.is_none());
+}
+
+/// The Unix write sandbox launches through its own command builder; the
+/// value still reaches the script through the environment.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_sandboxed_command_receives_the_secret_value() {
+    let _lock = file_store_test_lock();
+    let fixture = Fixture::new();
+    let plan = ExecPlan {
+        shell: ExecShellKind::Sh,
+        ..fixture.sandboxed_plan("printf '%s' \"<secret:abcdefghijklmnop>\" > value.txt")
+    };
+    let output = fixture
+        .run_with_secrets(&plan, &secret_values("sandboxed \"value\" $(id)"))
+        .await;
+    assert!(output.failure.is_none(), "{output:?}");
+    assert_eq!(
+        fixture.read("value.txt").as_deref(),
+        Some("sandboxed \"value\" $(id)")
+    );
 }

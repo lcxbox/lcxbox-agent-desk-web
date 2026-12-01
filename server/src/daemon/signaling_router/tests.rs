@@ -78,6 +78,7 @@ async fn make_ctx() -> RouterContext {
         file_recovery_authority: None,
         manager_credential_link: None,
         exec_pty_link: None,
+        receives_secrets: false,
         outbound_tx,
         settings,
         settings_coordinator: Arc::clone(&settings_coordinator),
@@ -146,6 +147,7 @@ mod agent;
 mod exec_confirm;
 mod exec_edge;
 mod exec_lifecycle;
+mod exec_secrets;
 mod remote_display;
 mod routing;
 

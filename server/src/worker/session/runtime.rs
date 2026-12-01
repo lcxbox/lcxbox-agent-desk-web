@@ -3316,10 +3316,11 @@ impl WorkerSession {
                                         // Snapshot roots are scanned before the
                                         // spawn and after the command ends; the
                                         // scans are not part of its timeout.
-                                        let outcome = snapshots
+                                        let mut outcome = snapshots
                                             .run(&payload.plan, payload.file_recovery.clone(), &sandbox, |started, launch| {
                                                 crate::worker::exec::execute_plan_cancellable(
                                                     &payload.plan,
+                                                    &payload.secrets,
                                                     launch,
                                                     move |report| {
                                                         if matches!(report, desk_ipc_protocol::message::ExecSpawnReport::Started { .. }) {
@@ -3346,6 +3347,12 @@ impl WorkerSession {
                                             .await;
                                         // Nothing is still running to report on.
                                         heartbeat.abort();
+                                        // A changed path naming a secret value
+                                        // must not leave the worker either.
+                                        crate::worker::exec_secrets::scrub_file_changes(
+                                            &mut outcome,
+                                            &payload.secrets,
+                                        );
                                         let result = desk_agent_protocol::exec::ExecResultPayload {
                                             exec_request_id: payload.plan.exec_request_id,
                                             outcome,

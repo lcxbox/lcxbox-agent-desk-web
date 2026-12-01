@@ -111,6 +111,7 @@ fn run(fixture: &Fixture, plan: &ExecPlan) -> ExecOutput {
         .unwrap();
     match runtime.block_on(execute_plan_cancellable(
         plan,
+        &Default::default(),
         ExecLaunch::Sandboxed(prepared),
         |_| {},
         None,
@@ -442,6 +443,7 @@ fn a_root_still_being_prepared_is_a_retryable_refusal() {
         .unwrap();
     let outcome = runtime.block_on(execute_plan_cancellable(
         &plan("cmd.exe", &["/c", "echo"], None),
+        &Default::default(),
         ExecLaunch::Refused(SandboxError::Preparing),
         |_| {},
         None,

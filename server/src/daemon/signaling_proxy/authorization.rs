@@ -82,7 +82,12 @@ pub(super) fn gate_authz_frame(
     };
     let wrapper: AuthorizedControlPayload<serde_json::Value> = match serde_json::from_value(raw) {
         Ok(w) => w,
-        Err(e) => return AuthzGateOutcome::Drop(format!("malformed authz wrapper: {e}")),
+        Err(e) => {
+            return AuthzGateOutcome::Drop(format!(
+                "malformed authz wrapper: {}",
+                crate::daemon::frame_decode::json_error_summary(&e)
+            ));
+        }
     };
 
     if let Err(e) = wrapper

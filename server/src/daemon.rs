@@ -7,6 +7,7 @@ pub mod exec_capacity;
 pub mod exec_ledger;
 pub mod exec_pty_carrier;
 pub(crate) mod file_recovery_authority;
+pub(crate) mod frame_decode;
 #[cfg(target_os = "linux")]
 pub mod linux_exec_pty;
 #[cfg(target_os = "linux")]
