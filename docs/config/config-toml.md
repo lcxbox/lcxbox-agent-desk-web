@@ -263,6 +263,19 @@ The file contains API keys. Public settings responses still return only whether 
 `desk_signal.db` retains sessions, tasks, permissions, probes and usage; `model-metrics.sqlite` retains metric records and runtime watermarks. During development, stop the service and manually rebuild incompatible runtime databases. The new format does not read, convert or migrate old configuration tables. Settings already saved in `config.toml` survive a database rebuild. Imported skills (platform and personal) are stored in `desk_signal.db` because packages can be large; after a rebuild, import them again.
 
 
+## Secret encryption `[secret_store]` {#secret-store}
+
+`key` encrypts [secrets you enter](/features/ai-diagnostics#owner-secrets). It is the base64 encoding of 32 bytes. The service generates it on first start and writes it to this file; no settings page or API shows or changes it, and no environment variable overrides it.
+
+- If the value is not the base64 encoding of 32 bytes, the configuration is refused and the service does not start.
+- If the value is removed or replaced, the service uses a new key, previously saved secrets can no longer be decrypted, and commands that use them ask for the secret to be entered again.
+- Encrypted secrets are stored in `desk_signal.db`. Anyone with both this file and the database can decrypt saved secrets, so protect backups and file permissions accordingly.
+
+```toml
+[secret_store]
+key = "<generated on first start>"
+```
+
 ## Recommended Development Config
 
 ```toml
