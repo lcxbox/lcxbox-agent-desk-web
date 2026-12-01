@@ -1043,6 +1043,73 @@ pub(super) fn pep_policy_checks(
     None
 }
 
+/// PEP checks for owner secrets on an agentic plan. The central host releases
+/// values only for a non-interactive bash, sh or PowerShell script that the
+/// owner or the approval AI decided on, over a connection that declared it
+/// may carry them; the device checks the same again before any value reaches
+/// a worker:
+///
+/// - the placeholders appear only in the script (the last argument), never in
+///   the program, another argument or the working directory;
+/// - the script follows the center's quoting rules for its shell;
+/// - the referenced set equals the released set, so every placeholder gets
+///   its value and no unreferenced value travels further;
+/// - the plan is not a PTY or native plan, and its wire authorization is an
+///   AI review or a per-action decision;
+/// - this connection declared it may carry secrets.
+pub(super) fn pep_secret_checks(
+    plan: &ExecPlan,
+    secrets: &desk_agent_protocol::edge_exec::SecretValues,
+    receives_secrets: bool,
+) -> Option<String> {
+    use desk_diagnose_core::redaction::user_secrets::mentions_secret;
+    use desk_diagnose_core::secret_admission::{ScriptShell, admit_script};
+
+    let script = plan.argv.last().map(String::as_str).unwrap_or_default();
+    let outside_script = mentions_secret(&plan.program)
+        || plan.argv[..plan.argv.len().saturating_sub(1)]
+            .iter()
+            .any(|arg| mentions_secret(arg))
+        || plan.cwd.as_deref().is_some_and(mentions_secret);
+    if !outside_script && !mentions_secret(script) && secrets.is_empty() {
+        return None;
+    }
+    if outside_script {
+        return Some("pep_rejected:secret_outside_script".to_string());
+    }
+    if plan.io_mode.is_pty() {
+        return Some("pep_rejected:secret_interactive".to_string());
+    }
+    let shell = match plan.shell {
+        desk_agent_protocol::exec::ExecShellKind::Bash
+        | desk_agent_protocol::exec::ExecShellKind::Sh => ScriptShell::Posix,
+        desk_agent_protocol::exec::ExecShellKind::Powershell => ScriptShell::PowerShell,
+        desk_agent_protocol::exec::ExecShellKind::Native => {
+            return Some("pep_rejected:secret_native_command".to_string());
+        }
+    };
+    if !matches!(
+        plan.authorization,
+        desk_agent_protocol::exec::ExecAuthorization::AiReviewed
+            | desk_agent_protocol::exec::ExecAuthorization::PerAction
+    ) {
+        return Some("pep_rejected:secret_authorization".to_string());
+    }
+    let refs = match admit_script(script, shell) {
+        Ok(refs) => refs,
+        Err(_) => return Some("pep_rejected:secret_shell_syntax".to_string()),
+    };
+    if refs.into_iter().collect::<std::collections::BTreeSet<_>>()
+        != secrets.0.keys().map(String::as_str).collect()
+    {
+        return Some("pep_rejected:secret_set_mismatch".to_string());
+    }
+    if !receives_secrets {
+        return Some("pep_rejected:secrets_not_receivable".to_string());
+    }
+    None
+}
+
 /// Re-validate a trusted-central-sealed **agentic** [`ExecPlan`] by re-running the
 /// shared command classifier over the daemon-only `validation_input` envelope.
 /// Returns the model-safe rejection reason on the first failure, or `None` when

@@ -23,7 +23,7 @@
 //! unit-tested with a deterministic host→IP map (including a domain that "rebinds"
 //! to an internal address) without touching the network.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::rc::Rc;
 
 use actix_tls::connect::Resolve;
@@ -145,10 +145,54 @@ impl Resolve for TransportGuardResolver {
     }
 }
 
+/// Whether an upstream connection dialed to `ip` may carry owner secret values.
+///
+/// Only the device knows which address it actually dialed and whether the link
+/// is encrypted, so it declares this per dial attempt and the central host
+/// releases a value only to a connection that declared it:
+///
+/// - a TLS scheme (`wss`) always may;
+/// - a loopback address always may: the traffic never leaves the machine;
+/// - plaintext to a private IPv4 range (RFC 1918) or an IPv6 ULA only when the
+///   owner turned `allow_lan_plaintext` on;
+/// - plaintext to anything else (public, CGNAT) never may, and the metadata
+///   floor (including IPv4 and IPv6 link-local) never may under any scheme.
+pub fn receives_secrets(ip: IpAddr, scheme_is_tls: bool, allow_lan_plaintext: bool) -> bool {
+    if desk_utils::ssrf::classify_address(ip) == desk_utils::ssrf::AddressClass::AlwaysBlock {
+        return false;
+    }
+    if scheme_is_tls {
+        return true;
+    }
+    match ip.to_canonical() {
+        IpAddr::V4(v4) if v4.is_loopback() => true,
+        IpAddr::V6(v6) if v6.is_loopback() => true,
+        IpAddr::V4(v4) => v4.is_private() && allow_lan_plaintext,
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00 && allow_lan_plaintext,
+    }
+}
+
+/// An actix `Resolve` that returns exactly one address for any host: the
+/// candidate one dial attempt has fixed. The URL keeps the original host name,
+/// so the `Host` header and TLS server name stay unchanged.
+#[derive(Clone, Copy, Debug)]
+pub struct PinnedResolver(pub SocketAddr);
+
+impl Resolve for PinnedResolver {
+    fn lookup<'a>(
+        &'a self,
+        _host: &'a str,
+        _port: u16,
+    ) -> LocalBoxFuture<'a, Result<Vec<SocketAddr>, Box<dyn std::error::Error>>> {
+        let addr = self.0;
+        Box::pin(async move { Ok(vec![addr]) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     /// A fake resolver returning a fixed address set for any host, so a "domain"
     /// can be made to resolve to an internal / public / metadata address.
@@ -336,5 +380,86 @@ mod tests {
             },
         );
         assert!(g.lookup("internal.example", 443).await.is_err());
+    }
+
+    #[test]
+    fn secret_declaration_follows_the_dialed_address_and_scheme() {
+        let v4 = |a, b, c, d| IpAddr::V4(Ipv4Addr::new(a, b, c, d));
+        let ula: IpAddr = "fd12:3456::1".parse().unwrap();
+        let v6_link_local: IpAddr = "fe80::1".parse().unwrap();
+        let aws_v6_metadata: IpAddr = "fd00:ec2::254".parse().unwrap();
+        let mapped_private: IpAddr = "::ffff:192.168.1.10".parse().unwrap();
+        // (address, wss, plain ws with the switch off, plain ws with it on)
+        let cases = [
+            (v4(203, 0, 113, 7), true, false, false),
+            (v4(127, 0, 0, 1), true, true, true),
+            (IpAddr::V6(Ipv6Addr::LOCALHOST), true, true, true),
+            (v4(10, 1, 2, 3), true, false, true),
+            (v4(172, 16, 0, 9), true, false, true),
+            (v4(192, 168, 1, 10), true, false, true),
+            (mapped_private, true, false, true),
+            (ula, true, false, true),
+            // CGNAT is not the owner's LAN.
+            (v4(100, 64, 0, 1), true, false, false),
+            (v4(169, 254, 1, 1), false, false, false),
+            (v4(169, 254, 169, 254), false, false, false),
+            (v6_link_local, false, false, false),
+            (aws_v6_metadata, false, false, false),
+        ];
+        for (ip, tls, plain_off, plain_on) in cases {
+            assert_eq!(receives_secrets(ip, true, false), tls, "{ip} wss");
+            assert_eq!(receives_secrets(ip, true, true), tls, "{ip} wss, switch on");
+            assert_eq!(receives_secrets(ip, false, false), plain_off, "{ip} ws");
+            assert_eq!(
+                receives_secrets(ip, false, true),
+                plain_on,
+                "{ip} ws, switch on"
+            );
+        }
+    }
+
+    /// A pinned dial reaches exactly the fixed address while the request keeps
+    /// the URL's host name.
+    #[actix_web::test]
+    async fn a_pinned_dial_reaches_the_fixed_address_with_the_original_host() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = actix_web::rt::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut chunk).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            let _ = stream
+                .write_all(b"HTTP/1.1 204 No Content\r\ncontent-length: 0\r\n\r\n")
+                .await;
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let tcp = actix_tls::connect::Connector::new(actix_tls::connect::Resolver::custom(
+            PinnedResolver(addr),
+        ))
+        .service();
+        let client = awc::Client::builder()
+            .connector(awc::Connector::new().connector(tcp))
+            .finish();
+        let response = client
+            .get(format!("http://signal.example:{}/", addr.port()))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .expect("the pinned address answers");
+        assert_eq!(response.status().as_u16(), 204);
+        let request = server.await.unwrap().to_ascii_lowercase();
+        assert!(
+            request.contains(&format!("host: signal.example:{}", addr.port())),
+            "{request}"
+        );
     }
 }

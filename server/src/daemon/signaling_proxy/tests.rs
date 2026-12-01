@@ -592,6 +592,7 @@ pub(super) async fn make_router_ctx() -> (RouterContext, broadcast::Sender<Strin
         file_recovery_authority: None,
         manager_credential_link: None,
         exec_pty_link: None,
+        receives_secrets: false,
         outbound_tx: outbound_tx.clone(),
         settings,
         settings_coordinator: Arc::clone(&settings_coordinator),
@@ -1324,6 +1325,38 @@ fn edge_exec_gate_denies_a_malformed_wrapper() {
     }
 }
 
+/// A malformed wrapper's receipt and drop reason name the decode failure's
+/// category and position, never a value from the frame.
+#[test]
+fn a_malformed_wrapper_never_echoes_frame_content() {
+    let frame = |signaling_type| {
+        SignalingModel::new(
+            "a1",
+            signaling_type,
+            None,
+            None,
+            Some(serde_json::json!({
+                "authz": "sk-private-value",
+                "inner": {"secrets": {"abcdefghijklmnop": "sk-private-value"}},
+            })),
+            None,
+        )
+    };
+    match gate_edge_exec_frame(frame(SignalingType::ExecuteEdgePlan), "dev-1", NOW) {
+        EdgeExecGateOutcome::Denied { reason, .. } => {
+            assert!(reason.contains("malformed_wrapper:data error"), "{reason}");
+            assert!(!reason.contains("sk-private-value"), "{reason}");
+        }
+        other => panic!("expected Denied, got {other:?}"),
+    }
+    match gate_optional_central_wrapper(frame(SignalingType::InvokeRemoteTool), "dev-1", NOW) {
+        AuthzGateOutcome::Drop(reason) => {
+            assert!(!reason.contains("sk-private-value"), "{reason}");
+        }
+        _ => panic!("expected Drop"),
+    }
+}
+
 #[test]
 fn edge_exec_gate_drops_an_uncorrelatable_request() {
     // No request_id → no result can be attributed → drop.
@@ -1926,4 +1959,146 @@ fn a_physical_mode_restore_without_a_connection_is_not_forwarded() {
         model.signaling_type as i32,
         SignalingType::DisplaySettingsChanged as i32
     );
+}
+
+fn addr(text: &str) -> std::net::SocketAddr {
+    text.parse().unwrap()
+}
+
+/// The registration a connection reports follows the address it dialed and
+/// the scheme; only the private-plaintext case depends on the switch.
+#[test]
+fn registration_declares_secrets_for_the_dialed_address() {
+    let mut settings = Settings::default();
+    let declared = |settings: &Settings, ip: &str, tls: bool| {
+        connection_loop::RegistrationMetadata::current(settings, ip.parse().unwrap(), tls)
+            .receives_secrets
+    };
+    for allow in [false, true] {
+        settings.ai_policy.allow_secrets_over_lan_plain_ws = allow;
+        assert!(declared(&settings, "203.0.113.7", true));
+        assert!(declared(&settings, "127.0.0.1", false));
+        assert!(declared(&settings, "::1", false));
+        assert_eq!(declared(&settings, "192.168.1.10", false), allow);
+        assert_eq!(declared(&settings, "fd00:1::5", false), allow);
+        assert!(!declared(&settings, "203.0.113.7", false));
+        assert!(!declared(&settings, "169.254.10.1", false));
+        assert!(!declared(&settings, "fe80::1", false));
+        assert!(!declared(&settings, "169.254.169.254", true));
+    }
+
+    // Flipping the switch moves the registration of a private plaintext
+    // connection, which then reconnects; an encrypted one is unaffected.
+    let off = Settings::default();
+    let mut on = Settings::default();
+    on.ai_policy.allow_secrets_over_lan_plain_ws = true;
+    let lan: std::net::IpAddr = "10.0.0.8".parse().unwrap();
+    assert_ne!(
+        connection_loop::RegistrationMetadata::current(&off, lan, false),
+        connection_loop::RegistrationMetadata::current(&on, lan, false)
+    );
+    assert_eq!(
+        connection_loop::RegistrationMetadata::current(&off, lan, true),
+        connection_loop::RegistrationMetadata::current(&on, lan, true)
+    );
+}
+
+/// A host name resolving to several addresses: each attempt registers the
+/// declaration of the one address it dials, recomputed on fallback.
+#[actix_web::test]
+async fn each_dial_attempt_declares_for_its_own_address() {
+    let mut settings = Settings::default();
+    settings.ai_policy.allow_secrets_over_lan_plain_ws = true;
+    let settings = SharedSettings::from(settings);
+    let candidates = [
+        addr("192.168.1.10:80"),
+        addr("203.0.113.7:80"),
+        addr("10.0.0.8:80"),
+    ];
+    let mut attempts = Vec::new();
+    let dialed = connection_loop::dial_first_candidate(
+        &settings,
+        &candidates,
+        false,
+        |addr, registration| {
+            attempts.push((addr, registration.receives_secrets));
+            let reachable = addr == candidates[2];
+            async move {
+                if reachable {
+                    Ok("connected")
+                } else {
+                    Err("refused".to_string())
+                }
+            }
+        },
+    )
+    .await
+    .expect("the third candidate connects");
+    assert_eq!(
+        attempts,
+        [
+            (candidates[0], true),
+            (candidates[1], false),
+            (candidates[2], true)
+        ]
+    );
+    assert_eq!(dialed.0, "connected");
+    assert_eq!(dialed.1, candidates[2]);
+    assert!(dialed.2.receives_secrets);
+
+    let none = connection_loop::dial_first_candidate(&settings, &candidates, false, |_, _| async {
+        Err::<(), _>("refused".to_string())
+    })
+    .await;
+    assert!(none.is_none());
+}
+
+#[test]
+fn the_dial_target_keeps_the_host_and_default_ports() {
+    assert_eq!(
+        connection_loop::dial_host_and_port("wss://signal.example/api/desk/signaling").unwrap(),
+        ("signal.example".to_string(), 443)
+    );
+    assert_eq!(
+        connection_loop::dial_host_and_port("ws://[::1]:5174/api").unwrap(),
+        ("[::1]".to_string(), 5174)
+    );
+    assert_eq!(
+        connection_loop::dial_host_and_port("ws://10.0.0.8/x").unwrap(),
+        ("10.0.0.8".to_string(), 80)
+    );
+}
+
+/// A saved AI policy wakes the registration check at once, long before the
+/// periodic tick would.
+#[actix_web::test]
+async fn a_saved_ai_policy_rechecks_the_registration_without_the_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = Arc::new(SharedSettings::from(Settings::for_test_config(
+        &dir.path().join("config"),
+    )));
+    let coordinator =
+        crate::model::settings_coordinator::SettingsCoordinator::from_settings(shared).await;
+    let mut changes = coordinator.subscribe_ai_policy();
+    let mut tick = tokio::time::interval(Duration::from_secs(3600));
+    // The interval's first tick is immediate; the next is an hour away.
+    tick.tick().await;
+    let recheck = connection_loop::registration_recheck(&mut tick, &mut changes);
+    tokio::pin!(recheck);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut recheck)
+            .await
+            .is_err(),
+        "nothing changed yet"
+    );
+    coordinator
+        .commit(|settings| {
+            settings.ai_policy.allow_secrets_over_lan_plain_ws = true;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), recheck)
+        .await
+        .expect("the save wakes the check");
 }

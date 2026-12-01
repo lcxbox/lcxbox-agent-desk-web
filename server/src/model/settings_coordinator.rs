@@ -85,6 +85,11 @@ pub struct SettingsCoordinator {
     /// awaiting anything — gates run on the hot path of every remote command.
     policy: StdRwLock<PolicySnapshot>,
     policy_events: watch::Sender<PolicySnapshot>,
+    /// Ticks after every commit that moved the AI execution policy. The
+    /// upstream connections recheck their registration on it at once, so a
+    /// change that withdraws a connection's secret declaration takes effect
+    /// without waiting for their periodic comparison.
+    ai_policy_events: watch::Sender<()>,
     /// Where a committed policy is published. Bound once the worker manager
     /// exists; before that (and in a host that never runs one) a commit is
     /// durable and live but has nobody to notify.
@@ -110,6 +115,7 @@ impl SettingsCoordinator {
             settings,
             policy: StdRwLock::new(initial_policy),
             policy_events,
+            ai_policy_events: watch::channel(()).0,
             worker_manager: OnceLock::new(),
             commit_lock: TokioMutex::new(()),
         }
@@ -139,6 +145,11 @@ impl SettingsCoordinator {
 
     pub fn subscribe_policy(&self) -> watch::Receiver<PolicySnapshot> {
         self.policy_events.subscribe()
+    }
+
+    /// Changes once per commit that moved the AI execution policy.
+    pub fn subscribe_ai_policy(&self) -> watch::Receiver<()> {
+        self.ai_policy_events.subscribe()
     }
 
     pub fn seq(&self) -> u64 {
@@ -293,7 +304,7 @@ impl SettingsCoordinator {
         F: FnOnce(&mut Settings) -> Result<(), DeskError>,
         E: FnOnce(&Settings),
     {
-        let (outcome, published, application_policy, label_idle_moved, durability) = {
+        let (outcome, published, application_policy, label_idle_moved, ai_policy_moved, durability) = {
             let mut live = self.settings.write().await;
             let mut candidate = live.clone();
             change(&mut candidate)?;
@@ -333,6 +344,7 @@ impl SettingsCoordinator {
             let durability = candidate.save_with_status()?;
 
             let locale_moved = candidate.system.locale != live.system.locale;
+            let ai_policy_moved = candidate.ai_policy != live.ai_policy;
             let label_idle_moved = (candidate.ai_policy.windows_sandbox_label_idle_minutes()
                 != live.ai_policy.windows_sandbox_label_idle_minutes())
             .then(|| candidate.ai_policy.windows_sandbox_label_idle_minutes());
@@ -374,6 +386,7 @@ impl SettingsCoordinator {
                 policy_changed.then_some(snapshot),
                 application_policy,
                 label_idle_moved,
+                ai_policy_moved,
                 durability,
             )
             // The settings write guard drops here, before anything is sent to
@@ -382,6 +395,9 @@ impl SettingsCoordinator {
             // take them in the opposite order and the two could deadlock.
         };
 
+        if ai_policy_moved {
+            self.ai_policy_events.send_replace(());
+        }
         if let Some(snapshot) = published {
             self.policy_events.send_replace(snapshot.clone());
             self.publish(snapshot).await;
@@ -1106,5 +1122,43 @@ mod tests {
             .unwrap();
 
         assert!(outcome.policy_changed);
+    }
+
+    /// Saving the AI execution policy tells the upstream connections at once;
+    /// a commit that leaves it alone does not.
+    #[tokio::test]
+    async fn an_ai_policy_commit_notifies_the_upstream_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let coordinator = coordinator_at(&dir.path().join("config"));
+        let mut changes = coordinator.subscribe_ai_policy();
+
+        coordinator
+            .commit(|settings| {
+                settings.system.locale = Some("en-US".to_string());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(!changes.has_changed().unwrap());
+
+        coordinator
+            .commit(|settings| {
+                settings.ai_policy.allow_secrets_over_lan_plain_ws = true;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
+
+        // Saving the same value again is no change.
+        coordinator
+            .commit(|settings| {
+                settings.ai_policy.allow_secrets_over_lan_plain_ws = true;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(!changes.has_changed().unwrap());
     }
 }

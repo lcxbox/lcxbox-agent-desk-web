@@ -20,6 +20,7 @@
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use desk_agent_protocol::edge_exec::SecretValues;
 use desk_agent_protocol::exec::{ExecIoMode, ExecPlan};
 use desk_agent_protocol::native_diagnostic::{DiagnosticStage, NativeDiagnostic};
 use desk_agent_protocol::{
@@ -134,7 +135,14 @@ pub async fn execute_plan_reporting(
     plan: &ExecPlan,
     on_spawn: impl FnOnce(ExecSpawnReport),
 ) -> AgentOutcome {
-    execute_plan_cancellable(plan, ExecLaunch::Unrestricted, on_spawn, None).await
+    execute_plan_cancellable(
+        plan,
+        &SecretValues::default(),
+        ExecLaunch::Unrestricted,
+        on_spawn,
+        None,
+    )
+    .await
 }
 
 /// As [`execute_plan_reporting`], but stoppable through `cancel`.
@@ -144,12 +152,18 @@ pub async fn execute_plan_reporting(
 /// command did start: how much of its effect landed before it was stopped is not
 /// something the host can know, and reporting either extreme would be a guess.
 ///
+/// `secrets` holds the values of the owner secrets the script references; the
+/// command receives them through its environment (see
+/// [`crate::worker::exec_secrets`]) and its reported output carries their
+/// placeholders instead.
+///
 /// `launch` says whether the command runs in the write sandbox. A sandboxed
 /// command leads a new session (no controlling terminal) instead of only a
 /// new process group, and its prepared restriction is kept until the process
 /// tree was reclaimed. A refused launch never spawns.
 pub(crate) async fn execute_plan_cancellable(
     plan: &ExecPlan,
+    secrets: &SecretValues,
     launch: ExecLaunch,
     on_spawn: impl FnOnce(ExecSpawnReport),
     cancel: Option<watch::Receiver<bool>>,
@@ -279,6 +293,7 @@ pub(crate) async fn execute_plan_cancellable(
         }
     };
 
+    let secret_launch = crate::worker::exec_secrets::render(plan, secrets);
     let started = Instant::now();
     // A sandboxed Windows command whose launcher did not confirm the start
     // may still have run (plan 6.5.3): reported as started, with this cause.
@@ -293,9 +308,11 @@ pub(crate) async fn execute_plan_cancellable(
                     &mut report,
                 );
             };
-            let parts = prepared.windows_launch();
+            let mut parts = prepared.windows_launch();
+            parts.add_environment(&secret_launch.environment);
             let job = job.0 as usize;
-            let sealed = plan.clone();
+            let mut sealed = plan.clone();
+            sealed.argv = secret_launch.argv.clone();
             match tokio::task::spawn_blocking(move || {
                 crate::worker::exec_sandbox::spawn_windows(parts, &sealed, job)
             })
@@ -319,18 +336,24 @@ pub(crate) async fn execute_plan_cancellable(
                         not(any(target_os = "linux", target_os = "macos")),
                         allow(unused_mut)
                     )]
-                    let mut cmd = prepared.pipe_command(&plan.program, &plan.argv);
+                    let mut cmd = prepared.pipe_command(&plan.program, &secret_launch.argv);
                     #[cfg(any(target_os = "linux", target_os = "macos"))]
                     containment.apply_new_session(&mut cmd);
                     cmd
                 }
                 _ => {
                     let mut cmd = Command::new(&plan.program);
-                    cmd.args(&plan.argv);
+                    cmd.args(&secret_launch.argv);
                     containment.apply(&mut cmd);
                     cmd
                 }
             };
+            cmd.envs(
+                secret_launch
+                    .environment
+                    .iter()
+                    .map(|(name, value)| (name, value)),
+            );
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -523,8 +546,22 @@ pub(crate) async fn execute_plan_cancellable(
     }
     let stdout_overflowed = out_capture.total > out_cap || !out_capture.eof;
     let stderr_overflowed = err_capture.total > err_cap || !err_capture.eof;
-    let out_bytes = out_capture.bytes;
-    let err_bytes = err_capture.bytes;
+    // Owner secret values go back to their placeholders on the raw bytes,
+    // before the lossy text conversion, the redactor and the final cut. Only a
+    // capture that really lost bytes (or never reached EOF) may end in a cut
+    // value; one that merely read into the margin holds the whole stream.
+    let out_incomplete = out_capture.dropped_bytes() || !out_capture.eof;
+    let err_incomplete = err_capture.dropped_bytes() || !err_capture.eof;
+    let out_bytes = crate::worker::exec_secrets::restore_placeholders(
+        out_capture.bytes,
+        secrets,
+        out_incomplete,
+    );
+    let err_bytes = crate::worker::exec_secrets::restore_placeholders(
+        err_capture.bytes,
+        secrets,
+        err_incomplete,
+    );
 
     let duration_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
 
@@ -647,6 +684,13 @@ struct Capture {
     total: usize,
     eof: bool,
     error: Option<std::io::Error>,
+}
+
+impl Capture {
+    /// Whether the stream produced more than was retained.
+    fn dropped_bytes(&self) -> bool {
+        self.total > self.bytes.len()
+    }
 }
 async fn read_into<R: AsyncRead + Unpin>(
     reader: &mut Option<R>,
@@ -898,6 +942,7 @@ mod tests {
                 30_000,
                 4096,
             ),
+            &SecretValues::default(),
             ExecLaunch::Unrestricted,
             |_| {},
             Some(watcher),
@@ -931,6 +976,7 @@ mod tests {
         cancel.cancel();
         let outcome = execute_plan_cancellable(
             &plan("sleep 30", 30_000, 4096),
+            &SecretValues::default(),
             ExecLaunch::Unrestricted,
             |_| {},
             Some(cancel.subscribe()),
@@ -966,8 +1012,14 @@ mod tests {
         p.shell = ExecShellKind::Powershell;
 
         let started = Instant::now();
-        let outcome =
-            execute_plan_cancellable(&p, ExecLaunch::Unrestricted, |_| {}, Some(watcher)).await;
+        let outcome = execute_plan_cancellable(
+            &p,
+            &SecretValues::default(),
+            ExecLaunch::Unrestricted,
+            |_| {},
+            Some(watcher),
+        )
+        .await;
         assert!(
             matches!(&outcome, AgentOutcome::Ok(OperationOutput::Exec(o)) if o.failure.as_ref().is_some_and(|e| e.kind == AgentErrorKind::Cancelled)),
             "expected a cancellation, got {outcome:?}"
@@ -989,6 +1041,7 @@ mod tests {
         drop(cancel);
         let outcome = execute_plan_cancellable(
             &plan("echo hi", 5_000, 4096),
+            &SecretValues::default(),
             ExecLaunch::Unrestricted,
             |_| {},
             Some(watcher),
@@ -1111,6 +1164,7 @@ mod tests {
         let output = exec_output(
             execute_plan_cancellable(
                 &plan("echo must-not-run", 5000, 4096),
+                &SecretValues::default(),
                 ExecLaunch::Unrestricted,
                 |report| assert!(matches!(report, ExecSpawnReport::Failed { .. })),
                 Some(cancelled.subscribe()),
@@ -1132,6 +1186,7 @@ mod tests {
         let output = exec_output(
             execute_plan_cancellable(
                 &plan(script, 5000, 4096),
+                &SecretValues::default(),
                 ExecLaunch::Unrestricted,
                 |_| {},
                 Some(stop.subscribe()),

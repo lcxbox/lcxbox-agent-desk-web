@@ -39,7 +39,12 @@ pub(super) fn gate_optional_central_wrapper(
     };
     let wrapper: AuthorizedControlPayload<serde_json::Value> = match serde_json::from_value(raw) {
         Ok(w) => w,
-        Err(e) => return AuthzGateOutcome::Drop(format!("malformed authz wrapper: {e}")),
+        Err(e) => {
+            return AuthzGateOutcome::Drop(format!(
+                "malformed authz wrapper: {}",
+                crate::daemon::frame_decode::json_error_summary(&e)
+            ));
+        }
     };
 
     if let Err(e) = wrapper
@@ -111,7 +116,10 @@ pub(super) fn gate_edge_exec_frame(
         Err(e) => {
             return EdgeExecGateOutcome::Denied {
                 request_id,
-                reason: format!("pep_rejected:authz:malformed_wrapper:{e}"),
+                reason: format!(
+                    "pep_rejected:authz:malformed_wrapper:{}",
+                    crate::daemon::frame_decode::json_error_summary(&e)
+                ),
             };
         }
     };

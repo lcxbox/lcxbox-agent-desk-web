@@ -225,3 +225,29 @@ fn raw_call_arguments_are_parsed_once() {
         Err(SecretAdmissionError::UnknownSecret)
     );
 }
+
+#[test]
+fn a_script_is_admitted_on_its_own_with_its_references() {
+    let p = placeholder();
+    let other = format!("<secret:{OTHER}>");
+    assert_eq!(
+        admit_script(
+            &format!("curl -u \"me:{p}\" \"{other}\""),
+            ScriptShell::Posix
+        ),
+        Ok(vec![REF, OTHER])
+    );
+    assert_eq!(
+        admit_script(&format!("Invoke-X -Token {p}"), ScriptShell::PowerShell),
+        Ok(vec![REF])
+    );
+    assert_eq!(
+        admit_script(&format!("echo {p}"), ScriptShell::Posix),
+        Err(SecretAdmissionError::UnsafeShellSyntax)
+    );
+    assert_eq!(
+        admit_script("echo \"<secret:short>\"", ScriptShell::Posix),
+        Err(SecretAdmissionError::Malformed)
+    );
+    assert_eq!(admit_script("echo plain", ScriptShell::Posix), Ok(vec![]));
+}

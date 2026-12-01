@@ -285,6 +285,7 @@ pub async fn run_signaling_proxy(
         file_recovery_authority: None,
         manager_credential_link: None,
         exec_pty_link: None,
+        receives_secrets: false,
         outbound_tx: outbound_tx.clone(),
         settings: settings.clone(),
         settings_coordinator: Arc::clone(&settings_coordinator),

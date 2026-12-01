@@ -98,21 +98,6 @@ pub(super) async fn maintain_proxy_connection(
     // grant, so the restriction is enforced per session rather than per link.
     let remote_desk_type = RemoteDeskTypeEnum::Server;
 
-    let (
-        advertised_ai_command_runtime_ms,
-        advertised_exec_pty_capabilities,
-        advertised_ai_agent_settings,
-    ) = {
-        let settings = settings.read().await;
-        (
-            settings
-                .ai_policy
-                .max_command_runtime_seconds
-                .saturating_mul(1_000),
-            crate::worker::exec_pty::effective_capabilities(&settings.ai_policy),
-            settings.ai_agent,
-        )
-    };
     let shells = crate::exec_shells::available_exec_shells();
     log::info!("[agent-exec] verified available shells: {:?}", shells);
     let peer = SignalingPeer {
@@ -131,34 +116,35 @@ pub(super) async fn maintain_proxy_connection(
             client_id,
             exec_capabilities: HostExecCapabilities {
                 available_exec_shells: shells,
-                exec_pty: advertised_exec_pty_capabilities.exec_pty,
-                exec_pty_elevation: advertised_exec_pty_capabilities.exec_pty_elevation,
-                max_ai_command_runtime_ms: Some(advertised_ai_command_runtime_ms),
-                receives_secrets: false,
+                ..Default::default()
             },
-            ai_agent_settings: advertised_ai_agent_settings,
+            ai_agent_settings: Default::default(),
         }),
     };
-    let report_query = peer
-        .to_query_string()
-        .map_err(|_| "Failed to encode peer report")?;
     let credential_query = serde_urlencoded::to_string([("token", auth_token.as_str())])
         .map_err(|_| "Failed to encode signaling credential")?;
-    let version_query = format!("{report_query}&{credential_query}");
 
     let mut root_store = RootCertStore::empty();
     for cert in load_native_certs().expect("could not load platform certs") {
         root_store.add(cert).unwrap();
     }
-    // Guard the outbound dial at connect time: the metadata floor is always
-    // blocked, and a plaintext (`ws://`) scheme to a public address is refused when
-    // `require_secure_signaling` is on. The scheme is fixed for this dial, so bake
-    // it into the resolver — no second lookup that could rebind. `allow_private` is
-    // always true here: signaling legitimately reaches LAN / loopback targets.
-    // Normalize the URL exactly as the dial does and guard the (possibly literal)
-    // target before connecting. Returns the cleaned URL that will be dialed.
+    let tls_config = Arc::new(
+        ClientConfig::builder()
+            .with_root_certificates(Arc::new(root_store))
+            .with_no_client_auth(),
+    );
+    // Guard the outbound dial: the metadata floor is always blocked, and a
+    // plaintext (`ws://`) scheme to a public address is refused when
+    // `require_secure_signaling` is on. Normalize the URL exactly as the dial
+    // does and guard the (possibly literal) target first, then resolve once
+    // through the guard. Each attempt dials one fixed candidate, so the secret
+    // declaration it registers describes exactly the address it reaches; a
+    // fallback to the next candidate registers that candidate's declaration.
+    // `allow_private` is always true here: signaling legitimately reaches LAN /
+    // loopback targets.
     let url_clean = guard_and_clean_signaling_url(&signaling_url, require_secure_signaling)?;
     let scheme_is_tls = signaling_scheme_is_tls(&url_clean);
+    let (target_host, target_port) = dial_host_and_port(&url_clean)?;
     let guard = crate::transport_guard::TransportGuardResolver::system(
         crate::transport_guard::TransportPolicy {
             allow_private: true,
@@ -166,41 +152,62 @@ pub(super) async fn maintain_proxy_connection(
             enforce_public_tls: require_secure_signaling,
         },
     );
-    let tcp =
-        actix_tls::connect::Connector::new(actix_tls::connect::Resolver::custom(guard)).service();
-    let client = Client::builder()
-        .connector(
-            Connector::new()
-                .connector(tcp)
-                .timeout(Duration::from_secs(10))
-                .rustls_0_23(Arc::new(
-                    ClientConfig::builder()
-                        .with_root_certificates(Arc::new(root_store))
-                        .with_no_client_auth(),
-                )),
-        )
-        .finish();
-
-    let connect_url = if url_clean.contains('?') {
-        format!("{url_clean}&{version_query}")
-    } else {
-        format!("{url_clean}?{version_query}")
-    };
+    let candidates = actix_tls::connect::Resolve::lookup(&guard, &target_host, target_port)
+        .await
+        .map_err(|error| format!("signaling target refused: {error}"))?;
 
     info!(
         "[Proxy] Connecting to: {}",
         redact_token_in_url(&signaling_url)
     );
-    debug!(
-        "[Proxy] Dial endpoint: {}",
-        redact_token_in_url(&connect_url)
-    );
-
-    let (_resp, framed) = client
-        .ws(&connect_url)
-        .connect()
-        .await
-        .map_err(|_| "WebSocket connect failed".to_string())?;
+    let dialed = dial_first_candidate(
+        &settings,
+        &candidates,
+        scheme_is_tls,
+        |addr, registration| {
+            let mut peer = peer.clone();
+            let credential_query = &credential_query;
+            let url_clean = &url_clean;
+            let tls_config = tls_config.clone();
+            async move {
+                registration.apply(&mut peer);
+                let report_query = peer
+                    .to_query_string()
+                    .map_err(|_| "Failed to encode peer report".to_string())?;
+                let connect_url = if url_clean.contains('?') {
+                    format!("{url_clean}&{report_query}&{credential_query}")
+                } else {
+                    format!("{url_clean}?{report_query}&{credential_query}")
+                };
+                debug!(
+                    "[Proxy] Dial endpoint: {}",
+                    redact_token_in_url(&connect_url)
+                );
+                let tcp = actix_tls::connect::Connector::new(actix_tls::connect::Resolver::custom(
+                    crate::transport_guard::PinnedResolver(addr),
+                ))
+                .service();
+                let client = Client::builder()
+                    .connector(
+                        Connector::new()
+                            .connector(tcp)
+                            .timeout(Duration::from_secs(10))
+                            .rustls_0_23(tls_config),
+                    )
+                    .finish();
+                let (_resp, framed) = client
+                    .ws(&connect_url)
+                    .connect()
+                    .await
+                    .map_err(|_| "WebSocket connect failed".to_string())?;
+                Ok(framed)
+            }
+        },
+    )
+    .await;
+    let Some((framed, dialed_addr, advertised_registration)) = dialed else {
+        return Err("WebSocket connect failed".into());
+    };
 
     info!(
         "[Proxy] Connected to {}",
@@ -246,6 +253,7 @@ pub(super) async fn maintain_proxy_connection(
             }
         },
         manager_credential_link: manager_credential_link.clone(),
+        receives_secrets: advertised_registration.receives_secrets,
         exec_pty_link: Some(crate::daemon::exec_pty_carrier::ExecPtyLinkContext {
             registry: exec_pty_carriers.as_ref().clone(),
             link_id: pty_link_id,
@@ -271,6 +279,7 @@ pub(super) async fn maintain_proxy_connection(
     remote_access_reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut agent_capability_reconcile = tokio::time::interval(Duration::from_secs(2));
     agent_capability_reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut ai_policy_changes = router_ctx.settings_coordinator.subscribe_ai_policy();
     let mut remote_access_commands = if remote_access_central_link != RemoteAccessCentralLink::None
     {
         router_ctx
@@ -677,33 +686,20 @@ pub(super) async fn maintain_proxy_connection(
             }
 
             // These values are registration metadata used by the central model
-            // schema and plan sealer. Reconnect all upstreams when the locally
-            // authoritative settings change so new work never observes stale
-            // connection-time capabilities.
-            _ = agent_capability_reconcile.tick() => {
-                let (current_runtime_ms, current_pty_capabilities, current_ai_agent) = {
+            // schema, the plan sealer and the secret release. Reconnect when the
+            // locally authoritative settings change so new work never observes
+            // stale connection-time capabilities. A saved AI policy is checked at
+            // once; the timer is the backstop for every other change.
+            _ = registration_recheck(&mut agent_capability_reconcile, &mut ai_policy_changes) => {
+                let current_registration = {
                     let settings = settings.read().await;
-                    (
-                        settings
-                            .ai_policy
-                            .max_command_runtime_seconds
-                            .saturating_mul(1_000),
-                        crate::worker::exec_pty::effective_capabilities(&settings.ai_policy),
-                        settings.ai_agent,
-                    )
+                    RegistrationMetadata::current(&settings, dialed_addr.ip(), scheme_is_tls)
                 };
-                if current_runtime_ms != advertised_ai_command_runtime_ms
-                    || current_pty_capabilities != advertised_exec_pty_capabilities
-                    || current_ai_agent != advertised_ai_agent_settings
-                {
+                if current_registration != advertised_registration {
                     info!(
-                        "[agent-exec] registration metadata changed from {}ms/{:?}/agent={:?} to {}ms/{:?}/agent={:?}; reconnecting {}",
-                        advertised_ai_command_runtime_ms,
-                        advertised_exec_pty_capabilities,
-                        advertised_ai_agent_settings,
-                        current_runtime_ms,
-                        current_pty_capabilities,
-                        current_ai_agent,
+                        "[agent-exec] registration metadata changed from {:?} to {:?}; reconnecting {}",
+                        advertised_registration,
+                        current_registration,
                         redact_token_in_url(&signaling_url)
                     );
                     let _ = sink.send(awc::ws::Message::Close(None)).await;
@@ -738,4 +734,102 @@ pub(super) async fn maintain_proxy_connection(
     } else {
         ProxyConnectionOutcome::Closed
     })
+}
+
+/// The registration values the central host holds for one connection: the
+/// limits and capabilities the model schema and plan sealer read, and whether
+/// the connection may carry owner secret values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RegistrationMetadata {
+    ai_command_runtime_ms: u32,
+    exec_pty: crate::worker::exec_pty::ExecPtyCapabilities,
+    ai_agent: desk_agent_protocol::ai_agent::AiAgentSettings,
+    pub(super) receives_secrets: bool,
+}
+
+impl RegistrationMetadata {
+    /// The values the current settings give a connection dialed to `dialed`.
+    pub(super) fn current(
+        settings: &crate::model::settings::Settings,
+        dialed: std::net::IpAddr,
+        scheme_is_tls: bool,
+    ) -> Self {
+        Self {
+            ai_command_runtime_ms: settings
+                .ai_policy
+                .max_command_runtime_seconds
+                .saturating_mul(1_000),
+            exec_pty: crate::worker::exec_pty::effective_capabilities(&settings.ai_policy),
+            ai_agent: settings.ai_agent,
+            receives_secrets: crate::transport_guard::receives_secrets(
+                dialed,
+                scheme_is_tls,
+                settings.ai_policy.allow_secrets_over_lan_plain_ws,
+            ),
+        }
+    }
+
+    /// Write these values into the registration `peer` reports.
+    fn apply(&self, peer: &mut SignalingPeer) {
+        if let Some(server) = peer.server.as_mut() {
+            server.exec_capabilities.exec_pty = self.exec_pty.exec_pty;
+            server.exec_capabilities.exec_pty_elevation = self.exec_pty.exec_pty_elevation;
+            server.exec_capabilities.max_ai_command_runtime_ms = Some(self.ai_command_runtime_ms);
+            server.exec_capabilities.receives_secrets = self.receives_secrets;
+            server.ai_agent_settings = self.ai_agent;
+        }
+    }
+}
+
+/// Resolve when the registration should be compared again: on the periodic
+/// tick, or at once when a commit moved the AI execution policy.
+pub(super) async fn registration_recheck(
+    tick: &mut tokio::time::Interval,
+    ai_policy_changes: &mut watch::Receiver<()>,
+) {
+    tokio::select! {
+        _ = tick.tick() => {}
+        Ok(()) = ai_policy_changes.changed() => {}
+    }
+}
+
+/// The host and port a cleaned signaling URL dials; `ws` and `wss` default to
+/// 80 and 443.
+pub(super) fn dial_host_and_port(url: &str) -> Result<(String, u16), String> {
+    let parsed = url::Url::parse(url).map_err(|_| "invalid signaling url".to_string())?;
+    let host = parsed
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| "signaling url has no host".to_string())?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| "signaling url has no port".to_string())?;
+    Ok((host.to_string(), port))
+}
+
+/// Try each candidate address in order until one attempt connects. Every
+/// attempt fixes its own address and registers the metadata the current
+/// settings give that address, so a fallback to the next candidate registers
+/// that candidate's own secret declaration.
+pub(super) async fn dial_first_candidate<T, F, Fut>(
+    settings: &SharedSettings,
+    candidates: &[std::net::SocketAddr],
+    scheme_is_tls: bool,
+    mut attempt: F,
+) -> Option<(T, std::net::SocketAddr, RegistrationMetadata)>
+where
+    F: FnMut(std::net::SocketAddr, RegistrationMetadata) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    for &addr in candidates {
+        let registration = {
+            let settings = settings.read().await;
+            RegistrationMetadata::current(&settings, addr.ip(), scheme_is_tls)
+        };
+        match attempt(addr, registration).await {
+            Ok(connected) => return Some((connected, addr, registration)),
+            Err(error) => debug!("[Proxy] dial attempt failed: {error}"),
+        }
+    }
+    None
 }

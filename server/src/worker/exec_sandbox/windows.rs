@@ -259,6 +259,14 @@ pub(crate) struct LaunchParts {
     temp_dir: PathBuf,
 }
 
+impl LaunchParts {
+    /// Add variables to the command's environment block, such as the owner
+    /// secret values its script references.
+    pub(crate) fn add_environment(&mut self, variables: &[(String, String)]) {
+        self.environment.extend(variables.iter().cloned());
+    }
+}
+
 /// Start `plan` through the launcher inside `job` (the execution's
 /// containment job, as a raw handle value). Blocking.
 pub(crate) fn spawn(parts: LaunchParts, plan: &ExecPlan, job: usize) -> SpawnOutcome {
@@ -379,3 +387,28 @@ pub(crate) fn revoke_all_labels() -> (usize, usize) {
 }
 
 pub(crate) use windows_lease::{set_idle_minutes, worker_app_dir};
+
+#[cfg(test)]
+mod launch_parts_tests {
+    use super::*;
+
+    /// Secret variables join the sandboxed command's environment block next
+    /// to the sandbox's own variables, with the value kept verbatim.
+    #[test]
+    fn secret_variables_join_the_launch_environment() {
+        let mut parts = LaunchParts {
+            environment: vec![("TEMP".to_owned(), "C:\\sandbox-temp".to_owned())],
+            user: "sandbox-user".to_owned(),
+            temp_dir: PathBuf::from("C:\\sandbox-temp"),
+        };
+        parts.add_environment(&[(
+            "DESK_SECRET_ABCDEFGHIJKLMNOP".to_owned(),
+            "pa ss\"$(word)".to_owned(),
+        )]);
+        let block =
+            String::from_utf16(&windows_spawn::environment_block(&parts.environment)).unwrap();
+        let entries: Vec<&str> = block.split('\0').collect();
+        assert!(entries.contains(&"DESK_SECRET_ABCDEFGHIJKLMNOP=pa ss\"$(word)"));
+        assert!(entries.contains(&"TEMP=C:\\sandbox-temp"));
+    }
+}

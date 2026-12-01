@@ -460,6 +460,11 @@ pub struct RouterContext {
     /// The exact upstream WebSocket carrying a prepared one-shot PTY. `None` in
     /// base/test contexts and set per live signaling connection; never durable.
     pub exec_pty_link: Option<crate::daemon::exec_pty_carrier::ExecPtyLinkContext>,
+    /// Whether the current upstream connection declared at registration that
+    /// it may carry owner secret values (see
+    /// [`crate::transport_guard::receives_secrets`]). The PEP refuses a plan
+    /// with secrets on a connection that did not. False in base/test contexts.
+    pub receives_secrets: bool,
     pub outbound_tx: broadcast::Sender<String>,
     pub settings: web::Data<SharedSettings>,
     pub settings_coordinator: Arc<crate::model::settings_coordinator::SettingsCoordinator>,
