@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useId, useRef, useState, type ComponentProps } f
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Keyboard } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/textarea';
+import { SecretAwareTextarea } from './agent-secret-input';
 import { getLocalKeyboardLabels } from '@/lib/keyboard-labels';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 
@@ -59,7 +59,7 @@ function useSendShortcut() {
     return [shortcut, updateShortcut] as const;
 }
 
-type AgentComposerInputProps = ComponentProps<typeof Textarea> & {
+type AgentComposerInputProps = ComponentProps<typeof SecretAwareTextarea> & {
     sendDisabled: boolean;
     onSend?: () => void;
 };
@@ -74,7 +74,7 @@ export const AgentComposerInput = forwardRef<HTMLTextAreaElement, AgentComposerI
         const hint = t(shortcutKeys[shortcut], keyboardLabels.display);
         const accessibleHint = t(shortcutKeys[shortcut], keyboardLabels.description);
         return <>
-            <Textarea {...props} ref={ref}
+            <SecretAwareTextarea {...props} ref={ref}
                 aria-describedby={[props['aria-describedby'], hintId].filter(Boolean).join(' ')}
                 onCompositionStart={event => { composing.current = true; onCompositionStart?.(event); }}
                 onCompositionEnd={event => { composing.current = false; onCompositionEnd?.(event); }}

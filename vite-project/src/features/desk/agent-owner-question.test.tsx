@@ -4,10 +4,16 @@ import { Toaster } from '@/components/ui/toaster';
 import { tMock } from '@/test-utils/i18n-mock';
 import type { OwnerQuestionView } from '@/services/types';
 import { AgentOwnerQuestion } from './agent-owner-question';
+import { resetAgentSecretsAvailability } from './agent-secret-input';
+import { rememberSecretValues } from '@/lib/agent-secret-text';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const respond = vi.hoisted(() => vi.fn());
 vi.mock('@/services/clients', () => ({ respondToOwnerQuestion: respond }));
+const settings = vi.hoisted(() => ({ secretsAvailable: false }));
+vi.mock('./agent-data-api', () => ({
+    getAgentDataSettings: async () => ({ secrets_available: settings.secretsAvailable }),
+}));
 
 const wait: OwnerQuestionView = {
     waitId: 'group-1',
@@ -25,6 +31,90 @@ describe('AgentOwnerQuestion', () => {
     beforeEach(() => {
         respond.mockReset();
         sessionStorage.clear();
+        settings.secretsAvailable = false;
+        resetAgentSecretsAvailability();
+        for (const wait of ['secret-wait', 'edit-wait']) rememberSecretValues(JSON.stringify(['work-1', wait]), new Map());
+    });
+
+    const followUp: OwnerQuestionView = { waitId: 'secret-wait', prompt: { kind: 'follow_up', text: 'Which account?' } };
+    const insertSecret = async (value: string, index = 0) => {
+        // Insert where the caret is: after the typed text.
+        for (const field of screen.getAllByRole('textbox')) {
+            const end = (field as HTMLTextAreaElement).value.length;
+            (field as HTMLTextAreaElement).setSelectionRange(end, end);
+        }
+        fireEvent.click((await screen.findAllByRole('button', { name: 'Insert secret' }))[index]);
+        fireEvent.change(screen.getByLabelText('Secret value'), { target: { value } });
+        fireEvent.click(screen.getByRole('button', { name: 'Insert' }));
+        await waitFor(() => expect(screen.queryByLabelText('Secret value')).not.toBeInTheDocument());
+    };
+    const storage = () => JSON.stringify(Object.fromEntries(Object.keys(sessionStorage).map(key => [key, sessionStorage.getItem(key)])));
+
+    it('shows no insert-secret button when the host cannot store secrets', async () => {
+        render(<AgentOwnerQuestion wait={followUp} session="work-1" refresh={vi.fn()} />);
+        await act(async () => { await Promise.resolve(); });
+        expect(screen.queryByRole('button', { name: 'Insert secret' })).not.toBeInTheDocument();
+    });
+
+    it('sends inserted secrets as numbered markers and keeps values out of browser storage', async () => {
+        settings.secretsAvailable = true;
+        respond.mockRejectedValueOnce(new Error('Connection lost'))
+            .mockResolvedValueOnce({ success: true, data: 'replied' });
+        render(<AgentOwnerQuestion wait={followUp} session="work-1" refresh={vi.fn()} />);
+        const field = screen.getByRole('textbox', { name: 'Which account?' });
+        fireEvent.change(field, { target: { value: 'login as admin with ' } });
+        await insertSecret('s3cret "quoted" $(value)');
+        expect(field).toHaveValue('login as admin with <secret:in1>');
+        expect(screen.getByTestId('secret-highlights')).toHaveTextContent('<secret:in1>');
+        fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
+        await screen.findByRole('alert');
+        expect(respond.mock.calls[0][0]).toEqual({
+            session: 'work-1', waitId: 'secret-wait', clientRequestId: expect.any(String),
+            action: { kind: 'reply', text: 'login as admin with <secret:in1>', secret_inputs: ['s3cret "quoted" $(value)'] },
+        });
+        // Drafts keep the marker, the retry record only the submission identity.
+        expect(storage()).not.toContain('s3cret');
+        const record = JSON.parse(sessionStorage.getItem('ai-agent-draft:' + JSON.stringify(['work-1', 'secret-wait']) + '/submission')!);
+        expect(record).toEqual({ kind: 'reply', id: respond.mock.calls[0][0].clientRequestId });
+        fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
+        await waitFor(() => expect(respond).toHaveBeenCalledTimes(2));
+        expect(respond.mock.calls[1][0]).toEqual(respond.mock.calls[0][0]);
+    });
+
+    it('uses a new submission identity after any edit of a failed answer', async () => {
+        settings.secretsAvailable = true;
+        respond.mockRejectedValueOnce(new Error('Connection lost'))
+            .mockResolvedValueOnce({ success: true, data: 'answered' });
+        render(<AgentOwnerQuestion wait={{ waitId: 'edit-wait', prompt: { kind: 'questions', questions: [{ question: 'Password?' }, { question: 'User?' }] } }}
+            session="work-1" refresh={vi.fn()} />);
+        await insertSecret('first-value');
+        fireEvent.change(screen.getByRole('textbox', { name: 'User?' }), { target: { value: 'root' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await screen.findByRole('alert');
+        expect(respond.mock.calls[0][0].action).toEqual({ kind: 'answer', secret_inputs: ['first-value'],
+            answers: [{ kind: 'text', value: '<secret:in1>' }, { kind: 'text', value: 'root' }] });
+        fireEvent.change(screen.getByRole('textbox', { name: 'User?' }), { target: { value: 'admin' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+        await waitFor(() => expect(respond).toHaveBeenCalledTimes(2));
+        expect(respond.mock.calls[1][0].clientRequestId).not.toBe(respond.mock.calls[0][0].clientRequestId);
+    });
+
+    it('restores a draft after a reload without the secrets whose values were lost', async () => {
+        settings.secretsAvailable = true;
+        const view = render(<AgentOwnerQuestion wait={followUp} session="work-1" refresh={vi.fn()} />);
+        fireEvent.change(screen.getByRole('textbox'), { target: { value: 'use ' } });
+        await insertSecret('lost-on-reload');
+        expect(screen.getByRole('textbox')).toHaveValue('use <secret:in1>');
+        view.unmount();
+        // A remount in the same page keeps the value in memory.
+        const again = render(<AgentOwnerQuestion wait={followUp} session="work-1" refresh={vi.fn()} />);
+        expect(screen.getByRole('textbox')).toHaveValue('use <secret:in1>');
+        again.unmount();
+        // A reload loses memory: the marker without a value is removed.
+        rememberSecretValues(JSON.stringify(['work-1', 'secret-wait']), new Map());
+        render(<AgentOwnerQuestion wait={followUp} session="work-1" refresh={vi.fn()} />);
+        expect(screen.getByRole('textbox')).toHaveValue('use ');
+        expect(screen.queryByTestId('secret-highlights')).not.toBeInTheDocument();
     });
 
     it('submits one complete response in question order after answering out of order', async () => {

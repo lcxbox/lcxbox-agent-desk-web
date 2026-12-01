@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, WrapText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { SecretText } from '@/components/secret-placeholder';
 
 function payload(text: string, format: 'auto' | 'text') {
     if (format === 'auto') {
@@ -38,7 +39,8 @@ function highlight(text: string) {
             ? 'text-sky-700 dark:text-sky-300' : 'text-emerald-700 dark:text-emerald-300')
             : /^(true|false|null)$/.test(token) ? 'text-violet-700 dark:text-violet-300'
                 : /^-?\d/.test(token) ? 'text-amber-700 dark:text-amber-300' : undefined;
-        return color ? <span key={index} className={color}>{token}</span> : token;
+        const shown = token.includes('<secret:') ? <SecretText key={index} text={token} /> : token;
+        return color ? <span key={index} className={color}>{shown}</span> : shown;
     });
 }
 
@@ -52,7 +54,7 @@ export function AgentCodeBlock({ text, label, format = 'auto', testId }: {
     const [wrap, setWrap] = useState(false);
     const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
     const value = useMemo(() => payload(text, format), [text, format]);
-    const content = useMemo(() => value.json ? highlight(value.text) : value.text, [value]);
+    const content = useMemo(() => value.json ? highlight(value.text) : <SecretText text={value.text} />, [value]);
     useEffect(() => {
         if (copyState === 'idle') return;
         const timer = setTimeout(() => setCopyState('idle'), 2000);

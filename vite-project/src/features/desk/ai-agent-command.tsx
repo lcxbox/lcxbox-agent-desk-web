@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { SecretText } from '@/components/secret-placeholder';
 import { CommandSnapshotNotice, validSnapshotNotice, type SnapshotNotice } from './agent-command-changes';
 import { CommandSandboxNotice, sandboxMatchesSnapshot, validCommandSandbox, type CommandSandbox } from './agent-command-sandbox';
 
@@ -42,7 +43,7 @@ export function CommandConfirmationCard({ value }: { value: CommandReview }) {
             <p>{t(value.executionBasis === 'owner_blocklist_only'
                 ? 'pages.aiAgent.commandFreeformWarning'
                 : 'pages.aiAgent.commandOneShot')}</p>
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2">{value.command}</pre>
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2"><SecretText text={value.command} /></pre>
             <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1">
                 <dt>{t('pages.aiAgent.commandShell')}</dt><dd>{value.shell}</dd>
                 <dt>{t('pages.aiAgent.commandCwd')}</dt><dd className="break-all">{value.cwd ?? t('pages.aiAgent.commandDefaultCwd')}</dd>

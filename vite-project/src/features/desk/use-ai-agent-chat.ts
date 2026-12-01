@@ -55,6 +55,18 @@ const SNAPSHOT_TIMEOUT_MS = 30_000;
 const REVEAL_PAGE_LIMIT = 5;
 type MessagePage = { hasMore: boolean; nextBeforeMessageId: string | null };
 const REQUEST_QUEUE_PATH = '/api/my/ai-agent-session/requests';
+/**
+ * Waits before resending an input the host asked to retry (it was still
+ * deciding about the same message). About a minute in total; afterwards the
+ * outcome is reported as unknown.
+ */
+export const DELIVERY_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000];
+const DELIVERY_RETRY_WINDOW_MS = 75_000;
+
+/** Whether an intake error asks the browser to resend the same input. */
+export function isDeliveryRetry(error: AiAgentEvent['error']): boolean {
+    return error?.error_code === deskErrorCodeEnum.ACTION_NEED_RETRY && error.retryable === true;
+}
 
 export type AiAgentMessage = {
     citations?: AgentCitation[];
@@ -486,7 +498,14 @@ export function useAiAgentChat({
     const pendingDelivery = useRef<{
         id: string; question: string; conversation: string; requestId: string;
         payload: Record<string, unknown>; sentAt: number;
+        /** Resends the host asked for, and when it first asked. */
+        hostRetries?: { count: number; since: number };
     } | null>(null);
+    const deliveryRetryTimer = useRef<number | null>(null);
+    const clearDeliveryRetry = useCallback(() => {
+        if (deliveryRetryTimer.current !== null) window.clearTimeout(deliveryRetryTimer.current);
+        deliveryRetryTimer.current = null;
+    }, []);
     const deliveryFailure = useRef<string | null>(null);
     // A rejected approval stays visible while its card is still pending; a
     // snapshot refresh of that pending state must not hide why it failed.
@@ -512,15 +531,16 @@ export function useAiAgentChat({
         const order = snapshotRequestOrder.current;
         patchSentInput(item => item.id === pending.id && item.confirmedOrder === undefined, () => ({ confirmedOrder: order }));
         setAcceptedInput({ id: pending.id, question: pending.question });
+        clearDeliveryRetry();
         pendingDelivery.current = null;
         deliveryFailure.current = null;
         setDeliveryState(null);
-    }, [patchSentInput]);
+    }, [clearDeliveryRetry, patchSentInput]);
     useEffect(() => {
         if (deliveryState !== 'sending') return;
         const timer = window.setInterval(() => {
             const pending = pendingDelivery.current;
-            if (pending && Date.now() - pending.sentAt >= 15_000) {
+            if (pending && deliveryRetryTimer.current === null && Date.now() - pending.sentAt >= 15_000) {
                 console.warn('[agent-input] receipt timeout', { messageId: pending.id, requestId: pending.requestId });
                 setDeliveryState('unconfirmed');
             }
@@ -1153,6 +1173,7 @@ export function useAiAgentChat({
         historyWindow.current = null;
         olderRequest.current = null;
         setContextCompressing(false);
+        clearDeliveryRetry();
         pendingDelivery.current = null;
         deliveryFailure.current = null;
         setDeliveryState(null);
@@ -1301,7 +1322,8 @@ export function useAiAgentChat({
 
     useEffect(() => () => {
         if (contextTimer.current !== null) window.clearTimeout(contextTimer.current);
-    }, []);
+        clearDeliveryRetry();
+    }, [clearDeliveryRetry]);
 
     useEffect(() => subscribe((message: SignalingMessage) => {
         // Inbound frames name this client's own signaling connection; an
@@ -1430,6 +1452,35 @@ export function useAiAgentChat({
             void loadSnapshot(selected);
             return;
         }
+        if (currentSubmission && event.kind === 'error' && event.seq <= 1 && !stopPending.current
+            && isDeliveryRetry(event.error)) {
+            // The host is still deciding about this same input: keep the
+            // payload and both ids, and check for a receipt before resending.
+            const retries = pending.hostRetries ?? { count: 0, since: Date.now() };
+            pending.hostRetries = { count: retries.count + 1, since: retries.since };
+            const delay = DELIVERY_RETRY_DELAYS_MS[retries.count];
+            clearDeliveryRetry();
+            if (delay === undefined || Date.now() - retries.since + delay > DELIVERY_RETRY_WINDOW_MS) {
+                const unknown = translate.current('pages.aiAgent.deliveryOutcomeUnknown');
+                deliveryFailure.current = unknown;
+                pendingDelivery.current = null;
+                setDeliveryState(null);
+                removeSentInputs(item => item.id === pending.id);
+                if (activeRequest.current === pending.requestId) {
+                    activeRequest.current = null;
+                    activeRequestAck.current = null;
+                    setRemoteActive(false);
+                }
+                setError(unknown);
+                if (!activeRequest.current && !snapshotActiveRequest.current) setStatus('error');
+                return;
+            }
+            deliveryRetryTimer.current = window.setTimeout(() => {
+                deliveryRetryTimer.current = null;
+                if (pendingDelivery.current === pending) void resendDelivery.current(pending);
+            }, delay);
+            return;
+        }
         if (currentSubmission && !pending.payload.start_goal
             && event.kind === 'error' && event.seq <= 1 && !stopPending.current) {
             const failure = agentErrorMessage(translate.current, event.error?.error_code,
@@ -1546,7 +1597,7 @@ export function useAiAgentChat({
                 if (conversationId.current) void loadSnapshot(conversationId.current);
                 break;
         }
-    }), [acknowledgeDelivery, loadRequestQueue, loadSnapshot, patchSentInput, refreshTimeline, rememberQueueStream, removeSentInputs, subscribe]);
+    }), [acknowledgeDelivery, clearDeliveryRetry, loadRequestQueue, loadSnapshot, patchSentInput, refreshTimeline, rememberQueueStream, removeSentInputs, subscribe]);
 
     const ensureConversation = useCallback(() => {
         if (!conversationId.current) {
@@ -1727,6 +1778,7 @@ export function useAiAgentChat({
         previousCompletedGoalId: string | null = null,
         selectedIssues: IssueSelection[] = [],
         requestTargetRefs = targetRefs,
+        secretInputs: readonly string[] = [],
     ) => {
         const trimmed = question.trim();
         if (!trimmed || hydrating || historyRestoreFailed || approvalInitializing || contextRequest.current
@@ -1788,6 +1840,8 @@ export function useAiAgentChat({
                 selected_attachment_ids: selectedObjects
                     .map((attachment) => attachment.id),
                 ...(selectedIssues.length ? { selected_issues: selectedIssues.map(issue => ({ ...issue })) } : {}),
+                // Values stay in memory only; the host replaces them with stored placeholders.
+                ...(secretInputs.length ? { secret_inputs: [...secretInputs] } : {}),
             } satisfies AiAgentAsk;
         pendingDelivery.current = { id: clientMessageId, question: trimmed,
             conversation: conversationId.current!, requestId, payload, sentAt: Date.now() };
@@ -1806,13 +1860,12 @@ export function useAiAgentChat({
     }, [attachments, deskId, targetRefs, ensureConversation, sendMessage, sessionTargetReady, hydrating, historyRestoreFailed,
         approvalInitializing, remoteActive, queueOnly, updateSentInputs, patchSentInput]);
 
-    const retryDelivery = useCallback(async () => {
-        const pending = pendingDelivery.current;
-        if (!pending || connected === false || !sessionTargetReady || deliveryState === 'sending') return;
+    /** Look for a receipt of the pending input first; resend it unchanged only without one. */
+    const resendPending = useCallback(async (pending: NonNullable<typeof pendingDelivery.current>) => {
         setDeliveryState('sending');
         pending.sentAt = Date.now();
-        if (queueOnly) await loadRequestQueue(pending.conversation);
-        else await loadSnapshot(pending.conversation);
+        // Before its first snapshot a conversation can only show a queued receipt.
+        if (queueOnly || await loadSnapshot(pending.conversation) === 'missing') await loadRequestQueue(pending.conversation);
         if (pendingDelivery.current !== pending || conversationId.current !== pending.conversation) return;
         if (pending.payload.start_goal) {
             activeRequest.current = pending.requestId;
@@ -1822,7 +1875,16 @@ export function useAiAgentChat({
         try {
             sendMessage(SIGNALING_TYPE_CODE_ASK_AI_AGENT, pending.payload, deskId || undefined, pending.requestId);
         } catch { setDeliveryState('unconfirmed'); }
-    }, [connected, sessionTargetReady, deliveryState, loadSnapshot, loadRequestQueue, queueOnly, sendMessage, deskId]);
+    }, [loadSnapshot, loadRequestQueue, queueOnly, sendMessage, deskId]);
+    const resendDelivery = useRef(resendPending);
+    resendDelivery.current = resendPending;
+
+    const retryDelivery = useCallback(async () => {
+        const pending = pendingDelivery.current;
+        if (!pending || connected === false || !sessionTargetReady || deliveryState === 'sending') return;
+        clearDeliveryRetry();
+        await resendPending(pending);
+    }, [connected, sessionTargetReady, deliveryState, clearDeliveryRetry, resendPending]);
 
     const submitPermissionDecision = useCallback(async (
         request: PermissionRequestDto,
@@ -2187,6 +2249,7 @@ export function useAiAgentChat({
     const reset = useCallback((temporary = false) => {
         temporaryConversationRef.current = temporary;
         setTemporaryConversation(temporary);
+        clearDeliveryRetry();
         pendingDelivery.current = null;
         deliveryFailure.current = null;
         setDeliveryState(null);

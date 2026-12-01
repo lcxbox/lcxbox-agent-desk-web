@@ -26,7 +26,8 @@ export type AiAgentEvent = {
     /** Whether a newly queued input waits behind other work; omitted on replay. */
     main_request_waiting?: boolean | null;
     partial_summary?: string | null;
-    error?: { message?: string | null; error_code?: number | null } | null;
+    /** `retryable` with `ACTION_NEED_RETRY` asks for the same input to be sent again. */
+    error?: { message?: string | null; error_code?: number | null; retryable?: boolean | null } | null;
     tool_name?: string | null;
     tool_arguments_json?: string | null;
     tool_call_id?: string | null;

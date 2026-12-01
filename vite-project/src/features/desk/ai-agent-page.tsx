@@ -1,6 +1,10 @@
 import { AgentOwnerQuestion } from './agent-owner-question';
 import { useOptionalDeviceTarget } from './device-target-context';
 import { readAgentDraft, writeAgentDraft } from './agent-draft';
+import { nextSecretKey, referencedSecretValues, rememberedSecretValues, rememberSecretValues, secretKeysIn, secretMarker,
+    serializeSecretTexts, stripUnknownSecretMarkers } from '@/lib/agent-secret-text';
+import { insertAtSelection, SecretInsertButton, useAgentSecretsAvailable } from './agent-secret-input';
+import { AgentSecrets } from './agent-secrets';
 import { agentModelMissing } from './agent-model-readiness';
 import { devicePath } from './device-target-paths';
 import { AgentGoalProposalControls } from './agent-goal-proposal-controls';
@@ -45,10 +49,10 @@ import { AgentComposerMenu, type AgentMenuSection } from './agent-composer-menu'
 import { AgentComposerStatus } from './agent-composer-status';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { capabilityDescriptionKey } from './agent-capability-copy';
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { BookOpen, Bot, Check, AlertTriangle, ArrowDown, ArrowLeft, CalendarClock, Eye, FolderKey, ListTodo, ListTree, LoaderCircle, Monitor, Paperclip, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
+import { BookOpen, Bot, Check, AlertTriangle, ArrowDown, ArrowLeft, CalendarClock, Eye, FolderKey, KeyRound, ListTodo, ListTree, LoaderCircle, Monitor, Paperclip, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -325,8 +329,26 @@ export function AiAgentWorkspace({
     const providerConfig = provider.data?.data;
     const modelMissing = agentModelMissing(provider);
     const draftScope = personalScope ?? stableDeviceId;
-    const [question, setQuestion] = useState(() => readAgentDraft(draftScope));
-    useEffect(() => writeAgentDraft(draftScope, question), [draftScope, question]);
+    // Inserted secrets: the draft keeps their markers, their values stay in memory.
+    const [question, setQuestion] = useState(() => stripUnknownSecretMarkers(readAgentDraft(draftScope), rememberedSecretValues(draftScope)));
+    const [secretValues, setSecretValues] = useState(() => rememberedSecretValues(draftScope));
+    const secretsAvailable = useAgentSecretsAvailable();
+    const secretKeys = useMemo(() => secretKeysIn([question], secretValues), [question, secretValues]);
+    useEffect(() => {
+        writeAgentDraft(draftScope, question);
+        rememberSecretValues(draftScope, referencedSecretValues([question], secretValues));
+        if (!question && secretValues.size) setSecretValues(new Map());
+    }, [draftScope, question, secretValues]);
+    const secretValuesRef = useRef(secretValues);
+    secretValuesRef.current = secretValues;
+    const [secretsOpen, setSecretsOpen] = useState(false);
+    const insertSecret = (value: string) => {
+        const key = nextSecretKey([question], secretValues);
+        const next = insertAtSelection(question, goalReplyRef.current, secretMarker(key));
+        setQuestion(next.text);
+        setSecretValues(current => new Map(current).set(key, value));
+        return next.caret;
+    };
     const [schedulesOpen, setSchedulesOpen] = useState(false);
     const [taskPanelSession, setTaskPanelSession] = useState<string | null>(null);
     const [attachmentsOpen, setAttachmentsOpen] = useState(false);
@@ -480,7 +502,7 @@ export function AiAgentWorkspace({
     useEffect(() => {
         const accepted = chat.acceptedInput;
         if (!accepted) return;
-        setQuestion(current => current.trim() === accepted.question ? '' : current);
+        setQuestion(current => serializeSecretTexts([current], secretValuesRef.current).texts[0].trim() === accepted.question ? '' : current);
         setStartGoal(false);
         setGoalTargetRef(null);
         setPreviousCompletedGoalId(null);
@@ -496,8 +518,9 @@ export function AiAgentWorkspace({
         event.preventDefault();
         if (sendDisabled) return;
         const selectedContext = featureProfile.object_context ? selectedCapabilityIds : [];
-        chat.start(question, i18n.language, selectedContext, startGoal, previousCompletedGoalId, selectedIssues,
-            startGoal && goalDevice ? [goalDevice.id] : requestDevices.selected.map(device => device.id));
+        const { texts: [text], secretInputs } = serializeSecretTexts([question], secretValues);
+        chat.start(text, i18n.language, selectedContext, startGoal, previousCompletedGoalId, selectedIssues,
+            startGoal && goalDevice ? [goalDevice.id] : requestDevices.selected.map(device => device.id), secretInputs);
     };
 
     const resetConversation = (temporary = false) => {
@@ -652,6 +675,8 @@ export function AiAgentWorkspace({
         { label: t('pages.aiAgent.workspace.resources'), actions: [
             { label: t('pages.aiAgent.attachments.title'), icon: Paperclip,
                 disabled: !chat.sessionId, onSelect: () => setAttachmentsOpen(true) },
+            ...(secretsAvailable ? [{ label: t('pages.aiAgent.secrets.title'), icon: KeyRound,
+                disabled: !chat.sessionId, onSelect: () => setSecretsOpen(true) }] : []),
             ...(hasDevice || personalScope ? [{ label: t('pages.aiAgent.directories.title'), icon: FolderKey,
                 onSelect: () => setDirectorySession(permissionHistoryKey) }] : []),
             ...((hasDevice || personalScope) ? [
@@ -1154,6 +1179,7 @@ export function AiAgentWorkspace({
                             ref={goalReplyRef}
                             sendDisabled={sendDisabled}
                             value={question}
+                            secretKeys={secretKeys}
                             onChange={(event) => setQuestion(event.target.value)}
                             placeholder={t('pages.aiAgent.questionPlaceholder')}
                             disabled={!agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing}
@@ -1166,6 +1192,8 @@ export function AiAgentWorkspace({
                                     onCheckedChange: checked => { setStartGoal(checked); setPreviousCompletedGoalId(null); },
                                     summary: startGoal && goalBudgetPolicy ? <GoalLimitsSummary policy={goalBudgetPolicy} /> : undefined,
                                 } : undefined} />
+                            {secretsAvailable && <SecretInsertButton target={goalReplyRef} count={secretKeys.size} onInsert={insertSecret}
+                                disabled={!agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing} />}
                             {startGoal && personalScope && <DropdownMenu>
                                 <DropdownMenuTrigger asChild><Button type="button" variant="outline" size="sm">
                                     {goalDevice?.name || t('pages.aiAgent.goalSelectDevice')}
@@ -1219,6 +1247,7 @@ export function AiAgentWorkspace({
                         onDismiss={chat.dismissStopConfirmation} onConfirm={chat.confirmStop} />
                     <AgentAttachments sessionId={chat.sessionId} open={attachmentsOpen}
                         onOpenChange={setAttachmentsOpen} showTrigger={false} />
+                    <AgentSecrets sessionId={chat.sessionId} open={secretsOpen} onOpenChange={setSecretsOpen} />
                     <Sheet open={goalDetailsOpen} onOpenChange={setGoalDetailsOpen}>
                         <SheetContent className="w-full overflow-y-auto sm:max-w-xl" onCloseAutoFocus={event => {
                             if (goalComposerRequested.current) {

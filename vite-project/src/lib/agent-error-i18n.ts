@@ -1,6 +1,6 @@
 import type { TFunction } from 'i18next';
 import { deskErrorCodeEnum } from '@/services/types';
-import { deskErrorMessage, type ErrorCodeKeyMap } from '@/lib/desk-error-i18n';
+import { AGENT_SECRET_ERROR_KEYS, deskErrorMessage, type ErrorCodeKeyMap } from '@/lib/desk-error-i18n';
 
 /**
  * Localize an agent error by its machine-readable `error_code`.
@@ -41,6 +41,7 @@ const CODE_TO_KEY: ErrorCodeKeyMap = {
         'pages.agentError.aiContentSafetyUnavailable',
     [deskErrorCodeEnum.AI_CONTENT_SAFETY_IMAGE_UNSUPPORTED]:
         'pages.agentError.aiContentSafetyImageUnsupported',
+    ...AGENT_SECRET_ERROR_KEYS,
 };
 
 /**

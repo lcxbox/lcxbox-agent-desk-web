@@ -3,6 +3,7 @@ import { Fragment, useEffect, useRef, useState, type ComponentProps } from 'reac
 import { matchesAgentMessage, type AgentMessageFocus } from './agent-message-history';
 import { useTranslation } from 'react-i18next';
 import { MarkdownContent } from '@/components/markdown-content';
+import { SecretText } from '@/components/secret-placeholder';
 import { agentCitations } from './agent-data-api';
 import type { ContextNoticeDto } from '@/services/types';
 import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
@@ -79,7 +80,7 @@ export function AgentTranscript({ sessionId, messages, tools, running, evidence 
                 ? <><AgentReasoning text={message.reasoning} />{message.text && <MarkdownContent disableLinks agentSources={agentCitations(message)}>{message.text}</MarkdownContent>}
                     {message.citationsIncomplete && <p className="text-xs text-muted-foreground">{t('pages.aiAgent.memory.citationsIncomplete')}</p>}</>
                 : <p className="whitespace-pre-wrap">{message.id === focusedId && focus?.parts
-                    ? <>{focus.parts.before}<mark className="bg-primary/20 text-foreground">{focus.parts.match}</mark>{focus.parts.after}</> : message.text}</p>}
+                    ? <>{focus.parts.before}<mark className="bg-primary/20 text-foreground">{focus.parts.match}</mark>{focus.parts.after}</> : <SecretText text={message.text} />}</p>}
         </div>}
         <AgentContextNotices sessionId={sessionId} sources={sources}
             notices={notices.filter(notice => noticeMessageId(notice, messages) === message.id)} />
