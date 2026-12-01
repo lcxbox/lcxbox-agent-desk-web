@@ -680,6 +680,11 @@ export type AgentDataSettingsView = {
     */
     policy: AgentDataPolicy;
     /**
+     * @description Whether owner secrets can be inserted: the host has an encryption key.
+     * @type boolean | undefined
+    */
+    secrets_available?: boolean;
+    /**
      * @type object
     */
     settings: AgentDataSettings;
@@ -1075,6 +1080,25 @@ export type AgentProcessingStatus = {
     stored_history_fragments: number;
 };
 
+/**
+ * @description One secret the owner entered in a conversation; never its value.
+*/
+export type AgentSecretView = {
+    /**
+     * @description Unix milliseconds.
+     * @type integer, int64
+    */
+    createdAt: number;
+    /**
+     * @type string
+    */
+    kind: string;
+    /**
+     * @type string
+    */
+    secretRef: string;
+};
+
 export type IssueSelection = {
     /**
      * @type string
@@ -1129,6 +1153,11 @@ export type AiAgentAsk = {
      * @type string
     */
     question: string;
+    /**
+     * @description Values the owner inserted as secrets, referenced in `question` as\n`<secret:in1>`, `<secret:in2>`... in order. The host converts them into\nstored secrets before anything else reads the input.
+     * @type array | undefined
+    */
+    secret_inputs?: string[];
     /**
      * @description Exact durable object attachments frozen for this turn. The server\nresolves these ids from the subject-scoped session and never accepts an\nObjectRef directly from model arguments.
      * @type array | undefined
@@ -6709,6 +6738,11 @@ export type HostExecCapabilities = {
      * @type integer,null, int32
     */
     max_ai_command_runtime_ms?: number | null;
+    /**
+     * @description Whether this connection may carry owner secret values: the device\ndeclares it for the address it actually dialed. Absent means no.
+     * @type boolean | undefined
+    */
+    receives_secrets?: boolean;
 };
 
 export const operationSystemEnumEnum = {
@@ -7109,6 +7143,20 @@ export type CurrentUserDto = {
     user_id?: number | null;
 };
 
+/**
+ * @description Delete one secret of a conversation; its placeholder stops working.
+*/
+export type DeleteAgentSecret = {
+    /**
+     * @type string
+    */
+    secret_ref: string;
+    /**
+     * @type string
+    */
+    session_id: string;
+};
+
 export type DeleteAiAgentSessionBody = {
     /**
      * @type string,null
@@ -7248,6 +7296,11 @@ export const deskErrorCodeEnum = {
     SERVICE_RESTARTING: 114,
     PERMISSION_GROUP_MEMBER_REJECTED: 115,
     AI_AGENT_SUBAGENT_DELETED: 116,
+    AI_SECRET_UNAVAILABLE: 117,
+    AI_SECRET_NOT_FOUND: 118,
+    AI_SECRETS_DISABLED: 119,
+    AI_SECRET_NOT_ALLOWED: 120,
+    AI_SECRET_OVERLAP: 121,
     ACTION_NEED_RETRY: 1001,
     REMOTE_DESK_OFFLINE: 10003,
     TIMEOUT: 10004,
@@ -11185,7 +11238,7 @@ export const ownerQuestionActionKindEnum4 = {
 export type OwnerQuestionActionKindEnum4Key = (typeof ownerQuestionActionKindEnum4)[keyof typeof ownerQuestionActionKindEnum4];
 
 /**
- * @description Interact stops the deadline for an open goal prompt without submitting an answer.\nOnly a host can settle a timeout.
+ * @description Interact stops the deadline for an open goal prompt without submitting an answer.\nOnly a host can settle a timeout.\n\n`secret_inputs` are values the owner inserted as secrets, referenced in the\ntext answers or the reply as `<secret:in1>`, `<secret:in2>`... in order.
 */
 export type OwnerQuestionAction = ({
     /**
@@ -11201,6 +11254,10 @@ export type OwnerQuestionAction = ({
      * @type string
     */
     kind: OwnerQuestionActionKindEnum2Key;
+    /**
+     * @type array | undefined
+    */
+    secret_inputs?: string[];
 } | {
     /**
      * @type string
@@ -11211,6 +11268,10 @@ export type OwnerQuestionAction = ({
      * @type string
     */
     kind: OwnerQuestionActionKindEnum4Key;
+    /**
+     * @type array | undefined
+    */
+    secret_inputs?: string[];
     /**
      * @type string
     */
@@ -12075,7 +12136,7 @@ export type ResetPassword = {
 
 export type RespondToOwnerQuestion = {
     /**
-     * @description Interact stops the deadline for an open goal prompt without submitting an answer.\nOnly a host can settle a timeout.
+     * @description Interact stops the deadline for an open goal prompt without submitting an answer.\nOnly a host can settle a timeout.\n\n`secret_inputs` are values the owner inserted as secrets, referenced in the\ntext answers or the reply as `<secret:in1>`, `<secret:in2>`... in order.
     */
     action: OwnerQuestionAction;
     /**
@@ -12218,6 +12279,11 @@ export type RestResponseAgentDataSettingsView = {
          * @type object
         */
         policy: AgentDataPolicy;
+        /**
+         * @description Whether owner secrets can be inserted: the host has an encryption key.
+         * @type boolean | undefined
+        */
+        secrets_available?: boolean;
         /**
          * @type object
         */
@@ -17884,6 +17950,39 @@ export type RestResponseUserInstructions = {
     success: boolean;
 };
 
+export type RestResponseVecAgentSecretView = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type array | undefined
+    */
+    data?: {
+        /**
+         * @description Unix milliseconds.
+         * @type integer, int64
+        */
+        createdAt: number;
+        /**
+         * @type string
+        */
+        kind: string;
+        /**
+         * @type string
+        */
+        secretRef: string;
+    }[];
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseVecAiAgentWorkbenchView = {
     /**
      * @type integer, int32
@@ -22361,6 +22460,10 @@ export type OpenSignalingHandleQueryParams = {
     */
     ai_agent_enabled?: boolean;
     /**
+     * @type boolean | undefined
+    */
+    receives_secrets?: boolean;
+    /**
      * @description Node credential, accepted only for Server role; omit for Cookie-authenticated browsers
      * @type string | undefined
     */
@@ -24349,6 +24452,35 @@ export type ResumeAiAgentMainRequestsMutationResponse = ResumeAiAgentMainRequest
 export type ResumeAiAgentMainRequestsMutation = {
     Response: ResumeAiAgentMainRequests200;
     Request: ResumeAiAgentMainRequestsMutationRequest;
+    Errors: any;
+};
+
+export type ListAiAgentSecretsQueryParams = {
+    /**
+     * @type string
+    */
+    session_id: string;
+};
+
+export type ListAiAgentSecrets200 = RestResponseVecAgentSecretView;
+
+export type ListAiAgentSecretsQueryResponse = ListAiAgentSecrets200;
+
+export type ListAiAgentSecretsQuery = {
+    Response: ListAiAgentSecrets200;
+    QueryParams: ListAiAgentSecretsQueryParams;
+    Errors: any;
+};
+
+export type DeleteAiAgentSecret200 = RestResponseBool;
+
+export type DeleteAiAgentSecretMutationRequest = DeleteAgentSecret;
+
+export type DeleteAiAgentSecretMutationResponse = DeleteAiAgentSecret200;
+
+export type DeleteAiAgentSecretMutation = {
+    Response: DeleteAiAgentSecret200;
+    Request: DeleteAiAgentSecretMutationRequest;
     Errors: any;
 };
 

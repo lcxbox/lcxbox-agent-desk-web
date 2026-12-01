@@ -69,6 +69,7 @@ export type { DecideAiAgentPermissionMutationKey } from "./aiAgentSessionControl
 export type { DecideAiAgentSkillProposalMutationKey } from "./aiAgentSessionController/useDecideAiAgentSkillProposal.ts";
 export type { DeleteAgentAttachmentsMutationKey } from "./aiAgentSessionController/useDeleteAgentAttachments.ts";
 export type { DeleteAgentImageMutationKey } from "./aiAgentSessionController/useDeleteAgentImage.ts";
+export type { DeleteAiAgentSecretMutationKey } from "./aiAgentSessionController/useDeleteAiAgentSecret.ts";
 export type { DeleteAiAgentSessionMutationKey } from "./aiAgentSessionController/useDeleteAiAgentSession.ts";
 export type { DeleteAiAgentSubagentMutationKey } from "./aiAgentSessionController/useDeleteAiAgentSubagent.ts";
 export type { GetAgentAttachmentQueryKey } from "./aiAgentSessionController/useGetAgentAttachment.ts";
@@ -97,6 +98,8 @@ export type { ListAiAgentIssueSubscriptionsQueryKey } from "./aiAgentSessionCont
 export type { ListAiAgentIssueSubscriptionsSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentIssueSubscriptionsSuspense.ts";
 export type { ListAiAgentMainRequestsQueryKey } from "./aiAgentSessionController/useListAiAgentMainRequests.ts";
 export type { ListAiAgentMainRequestsSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentMainRequestsSuspense.ts";
+export type { ListAiAgentSecretsQueryKey } from "./aiAgentSessionController/useListAiAgentSecrets.ts";
+export type { ListAiAgentSecretsSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentSecretsSuspense.ts";
 export type { ListAiAgentSessionsQueryKey } from "./aiAgentSessionController/useListAiAgentSessions.ts";
 export type { ListAiAgentSessionsSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentSessionsSuspense.ts";
 export type { ListAiAgentSkillProposalsQueryKey } from "./aiAgentSessionController/useListAiAgentSkillProposals.ts";
@@ -534,6 +537,9 @@ export { useDeleteAgentAttachments } from "./aiAgentSessionController/useDeleteA
 export { deleteAgentImageMutationKey } from "./aiAgentSessionController/useDeleteAgentImage.ts";
 export { deleteAgentImageMutationOptions } from "./aiAgentSessionController/useDeleteAgentImage.ts";
 export { useDeleteAgentImage } from "./aiAgentSessionController/useDeleteAgentImage.ts";
+export { deleteAiAgentSecretMutationKey } from "./aiAgentSessionController/useDeleteAiAgentSecret.ts";
+export { deleteAiAgentSecretMutationOptions } from "./aiAgentSessionController/useDeleteAiAgentSecret.ts";
+export { useDeleteAiAgentSecret } from "./aiAgentSessionController/useDeleteAiAgentSecret.ts";
 export { deleteAiAgentSessionMutationKey } from "./aiAgentSessionController/useDeleteAiAgentSession.ts";
 export { deleteAiAgentSessionMutationOptions } from "./aiAgentSessionController/useDeleteAiAgentSession.ts";
 export { useDeleteAiAgentSession } from "./aiAgentSessionController/useDeleteAiAgentSession.ts";
@@ -618,6 +624,12 @@ export { useListAiAgentMainRequests } from "./aiAgentSessionController/useListAi
 export { listAiAgentMainRequestsSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentMainRequestsSuspense.ts";
 export { listAiAgentMainRequestsSuspenseQueryOptions } from "./aiAgentSessionController/useListAiAgentMainRequestsSuspense.ts";
 export { useListAiAgentMainRequestsSuspense } from "./aiAgentSessionController/useListAiAgentMainRequestsSuspense.ts";
+export { listAiAgentSecretsQueryKey } from "./aiAgentSessionController/useListAiAgentSecrets.ts";
+export { listAiAgentSecretsQueryOptions } from "./aiAgentSessionController/useListAiAgentSecrets.ts";
+export { useListAiAgentSecrets } from "./aiAgentSessionController/useListAiAgentSecrets.ts";
+export { listAiAgentSecretsSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentSecretsSuspense.ts";
+export { listAiAgentSecretsSuspenseQueryOptions } from "./aiAgentSessionController/useListAiAgentSecretsSuspense.ts";
+export { useListAiAgentSecretsSuspense } from "./aiAgentSessionController/useListAiAgentSecretsSuspense.ts";
 export { listAiAgentSessionsQueryKey } from "./aiAgentSessionController/useListAiAgentSessions.ts";
 export { listAiAgentSessionsQueryOptions } from "./aiAgentSessionController/useListAiAgentSessions.ts";
 export { useListAiAgentSessions } from "./aiAgentSessionController/useListAiAgentSessions.ts";
