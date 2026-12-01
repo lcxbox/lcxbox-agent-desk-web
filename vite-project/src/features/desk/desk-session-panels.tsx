@@ -5,14 +5,18 @@ import {
     CheckCircle2,
     Info,
     Loader2,
+    MousePointer2,
     SignalHigh,
     SignalLow,
     SignalMedium,
+    Volume2,
+    VolumeX,
     XSquare,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { connectionQuality } from "./connection-quality"
+import { systemAudioStateTranslationKey } from "./desk-session-model"
 import type { LatencyReading } from "./frame-latency"
 import { formatDelayMs } from "./rtc-stats-sample"
 import type { RTCStatsData } from "./use-desk-rtc"
@@ -45,6 +49,56 @@ export function ConnectionQualityBadge({
             <Icon className="h-4 w-4" />
             <span className="hidden sm:inline">{config.label}</span>
         </span>
+    )
+}
+
+const SYSTEM_AUDIO_SILENT_STATES = new Set(["off", "denied", "failed"])
+
+/**
+ * Header status row. Every item keeps its icon; text labels become screen-reader-only
+ * below the `sm` breakpoint and stay available through the item's title.
+ */
+export function DeskSessionStatusBar({
+    hasControl,
+    isConnected,
+    packetLoss,
+    rtt,
+    systemAudioState,
+}: {
+    hasControl: boolean
+    isConnected: boolean
+    packetLoss: number
+    rtt: number
+    systemAudioState: string | null
+}) {
+    const { t } = useTranslation()
+    const controlLabel = t("pages.desk.status.controlling")
+    const audioLabel = systemAudioState === null
+        ? null
+        : t("pages.desk.systemAudioState", { state: t(systemAudioStateTranslationKey(systemAudioState)) })
+    const AudioIcon = systemAudioState !== null && SYSTEM_AUDIO_SILENT_STATES.has(systemAudioState) ? VolumeX : Volume2
+    const connectionLabel = isConnected ? t("pages.desk.status.connected") : t("pages.desk.status.disconnected")
+
+    return (
+        <div className="flex items-center gap-3 sm:gap-4">
+            {hasControl && (
+                <span className="flex items-center gap-1 text-sm font-medium text-blue-500" title={controlLabel}>
+                    <MousePointer2 className="h-4 w-4" />
+                    <span className="sr-only sm:not-sr-only">{controlLabel}</span>
+                </span>
+            )}
+            {audioLabel !== null && (
+                <span className="flex items-center gap-1 text-sm text-muted-foreground" title={audioLabel}>
+                    <AudioIcon className="h-4 w-4" />
+                    <span className="sr-only sm:not-sr-only">{audioLabel}</span>
+                </span>
+            )}
+            {isConnected && <ConnectionQualityBadge packetLoss={packetLoss} rtt={rtt} />}
+            <span className="flex items-center gap-2" title={connectionLabel}>
+                <span className={`h-2 w-2 rounded-full ${isConnected ? "bg-green-500" : "bg-red-500"}`} />
+                <span className="sr-only text-sm text-muted-foreground sm:not-sr-only">{connectionLabel}</span>
+            </span>
+        </div>
     )
 }
 

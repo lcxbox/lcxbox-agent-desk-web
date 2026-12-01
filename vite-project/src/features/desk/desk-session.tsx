@@ -63,15 +63,14 @@ import {
     resolveAdaptiveBitrateForHost,
     shouldOpenConfigDialog,
     shouldShowMediaPipelineOverlay,
-    systemAudioStateTranslationKey,
     type ControlReconnectIntent,
     videoSettingsMayInterrupt,
     waitForVideoPresentation,
 } from "./desk-session-model"
 import {
     ClipboardFallbackToast,
-    ConnectionQualityBadge,
     DeskSessionStats,
+    DeskSessionStatusBar,
     ResolutionStatusToast,
 } from "./desk-session-panels"
 import { DeskControlBar } from "./desk-control-bar"
@@ -1910,26 +1909,14 @@ export default function DeskSession({
                 systemAudioAllowed={restricted.capabilityVisible('allow_system_audio_capture')}
             />
             <div className="flex items-center justify-between border-b p-4">
-                <h2 className="text-lg font-semibold">{t('pages.desk.title')} - {deskId}</h2>
-                <div className="flex items-center gap-4">
-                    {hasControl && (
-                        <div className="text-sm font-medium text-blue-500">{t('pages.desk.status.controlling')}</div>
-                    )}
-                    {systemAudioState && (
-                        <div className="text-sm text-muted-foreground">
-                            {t('pages.desk.systemAudioState', {
-                                state: t(systemAudioStateTranslationKey(systemAudioState.state)),
-                            })}
-                        </div>
-                    )}
-                    {isConnected && (
-                        <ConnectionQualityBadge packetLoss={rtcStats.packetLoss} rtt={rtcStats.rtt} />
-                    )}
-                    <div className="flex items-center gap-2">
-                        <div className={`h-2 w-2 rounded-full ${isConnected ? 'bg-green-500' : 'bg-red-500'}`} />
-                        <span className="text-sm text-muted-foreground">{isConnected ? t('pages.desk.status.connected') : t('pages.desk.status.disconnected')}</span>
-                    </div>
-                </div>
+                <h2 className="text-lg font-semibold">{t('pages.desk.title')}</h2>
+                <DeskSessionStatusBar
+                    hasControl={hasControl}
+                    isConnected={isConnected}
+                    packetLoss={rtcStats.packetLoss}
+                    rtt={rtcStats.rtt}
+                    systemAudioState={systemAudioState?.state ?? null}
+                />
             </div>
             <div className="relative flex-1 bg-black flex items-center justify-center overflow-hidden">
 

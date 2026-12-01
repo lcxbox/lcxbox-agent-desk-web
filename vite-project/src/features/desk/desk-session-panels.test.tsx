@@ -4,7 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { describe, expect, it } from 'vitest';
 import en from '@/locales/en-US/pages';
 import zh from '@/locales/zh-CN/pages';
-import { DeskSessionStats, ResolutionStatusToast } from './desk-session-panels';
+import { DeskSessionStats, DeskSessionStatusBar, ResolutionStatusToast } from './desk-session-panels';
 import type { RTCStatsData } from './use-desk-rtc';
 
 describe('ResolutionStatusToast', () => {
@@ -82,5 +82,40 @@ describe('DeskSessionStats — input latency', () => {
         expect(row('Network (Estimated)')).toHaveTextContent('30 ms');
         expect(row('Receive to Display')).toHaveTextContent('15 ms');
         expect(screen.getByText('Last sample')).toBeInTheDocument();
+    });
+});
+
+describe('DeskSessionStatusBar', () => {
+    it('gives every status an icon and keeps compact labels in titles', async () => {
+        const i18n = createInstance();
+        await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zh } } });
+        const { container } = render(
+            <I18nextProvider i18n={i18n}>
+                <DeskSessionStatusBar hasControl isConnected packetLoss={0} rtt={10} systemAudioState="active" />
+            </I18nextProvider>,
+        );
+
+        for (const label of ['键鼠控制中', '系统音频：采集中', '已连接']) {
+            const item = screen.getByTitle(label);
+            expect(item.querySelector('svg, .rounded-full')).not.toBeNull();
+            const text = screen.getByText(label);
+            expect(text).toHaveClass('sr-only', 'sm:not-sr-only');
+        }
+        expect(screen.getByText('流畅')).toHaveClass('hidden', 'sm:inline');
+        expect(container.querySelector('.lucide-volume-2')).not.toBeNull();
+    });
+
+    it('shows a muted speaker for silent audio states and omits absent statuses', async () => {
+        const i18n = createInstance();
+        await i18n.init({ lng: 'en-US', resources: { 'en-US': { translation: en } } });
+        const { container } = render(
+            <I18nextProvider i18n={i18n}>
+                <DeskSessionStatusBar hasControl={false} isConnected={false} packetLoss={0} rtt={0} systemAudioState="denied" />
+            </I18nextProvider>,
+        );
+
+        expect(container.querySelector('.lucide-volume-x')).not.toBeNull();
+        expect(screen.queryByText('In control')).toBeNull();
+        expect(screen.getByTitle('Disconnected')).toBeInTheDocument();
     });
 });
