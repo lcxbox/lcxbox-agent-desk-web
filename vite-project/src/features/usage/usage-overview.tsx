@@ -4,15 +4,16 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { Activity, Archive } from "lucide-react";
 import { AiAgentIcon } from '@/components/ai-agent-icon';
 
+import { PageTitle } from '@/features/layout/shell-header';
 export function UsageOverview() {
     const { t } = useTranslation();
 
     return (
         <div className="flex flex-col gap-8 p-6 max-w-6xl mx-auto w-full">
             <div>
-                <h2 className="text-2xl font-bold tracking-tight mb-4">
+                <PageTitle as="h2" className="text-2xl font-bold tracking-tight mb-4">
                     {t('pages.usage.overview.title')}
-                </h2>
+                </PageTitle>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     <Link to="/usage/turn" className="block outline-none">
                         <Card className="hover:bg-muted/50 transition-colors h-full cursor-pointer">

@@ -37,6 +37,7 @@ import { TurnRuntimeStatus } from "@/features/settings/turn-runtime-status"
 import { AsyncButton } from "@/components/async-button"
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 
+import { PageTitle } from "@/features/layout/shell-header"
 /**
  * `IP:port`, with IPv6 literals in brackets — the same shape the server binds
  * and advertises. Checked here so a value that would be rejected at startup is
@@ -213,7 +214,7 @@ export function TurnSettings() {
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t('pages.turn.settings.title')}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.turn.settings.title')}</PageTitle>
                 <p className="text-muted-foreground">
                     {t('pages.turn.settings.description')}
                 </p>

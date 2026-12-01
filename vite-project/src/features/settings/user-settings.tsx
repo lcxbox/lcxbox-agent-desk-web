@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input"
 import { useToast } from "@/hooks/use-toast"
 import { useGetCurrentUser } from "@/services/hooks/userController/useGetCurrentUser"
 
+import { PageTitle } from "@/features/layout/shell-header"
 const baseSchema = z.object({
     old_password: z.string(),
     new_password: z.string(),
@@ -75,7 +76,7 @@ export function UserSettings() {
     return (
         <div className="container mx-auto max-w-2xl py-8">
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t('pages.user.settings.title')}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.user.settings.title')}</PageTitle>
                 <p className="text-muted-foreground">
                     {t('pages.user.settings.description')}
                 </p>

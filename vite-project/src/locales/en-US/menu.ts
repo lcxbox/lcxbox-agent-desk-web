@@ -70,6 +70,7 @@ export default {
   'menu.usage.model': 'AI Token Usage',
   'menu.usage.retention': 'Data Retention',
   'menu.desk': 'Desk',
+  'menu.breadcrumb': 'Page location',
   'menu.desk.file-list': 'File List',
   'menu.desk.desk': "Desktop",
   'menu.desk.terminal': "Terminal",

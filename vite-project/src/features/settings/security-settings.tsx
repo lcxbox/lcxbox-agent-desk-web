@@ -17,6 +17,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { querySecuritySettingsQueryKey } from "@/services/hooks/securityController/useQuerySecuritySettings"
 import { mapTimeoutFromSelectValue, mapTimeoutToSelectValue } from "./security-timeout"
 
+import { PageTitle } from "@/features/layout/shell-header"
 const securitySettingsSchema = z.object({
     allow_remote_control: z.boolean().nullable(),
     allow_clipboard_sync: z.boolean().nullable(),
@@ -129,7 +130,7 @@ export function SecuritySettings() {
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t('pages.system.security.title')}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.system.security.title')}</PageTitle>
                 <p className="text-muted-foreground">
                     {t('pages.system.security.description')}
                 </p>

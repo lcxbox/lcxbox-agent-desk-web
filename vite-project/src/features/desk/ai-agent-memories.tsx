@@ -15,6 +15,7 @@ import { agentDataControlId } from './agent-native-ids';
 import { agentDataErrorKey, clearAgentMemories, deleteAgentMemory,
     listAgentMemories, readAgentSource } from './agent-data-api';
 
+import { PageTitle } from '@/features/layout/shell-header';
 type Intent = { kind: 'delete'; operationId: string; memory: MemoryRecord }
     | { kind: 'clear'; operationId: string; generation: number };
 
@@ -90,7 +91,7 @@ export default function AiAgentMemories() {
 
     return <AiAgentHubLayout>
         <div className="flex flex-wrap items-start justify-between gap-3">
-            <h1 className="text-2xl font-semibold">{t('pages.aiAgent.memory.title')}</h1>
+            <PageTitle className="text-2xl font-semibold">{t('pages.aiAgent.memory.title')}</PageTitle>
             <div className="flex flex-wrap gap-2">
                 <Button variant="outline" disabled={loading || saving} onClick={() => { setIntent(null); setSourceId(null); void load(); }}>
                     <RefreshCw className="mr-2 size-4" aria-hidden="true" />{t('pages.aiAgent.memory.refresh')}

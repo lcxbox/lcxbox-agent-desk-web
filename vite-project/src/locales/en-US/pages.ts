@@ -1527,7 +1527,6 @@ export default {
   'pages.modelUsage.column.cacheWrite': 'Cache Write',
   'pages.modelUsage.column.requests': 'Requests',
   'pages.usage.overview.title': 'Usage',
-  'pages.usage.backToOverview': 'Back to Usage Overview',
   'pages.usageRange.preset.24h': 'Last 24h',
   'pages.usageRange.preset.7d': 'Last 7 days',
   'pages.usageRange.preset.30d': 'Last 30 days',
@@ -1723,7 +1722,7 @@ export default {
   'pages.desk.microphoneErrors.deviceUnavailable': 'The microphone is currently unavailable or in use by another application.',
   'pages.desk.microphoneErrors.failed': 'Failed to open the microphone.',
   'pages.desk.microphoneErrors.remotePlaybackFailed': 'The remote device could not play microphone audio.',
-  'pages.desk.title': 'Remote Desk',
+  'pages.desk.title': 'Remote Desktop',
   // Session status shown in the desk header: whether this browser currently holds
   // input control of the remote device, and the media-connection state.
   'pages.desk.status.controlling': 'In control',
@@ -1764,6 +1763,7 @@ export default {
   'pages.deskDashboard.fileManagement': 'File Management',
   'pages.deskDashboard.terminal': 'Terminal',
   'pages.deskDashboard.remoteDesktop': 'Remote Desktop',
+  'pages.deskDashboard.crumb': 'Device details',
   'pages.deskDashboard.notFound': 'Desk Not Found',
   'pages.deskDashboard.notFoundDesc': 'The desk you are looking for does not exist or is offline.',
   'pages.deskDashboard.unnamedConnection': 'Unnamed Connection',
@@ -1821,6 +1821,7 @@ export default {
   'pages.aiAgent.browserSetup.open': 'View steps →',
   'pages.aiAgent.browserSetup.back': 'Back to AI agent',
   'pages.aiAgent.browserSetup.title': 'Connect your browser: setup guide',
+  'pages.aiAgent.browserSetup.crumb': 'Browser setup',
   'pages.aiAgent.browserSetup.intro': 'Setup is only needed for AI browser tasks. Chat and file tasks can continue without it. Complete these four steps, then return to your original conversation.',
   'pages.aiAgent.browserSetup.device': 'Perform these steps in Chrome on the controlled device. If you are at that device, open Chrome directly. Otherwise, open its remote desktop first.',
   'pages.aiAgent.browserSetup.installTitle': 'Install and enable the extension',
@@ -2734,7 +2735,6 @@ export default {
   'pages.settings.overview.scheduleBudgetDescription': 'Set runtime budget limits for independent automatic tasks.',
   'pages.settings.overview.goalBudgetDescription': 'Set runtime budget limits for long-running goals.',
   'pages.settings.overview.contextManagementDescription': 'Choose summary and trimming settings for long conversations.',
-  'pages.settings.backToOverview': 'Back to Settings Overview',
 
   'pages.layout.serviceBanner.title': 'Unlock Full Remote Control',
   'pages.layout.serviceBanner.description': 'Install as a Windows service to enable UAC / lock-screen penetration and unattended access.',

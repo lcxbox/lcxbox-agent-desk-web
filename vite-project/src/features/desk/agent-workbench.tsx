@@ -20,6 +20,7 @@ import { WorkbenchTasks } from './agent-workbench-tasks';
 import { useAiAgentChat } from './use-ai-agent-chat';
 import { useDeskSignaling } from './use-desk-signaling';
 
+import { PageTitle } from '@/features/layout/shell-header';
 const workbenchesKey = ['ai-agent-workbenches'] as const;
 
 /** `issueConnectionsPath` links the subscription tab to the issue connection
@@ -71,7 +72,7 @@ export default function AgentWorkbench({ issueConnectionsPath = '/system/issue-c
 
     return <AiAgentHubLayout>
         <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-2xl font-semibold">{t('pages.aiAgent.workbench.title')}</h1>
+            <PageTitle className="text-2xl font-semibold">{t('pages.aiAgent.workbench.title')}</PageTitle>
             {active && <div className="flex flex-wrap items-center gap-2">
                 <Select value={active.workbenchId} onValueChange={select}>
                     <SelectTrigger className="min-w-40" aria-label={t('pages.aiAgent.workbench.name')}><SelectValue /></SelectTrigger>

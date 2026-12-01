@@ -32,7 +32,7 @@ assert.ok(!/response\.data\.status/.test(login), 'Tauri login must read LoginOut
 
 for (const file of [
     'features/settings/user-settings.tsx',
-    'features/layout/app-sidebar.tsx',
+    'features/layout/use-nav-items.ts',
     'features/auth/require-auth.tsx',
     'features/auth/login-page.tsx',
 ]) {

@@ -22,6 +22,7 @@ import { deskErrorCodeEnum } from "@/services/types"
 import { ServiceUninstallDialog } from "@/features/layout/service-uninstall-dialog"
 import { AsyncButton } from "@/components/async-button"
 
+import { PageTitle } from "@/features/layout/shell-header"
 interface DriverStatus {
     files_available: boolean
     files_dir: string | null
@@ -339,9 +340,9 @@ export function VirtualDisplaySettings() {
     return (
         <div className="container mx-auto max-w-4xl py-8 space-y-6">
             <div>
-                <h1 className="text-3xl font-bold tracking-tight">
+                <PageTitle className="text-3xl font-bold tracking-tight">
                     {t("pages.virtualDisplay.title")}
-                </h1>
+                </PageTitle>
                 <p className="text-muted-foreground">
                     {t(
                         "pages.virtualDisplay.description",

@@ -25,6 +25,7 @@ import { ComputerUseApplicationPolicySettings } from './computer-use-application
 import { ComputerUseCommunicationPolicySettings } from './computer-use-communication-policy';
 import { ComputerUseSwitchesSettings } from './computer-use-switches';
 
+import { PageTitle } from '@/features/layout/shell-header';
 const MIN_CONCURRENT_EXECUTIONS = 1
 const MAX_CONCURRENT_EXECUTIONS = 64
 const MIN_COMMAND_RUNTIME_SECONDS = 10
@@ -235,7 +236,7 @@ export function AiPolicySettings() {
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t("pages.aiPolicy.settings.title")}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t("pages.aiPolicy.settings.title")}</PageTitle>
                 <p className="text-muted-foreground">
                     {t("pages.aiPolicy.settings.description")}
                 </p>

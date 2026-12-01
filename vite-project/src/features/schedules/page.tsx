@@ -24,6 +24,7 @@ import { formatTime, ruleTimes, validTimezone, projectRule } from './time';
 import { RunHistory } from './run-history';
 import { AiAgentHubLayout } from '@/features/desk/ai-agent-hub-layout';
 
+import { PageTitle } from '@/features/layout/shell-header';
 export type ScheduleDevice = { id: string; name: string; connectionId?: string; agentPath?: string };
 type ResumeSource = { conversation: string; device?: string; devices?: string[]; revision: number };
 type Editor = { resume?: ResumeSource; kind: 'create' | 'time' | 'rename' | 'delete' | 'editPrompt' | 'failureThreshold'; task?: ScheduleView; key: string };
@@ -114,7 +115,7 @@ export default function SchedulePage({ devices, loadingDevices = false }: { devi
     for (const task of tasks) if (task.target_device_id && !allDevices.some(d => d.id === task.target_device_id)) allDevices.push({ id: task.target_device_id, name: task.target_device_id });
     return <AiAgentHubLayout>
         <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-xl font-semibold">{t('schedules.title')}</h1>
+            <PageTitle className="text-xl font-semibold">{t('schedules.title')}</PageTitle>
             <div className="flex flex-wrap gap-2">
                 <Button variant="outline" disabled={!available} onClick={() => void load()}><RefreshCw className="mr-2 h-4 w-4" />{t('schedules.refresh')}</Button>
                 {tab === 'conversation_resume' && <Button disabled={!available || loadingDevices || !allDevices.length} onClick={() => setChoosingConversation(true)}>{t('schedules.chooseConversation')}</Button>}

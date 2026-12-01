@@ -12,6 +12,7 @@ import { AgentRetainedConversations } from './agent-retained-conversations';
 import { AiAgentHubLayout } from './ai-agent-hub-layout';
 import { agentDataErrorKey, getAgentDataSettings, searchAgentHistory } from './agent-data-api';
 
+import { PageTitle } from '@/features/layout/shell-header';
 const prefix = 'pages.aiAgent.historySearch.';
 type SearchDraft = { text: string; days: string; kind: string; query: AgentHistorySearchRequest };
 export default function AgentHistorySearch() {
@@ -61,7 +62,7 @@ export default function AgentHistorySearch() {
         return () => { active = false; };
     }, [policyAttempt]);
     return <AiAgentHubLayout>
-        <h1 className="text-2xl font-semibold">{t(`${prefix}title`)}</h1>
+        <PageTitle className="text-2xl font-semibold">{t(`${prefix}title`)}</PageTitle>
         <form className="flex flex-wrap items-end gap-3" onSubmit={event => {
             event.preventDefault(); if (!limits || Array.from(text).length > limits.queryChars) return; const now = Date.now(); const queries = text.trim() ? [text.trim()] : [];
             const query: AgentHistorySearchRequest = { queries, device_ref: null, conversation_id: null, source_kinds: kind === 'all' ? [] : [kind as AgentSourceKind],

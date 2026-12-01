@@ -9,11 +9,10 @@ import {
 } from "lucide-react"
 import { useLocation, Link, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
-import { useQueryServerInfo } from "@/services/hooks/systemController/useQueryServerInfo"
-import { useGetCurrentUser } from "@/services/hooks/userController/useGetCurrentUser"
 import { useLogoutAccount } from "@/services/hooks/authController/useLogoutAccount"
 import { clearAllGrants } from "@/features/desk/session-grant"
-import { buildNavItems, startupModeLabel } from "@/features/layout/sidebar-nav"
+import { startupModeLabel } from "@/features/layout/sidebar-nav"
+import { useNavItems } from "@/features/layout/use-nav-items"
 import { Badge } from "@/components/ui/badge"
 import { useToast } from "@/hooks/use-toast"
 
@@ -50,14 +49,10 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     const location = useLocation()
     const navigate = useNavigate()
     const { toast } = useToast()
-    const { data: serverInfoResp } = useQueryServerInfo()
-    const { data: userResp } = useGetCurrentUser()
+    const { navItems, serverInfo, user } = useNavItems()
     const { mutateAsync: logout } = useLogoutAccount()
     const [logoutPending, setLogoutPending] = React.useState(false)
     const logoutPendingRef = React.useRef(false)
-
-    const serverInfo = serverInfoResp?.data
-    const user = userResp?.data
 
     const handleLogout = async () => {
         if (logoutPendingRef.current) return
@@ -78,16 +73,6 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
             })
         }
     }
-
-    const navItems: any[] = React.useMemo(() => {
-        if (!user || !serverInfo) return [];
-
-        return buildNavItems({
-            access: user.access,
-            targetConnectionId: user.target_connection_id,
-            startupMode: serverInfo.startup_mode,
-        });
-    }, [user, serverInfo]);
 
     return (
         <Sidebar collapsible="icon" {...props}>

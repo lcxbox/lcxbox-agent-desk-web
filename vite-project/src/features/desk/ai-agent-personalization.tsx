@@ -12,6 +12,7 @@ import { agentSettingsErrorKey, getAgentDataSettings, getAgentPersonalization,
     saveAgentDataSettings, saveAgentPersonalization,
     validPersonalization } from './agent-data-api';
 
+import { PageTitle } from '@/features/layout/shell-header';
 const prefix = 'pages.aiAgent.personalization.';
 
 // Server revisions remain the authority. An uncertain write is never retried
@@ -132,7 +133,7 @@ export default function AiAgentPersonalization() {
     const { t } = useTranslation();
     const preferences = usePreference(getAgentDataSettings, writeSettings);
     return <AiAgentHubLayout>
-        <h1 className="text-2xl font-semibold">{t(`${prefix}title`)}</h1>
+        <PageTitle className="text-2xl font-semibold">{t(`${prefix}title`)}</PageTitle>
         <PersonalInstructions maximumBytes={preferences.base?.policy.limits?.memory?.user_instructions_bytes} />
         <AgentDataPreferences value={preferences} />
     </AiAgentHubLayout>;

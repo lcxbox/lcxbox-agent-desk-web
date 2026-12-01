@@ -10,6 +10,7 @@ import { useListConnections } from '@/services/hooks/connectionController/useLis
 import { agentConnections } from '@/features/schedules/agent-paths';
 import { AiAgentHubLayout } from './ai-agent-hub-layout';
 
+import { PageTitle } from '@/features/layout/shell-header';
 type AttentionReason =
     | 'goal_open_approval' | 'permission_approval' | 'decision_approval' | 'owner_question' | 'goal_needs_input'
     | 'goal_budget' | 'goal_stalled' | 'goal_blocked' | 'goal_deadline_soon' | 'subagent_result' | 'issue_reply_needs_attention';
@@ -108,7 +109,7 @@ export default function AiAgentAttentionPage() {
         <AiAgentHubLayout>
             <div className="flex items-center justify-between gap-3">
                 <div>
-                    <h1 className="text-xl font-semibold">{t('pages.aiAgentAttention.title')}</h1>
+                    <PageTitle className="text-xl font-semibold">{t('pages.aiAgentAttention.title')}</PageTitle>
                     <p className="text-sm text-muted-foreground">{t('pages.aiAgentAttention.description')}</p>
                 </div>
                 <Button variant="outline" size="sm" onClick={() => void refresh()}>

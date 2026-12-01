@@ -40,6 +40,7 @@ import { v4 as uuidv4 } from "uuid"
 import { CapabilityCeilingEditor } from "@/features/settings/capability-ceiling-editor"
 import { AsyncButton } from "@/components/async-button"
 
+import { PageTitle } from "@/features/layout/shell-header"
 export function DeviceCodeList() {
     const { t } = useTranslation()
     const { toast } = useToast()
@@ -233,7 +234,7 @@ export function DeviceCodeList() {
         <div className="container mx-auto max-w-5xl py-8">
             <div className="mb-8 flex items-center justify-between">
                 <div>
-                    <h1 className="text-3xl font-bold tracking-tight">{t('pages.deviceCodeList.title')}</h1>
+                    <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.deviceCodeList.title')}</PageTitle>
                     <p className="text-muted-foreground">
                         {t('pages.deviceCodeList.description')}
                     </p>

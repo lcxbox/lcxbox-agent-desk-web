@@ -15,6 +15,7 @@ import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage, FormDes
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useToast } from "@/hooks/use-toast"
 
+import { PageTitle } from "@/features/layout/shell-header"
 const turnClientSettingsSchema = z.object({
     traversal_mode: z.enum(["turn", "stun", "none"]),
 })
@@ -77,7 +78,7 @@ export function TurnClientSettingsPage() {
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t('pages.turnClient.settings.title')}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.turnClient.settings.title')}</PageTitle>
                 <p className="text-muted-foreground">
                     {t('pages.turnClient.settings.description')}
                 </p>

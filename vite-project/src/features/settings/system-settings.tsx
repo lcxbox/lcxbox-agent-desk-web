@@ -30,6 +30,7 @@ import { ServiceUninstallDialog } from "@/features/layout/service-uninstall-dial
 import { useState } from "react"
 import { BackendDiagnosticsCard } from "@/features/settings/backend-diagnostics-card"
 
+import { PageTitle } from "@/features/layout/shell-header"
 const systemSettingsSchema = z.object({
     enable_ipv6: z.boolean(),
     auto_start: z.boolean().nullable(),
@@ -135,7 +136,7 @@ export function SystemSettings() {
         <div className="container mx-auto max-w-4xl py-8">
             {dialog}
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t('pages.system.settings.title')}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.system.settings.title')}</PageTitle>
                 <p className="text-muted-foreground">
                     {t('pages.system.settings.description')}
                 </p>

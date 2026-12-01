@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import type { AgentProcessingStatus } from '@/services/types';
 import { AiAgentHubLayout } from './ai-agent-hub-layout';
 import { agentDataErrorKey, getAgentProcessing } from './agent-data-api';
+import { PageTitle } from '@/features/layout/shell-header';
 const prefix = 'pages.aiAgent.processing.';
 export default function AgentProcessing() {
     const { t } = useTranslation();
@@ -20,7 +21,7 @@ export default function AgentProcessing() {
     };
     useEffect(() => { void load(); return () => { epoch.current++; }; }, []);
     return <AiAgentHubLayout>
-        <div className="flex items-center justify-between gap-3"><h1 className="text-2xl font-semibold">{t(`${prefix}title`)}</h1>
+        <div className="flex items-center justify-between gap-3"><PageTitle className="text-2xl font-semibold">{t(`${prefix}title`)}</PageTitle>
             <Button variant="outline" disabled={loading} onClick={() => void load()}>{t('pages.aiAgent.memory.refresh')}</Button></div>
         {loading && <p role="status">{t('pages.aiAgent.memory.loading')}</p>}
         {error && <p role="alert" className="text-destructive">{t(error)}</p>}
