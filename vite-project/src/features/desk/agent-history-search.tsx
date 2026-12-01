@@ -1,4 +1,5 @@
 import { agentSourceHref } from '@/components/markdown-source-links';
+import { SecretText } from '@/components/secret-placeholder';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -97,7 +98,7 @@ export default function AgentHistorySearch() {
                 {source.source_device?.current_name ?? source.source_device?.recorded_name}{' · '}
                 {new Date(source.recorded_at_unix_ms!).toLocaleString(i18n.language, { timeZone: source.statement_timezone ?? undefined })}
                 {' · '}{source.statement_timezone}</p>
-            <p className="whitespace-pre-wrap break-words text-sm">{source.content}</p>
+            <p className="whitespace-pre-wrap break-words text-sm"><SecretText text={source.content} /></p>
             <Button variant="link" className="px-0" asChild><Link to={agentSourceHref(source.source_id, source.revision)}>
                 {t('pages.aiAgent.memory.openOriginal')}</Link></Button>
         </CardContent></Card>)}

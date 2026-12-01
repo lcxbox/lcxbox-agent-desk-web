@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -9,7 +9,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Textarea } from '@/components/ui/textarea';
 import { createAiAgentWorkbench, getAiAgentDeviceRoster, listAiAgentWorkbenches, updateAiAgentDeviceRoster } from '@/services/clients';
 import type { AiAgentWorkbenchView } from '@/services/types';
 import { AiAgentHubLayout } from './ai-agent-hub-layout';
@@ -18,6 +17,8 @@ import { AgentApprovalModePicker, subscriptionApprovalMode, useAgentApprovalMode
 import { WorkbenchSubscriptions } from './agent-workbench-subscriptions';
 import { WorkbenchTasks } from './agent-workbench-tasks';
 import { useAiAgentChat } from './use-ai-agent-chat';
+import { insertAtSelection, SecretAwareTextarea, SecretInsertButton, useAgentSecretsAvailable } from './agent-secret-input';
+import { nextSecretKey, secretKeysIn, secretMarker, serializeSecretTexts } from '@/lib/agent-secret-text';
 import { useDeskSignaling } from './use-desk-signaling';
 
 import { PageTitle } from '@/features/layout/shell-header';
@@ -185,7 +186,7 @@ function WorkbenchTabs({ workbench, issueConnectionsPath }: { workbench: AiAgent
     </Tabs>;
 }
 
-function WorkbenchComposer({ workbench, targetRefs }: { workbench: AiAgentWorkbenchView; targetRefs?: string[] }) {
+export function WorkbenchComposer({ workbench, targetRefs }: { workbench: AiAgentWorkbenchView; targetRefs?: string[] }) {
     const { t, i18n } = useTranslation();
     const id = useId();
     const { isConnected, subscribe, sendMessage } = useDeskSignaling();
@@ -196,20 +197,39 @@ function WorkbenchComposer({ workbench, targetRefs }: { workbench: AiAgentWorkbe
         subscribe, sendMessage,
     });
     const [text, setText] = useState('');
+    // Inserted secret values stay in memory; the text keeps their markers.
+    const [secretValues, setSecretValues] = useState<Map<number, string>>(() => new Map());
+    const secretValuesRef = useRef(secretValues);
+    secretValuesRef.current = secretValues;
+    const field = useRef<HTMLTextAreaElement | null>(null);
+    const secretsAvailable = useAgentSecretsAvailable();
+    const secretKeys = useMemo(() => secretKeysIn([text], secretValues), [text, secretValues]);
     const [lastSubmitted, setLastSubmitted] = useState<string | null>(null);
     useEffect(() => {
         if (chat.acceptedInput?.question !== lastSubmitted) return;
-        setText(previous => previous.trim() === lastSubmitted ? '' : previous);
+        setText(previous => serializeSecretTexts([previous], secretValuesRef.current).texts[0].trim() === lastSubmitted ? '' : previous);
     }, [chat.acceptedInput, lastSubmitted]);
+    useEffect(() => { if (!text) setSecretValues(current => current.size ? new Map() : current); }, [text]);
+    const insertSecret = (value: string) => {
+        const key = nextSecretKey([text], secretValues);
+        const next = insertAtSelection(text, field.current, secretMarker(key));
+        setText(next.text);
+        setSecretValues(current => new Map(current).set(key, value));
+        return next.caret;
+    };
 
     return <Card><CardContent className="pt-6">
         <form className="space-y-3" onSubmit={event => {
             event.preventDefault();
-            if (targetRefs && chat.start(text, i18n.language)) setLastSubmitted(text.trim());
+            const { texts: [wire], secretInputs } = serializeSecretTexts([text], secretValues);
+            if (targetRefs && chat.start(wire, i18n.language, [], false, null, [], undefined, secretInputs)) setLastSubmitted(wire.trim());
         }}>
             <Label htmlFor={id}>{t('pages.aiAgent.workbench.assign')}</Label>
-            <Textarea id={id} required value={text} onChange={event => setText(event.target.value)} />
+            <SecretAwareTextarea ref={field} id={id} required value={text} secretKeys={secretKeys}
+                onChange={event => setText(event.target.value)} />
             <div className="flex items-center gap-3">
+                {secretsAvailable && <SecretInsertButton className="h-9 w-9" target={field} count={secretKeys.size}
+                    disabled={!targetRefs || !isConnected} onInsert={insertSecret} />}
                 <Button type="submit" disabled={!targetRefs || !isConnected || chat.hydrating || !!chat.deliveryState || !text.trim()}>
                     {t('pages.aiAgent.workbench.assign')}
                 </Button>

@@ -1,4 +1,5 @@
 import { Disclosure } from '@/components/ui/disclosure';
+import { SecretText } from '@/components/secret-placeholder';
 import { RunUnknownOutcome } from './run-unknown-outcome';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -76,7 +77,7 @@ export function RunResult({ scheduleId, runId, connected, onBack, client, connec
                 {message.turnId === `${runId}-turn` && <span className="ml-2">{t('schedules.result.thisRun')}</span>}</p>
             {message.text && (message.role === 'tool'
                 ? <AgentCommandResult text={message.text} />
-                : <div className="whitespace-pre-wrap break-words text-sm">{message.text}</div>)}
+                : <div className="whitespace-pre-wrap break-words text-sm"><SecretText text={message.text} /></div>)}
             {message.toolCalls?.map(call => <Disclosure key={call.id} title={<>{call.name}</>}><pre className="overflow-x-auto whitespace-pre-wrap text-xs">{call.argumentsJson}</pre></Disclosure>)}
         </article>)}
     </div>;

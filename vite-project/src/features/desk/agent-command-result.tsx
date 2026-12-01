@@ -1,4 +1,5 @@
 import type { AiAgentToolActivity } from './use-ai-agent-chat';
+import { SecretText } from '@/components/secret-placeholder';
 import { Button } from '@/components/ui/button';
 import { AgentCodeBlock } from './agent-code-block';
 import { Disclosure } from '@/components/ui/disclosure';
@@ -116,7 +117,7 @@ export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup }:
         <div className="min-w-0 space-y-2">
             {command && <div className="min-w-0 space-y-1">
                 <p className="text-xs text-muted-foreground">{command.shell}</p>
-                <p className="truncate font-mono text-xs" title={command.text}>{command.text.split(/\r?\n/).find(line => line.trim())?.slice(0, 160)}</p>
+                <p className="truncate font-mono text-xs" title={command.text}><SecretText text={command.text.split(/\r?\n/).find(line => line.trim())?.slice(0, 160) ?? ''} /></p>
                 <Disclosure title={t('pages.aiAgent.commandReceipt.command')}>
                     <AgentCodeBlock text={command.text} format="text" />
                 </Disclosure>

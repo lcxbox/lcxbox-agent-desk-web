@@ -14,7 +14,8 @@ export function SecretChip({ placeholder }: { placeholder: string }) {
 }
 
 /** Text with every `<secret:…>` placeholder rendered as a chip. */
-export function SecretText({ text }: { text: string }) {
+export function SecretText({ text }: { text: string | null | undefined }) {
+    if (!text) return <>{text}</>;
     const parts = splitSecretText(text);
     if (parts.length === 1 && typeof parts[0] === 'string') return <>{text}</>;
     return <>{parts.map((part, index) => typeof part === 'string' ? part

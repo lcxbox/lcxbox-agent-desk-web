@@ -69,7 +69,7 @@ export function AgentTranscript({ sessionId, messages, tools, running, evidence 
                 <p className="flex items-center gap-2 font-medium"><Bot className="h-4 w-4" aria-hidden="true" />
                     {t(message.goalDecision.reviewer === 'system' ? 'pages.aiAgent.goalAiReviewFailed'
                         : message.goalDecision.status === 'approved' ? 'pages.aiAgent.goalAiReviewApproved' : 'pages.aiAgent.goalAiReviewDenied')}</p>
-                <p className="whitespace-pre-wrap text-muted-foreground">{message.text}</p>
+                <p className="whitespace-pre-wrap text-muted-foreground"><SecretText text={message.text} /></p>
             </div> : message.role === 'tool_call' ? <AgentToolCall tool={tools.find(tool => tool.callId === message.toolCallId)} running={running}
                 displayName={displayNameForCall(message.toolCallId)} initialOpen={message.id === focusedId} /> : message.role === 'tool_result' ? <>
                 {message.permissionReason && <p className="mb-2 text-sm">{t('pages.aiAgent.permissionReasonLabel', { reason: message.permissionReason })}</p>}
@@ -80,7 +80,7 @@ export function AgentTranscript({ sessionId, messages, tools, running, evidence 
                 ? <><AgentReasoning text={message.reasoning} />{message.text && <MarkdownContent disableLinks agentSources={agentCitations(message)}>{message.text}</MarkdownContent>}
                     {message.citationsIncomplete && <p className="text-xs text-muted-foreground">{t('pages.aiAgent.memory.citationsIncomplete')}</p>}</>
                 : <p className="whitespace-pre-wrap">{message.id === focusedId && focus?.parts
-                    ? <>{focus.parts.before}<mark className="bg-primary/20 text-foreground">{focus.parts.match}</mark>{focus.parts.after}</> : <SecretText text={message.text} />}</p>}
+                    ? <><SecretText text={focus.parts.before} /><mark className="bg-primary/20 text-foreground"><SecretText text={focus.parts.match} /></mark><SecretText text={focus.parts.after} /></> : <SecretText text={message.text} />}</p>}
         </div>}
         <AgentContextNotices sessionId={sessionId} sources={sources}
             notices={notices.filter(notice => noticeMessageId(notice, messages) === message.id)} />

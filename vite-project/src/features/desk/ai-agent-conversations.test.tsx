@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AiAgentConversationChoices } from './ai-agent-conversations';
 import { PersonalAiAgentPage } from './ai-agent-page';
 import { SIGNALING_TYPE_CODE_ASK_AI_AGENT } from './constants';
+import { resetAgentSecretsAvailability } from './agent-secret-input';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(module => module.reactI18nextMock()));
 const account = vi.hoisted(() => ({ user_id: null as number | null, name: 'Owner' }));
@@ -27,6 +28,11 @@ vi.mock('@/services/clients', async importOriginal => ({
     },
 }));
 vi.mock('./use-desk-signaling', () => ({ useDeskSignaling: () => signaling }));
+const secretSettings = vi.hoisted(() => ({ available: false }));
+vi.mock('./agent-data-api', async importOriginal => ({
+    ...await importOriginal<typeof import('./agent-data-api')>(),
+    getAgentDataSettings: async () => ({ secrets_available: secretSettings.available }),
+}));
 vi.mock('@/services/hooks/userController/useGetCurrentUser', () => ({
     useGetCurrentUser: () => ({ data: { data: account } }),
 }));
@@ -45,6 +51,7 @@ vi.mock('@/services/hooks/systemController/useQueryServerInfo', () => ({
     } } } }),
 }));
 afterEach(() => {
+    secretSettings.available = false; resetAgentSecretsAvailability(); sessionStorage.clear();
     vi.unstubAllGlobals(); localStorage.clear(); signaling.sendMessage.mockClear(); connections.data = []; selections.clear();
 });
 
@@ -188,4 +195,44 @@ it('points to the model settings while no model is configured', () => {
     } finally {
         provider.api_key_set = true;
     }
+});
+
+it('inserts a secret in the composer and sends it as a numbered marker without storing its value', async () => {
+    account.user_id = 9;
+    secretSettings.available = true;
+    resetAgentSecretsAvailability();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/ai-agent/conversation']}>
+        <Routes><Route path="/ai-agent/conversation" element={<PersonalAiAgentPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    const composer = screen.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: 'Log in to the router with ' } });
+    composer.setSelectionRange(composer.value.length, composer.value.length);
+    fireEvent.click(await screen.findByRole('button', { name: 'Insert secret' }));
+    fireEvent.change(screen.getByLabelText('Secret value'), { target: { value: 'router pass' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Insert' }));
+    await waitFor(() => expect(screen.queryByLabelText('Secret value')).not.toBeInTheDocument());
+    expect(composer).toHaveValue('Log in to the router with <secret:in1>');
+    expect(screen.getByTestId('secret-highlights')).toHaveTextContent('<secret:in1>');
+    expect(Object.values({ ...sessionStorage }).join('\n')).toContain('<secret:in1>');
+    expect(Object.values({ ...sessionStorage }).join('\n')).not.toContain('router pass');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(signaling.sendMessage).toHaveBeenCalledExactlyOnceWith(SIGNALING_TYPE_CODE_ASK_AI_AGENT,
+        expect.objectContaining({ question: 'Log in to the router with <secret:in1>', secret_inputs: ['router pass'] }),
+        undefined, expect.any(String));
+});
+
+it('offers no secret insertion when the host cannot store secrets', async () => {
+    account.user_id = 9;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/ai-agent/conversation']}>
+        <Routes><Route path="/ai-agent/conversation" element={<PersonalAiAgentPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Plain text' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+    expect(screen.queryByRole('button', { name: 'Insert secret' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(signaling.sendMessage.mock.calls[0][1]).not.toHaveProperty('secret_inputs');
 });

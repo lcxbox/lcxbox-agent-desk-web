@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { SecretText } from '@/components/secret-placeholder';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { ArrowLeft, Bot } from 'lucide-react';
@@ -125,7 +126,7 @@ export function AgentConversationHistory({ sourceId, expectedRevision }: { sourc
                         {source?.availability === 'unavailable' && <p>{t(`${prefix}sourceUnavailable`)}</p>}
                         {source?.availability === 'evidence_only' && <p>{t(`${prefix}evidenceOnly`)}</p>}
                         {error && source && <p className="text-sm text-muted-foreground">{t(`${prefix}originalUnavailable`)}</p>}
-                        {source?.content && <pre className="whitespace-pre-wrap break-words font-sans text-sm">{source.content}</pre>}
+                        {source?.content && <pre className="whitespace-pre-wrap break-words font-sans text-sm"><SecretText text={source.content} /></pre>}
                     </>}
                     {source?.availability === 'partial' && <p className="text-sm">{t(`${prefix}sourcePartial`)}</p>}
                     {source?.availability === 'redacted' && <p className="text-sm">{t(`${prefix}sourceRedacted`)}</p>}

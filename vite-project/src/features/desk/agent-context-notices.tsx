@@ -1,4 +1,5 @@
 import { Disclosure } from '@/components/ui/disclosure';
+import { SecretText } from '@/components/secret-placeholder';
 import { Button } from '@/components/ui/button';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -89,7 +90,7 @@ function CompactionSummary({ sessionId, turn, generation, sources }: {
                     {section.facts.map((fact, index) => {
                         const reachable = sources ? fact.sourceMessageIds.filter(sources.available) : [];
                         return <li key={index} className="whitespace-pre-wrap text-foreground">
-                            {fact.text}
+                            <SecretText text={fact.text} />
                             {reachable.map((messageId, sourceIndex) => <Button key={messageId} type="button" size="sm" variant="link"
                                 className="h-auto px-1 py-0 text-xs" onClick={() => sources!.open(messageId)}>
                                 {reachable.length > 1

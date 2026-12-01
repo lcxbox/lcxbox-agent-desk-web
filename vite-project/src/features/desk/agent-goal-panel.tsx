@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { SecretText } from '@/components/secret-placeholder';
 import { ChevronDown, ChevronUp, Target, WifiOff } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -44,7 +45,7 @@ export function AgentGoalPanel({ goal, connected, main, enabled, busy, onDetails
             onClick={() => setExpanded(value => !value)}>
             <Target aria-hidden="true" className="h-4 w-4 shrink-0" />
             <span className="sr-only sm:not-sr-only sm:shrink-0 sm:font-medium">{title}</span>
-            <span id={`${contentId}-summary`} className="min-w-0 flex-1 truncate" title={goal.goalText}>{goal.goalText.replace(/\s+/g, ' ').trim()}</span>
+            <span id={`${contentId}-summary`} className="min-w-0 flex-1 truncate" title={goal.goalText}><SecretText text={goal.goalText.replace(/\s+/g, ' ').trim()} /></span>
             <span id={`${contentId}-state`} role="status" aria-live="polite" className="max-w-[45%] shrink-0 truncate rounded-md border px-2 py-0.5 text-xs font-medium">{t(`pages.aiAgent.goalStates.${goal.state}`)}</span>
             {!connected && <span title={t('pages.aiAgent.goalLastKnown')} className="shrink-0">
                 <WifiOff aria-hidden="true" className="h-4 w-4 text-muted-foreground" />
@@ -54,7 +55,7 @@ export function AgentGoalPanel({ goal, connected, main, enabled, busy, onDetails
         </button>
         <div id={contentId} hidden={!expanded} className="max-h-[min(16rem,30dvh)] overflow-y-auto overscroll-contain px-3 pb-3 [overflow-wrap:anywhere]">
             {expanded && <>
-                <p className="whitespace-pre-wrap break-words">{goal.goalText}</p>
+                <p className="whitespace-pre-wrap break-words"><SecretText text={goal.goalText} /></p>
                 {message && <p role="status" aria-live="polite" className="mt-2 whitespace-pre-wrap break-words text-xs text-muted-foreground">
                     {/^[a-z][a-z0-9_]*$/.test(message)
                         ? t(`pages.aiAgent.goalReasons.${message}`, { defaultValue: message }) : message}
