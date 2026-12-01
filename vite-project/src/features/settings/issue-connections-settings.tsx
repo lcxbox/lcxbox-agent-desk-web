@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import type { IssueConnectionUpdate, IssueConnectionsPublic, IssueConnectionProbe } from '@/services/types';
 import { deskErrorCodeEnum } from '@/services/types';
 
+import { PageTitle } from '@/features/layout/shell-header';
 const path = '/api/admin/system/issue-connections';
 class InvalidSettings extends Error {}
 
@@ -103,7 +104,7 @@ export function IssueConnectionsSettings({ Accounts }: { Accounts?: ComponentTyp
     };
     return <div className="mx-auto max-w-3xl space-y-4 p-4">
         <div className="flex items-center justify-between gap-3">
-            <h1 className="text-xl font-semibold">{t('pages.issueConnections.title')}</h1>
+            <PageTitle className="text-xl font-semibold">{t('pages.issueConnections.title')}</PageTitle>
             <Button variant="outline" disabled={busy} onClick={() => void load()}>{t('pages.webSearch.reload')}</Button>
         </div>
         <p className="text-sm text-muted-foreground">{t('pages.issueConnections.description')}</p>

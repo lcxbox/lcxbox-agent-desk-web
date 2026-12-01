@@ -18,6 +18,7 @@ import { useListConnections } from "@/services/hooks/connectionController/useLis
 import { Skeleton } from "@/components/ui/skeleton"
 import { HostReadinessBanners } from "@/features/desk/host-readiness-banners"
 
+import { PageTitle } from "@/features/layout/shell-header"
 export default function DeskList() {
     const { t } = useTranslation()
     const navigate = useNavigate()
@@ -54,7 +55,7 @@ export default function DeskList() {
     return (
         <div className="space-y-4">
             <div className="flex items-center justify-between">
-                <h2 className="text-3xl font-bold tracking-tight">{t('menu.desk')}</h2>
+                <PageTitle as="h2" className="text-3xl font-bold tracking-tight">{t('menu.desk')}</PageTitle>
                 <div className="flex items-center gap-2">
                     <Button
                         variant="outline"

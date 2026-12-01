@@ -26,6 +26,7 @@ import {
   SIGNALING_TYPE_CODE_REQUIRE_CONTROL,
 } from './constants';
 import { deskErrorCodeEnum } from '@/services/types';
+import { ShellHeaderProvider, ShellStatusSlot } from '@/features/layout/shell-header';
 
 const signalingHarness = vi.hoisted(() => ({
   subscribers: new Set<(message: any) => void>(),
@@ -200,6 +201,7 @@ const targetHarness = vi.hoisted(() => ({
   assertCurrent: vi.fn(async () => {}),
   refresh: vi.fn(async () => {}),
   discoveryRevision: 0,
+  connection: undefined as undefined | { device_id: string; ai_agent_settings: { enabled: boolean } },
 }));
 vi.mock('./device-target-context', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./device-target-context')>()),
@@ -208,8 +210,14 @@ vi.mock('./device-target-context', async (importOriginal) => ({
     basePath: '/desk/device/standalone-test-host',
     assertCurrent: targetHarness.assertCurrent, refresh: targetHarness.refresh,
     discoveryRevision: targetHarness.discoveryRevision,
+    connection: targetHarness.connection,
     resolution: { status: 'persistent', deviceKey: 'device:standalone-test-host' },
   }),
+}));
+
+// The embedded AI workspace is its own feature; the panel around it stays real.
+vi.mock('./ai-agent-page', () => ({
+  AiAgentWorkspace: () => <div data-testid="agent-workspace" />,
 }));
 
 // Mock ResizeObserver
@@ -539,6 +547,22 @@ describe('DeskSession fullscreen', () => {
     } finally { fullscreenHarness.connected = true; }
   });
 
+  it('shows the latest connection state in the shell slot after leaving fullscreen', async () => {
+    const view = render(<ShellHarness><DeskSession /></ShellHarness>);
+    fireEvent.mouseEnter(view.container.querySelector('.controlBar')!);
+    fireEvent.click(screen.getByRole('button', { name: 'pages.desk.fullscreen' }));
+    await screen.findByRole('button', { name: 'pages.desk.exitFullscreen' });
+    try {
+      fullscreenHarness.connected = false;
+      view.rerender(<ShellHarness><DeskSession /></ShellHarness>);
+      fireEvent.click(screen.getByRole('button', { name: 'pages.desk.exitFullscreen' }));
+      await waitFor(() => expect(exit).toHaveBeenCalledOnce());
+      const slot = screen.getByTestId('shell-status-slot');
+      expect(slot.querySelector('[title="pages.desk.status.disconnected"]')).not.toBeNull();
+      expect(slot.querySelector('[title="pages.desk.status.connected"]')).toBeNull();
+    } finally { fullscreenHarness.connected = true; }
+  });
+
   it('handles a rejected exit request and retains the fullscreen state', async () => {
     open();
     fireEvent.click(screen.getByRole('button', { name: 'pages.desk.fullscreen' }));
@@ -549,6 +573,79 @@ describe('DeskSession fullscreen', () => {
     expect(fullscreenHarness.t).toHaveBeenCalledWith('pages.desk.fullscreenFailedDetail', { error: 'Document is not fully active' });
     expect(active).not.toBeNull();
     expect(screen.getByRole('button', { name: 'pages.desk.exitFullscreen' })).toBeInTheDocument();
+  });
+});
+
+function ShellHarness({ children }: { children: React.ReactNode }) {
+  const [statusTarget, setStatusTarget] = React.useState<HTMLElement | null>(null);
+  return (
+    <ShellHeaderProvider showsPageTitle statusTarget={statusTarget}>
+      <header><ShellStatusSlot divider slotRef={setStatusTarget} /></header>
+      <main>{children}</main>
+    </ShellHeaderProvider>
+  );
+}
+
+const agentProfile = { turn_stream: true, capability_inventory: true, full_session_snapshot: true } as never;
+
+function statusCopies(root: ParentNode) {
+  return root.querySelectorAll('[title="pages.desk.status.connected"]').length;
+}
+
+describe('DeskSession shell status', () => {
+  afterEach(() => { targetHarness.connection = undefined; });
+
+  it('moves its status into the shell and drops its own title bar', () => {
+    render(<ShellHarness><DeskSession /></ShellHarness>);
+    const slot = screen.getByTestId('shell-status-slot');
+    expect(statusCopies(slot)).toBe(1);
+    expect(statusCopies(screen.getByRole('main'))).toBe(0);
+    expect(screen.queryByRole('heading', { name: 'pages.desk.title' })).toBeNull();
+  });
+
+  it('keeps its own title bar and status without a shell', () => {
+    render(<DeskSession />);
+    expect(screen.getByRole('heading', { name: 'pages.desk.title' })).toBeInTheDocument();
+    expect(statusCopies(document)).toBe(1);
+  });
+
+  it('keeps a single status copy while the AI panel opens and closes', () => {
+    targetHarness.connection = { device_id: 'device-1', ai_agent_settings: { enabled: true } };
+    const view = render(<ShellHarness><DeskSession showAgent agentFeatureProfile={agentProfile} /></ShellHarness>);
+    const slot = screen.getByTestId('shell-status-slot');
+    fireEvent.mouseEnter(view.container.querySelector('.controlBar')!);
+    const toggle = screen.getByRole('button', { name: 'pages.deskDashboard.aiAgent' });
+
+    fireEvent.click(toggle);
+    const panel = screen.getByRole('region', { name: 'pages.aiAgent.title' });
+    expect(panel).toBeVisible();
+    expect(screen.getByTestId('agent-workspace')).toBeInTheDocument();
+    expect(statusCopies(slot)).toBe(1);
+    expect(statusCopies(document)).toBe(1);
+
+    fireEvent.click(toggle);
+    expect(panel).not.toBeVisible();
+    expect(screen.getByTestId('agent-workspace')).toBeInTheDocument();
+    expect(statusCopies(slot)).toBe(1);
+    expect(statusCopies(document)).toBe(1);
+  });
+
+  it('clears the shell slot when the page is left and restores one copy on return', () => {
+    // Route changes swap the shell outlet; this file mocks the router, so the
+    // outlet swap is reproduced directly.
+    function Outlet({ page }: { page: 'desk' | 'agent' }) {
+      return page === 'desk' ? <DeskSession /> : <section data-testid="standalone-agent" />;
+    }
+    const view = render(<ShellHarness><Outlet page="desk" /></ShellHarness>);
+    const slot = screen.getByTestId('shell-status-slot');
+    expect(statusCopies(slot)).toBe(1);
+
+    view.rerender(<ShellHarness><Outlet page="agent" /></ShellHarness>);
+    expect(slot).toBeEmptyDOMElement();
+
+    view.rerender(<ShellHarness><Outlet page="desk" /></ShellHarness>);
+    expect(statusCopies(slot)).toBe(1);
+    expect(statusCopies(document)).toBe(1);
   });
 });
 

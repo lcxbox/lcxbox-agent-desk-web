@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { useToast } from "@/hooks/use-toast"
 
+import { PageTitle } from "@/features/layout/shell-header"
 // Read-only view of the co-located signaling server's `local_signaling_token`.
 // Other desk-servers (and mobile hosts) must present this token to connect to
 // this signal, so the operator needs a way to read and copy it. It is never
@@ -46,7 +47,7 @@ export function SignalTokenSettings() {
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t('pages.signalToken.title')}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.signalToken.title')}</PageTitle>
                 <p className="text-muted-foreground">
                     {t('pages.signalToken.description')}
                 </p>

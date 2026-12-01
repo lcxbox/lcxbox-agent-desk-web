@@ -5,6 +5,8 @@ import SchedulePage from './page';
 import { selectOption } from '@/test-utils/select-option';
 import type { SendTrackedOptions, SignalingSubscriber } from '@/features/desk/use-desk-signaling';
 import { deskErrorCodeEnum } from '@/services/types';
+import { ShellHeaderProvider } from '@/features/layout/shell-header';
+import enUS from '@/locales/en-US';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const transport = vi.hoisted(() => ({ subscriber: (() => {}) as SignalingSubscriber, send: vi.fn(), cancel: vi.fn() }));
@@ -33,6 +35,29 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 function Location() { return <output data-testid="location">{useLocation().search}</output>; }
+
+describe('scheduled task page title in a shell', () => {
+    const copy = enUS as Record<string, string>;
+    it.each([
+        ['the open-source console (breadcrumb shell)', true],
+        ['the manager console', false],
+    ])('in %s', async (_, showsPageTitle) => {
+        render(<MemoryRouter><ShellHeaderProvider showsPageTitle={showsPageTitle} statusTarget={null}>
+            <SchedulePage devices={[]} />
+        </ShellHeaderProvider></MemoryRouter>);
+        await screen.findByText('Original');
+        const title = screen.getByRole('heading', { level: 1, name: copy['schedules.title'] });
+        const back = screen.queryByRole('link', { name: copy['pages.aiAgent.backToOverview'] });
+        if (showsPageTitle) {
+            expect(title).toHaveClass('sr-only');
+            expect(back).toBeNull();
+        } else {
+            expect(title).not.toHaveClass('sr-only');
+            expect(back).toHaveAttribute('href', '/ai-agent');
+        }
+        expect(screen.getAllByRole('heading', { level: 2 }).length).toBeGreaterThan(0);
+    });
+});
 
 describe('scheduled task management page', () => {
     it('closes an unchanged time edit without conversion or mutation', async () => {

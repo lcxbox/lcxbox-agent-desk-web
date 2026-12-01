@@ -17,6 +17,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { useToast } from '@/hooks/use-toast';
 import { APPROVAL_MODEL_ERROR_KEYS, deskErrorKey, errorCodeOf } from '@/lib/desk-error-i18n';
 
+import { PageTitle } from '@/features/layout/shell-header';
 const LIMIT_FIELDS = [
     { name: 'runtime_max_output_tokens', labelKey: 'pages.aiModel.settings.runtimeBudget', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
     { name: 'max_context_bytes', labelKey: 'pages.aiModel.settings.maxContextBytes', minimum: 4096, maximum: 16777216 },
@@ -201,7 +202,7 @@ export function ApprovalModelSettings() {
     if (loading) return <div className="flex justify-center p-8"><Loader2 className="h-8 w-8 animate-spin" aria-label={t('common.loading')} /></div>;
     return <div className="container mx-auto max-w-4xl space-y-6 px-4 py-8">
         <div>
-            <h1 className="text-3xl font-bold">{t('pages.approvalModel.title')}</h1>
+            <PageTitle className="text-3xl font-bold">{t('pages.approvalModel.title')}</PageTitle>
             <p className="mt-2 text-muted-foreground">{t('pages.approvalModel.description')}</p>
             <p className="mt-2 text-sm">{t('pages.approvalModel.steps')}</p>
         </div>

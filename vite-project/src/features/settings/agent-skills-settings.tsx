@@ -19,6 +19,7 @@ import { AgentSkillEditor } from './agent-skill-editor';
 import { AgentSkillImportDialog } from './agent-skill-import-dialog';
 import { ScanReport, scanNeedsConfirmation, SkillDiffList, SkillFileList } from './agent-skill-review';
 
+import { PageTitle } from '@/features/layout/shell-header';
 const prefix = 'pages.agentSkills.';
 
 type Failure = { text: string; conflict: boolean };
@@ -273,7 +274,7 @@ export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
 
     return <div className="mx-auto max-w-3xl space-y-4 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="text-xl font-semibold">{t(`${prefix}${scope}.title`)}</h1>
+            <PageTitle className="text-xl font-semibold">{t(`${prefix}${scope}.title`)}</PageTitle>
             <div className="flex gap-2">
                 <Button variant="outline" disabled={busy} onClick={reload}>{t(`${prefix}reload`)}</Button>
                 <Button disabled={busy || skills == null} onClick={() => setOverlay({ kind: 'import' })}>{t(`${prefix}import`)}</Button>

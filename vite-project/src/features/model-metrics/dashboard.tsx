@@ -27,6 +27,7 @@ import { MetricTime } from './time';
 import { metricTime } from './format';
 import { UsageRangePicker, presetRange, type UsageRangeParams } from '@/features/usage/usage-range-picker';
 
+import { PageTitle } from '@/features/layout/shell-header';
 type Query = GetModelMetricsOverviewQueryParams;
 export interface MetricsApi {
     approvalMetrics?: (query: import('@/services/types').GetApprovalMetricsOverviewQueryParams, signal: AbortSignal) => Promise<import('@/services/types').ApprovalMetricsOverviewDto>;
@@ -147,7 +148,7 @@ export function MetricsDashboard({ api, identity, allowed, ledger, usage, settin
     const grouped = tab === 'models' && modelsApplicable ? models.data : tab === 'tools' ? tools.data : undefined;
     return <main className="p-4 md:p-6 space-y-6 min-w-0 overflow-auto">
         <div className="flex flex-wrap justify-between gap-3">
-            <div><h1 className="text-2xl font-semibold">{t('modelMetrics.title')}</h1><p className="text-muted-foreground">{t('modelMetrics.description')}</p></div>
+            <div><PageTitle className="text-2xl font-semibold">{t('modelMetrics.title')}</PageTitle><p className="text-muted-foreground">{t('modelMetrics.description')}</p></div>
             {settingsPath && <Button variant="outline" asChild><Link to={settingsPath}>{t('modelMetrics.settingsTitle')}</Link></Button>}
             {rangeVisible && <div className="flex flex-wrap gap-2 items-center max-w-full">
                 <Label className="flex shrink-0 items-center gap-2 whitespace-nowrap"><Checkbox aria-label={t('modelMetrics.refresh')} checked={refresh} onCheckedChange={(checked) => setRefresh(checked === true)}/>{t('modelMetrics.refresh')}</Label>

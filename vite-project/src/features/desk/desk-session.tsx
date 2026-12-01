@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next"
 import { v4 } from "uuid"
 import { AlertTriangle, Loader2 } from "lucide-react"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { ShellStatus, useShellHeader } from "@/features/layout/shell-header"
 
 import { PortalContainerContext } from "@/components/ui/portal-container"
 import { Input } from "@/components/ui/input"
@@ -216,6 +217,7 @@ export default function DeskSession({
 
     // Restriction state derived from the redeemed grant (if any) for this target.
     const restricted = useRestrictedSession(deskId);
+    const shellHeader = useShellHeader();
     const agentAvailable = showAgent && restricted.ownerPlaneVisible
         && isAiAgentEnabled(agentConnection?.ai_agent_settings)
         && hasAiAgentBrowserEntry(agentFeatureProfile);
@@ -1881,6 +1883,16 @@ export default function DeskSession({
         setIsMuted(value === 0);
     };
 
+    const statusBar = (
+        <DeskSessionStatusBar
+            hasControl={hasControl}
+            isConnected={isConnected}
+            packetLoss={rtcStats.packetLoss}
+            rtt={rtcStats.rtt}
+            systemAudioState={systemAudioState?.state ?? null}
+        />
+    );
+
     return (
         <PortalContainerContext.Provider value={isFullscreen || isMaximized ? videoWrapperRef.current ?? undefined : undefined}>
         <div className="flex h-full flex-col">
@@ -1908,16 +1920,14 @@ export default function DeskSession({
                 onAdaptiveBitrateChange={setAdaptiveBitrateEnabled}
                 systemAudioAllowed={restricted.capabilityVisible('allow_system_audio_capture')}
             />
-            <div className="flex items-center justify-between border-b p-4">
-                <h2 className="text-lg font-semibold">{t('pages.desk.title')}</h2>
-                <DeskSessionStatusBar
-                    hasControl={hasControl}
-                    isConnected={isConnected}
-                    packetLoss={rtcStats.packetLoss}
-                    rtt={rtcStats.rtt}
-                    systemAudioState={systemAudioState?.state ?? null}
-                />
-            </div>
+            {shellHeader ? (
+                <ShellStatus>{statusBar}</ShellStatus>
+            ) : (
+                <div className="flex items-center justify-between border-b p-4">
+                    <h2 className="text-lg font-semibold">{t('pages.desk.title')}</h2>
+                    {statusBar}
+                </div>
+            )}
             <div className="relative flex-1 bg-black flex items-center justify-center overflow-hidden">
 
 

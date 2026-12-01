@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { isMetricsRevisionConflict } from './api';
 import type { MetricsApi } from './dashboard';
 
+import { PageTitle } from '@/features/layout/shell-header';
 function MetricsSettingsForm({ settings, save, reload }: { settings: MetricsSettings; save: (value: MetricsSettings) => Promise<MetricsSettings>; reload: () => void }) {
     const { t } = useTranslation();
     const [draft, setDraft] = useState(settings);
@@ -55,7 +56,7 @@ export function MetricsCollectionSettings({ api, identity, allowed }: { api: Met
     }, [denied, client, key]);
     if (!allowed || invalidAccess || denied) return <p role="alert" className="p-6">{t('modelMetrics.noAccess')}</p>;
     return <div className="p-4 md:p-6 space-y-6 max-w-6xl mx-auto">
-        <div><h1 className="text-2xl font-semibold">{t('modelMetrics.settingsTitle')}</h1><p className="text-muted-foreground">{t('modelMetrics.settingsDescription')}</p></div>
+        <div><PageTitle className="text-2xl font-semibold">{t('modelMetrics.settingsTitle')}</PageTitle><p className="text-muted-foreground">{t('modelMetrics.settingsDescription')}</p></div>
         <Card><CardHeader><CardTitle>{t('modelMetrics.settingsTitle')}</CardTitle><CardDescription>{t('modelMetrics.coverageHint')}</CardDescription></CardHeader><CardContent>
             {settings.isLoading && <p>{t('modelMetrics.loading')}</p>}
             {settings.error && <p role="alert">{t('modelMetrics.queryFailed')}</p>}

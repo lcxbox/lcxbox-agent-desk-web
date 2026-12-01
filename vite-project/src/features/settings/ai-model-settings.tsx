@@ -25,6 +25,7 @@ import { useToast } from "@/hooks/use-toast"
 import { RestResponseError } from "@/lib/kubb-client"
 import { DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS } from '@/lib/output-token-settings';
 
+import { PageTitle } from '@/features/layout/shell-header';
 const RESPONSE_FORMATS = ["none", "json_object", "json_schema"] as const
 
 // Providers the backend maps to a wire adapter. "openai-compatible" covers
@@ -347,7 +348,7 @@ export function AiModelSettings() {
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t("pages.aiModel.settings.title")}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t("pages.aiModel.settings.title")}</PageTitle>
                 <p className="text-muted-foreground">
                     {t("pages.aiModel.settings.description")}
                 </p>

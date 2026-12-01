@@ -4,6 +4,7 @@ import { Activity, Bell, BookOpen, Brain, CalendarClock, ListTodo, MessagesSquar
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { AiAgentIcon } from '@/components/ai-agent-icon';
 
+import { PageTitle } from '@/features/layout/shell-header';
 export function AiAgentOverview({ showPersonalConversation = true, showWorkbench = true }: {
     showPersonalConversation?: boolean;
     showWorkbench?: boolean;
@@ -11,7 +12,7 @@ export function AiAgentOverview({ showPersonalConversation = true, showWorkbench
     const { t } = useTranslation();
 
     return <div className="mx-auto w-full max-w-6xl p-6">
-        <h1 className="mb-4 text-2xl font-bold tracking-tight">{t('pages.aiAgent.title')}</h1>
+        <PageTitle className="mb-4 text-2xl font-bold tracking-tight">{t('pages.aiAgent.title')}</PageTitle>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {showPersonalConversation && <Link to="/ai-agent/conversation" className="block rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
                 <Card className="h-full cursor-pointer transition-colors hover:bg-muted/50">

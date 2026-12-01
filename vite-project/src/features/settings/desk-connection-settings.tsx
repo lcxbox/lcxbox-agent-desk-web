@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { useToast } from "@/hooks/use-toast"
 
+import { PageTitle } from "@/features/layout/shell-header"
 // Verify failures the status row can phrase better than the backend can. A
 // public target refused over plaintext is actionable ("use wss:// or turn the
 // switch off"), so it gets its own line; everything else keeps showing the
@@ -261,7 +262,7 @@ export function DeskConnectionSettings() {
         <div className="container mx-auto max-w-4xl py-8">
             {dialog}
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t('pages.deskConnection.title')}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.deskConnection.title')}</PageTitle>
                 <p className="text-muted-foreground">
                     {t('pages.deskConnection.description')}
                 </p>

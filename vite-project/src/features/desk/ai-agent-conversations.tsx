@@ -12,6 +12,7 @@ import { hasAiAgentBrowserEntry } from './ai-agent-features';
 import { isAiAgentEnabled } from './ai-agent-switch';
 import { AiAgentHubLayout } from './ai-agent-hub-layout';
 
+import { PageTitle } from '@/features/layout/shell-header';
 export type AgentDeviceChoice = {
     connectionId: string;
     deviceId: string;
@@ -39,7 +40,7 @@ export function AiAgentConversationChoices({
     return <AiAgentHubLayout>
         <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
-                <h1 className="text-xl font-semibold">{t('pages.aiAgent.overview.conversationsTitle')}</h1>
+                <PageTitle className="text-xl font-semibold">{t('pages.aiAgent.overview.conversationsTitle')}</PageTitle>
                 <p className="text-sm text-muted-foreground">{t('pages.aiAgent.overview.conversationsDescription')}</p>
             </div>
             <div className="flex flex-wrap gap-2">

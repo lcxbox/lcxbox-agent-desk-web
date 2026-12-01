@@ -16,6 +16,7 @@ import { Switch } from "@/components/ui/switch"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useToast } from "@/hooks/use-toast"
 
+import { PageTitle } from "@/features/layout/shell-header"
 const logSettingsSchema = z.object({
     log_level: z.enum(["trace", "debug", "info", "warn", "error"]),
     traceback: z.boolean(),
@@ -96,7 +97,7 @@ export function LogSettings() {
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
-                <h1 className="text-3xl font-bold tracking-tight">{t('pages.log.settings.title')}</h1>
+                <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.log.settings.title')}</PageTitle>
                 <p className="text-muted-foreground">
                     {t('pages.log.settings.description')}
                 </p>
