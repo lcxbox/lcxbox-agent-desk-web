@@ -4,6 +4,7 @@ import { agentSourceHref, agentSourceIdPattern, remarkAgentSources } from "./mar
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { remarkSecretPlaceholders, SecretChip, withSecretChips } from "./secret-placeholder"
 
 const components: Components = {
     h1: ({ children }) => (
@@ -38,9 +39,14 @@ const components: Components = {
     ),
     code: ({ children }) => (
         <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em] text-foreground">
-            {children}
+            {withSecretChips(children)}
         </code>
     ),
+    // Only remarkSecretPlaceholders creates spans: raw HTML is skipped.
+    span: ({ children, node }) => {
+        const placeholder = node?.properties?.['data-agent-secret']
+        return typeof placeholder === 'string' ? <SecretChip placeholder={placeholder} /> : <span>{children}</span>
+    },
     table: ({ children }) => (
         <div className="mb-2 rounded border border-border last:mb-0">
             <Table className="text-xs">{children}</Table>
@@ -107,8 +113,8 @@ export function MarkdownContent({
     return (
         <div className={`min-w-0 break-words ${className}`}>
             <ReactMarkdown
-                remarkPlugins={agentSources ? [remarkGfm, [remarkAgentSources, { sources: agentSources,
-                    sourceLabel: t('pages.aiAgent.memory.citationLabel'), unavailableLabel: t('pages.aiAgent.memory.citationUnavailable') }]] : [remarkGfm]}
+                remarkPlugins={agentSources ? [remarkGfm, remarkSecretPlaceholders, [remarkAgentSources, { sources: agentSources,
+                    sourceLabel: t('pages.aiAgent.memory.citationLabel'), unavailableLabel: t('pages.aiAgent.memory.citationUnavailable') }]] : [remarkGfm, remarkSecretPlaceholders]}
                 components={agentSources ? componentsWithSources : disableLinks ? componentsWithoutLinks : components}
                 skipHtml
             >

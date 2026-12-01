@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next"
 import { Loader2, Check, Ban, Square, Terminal as TerminalIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
+import { SecretText } from "@/components/secret-placeholder"
 import type { ExecEntry } from "./use-confirm-exec"
 import type { ExecPtyClient } from './exec-pty-client'
 import { ExecPtyTerminal } from './exec-pty-terminal'
@@ -81,7 +82,7 @@ export function ExecLifecycle({
                     {p.shell}
                 </div>
                 <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded bg-muted p-1.5 font-mono text-xs text-green-700 dark:text-green-300">
-                    {p.command}
+                    <SecretText text={p.command} />
                 </pre>
                 {p.execution_basis === "owner_blocklist_only" && (
                     <div className="rounded border border-red-500/50 bg-destructive/10 p-1.5 text-[11px] font-medium text-red-700 dark:text-red-300">

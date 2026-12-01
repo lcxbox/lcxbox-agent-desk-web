@@ -600,6 +600,91 @@ describe('useAiAgentChat', () => {
         expect(result.current.acceptedInput?.question).toBe('Keep this message');
         unmount();
     });
+    describe('host-requested resend', () => {
+        const retryEvent = (id: string) => ({ request_id: id, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+            signaling_data: { request_id: id, seq: 0, kind: 'error',
+                error: { message: 'retry', error_code: deskErrorCodeEnum.ACTION_NEED_RETRY, retryable: true } } });
+        const stubFirstSnapshotMissing = (queued: () => unknown[]) => {
+            const fetchMock = vi.fn(async (url: string) => String(url).includes('/ai-agent-session/requests?')
+                ? { ok: true, json: async () => ({ success: true, data: { sessionId: 'session', items: queued() } }) }
+                : { ok: true, json: async () => ({ success: false, code: deskErrorCodeEnum.PERMISSION_ERROR, data: null }) });
+            vi.stubGlobal('fetch', fetchMock);
+            return fetchMock;
+        };
+
+        it('keeps the input, checks for a receipt and resends it unchanged until the bound, then reports an unknown outcome', async () => {
+            vi.useFakeTimers();
+            let subscriber: SignalingSubscriber | null = null;
+            const fetchMock = stubFirstSnapshotMissing(() => []);
+            const sendMessage = vi.fn((_type: number, _data: unknown, _to?: string, id?: string) => id!);
+            const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'need-retry',
+                subscribe: handler => { subscriber = handler; return () => undefined; }, sendMessage }));
+            try {
+                act(() => { expect(result.current.start('Log in with <secret:in1>', 'en-US', [], false, null, [], undefined, ['pass word'])).toBe(true); });
+                const original = sendMessage.mock.calls[0];
+                expect(original[1]).toMatchObject({ question: 'Log in with <secret:in1>', secret_inputs: ['pass word'] });
+                expect(result.current.messages.at(-1)?.text).toBe('Log in with <secret:in1>');
+                for (const delay of [1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]) {
+                    const sends = sendMessage.mock.calls.length;
+                    act(() => subscriber?.(retryEvent(original[3]!)));
+                    expect(result.current.deliveryState).toBe('sending');
+                    expect(result.current.error).toBeNull();
+                    await act(async () => { await vi.advanceTimersByTimeAsync(delay - 1); });
+                    expect(sendMessage).toHaveBeenCalledTimes(sends);
+                    fetchMock.mockClear();
+                    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+                    // No snapshot exists yet: the queue receipt is checked before resending.
+                    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/ai-agent-session/requests?'))).toBe(true);
+                    expect(sendMessage).toHaveBeenCalledTimes(sends + 1);
+                    expect(sendMessage.mock.calls.at(-1)).toEqual(original);
+                }
+                act(() => subscriber?.(retryEvent(original[3]!)));
+                await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+                expect(sendMessage).toHaveBeenCalledTimes(8);
+                expect(result.current.deliveryState).toBeNull();
+                expect(result.current.error).toBe('The send result is unknown. Check the conversation, then send again.');
+                expect(result.current.messages.some(message => message.role === 'user')).toBe(false);
+                expect(result.current.acceptedInput).toBeNull();
+            } finally { unmount(); vi.useRealTimers(); }
+        });
+
+        it('does not resend a first message that the queue already accepted', async () => {
+            vi.useFakeTimers();
+            let subscriber: SignalingSubscriber | null = null;
+            let queued: unknown[] = [];
+            stubFirstSnapshotMissing(() => queued);
+            const sendMessage = vi.fn((_type: number, _data: unknown, _to?: string, id?: string) => id!);
+            const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'need-retry-queued',
+                subscribe: handler => { subscriber = handler; return () => undefined; }, sendMessage }));
+            try {
+                act(() => { result.current.start('Check the backups'); });
+                const original = sendMessage.mock.calls[0];
+                const input = original[1] as { client_message_id: string };
+                act(() => subscriber?.(retryEvent(original[3]!)));
+                queued = [{ requestId: 'durable', clientMessageId: input.client_message_id, state: 'queued', acceptedAtMs: 1 }];
+                await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+                expect(sendMessage).toHaveBeenCalledTimes(1);
+                expect(result.current.deliveryState).toBeNull();
+                expect(result.current.acceptedInput?.id).toBe(input.client_message_id);
+            } finally { unmount(); vi.useRealTimers(); }
+        });
+
+        it('treats the retry code without the retryable flag as an ordinary rejection', async () => {
+            let subscriber: SignalingSubscriber | null = null;
+            stubFirstSnapshotMissing(() => []);
+            const sendMessage = vi.fn((_type: number, _data: unknown, _to?: string, id?: string) => id!);
+            const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'need-retry-final',
+                subscribe: handler => { subscriber = handler; return () => undefined; }, sendMessage }));
+            act(() => { result.current.start('Restart the service'); });
+            const id = sendMessage.mock.calls[0][3]!;
+            await act(async () => subscriber?.({ request_id: id, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_data: { request_id: id, seq: 0, kind: 'error',
+                    error: { message: 'stop', error_code: deskErrorCodeEnum.ACTION_NEED_RETRY, retryable: false } } }));
+            expect(result.current.deliveryState).toBeNull();
+            expect(result.current.error).toBe('stop');
+            unmount();
+        });
+    });
     it('queries the stored message before retrying and does not resend an accepted input', async () => {
         const sendMessage = vi.fn((_type: number, _data: unknown, _to?: string, _id?: string): string => { throw new Error('Receipt lost'); });
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));

@@ -47,6 +47,15 @@ export const SKILL_PROPOSAL_ERROR_KEYS: ErrorCodeKeyMap = {
     [deskErrorCodeEnum.SYSTEM_ERROR]: 'pages.agentSkills.failed',
 };
 
+/** Owner secrets: inserting, using, listing and deleting them. */
+export const AGENT_SECRET_ERROR_KEYS: ErrorCodeKeyMap = {
+    [deskErrorCodeEnum.AI_SECRET_UNAVAILABLE]: 'pages.agentError.aiSecretUnavailable',
+    [deskErrorCodeEnum.AI_SECRET_NOT_FOUND]: 'pages.agentError.aiSecretNotFound',
+    [deskErrorCodeEnum.AI_SECRETS_DISABLED]: 'pages.agentError.aiSecretsDisabled',
+    [deskErrorCodeEnum.AI_SECRET_NOT_ALLOWED]: 'pages.agentError.aiSecretNotAllowed',
+    [deskErrorCodeEnum.AI_SECRET_OVERLAP]: 'pages.agentError.aiSecretOverlap',
+};
+
 /**
  * The `DeskErrorCode` an error carries, or `undefined` when it carries none.
  *
