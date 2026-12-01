@@ -55,8 +55,13 @@ pub trait Redactor: Send + Sync {
 pub mod custom;
 mod rules;
 mod scanner;
+pub mod user_secrets;
 
 pub use custom::{CustomMatcher, CustomRule, CustomRules, RuleError, RuleErrorReason};
+pub use user_secrets::{
+    ExtractError, KnownSecrets, SecretSlot, UserSecrets, extract_user_secrets, is_secret_ref,
+    secret_placeholder, secret_refs,
+};
 
 /// Replace recognizable credentials in model-visible text with
 /// `<redacted:kind>` placeholders: the built-in rules first, then the
@@ -65,6 +70,23 @@ pub use custom::{CustomMatcher, CustomRule, CustomRules, RuleError, RuleErrorRea
 /// unchanged when nothing matched; existing placeholders are never rewritten.
 pub fn redact_model_text<'a>(text: &'a str, custom: &CustomRules) -> Cow<'a, str> {
     scanner::redact(text, rules::Group::Secrets, custom, &mut Vec::new())
+}
+
+/// The model egress projection of one text: values of `known` (the owner's
+/// secrets bound to this conversation) become their `<secret:REF>`
+/// placeholders first, then [`redact_model_text`] runs.
+pub fn redact_model_egress<'a>(
+    text: &'a str,
+    custom: &CustomRules,
+    known: &KnownSecrets,
+) -> Cow<'a, str> {
+    match known.replace(text) {
+        Cow::Borrowed(text) => redact_model_text(text, custom),
+        Cow::Owned(replaced) => match redact_model_text(&replaced, custom) {
+            Cow::Borrowed(_) => Cow::Owned(replaced),
+            Cow::Owned(redacted) => Cow::Owned(redacted),
+        },
+    }
 }
 
 /// The full rule set used for device evidence, terminal context, history
@@ -99,6 +121,8 @@ impl Redactor for RegexRedactor {
 mod custom_tests;
 #[cfg(test)]
 mod rule_tests;
+#[cfg(test)]
+mod user_secrets_tests;
 
 #[cfg(test)]
 mod tests {

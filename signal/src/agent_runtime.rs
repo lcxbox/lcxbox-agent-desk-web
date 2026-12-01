@@ -572,6 +572,7 @@ async fn resume_completion_turn_inner(
             .min(AUTO_FOLLOW_UP_MAX_STEPS),
         clock: &clock,
         heartbeat: Some(&heartbeat),
+        known_secrets: Default::default(),
     };
     let mut sink = DiscardTurnSink;
     resume_agent_turn(&deps, claim, &mut sink).await

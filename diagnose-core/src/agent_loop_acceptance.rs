@@ -325,6 +325,7 @@ fn deps<'a>(
         max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
         clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     }
 }
 
@@ -756,6 +757,7 @@ async fn stage2_dynamic_readonly_rehearsal_has_no_fixed_workflow_or_mutation_pat
         max_same_tool_per_turn: 2,
         clock: &clock,
         heartbeat: None,
+        known_secrets: Default::default(),
     };
     let outcome = run_agent_turn(
         &deps,

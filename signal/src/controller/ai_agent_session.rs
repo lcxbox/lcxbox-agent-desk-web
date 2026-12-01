@@ -1174,6 +1174,7 @@ pub(crate) async fn decide_permission_on(
             selected_attachment_ids: Vec::new(),
             start_goal: false,
             previous_completed_goal_id: None,
+            secret_inputs: Vec::new(),
         };
         let resume_connections = connection_map.clone();
         let resume_db = db.clone();

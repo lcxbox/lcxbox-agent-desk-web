@@ -409,6 +409,10 @@ pub struct LoopDeps<'a> {
     /// long-running turn keeps its lease alive and is not reclaimed as an orphan.
     /// `None` disables renewal (test stubs / runtimes without a lease).
     pub heartbeat: Option<&'a dyn crate::seam::LeaseHeartbeat>,
+    /// The owner's secrets bound to this conversation scope, frozen by the
+    /// host for the turn. Every model request of the turn projects with this
+    /// snapshot, and a tool call may only reference these secrets.
+    pub known_secrets: std::sync::Arc<crate::redaction::KnownSecrets>,
 }
 
 /// Run one agent turn end to end. `user_message` is appended after the turn is

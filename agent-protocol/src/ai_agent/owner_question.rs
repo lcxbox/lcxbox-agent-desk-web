@@ -34,13 +34,24 @@ pub enum OwnerAnswer {
 
 /// Interact stops the deadline for an open goal prompt without submitting an answer.
 /// Only a host can settle a timeout.
+///
+/// `secret_inputs` are values the owner inserted as secrets, referenced in the
+/// text answers or the reply as `<secret:in1>`, `<secret:in2>`... in order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerQuestionAction {
     Interact {},
-    Answer { answers: Vec<OwnerAnswer> },
+    Answer {
+        answers: Vec<OwnerAnswer>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        secret_inputs: Vec<String>,
+    },
     Decline,
-    Reply { text: String },
+    Reply {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        secret_inputs: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -204,6 +215,35 @@ mod tests {
         assert!(
             from_value::<OwnerQuestionAction>(json!({"kind":"interact", "text":"unsent draft"}))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn secret_inputs_are_optional_and_omitted_when_empty() {
+        let answer = OwnerQuestionAction::Answer {
+            answers: vec![OwnerAnswer::Text {
+                value: "<secret:in1>".into(),
+            }],
+            secret_inputs: vec!["pa ss".into()],
+        };
+        let wire = json!({"kind":"answer","answers":[{"kind":"text","value":"<secret:in1>"}],"secret_inputs":["pa ss"]});
+        assert_eq!(to_value(&answer).unwrap(), wire);
+        assert_eq!(from_value::<OwnerQuestionAction>(wire).unwrap(), answer);
+        let reply = json!({"kind":"reply","text":"done"});
+        let parsed = from_value::<OwnerQuestionAction>(reply.clone()).unwrap();
+        assert_eq!(
+            parsed,
+            OwnerQuestionAction::Reply {
+                text: "done".into(),
+                secret_inputs: vec![]
+            }
+        );
+        assert_eq!(to_value(&parsed).unwrap(), reply);
+        assert!(
+            from_value::<OwnerQuestionAction>(
+                json!({"kind":"reply","text":"x","secret_inputs":"x"})
+            )
+            .is_err()
         );
     }
 

@@ -86,6 +86,7 @@ async fn owner_question_deadline_and_late_answer_commit_one_timeout_and_resume()
         answers: vec![OwnerAnswer::Text {
             value: "discard this late answer".into(),
         }],
+        secret_inputs: vec![],
     };
     let settle = |action| settle_question(&db, "1", "goal-conversation", wait_id, action);
     let (scanner, answer, touch) = tokio::join!(

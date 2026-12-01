@@ -302,7 +302,7 @@ fn close_question(
             status
         }
         OwnerPrompt::FollowUp { .. } => match action {
-            Some(OwnerQuestionAction::Reply { text }) if question.accepts_reply(text) => {
+            Some(OwnerQuestionAction::Reply { text, .. }) if question.accepts_reply(text) => {
                 let message = label_owner(text.clone())?;
                 if question.goal.is_some() {
                     session.conversation.push(message);

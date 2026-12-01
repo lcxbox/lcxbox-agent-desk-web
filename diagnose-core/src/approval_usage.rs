@@ -196,6 +196,24 @@ mod tests {
     }
 
     #[test]
+    fn reservations_use_the_request_secret_snapshot() {
+        // Eight-byte secret values grow into longer placeholders.
+        let prompt = "value=12345678 ".repeat(200);
+        let mut request = review_request(&prompt);
+        let unprotected = reviewer_token_reservation(&request, 1 << 20, 2048).unwrap();
+        request.known_secrets = std::sync::Arc::new(crate::redaction::KnownSecrets::new([(
+            "abcdefghijklmnop".to_owned(),
+            "12345678".to_owned(),
+        )]));
+        let projected = crate::ui_model_ids::project_request(&request);
+        assert!(!projected.messages[1].text.contains("12345678"));
+        let reserved = reviewer_token_reservation(&request, 1 << 20, 2048).unwrap();
+        let sent: u64 = projected.messages.iter().map(|m| m.text.len() as u64).sum();
+        assert!(reserved >= sent + 2048);
+        assert!(reserved > unprotected);
+    }
+
+    #[test]
     fn reservations_follow_the_runtime_output_budget_and_reject_invalid_bounds() {
         let small = reviewer_token_reservation(&review_request("review"), 32768, 2048).unwrap();
         let large = reviewer_token_reservation(&review_request("review"), 32768, 128_000).unwrap();

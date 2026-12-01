@@ -796,8 +796,9 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
     // and every notice appended, so preparation, send checks and the wire
     // body all see the same text.
     let custom = request.custom_redaction.clone();
+    let known = request.known_secrets.clone();
     for message in &mut request.messages {
-        redact_message(message, request.use_case, &custom);
+        redact_message(message, request.use_case, &custom, &known);
     }
     for tool in &mut request.tools {
         redact_tool_descriptions(tool, &custom);
@@ -930,6 +931,7 @@ fn redact_message(
     message: &mut ChatMessage,
     use_case: crate::model_profile::ModelUseCase,
     custom: &crate::redaction::CustomRules,
+    known: &crate::redaction::KnownSecrets,
 ) {
     if use_case == crate::model_profile::ModelUseCase::Approval
         && message.role != ChatRole::Assistant
@@ -937,7 +939,7 @@ fn redact_message(
     {
         let text = &message.text;
         let parts = [&text[..start], &text[start..end], &text[end..]]
-            .map(|part| crate::redaction::redact_model_text(part, custom));
+            .map(|part| crate::redaction::redact_model_egress(part, custom, known));
         if parts
             .iter()
             .any(|part| matches!(part, std::borrow::Cow::Owned(_)))
@@ -947,7 +949,7 @@ fn redact_message(
         }
         return;
     }
-    message.redact_credentials(custom);
+    message.redact_credentials(custom, known);
 }
 
 fn project_review_message(

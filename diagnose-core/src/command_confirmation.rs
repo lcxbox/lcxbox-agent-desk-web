@@ -883,6 +883,17 @@ impl CommandConfirmation {
         self.plan.io_mode.is_pty()
     }
 
+    /// Whether the command carries an owner secret placeholder. Such a
+    /// command is never exempt from review.
+    pub fn uses_secrets(&self) -> bool {
+        crate::redaction::user_secrets::mentions_secret(&self.validation_input.command)
+            || self
+                .plan
+                .argv
+                .iter()
+                .any(|arg| crate::redaction::user_secrets::mentions_secret(arg))
+    }
+
     pub fn is_elevated(&self) -> bool {
         self.plan.requires_root_pty_containment()
     }

@@ -1201,9 +1201,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         if history_changed || runtime_changed || pruned {
             deps.session_seam.save(session).await?;
         }
-        // One platform-rule snapshot for the overhead estimate, the per-message
-        // costs and the request sent below.
+        // One platform-rule and owner-secret snapshot for the overhead
+        // estimate, the per-message costs and the request sent below.
         let custom_redaction = crate::redaction::custom::installed();
+        let known_secrets = deps.known_secrets.clone();
         let runtime: RuntimePhase<'a> = crate::future::phase(|| async move {
             let mut overhead_request = Box::new(ModelRequest::text_only(
                 messages
@@ -1215,6 +1216,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             ));
             overhead_request.tools = specs.clone();
             overhead_request.custom_redaction = custom_redaction.clone();
+            overhead_request.known_secrets = known_secrets.clone();
             overhead_request.ui_references = Some(session.ui_references.clone());
             overhead_request.result_locators =
                 crate::result_model_ids::locators(&session.model_conversation());
@@ -1304,7 +1306,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     &result_locators,
                     crate::model_profile::ModelUseCase::Agent,
                 );
-                projected.redact_credentials(&custom_redaction);
+                projected.redact_credentials(&custom_redaction, &known_secrets);
                 crate::thinking_context::project_replay(
                     &mut projected,
                     pinned_context.reasoning_contract,
@@ -1493,6 +1495,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 issue_reply: None,
                 caller_output_hard_cap: None,
                 custom_redaction,
+                known_secrets,
             });
             if session.surface == crate::session::AgentSessionSurface::TerminalAiAgent
                 && let Some(context) = &mut request.observation

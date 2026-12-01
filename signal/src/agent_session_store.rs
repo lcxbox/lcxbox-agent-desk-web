@@ -2349,6 +2349,11 @@ impl SessionSeam for SignalAgentSessionStore {
                 crate::schedule_store::ScheduleStoreError::ToolInput(message) => {
                     desk_diagnose_core::schedule::proposal::invalid_input(message)
                 }
+                crate::schedule_store::ScheduleStoreError::CredentialInPrompt => {
+                    desk_diagnose_core::schedule::proposal::invalid_input(
+                        desk_agent_data_store::schedule::CREDENTIAL_IN_PROMPT,
+                    )
+                }
                 crate::schedule_store::ScheduleStoreError::ExceedsSessionRetention {
                     max_delay_seconds,
                 } => desk_diagnose_core::schedule::proposal::exceeds_session_retention(

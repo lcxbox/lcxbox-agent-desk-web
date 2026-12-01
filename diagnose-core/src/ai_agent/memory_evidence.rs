@@ -284,7 +284,7 @@ pub fn canonical_retained_origins(
     sources: &[RetainedMemoryOrigin],
 ) -> Result<Vec<RetainedMemoryOrigin>, &'static str> {
     let mut ordered = sources.to_vec();
-    ordered.sort_by(|a, b| a.origin_id.cmp(&b.origin_id));
+    ordered.sort_by_key(|a| a.origin_id);
     ordered.dedup();
     let mut seen = BTreeSet::new();
     for origin in &ordered {

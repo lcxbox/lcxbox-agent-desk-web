@@ -383,6 +383,26 @@ pub(super) async fn run<M: FnMut() -> String>(
                 crate::model_observability::StageOutcome::NotApplicable,
             );
         }
+        // A secret placeholder may only reach a command script.
+        if let Err(error) = crate::secret_admission::admit_call(call, &deps.known_secrets) {
+            tool_batch.reject(
+                call_index,
+                crate::model_observability::Stage::Preflight,
+                crate::model_observability::InputIssue::Semantic,
+                None,
+            );
+            append_internal_tool_result(
+                session,
+                parent_envelope,
+                (state.mint)(),
+                &call.id,
+                &call_text(call, parent_envelope, error.message().to_owned()),
+                ServerResultSource::InvalidToolArguments,
+            )?;
+            deps.session_seam.save(session).await?;
+            finish_tool(session, &call.id, false, sink);
+            continue;
+        }
         session
             .capability_disclosure
             .record_use(std::slice::from_ref(&call.name));

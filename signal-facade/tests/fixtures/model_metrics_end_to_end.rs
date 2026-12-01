@@ -288,6 +288,7 @@ async fn execute(protocol: WireProtocol, mode: CaptureMode) -> BusinessResult {
         response_locale: None, interactive_user_home: None, interactive_user_home_incarnation: None,
         max_steps_per_turn: desk_diagnose_core::MAX_STEPS_PER_TURN,
         max_same_tool_per_turn: desk_diagnose_core::MAX_SAME_TOOL_PER_TURN, clock: &clock, heartbeat: None,
+        known_secrets: Default::default(),
     };
     let claim = ClaimTurnParams {
         conversation_id: "chain-conversation".into(), actor_id: "owner".into(), device_id: "device".into(),

@@ -310,6 +310,12 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
         close(session, call, context, mint, sink, refusal)?;
         return Ok((None, None));
     }
+    // The secrets of this turn's snapshot decide; one deleted while the
+    // approval was pending is no longer usable.
+    if let Err(error) = crate::secret_admission::admit_call(call, &deps.known_secrets) {
+        close(session, call, context, mint, sink, error.message())?;
+        return Ok((None, None));
+    }
     let Some(tool) = exposed
         .iter()
         .find(|tool| tool.name() == call.name)

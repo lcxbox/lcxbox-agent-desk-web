@@ -30,6 +30,7 @@ pub(super) async fn run(
     request
         .bind_issue_reply_native_input(session)
         .map_err(|error| error.agent_error())?;
+    request.known_secrets = deps.known_secrets.clone();
     request.observation = deps.model.observation_context(
         crate::model_profile::ModelUseCase::Agent,
         crate::model_observability::Origin::System,

@@ -108,7 +108,7 @@ impl OwnerQuestionWait {
             OwnerQuestionAction::Interact {} => {
                 Err(invalid("interaction does not submit an answer"))
             }
-            OwnerQuestionAction::Answer { answers } => {
+            OwnerQuestionAction::Answer { answers, .. } => {
                 OwnerQuestions::validate_ordered_answers(questions, &answers).map_err(invalid)?;
                 Ok(OwnerQuestionResult::Answered { answers })
             }

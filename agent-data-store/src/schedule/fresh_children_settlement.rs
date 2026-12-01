@@ -353,7 +353,7 @@ async fn persist_fresh_children_close<C: ConnectionTrait, H: ScheduleHostStores<
     if &locked != row.as_ref() {
         return Err(ScheduleStoreError::Conflict);
     }
-    row = Box::new(locked);
+    *row = locked;
     let outcome = if cancelled {
         desk_agent_protocol::schedule::ScheduledRunStatus::Cancelled
     } else {
