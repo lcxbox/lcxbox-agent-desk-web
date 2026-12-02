@@ -2040,6 +2040,7 @@ export default {
   'pages.aiAgent.interactiveCommand.openFailed': 'The terminal could not be opened. Try again.',
   'pages.aiAgent.interactiveCommand.stop': 'Stop',
   'pages.aiAgent.interactiveCommand.closed': 'The terminal has closed.',
+  'pages.aiAgent.interactiveCommand.dismiss': 'Dismiss',
   'pages.aiAgent.interactiveCommand.unsupportedHere': 'Interactive terminal commands can only be approved from a conversation page that supports terminals.',
   'pages.aiAgent.permissionSubmitSelection': 'Submit selected permissions',
   'pages.aiAgent.permissionAutomaticReview': 'Approval AI is reviewing the permission request…',
