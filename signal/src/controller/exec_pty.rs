@@ -94,37 +94,41 @@ pub async fn open_exec_pty_carrier(
             return;
         }
 
-        loop {
+        let ended = loop {
             tokio::select! {
                 incoming = browser_stream.next() => match incoming {
                     Some(Ok(AggregatedMessage::Binary(bytes))) => {
-                        if registry
+                        if let Err(error) = registry
                             .forward_browser_binary(&carrier_id, bytes, connections.as_ref())
                             .await
-                            .is_err()
                         {
-                            break;
+                            break format!("browser frame refused: {error:?}");
                         }
                     }
                     Some(Ok(AggregatedMessage::Ping(bytes))) => {
                         if browser_session.pong(&bytes).await.is_err() {
-                            break;
+                            break "browser pong failed".to_string();
                         }
                     }
                     Some(Ok(AggregatedMessage::Pong(_))) => {}
-                    Some(Ok(AggregatedMessage::Close(_))) | Some(Err(_)) | None => break,
-                    Some(Ok(AggregatedMessage::Text(_))) => break,
+                    Some(Ok(AggregatedMessage::Close(_))) => break "browser closed".to_string(),
+                    Some(Err(error)) => break format!("browser stream failed: {error}"),
+                    None => break "browser stream ended".to_string(),
+                    Some(Ok(AggregatedMessage::Text(_))) => {
+                        break "browser sent a text frame".to_string();
+                    }
                 },
                 output = output_rx.recv() => match output {
                     Some(bytes) => {
                         if browser_session.binary(bytes).await.is_err() {
-                            break;
+                            break "browser send failed".to_string();
                         }
                     }
-                    None => break,
+                    None => break "carrier output ended".to_string(),
                 }
             }
-        }
+        };
+        log::info!("[exec-pty] carrier {carrier_id} ended: {ended}");
         registry
             .disconnect(
                 &carrier_id,
