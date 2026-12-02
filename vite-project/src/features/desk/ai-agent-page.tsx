@@ -49,7 +49,7 @@ import { AgentComposerMenu, type AgentMenuSection } from './agent-composer-menu'
 import { AgentComposerStatus } from './agent-composer-status';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { capabilityDescriptionKey } from './agent-capability-copy';
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Bot, Check, AlertTriangle, ArrowDown, ArrowLeft, CalendarClock, Eye, FolderKey, KeyRound, ListTodo, ListTree, LoaderCircle, Monitor, Paperclip, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
@@ -304,7 +304,9 @@ export function AiAgentWorkspace({
     });
     const target = useOptionalDeviceTarget();
     const recoveryConnection = target?.connection;
-    const exportSessionBackup = async (conversation: string | undefined, id: string) => {
+    // Stable callbacks keep the memoized transcript from re-rendering while
+    // the owner types.
+    const exportSessionBackup = useCallback(async (conversation: string | undefined, id: string) => {
         // Recovery records use the durable server session key, not the client
         // conversation UUID used when submitting new agent turns.
         const connection = recoveryConnection;
@@ -316,8 +318,11 @@ export function AiAgentWorkspace({
         const anchor = document.createElement('a');
         anchor.href = url; anchor.download = 'file-recovery.zip'; anchor.click();
         window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-    };
-    const exportBackup = (id: string) => exportSessionBackup(chat.sessionId, id);
+    }, [recoveryConnection, deskId]);
+    const exportBackup = useCallback(
+        (id: string) => exportSessionBackup(chat.sessionId, id),
+        [exportSessionBackup, chat.sessionId],
+    );
     const exec = useConfirmExec({
         deskId,
         deviceId: stableDeviceId,
@@ -531,11 +536,11 @@ export function AiAgentWorkspace({
         setPreviousCompletedGoalId(null);
     };
 
-    const displayNameForTool = (name: string) => {
+    const displayNameForTool = useCallback((name: string) => {
         if (name === 'call_external_tool') return t('pages.aiAgent.issueSources.readTool');
         const key = capabilities.snapshot?.entries.find(entry => entry.capability.tool_name === name)?.capability.display_name_key;
         return key ? t(key, { defaultValue: name }) : name;
-    };
+    }, [t, capabilities.snapshot]);
 
     const detailsContent = (
         <div className="space-y-4">

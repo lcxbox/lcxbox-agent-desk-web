@@ -1,5 +1,5 @@
 import { Bot } from 'lucide-react';
-import { Fragment, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { Fragment, memo, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { matchesAgentMessage, type AgentMessageFocus } from './agent-message-history';
 import { useTranslation } from 'react-i18next';
 import { MarkdownContent } from '@/components/markdown-content';
@@ -16,7 +16,8 @@ import { AgentResultAttachments } from './agent-attachments';
 import { AgentContextNotices, noticeMessageId, type ContextSummarySourceNavigation } from './agent-context-notices';
 
 /** Main and delegated sessions share presentation, never their input authority. */
-export function AgentTranscript({ sessionId, messages, tools, running, evidence = [], notices = [], displayNameForTool, exportBackup, focus: requestedFocus, readOnly = false, revealSource }: {
+/** Memoized: typing in the composer re-renders the page, not the transcript. */
+export const AgentTranscript = memo(function AgentTranscript({ sessionId, messages, tools, running, evidence = [], notices = [], displayNameForTool, exportBackup, focus: requestedFocus, readOnly = false, revealSource }: {
     focus?: AgentMessageFocus; readOnly?: boolean;
     /** Loads earlier history until a summarized source is present. */
     revealSource?: (messageId: string) => Promise<boolean>;
@@ -97,4 +98,4 @@ export function AgentTranscript({ sessionId, messages, tools, running, evidence 
         <AgentContextNotices historical sessionId={sessionId} sources={sources}
             notices={notices.filter(notice => !noticeMessageId(notice, messages))} />
     </div>;
-}
+});
