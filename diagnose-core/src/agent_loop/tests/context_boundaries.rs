@@ -1132,3 +1132,117 @@ fn pressure_release_leaves_covered_pages_and_falls_back_on_a_rewrite_error() {
     );
     assert!(released(&session));
 }
+
+/// A direct interactive command becomes a permission request only while the
+/// owner is at hand: their own input or a decision resuming it.
+#[tokio::test]
+async fn an_interactive_command_is_proposed_only_while_the_owner_is_at_hand() {
+    use crate::session::TriggerOrigin;
+    for origin in [
+        TriggerOrigin::User,
+        TriggerOrigin::PermissionDecision,
+        TriggerOrigin::ProposalDecision,
+        TriggerOrigin::IssueSubscription,
+        TriggerOrigin::WorkContinuation,
+    ] {
+        let session = MemSession::default();
+        let mut initial = PersistedAgentSession::new(
+            "conv",
+            "actor",
+            "device",
+            1,
+            exec_scope(),
+            "2026-06-20T00:00:00Z",
+        );
+        initial.latest_input_seq = 1;
+        initial.input_revision = 1;
+        *session.inner.borrow_mut() = Some(initial);
+        let providers = crate::ai_agent::ai_agent_provider_registry()
+            .with_command_policy(crate::command_confirmation::test_policy());
+        let descriptor = providers
+            .capability_for_tool(crate::command_confirmation::COMMAND_TOOL)
+            .unwrap();
+        let registry = vec![mutating_tool(
+            crate::command_confirmation::COMMAND_TOOL,
+            Capability::ShellExecConfirmed,
+        )];
+        let inventory = vec![crate::capability_availability::CapabilityAvailability {
+            provider_id: providers
+                .provider_for_capability(&descriptor.wire.capability_id)
+                .unwrap()
+                .wire
+                .provider_id
+                .clone(),
+            capability_id: descriptor.wire.capability_id.clone(),
+            tool_name: crate::command_confirmation::COMMAND_TOOL.into(),
+            compiled: true,
+            enabled: true,
+            connected: true,
+            ready: true,
+            reason: None,
+        }];
+        let model = RebuildingModel {
+            recorder: None,
+            requests: RefCell::new(vec![]),
+            main_steps: std::cell::Cell::new(0),
+            preparation_calls: std::cell::Cell::new(0),
+            maximum: 16384,
+            reject_summary_candidate: false,
+            policy: None,
+            action: Some(ToolCall {
+                id: "request".into(),
+                name: crate::command_confirmation::COMMAND_TOOL.into(),
+                arguments_json:
+                    r#"{"shell":"bash","command":"tty","timeout_ms":10000,"io_mode":"pty"}"#.into(),
+            }),
+            during_summary: None,
+        };
+        let scripted = tools(vec![ExecOutcome::GrantRequired {
+            input_mismatch: false,
+        }]);
+        let clock = || "2026-06-20T00:00:01Z".to_string();
+        let mut dependencies = exec_deps(&session, &model, &scripted, &registry, &clock);
+        dependencies.provider_registry = Some(&providers);
+        dependencies.capability_inventory = Some(&inventory);
+        let mut claim = exec_claim();
+        claim.trigger_origin = origin;
+        let outcome = run_agent_turn(
+            &dependencies,
+            claim,
+            ChatMessage::text("owner", ChatRole::User, "Check the terminal"),
+            &mut NullTurnSink,
+        )
+        .await;
+        let stored = session.inner.borrow();
+        let stored = stored.as_ref().unwrap();
+        // The owner's own input, or their decision resuming it.
+        if matches!(
+            origin,
+            TriggerOrigin::User
+                | TriggerOrigin::PermissionDecision
+                | TriggerOrigin::ProposalDecision
+        ) {
+            assert!(
+                matches!(outcome, Ok(LoopOutcome::PermissionRequested { .. })),
+                "{origin:?}: {outcome:?}"
+            );
+            let [request] = stored.permission_requests.as_slice() else {
+                panic!("{origin:?}: one request")
+            };
+            assert!(
+                request.exact_command().unwrap().is_interactive(),
+                "{origin:?}"
+            );
+        } else {
+            assert!(
+                stored.permission_requests.is_empty(),
+                "{origin:?}: {outcome:?}"
+            );
+            let refused = stored.conversation.iter().any(|message| {
+                message.tool_call_id.as_deref() == Some("request")
+                    && message.text.contains("need the owner's live terminal")
+            }) || matches!(&outcome, Err(error) if error.message.contains("need the owner's live terminal"));
+            assert!(refused, "{origin:?}: {outcome:?}");
+        }
+    }
+}

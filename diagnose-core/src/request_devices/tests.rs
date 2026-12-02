@@ -1557,3 +1557,82 @@ fn approved_command_of_an_unsettled_group_does_not_authorize() {
     session.permission_requests[1].state = PermissionRequestState::Denied;
     assert!(CommandConfirmation::approved_request_for_call(&session, "a", &canonical).is_ok());
 }
+
+async fn plan_command(
+    session: &PersistedAgentSession,
+    devices: &[RequestDevice],
+    io_mode: &str,
+) -> Result<PermissionRequest, AgentError> {
+    let mut policy = crate::command_confirmation::test_policy();
+    policy.actor_id = session.actor_id.clone();
+    policy.target_device_id = "a".into();
+    policy.directory_grants =
+        crate::file_scope::TrustedDirectoryGrants::from_session(session, "a", 1);
+    policy.target_session_id = "connection-a:session-1".into();
+    plan_device_permission_with(
+        &NoDeviceCommands,
+        Some(crate::ai_agent::ai_agent_provider_registry_ref()),
+        Some(desk_agent_protocol::capability_provider::ProductSurface::OssPersonalOwner),
+        session,
+        devices,
+        &[],
+        &proposal(
+            "exec_command",
+            "a",
+            json!({"shell":"bash","command":"tty","timeout_ms":1000,"io_mode":io_mode}),
+        ),
+        "command-permission",
+        NOW,
+        Some(&policy),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn interactive_commands_are_requested_only_while_the_owner_is_at_hand() {
+    use crate::session::TriggerOrigin;
+    let mut devices = [device("a", vec![]), device("b", vec![])];
+    devices[0].ready_capabilities = vec![Capability::ShellExecConfirmed];
+    for origin in [
+        TriggerOrigin::User,
+        TriggerOrigin::PermissionDecision,
+        TriggerOrigin::ProposalDecision,
+        TriggerOrigin::IssueSubscription,
+        TriggerOrigin::ScheduledContinuation,
+        TriggerOrigin::GoalContinuation,
+        TriggerOrigin::SubAgentCompletion,
+        TriggerOrigin::WorkContinuation,
+    ] {
+        let mut session = session();
+        session.trigger_origin = origin;
+        // The same command without a terminal reaches the origin check.
+        let plain = plan_command(&session, &devices, "non_interactive")
+            .await
+            .unwrap();
+        assert!(
+            !plain.exact_command().unwrap().is_interactive(),
+            "{origin:?}"
+        );
+        let interactive = plan_command(&session, &devices, "pty").await;
+        // The owner's own input, or their decision resuming it.
+        if matches!(
+            origin,
+            TriggerOrigin::User
+                | TriggerOrigin::PermissionDecision
+                | TriggerOrigin::ProposalDecision
+        ) {
+            let request = interactive.unwrap();
+            assert!(
+                request.exact_command().unwrap().is_interactive(),
+                "{origin:?}"
+            );
+        } else {
+            assert_eq!(
+                interactive.unwrap_err().message,
+                "Interactive commands require the owner's live terminal",
+                "{origin:?}"
+            );
+        }
+    }
+}

@@ -683,7 +683,7 @@ pub(crate) async fn plan_device_permission_with(
             if !crate::agent_policy::permits_permission_request(session, &request) {
                 return Err(invalid());
             }
-            if session.trigger_origin != TriggerOrigin::User
+            if !session.trigger_origin.admits_interactive_requests()
                 && request
                     .exact_command()
                     .is_some_and(|command| command.is_interactive())
