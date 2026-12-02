@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { useTranslation } from 'react-i18next';
 import type { PermissionRequestDto } from '@/services/types';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
+import { useHeldInteractiveTerminals } from './interactive-terminals';
 import {
     decidePermissionGroup, permissionEntries, permissionGroupApproveAll, permissionGroupDecidedCount, permissionGroupDenyAll,
     permissionGroupOpen, permissionIsAutomaticallyReviewed, permissionRequestOpen, permissionWaitsForGroup,
@@ -110,17 +111,23 @@ export function AgentPermissionRecords({ requests, children, open, onOpenChange,
 }) {
     const { t } = useTranslation();
     const entries = permissionEntries(requests);
+    // A held interactive terminal keeps its card mounted: unmounting it would
+    // close the carrier and stop the approved command.
+    const terminals = useHeldInteractiveTerminals();
+    const holdsTerminal = (request: PermissionRequestDto) => terminals.has(request.requestId);
     const reviewing = requests.some(request => permissionIsAutomaticallyReviewed(request, automaticApproval));
     // A group stays with the open cards until every card of the step is decided.
     const active = entries.filter(entry => entry.kind === 'group'
-        ? permissionGroupOpen(entry.group)
-            && entry.group.members.some(member => !permissionIsAutomaticallyReviewed(member, automaticApproval))
-        : permissionRequestOpen(entry.request) && !permissionIsAutomaticallyReviewed(entry.request, automaticApproval));
+        ? (permissionGroupOpen(entry.group)
+            && entry.group.members.some(member => !permissionIsAutomaticallyReviewed(member, automaticApproval)))
+            || entry.group.members.some(holdsTerminal)
+        : (permissionRequestOpen(entry.request) && !permissionIsAutomaticallyReviewed(entry.request, automaticApproval))
+            || holdsTerminal(entry.request));
     const latest = requests.at(-1);
     const reviewFailed = latest?.decision?.items.some(item => item.source === 'system' && item.outcome === 'fault');
     const history = entries.filter(entry => entry.kind === 'group'
-        ? !permissionGroupOpen(entry.group)
-        : !permissionRequestOpen(entry.request));
+        ? !permissionGroupOpen(entry.group) && !entry.group.members.some(holdsTerminal)
+        : !permissionRequestOpen(entry.request) && !holdsTerminal(entry.request));
     const render = (entry: (typeof entries)[number]) => entry.kind === 'group'
         ? <PermissionGroupView key={entry.group.groupId} group={entry.group} automaticApproval={automaticApproval} decisions={decisions}>
             {children}

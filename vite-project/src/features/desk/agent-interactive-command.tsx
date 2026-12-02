@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import type { GrantRequestItemDto, PermissionRequestDto } from '@/services/types';
 import { ExecPtyClient, type PtyCarrierPhase } from '@/features/exec/exec-pty-client';
 import { ExecPtyTerminal } from '@/features/exec/exec-pty-terminal';
+import { holdInteractiveTerminal, releaseInteractiveTerminal } from './interactive-terminals';
 
 /** Where the owner's terminal carrier for a pending interactive command runs. */
 export type InteractiveCommandContext = {
@@ -41,8 +42,20 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
     const [error, setError] = useState<string | null>(null);
     const [pending, setPending] = useState(false);
     const current = useRef<ExecPtyClient | null>(null);
+    const requestId = useRef(request.requestId);
 
-    useEffect(() => () => current.current?.dispose(), []);
+    useEffect(() => () => {
+        current.current?.dispose();
+        releaseInteractiveTerminal(requestId.current);
+    }, []);
+
+    const close = () => {
+        current.current?.dispose();
+        current.current = null;
+        setClient(null);
+        setPhase(null);
+        releaseInteractiveTerminal(request.requestId);
+    };
 
     const ready = Boolean(interactive?.execRequestId && context.runId && context.browserConnectionId);
 
@@ -61,6 +74,7 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
         });
         current.current = next;
         setClient(next);
+        holdInteractiveTerminal(request.requestId);
         try {
             const carrierId = await next.prepare({
                 browserConnectionId: context.browserConnectionId,
@@ -69,14 +83,9 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
                 deviceId: context.deviceId,
                 permission: { runId: context.runId, requestId: request.requestId },
             });
-            if (!await onApprove(carrierId)) {
-                next.dispose();
-                setClient(null);
-                setPhase(null);
-            }
+            if (!await onApprove(carrierId)) close();
         } catch (reason) {
-            next.dispose();
-            setClient(null);
+            close();
             setError(reason instanceof Error ? reason.message : t('pages.aiAgent.interactiveCommand.openFailed'));
         } finally {
             setPending(false);
@@ -120,6 +129,11 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
                     )}
                     {phase === 'closed' && (
                         <p className="mt-1 text-xs text-muted-foreground">{t('pages.aiAgent.interactiveCommand.closed')}</p>
+                    )}
+                    {(phase === 'closed' || phase === 'error') && (
+                        <Button type="button" size="sm" variant="outline" className="mt-2 px-2.5" onClick={close}>
+                            {t('pages.aiAgent.interactiveCommand.dismiss')}
+                        </Button>
                     )}
                 </div>
             )}

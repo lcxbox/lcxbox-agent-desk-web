@@ -2037,6 +2037,7 @@ export default {
   'pages.aiAgent.interactiveCommand.openFailed': '终端打开失败，请重试。',
   'pages.aiAgent.interactiveCommand.stop': '停止',
   'pages.aiAgent.interactiveCommand.closed': '终端已关闭。',
+  'pages.aiAgent.interactiveCommand.dismiss': '收起',
   'pages.aiAgent.interactiveCommand.unsupportedHere': '交互终端命令只能在支持终端的会话页面中批准。',
   'pages.aiAgent.permissionSubmitSelection': '提交所选权限',
   'pages.aiAgent.permissionAutomaticReview': '审批 AI 正在审核权限申请…',
