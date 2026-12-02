@@ -156,11 +156,66 @@ fn same_origin(req: &HttpRequest) -> bool {
         return false;
     };
     let info = req.connection_info();
-    let Ok(expected) = url::Url::parse(&format!("{}://{}", info.scheme(), info.host())) else {
+    // A proxy forwarding the upgrade may report the WebSocket scheme
+    // (`X-Forwarded-Proto: ws`), while the page origin is HTTP(S).
+    let scheme = match info.scheme() {
+        "ws" => "http",
+        "wss" => "https",
+        scheme => scheme,
+    };
+    let Ok(expected) = url::Url::parse(&format!("{scheme}://{}", info.host())) else {
         return false;
     };
     let Ok(actual) = url::Url::parse(origin) else {
         return false;
     };
     actual.origin() == expected.origin()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_origin;
+    use actix_web::test::TestRequest;
+
+    fn request(origin: &str, headers: &[(&str, &str)]) -> actix_web::HttpRequest {
+        let mut request = TestRequest::get()
+            .uri("/api/desk/exec-pty")
+            .insert_header(("Host", "localhost:5174"))
+            .insert_header(("Origin", origin));
+        for header in headers {
+            request = request.insert_header(*header);
+        }
+        request.to_http_request()
+    }
+
+    #[test]
+    fn a_page_of_this_server_is_same_origin() {
+        assert!(same_origin(&request("http://localhost:5174", &[])));
+    }
+
+    #[test]
+    fn a_proxied_upgrade_reporting_the_websocket_scheme_is_same_origin() {
+        assert!(same_origin(&request(
+            "http://localhost:5174",
+            &[("X-Forwarded-Proto", "ws")]
+        )));
+        assert!(same_origin(&request(
+            "https://localhost:5174",
+            &[("X-Forwarded-Proto", "wss")]
+        )));
+    }
+
+    #[test]
+    fn other_origins_are_refused() {
+        assert!(!same_origin(&request("http://evil.example", &[])));
+        assert!(!same_origin(&request("http://localhost:5175", &[])));
+        assert!(!same_origin(&request(
+            "https://localhost:5174",
+            &[("X-Forwarded-Proto", "ws")]
+        )));
+        assert!(!same_origin(&request(
+            "http://localhost:5174",
+            &[("X-Forwarded-Proto", "wss")]
+        )));
+    }
 }
