@@ -3,7 +3,10 @@ use desk_agent_protocol::visual_evidence::VisualEvidenceFrame;
 #[utoipa::path(tag = TAG, params(
     ("session" = String, Query), ("before" = Option<String>, Query)),
     responses((status = 200, body = RestResponse<Vec<VisualEvidenceFrame>>)))]
-#[get("/my/ai-agent-session/images")]
+#[get(
+    "/my/ai-agent-session/images",
+    wrap = "actix_web::middleware::Compress::default()"
+)]
 pub async fn list_agent_images(
     query: web::Query<AgentImageQuery>,
 ) -> Result<HttpResponse, DeskSignalError> {

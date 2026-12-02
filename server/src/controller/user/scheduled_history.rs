@@ -70,7 +70,6 @@ async fn scheduled_result_rest_owner_guard_and_original_subject() {
         requirement_revision: Some(1),
         creation_source: ScheduleCreationSource::Manual,
     };
-    let task = schedules.create_task(1, &draft).await.unwrap();
     let run_id = "schedule-run-rest-test";
     let turn_id = format!("{run_id}-turn");
     let mut session = PersistedAgentSession::new(
@@ -86,6 +85,10 @@ async fn scheduled_result_rest_owner_guard_and_original_subject() {
         &desk_utils::datetime::rfc3339(now),
     );
     session.surface = AgentSessionSurface::AiAgent;
+    // The accepted requirement a continuation is created from.
+    session.begin_focus_epoch(1, Vec::<String>::new()).unwrap();
+    session.input_revision = 1;
+    session.bind_agent_input_targets(&[]).unwrap();
     session.conversation.push(ChatMessage::text(
         "question",
         ChatRole::User,
@@ -112,6 +115,8 @@ async fn scheduled_result_rest_owner_guard_and_original_subject() {
     .insert(db)
     .await
     .unwrap();
+    // A continuation is created from its existing original conversation.
+    let task = schedules.create_task(1, &draft).await.unwrap();
     run::ActiveModel {
         run_id: Set(run_id.into()),
         schedule_id: Set(task.schedule_id.clone()),
@@ -165,7 +170,7 @@ async fn scheduled_result_rest_owner_guard_and_original_subject() {
     )
     .await;
     let url = format!(
-        "/api/my/ai-agent-session?scheduled_task={}&scheduled_run={run_id}&message_limit=1",
+        "/api/my/ai-agent-session?scheduled_task={}&scheduled_run={run_id}&message_limit=2",
         task.schedule_id
     );
     let anonymous =
@@ -205,8 +210,53 @@ async fn scheduled_result_rest_owner_guard_and_original_subject() {
     .await;
     let body: serde_json::Value = test::read_body_json(result).await;
     assert_eq!(body["code"], DeskErrorCode::SUCCESS.code());
+    // The newest page holds the answer and then the activation receipt.
     assert_eq!(body["data"]["messages"][0]["text"], "Original saved result");
     assert_eq!(body["data"]["messagePage"]["nextBeforeMessageId"], "answer");
+    // Held sections are left out; a paged read still carries its page.
+    let known = body["data"]["sectionDigests"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, digest)| format!("{name}:{}", digest.as_str().unwrap()))
+        .collect::<Vec<_>>()
+        .join(",");
+    for (uri, omitted) in [
+        (format!("{url}&known_sections={known}"), 5),
+        (
+            format!("{url}&known_sections={known}&message_before=answer"),
+            0,
+        ),
+    ] {
+        let response = test::call_service(
+            &app,
+            test::TestRequest::get()
+                .uri(&uri)
+                .cookie(cookie.clone())
+                .to_request(),
+        )
+        .await;
+        let held: serde_json::Value = test::read_body_json(response).await;
+        assert_eq!(
+            held["data"]["omittedSections"].as_array().unwrap().len(),
+            omitted
+        );
+        assert_eq!(held["data"].get("messages").is_some(), omitted == 0);
+        assert_eq!(held["data"]["seq"], body["data"]["seq"]);
+    }
+    let compressed = test::call_service(
+        &app,
+        test::TestRequest::get()
+            .uri(&url)
+            .insert_header(("Accept-Encoding", "gzip"))
+            .cookie(cookie.clone())
+            .to_request(),
+    )
+    .await;
+    assert_eq!(
+        compressed.headers().get("content-encoding").unwrap(),
+        "gzip"
+    );
     let older = test::call_service(
         &app,
         test::TestRequest::get()
@@ -221,6 +271,10 @@ async fn scheduled_result_rest_owner_guard_and_original_subject() {
         format!("{url}&session=original-session"),
         format!("{url}&connection=host"),
         "/api/my/ai-agent-session?scheduled_task=other&scheduled_run=schedule-run-rest-test".into(),
+        // Held digests do not open an inaccessible conversation.
+        format!(
+            "/api/my/ai-agent-session?scheduled_task=other&scheduled_run=schedule-run-rest-test&known_sections={known}"
+        ),
     ] {
         let response = test::call_service(
             &app,

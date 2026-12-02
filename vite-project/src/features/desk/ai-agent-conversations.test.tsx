@@ -6,6 +6,7 @@ import { AiAgentConversationChoices } from './ai-agent-conversations';
 import { PersonalAiAgentPage } from './ai-agent-page';
 import { SIGNALING_TYPE_CODE_ASK_AI_AGENT } from './constants';
 import { resetAgentSecretsAvailability } from './agent-secret-input';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(module => module.reactI18nextMock()));
 const account = vi.hoisted(() => ({ user_id: null as number | null, name: 'Owner' }));
@@ -98,7 +99,7 @@ it('restores the server selection in the same conversation on another client', a
     ];
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
         success: true, data: {
-            sessionId: 'session', seq: 0, inputRevision: 0, controlRevision: 1, mainStopped: false, messages: [],
+            ...fullSnapshotSections(), sessionId: 'session', seq: 0, inputRevision: 0, controlRevision: 1, mainStopped: false, messages: [],
             subagents: { subagents: [], parent_session_id: null, subagent_id: null },
         },
     }) }));
@@ -158,7 +159,7 @@ it('keeps every owner question and its send button in the scrollable conversatio
     }));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
         success: true, data: {
-            sessionId: session, seq: 1, inputRevision: 1, controlRevision: 1, mainStopped: false, messages: [],
+            ...fullSnapshotSections(), sessionId: session, seq: 1, inputRevision: 1, controlRevision: 1, mainStopped: false, messages: [],
             approvalModelReadiness: { available: true },
             decisionPause: { kind: 'owner_question', awaitingOwner: true, requestId: 'wait', toolCallId: 'call',
                 ownerQuestion: { waitId: 'wait', prompt: { kind: 'questions', questions } } },

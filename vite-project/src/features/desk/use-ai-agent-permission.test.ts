@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAiAgentChat } from './use-ai-agent-chat';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const request = { schemaVersion: 1, requestId: 'permission', inputRevision: 3, state: 'pending' as const,
@@ -13,7 +14,7 @@ const sendMessage = () => 'request';
 const snapshot = (active = false) => ({ ok: true, json: async () => ({ data: {
     controlRevision: 1, mainStopped: false, subagents: { subagents: [], parent_session_id: null, subagent_id: null },
     sessionId: 'session', seq: 1, inputRevision: 3, active, requestId: active ? 'running' : undefined,
-    messages: [], contextAttachments: [], permissionRequests: [request],
+    ...fullSnapshotSections(), messages: [], contextAttachments: [], permissionRequests: [request],
 } }) });
 beforeEach(() => {
     localStorage.clear();

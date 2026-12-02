@@ -127,6 +127,10 @@ pub struct AiAgentSessionQuery {
     /// Original native message anchor; mutually exclusive with message_before.
     pub message_around: Option<String>,
     pub message_limit: Option<usize>,
+    /// Sections the caller already holds, as `name:digest` pairs separated by
+    /// commas. Sections with the same digest are left out of the response.
+    /// Ignored for paged reads.
+    pub known_sections: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -932,6 +936,8 @@ pub struct AiAgentSessionSnapshotDto {
     /// AI-proposed personal skills of this conversation, newest first. A
     /// pending one changes nothing until the AI reviewer or the owner decides.
     #[serde(default)]
+    /// Left out when listed in `omitted_sections`.
+    #[schema(required = false)]
     pub skill_proposals: Vec<desk_agent_protocol::ai_agent::skill::SkillProposalView>,
     /// The proposal or directory request the last turn paused on, if any.
     #[schema(required = false)]
@@ -963,22 +969,37 @@ pub struct AiAgentSessionSnapshotDto {
     pub task_status_projection: Option<TaskStatusProjectionDto>,
     /// Model-proposed, server-normalized requests. Pending is approvable;
     /// NeedsRevalidation is display-only until the model replaces/reissues it.
+    /// Left out when listed in `omitted_sections`.
+    #[schema(required = false)]
     pub permission_requests: Vec<PermissionRequestDto>,
     /// Durable Provider executions that outlived their foreground wait.
     pub background_tasks: Vec<BackgroundTaskDto>,
     /// Persisted command executions, including terminal results after reconnect.
+    /// Left out when listed in `omitted_sections`.
+    #[schema(required = false)]
     pub command_tasks: Vec<CommandTaskDto>,
     /// Server-issued authority metadata. It never proves a call was dispatched.
+    /// Left out when listed in `omitted_sections`.
+    #[schema(required = false)]
     pub capability_grants: Vec<CapabilityGrantDto>,
-    /// Bounded metadata-only lineage graph. It contains no message bodies,
-    /// credentials, cookies, tokens, browser storage or native paths.
-    pub evidence_summary: EvidenceSummaryDto,
+    /// Sizes of the bounded metadata-only lineage graph.
+    pub evidence_counts: EvidenceCountsDto,
+    /// Digest of every section, for the caller's next `known_sections`.
+    #[serde(default)]
+    pub section_digests: BTreeMap<String, String>,
+    /// Sections left out because the caller already holds them.
+    #[serde(default)]
+    pub omitted_sections: Vec<String>,
     /// Recent screen observations, bound to epoch/turn/tool/frame. Durable
     /// snapshots contain no pixel bytes; live previews arrive on AgentEvent.
     pub visual_evidence: Vec<desk_agent_protocol::visual_evidence::VisualEvidenceFrame>,
     /// The persisted conversation, oldest first.
+    /// Left out when listed in `omitted_sections`.
+    #[schema(required = false)]
     pub messages: Vec<SnapshotMessageDto>,
     /// Cursor metadata for the bounded `messages` page.
+    /// Left out when listed in `omitted_sections`.
+    #[schema(required = false)]
     pub message_page: SnapshotMessagePageDto,
     /// Durable transcript metadata for context-window changes. No omitted text is exposed.
     pub context_notices: Vec<ContextNoticeDto>,
@@ -1345,6 +1366,73 @@ pub struct EvidenceSummaryDto {
     pub missing_source_envelope_ids: Vec<String>,
     pub truncated: bool,
     pub graph_complete: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceCountsDto {
+    pub nodes: usize,
+    pub artifacts: usize,
+}
+
+/// Counts of the lineage graph, with the graph's own bounds and rules.
+pub fn evidence_counts(
+    messages: &[ChatMessage],
+    attachments: &[ContextAttachment],
+) -> EvidenceCountsDto {
+    let summary = build_evidence_summary(messages, attachments);
+    EvidenceCountsDto {
+        nodes: summary.nodes.len(),
+        artifacts: summary.artifacts.len(),
+    }
+}
+
+/// Snapshot sections and the JSON fields each one covers.
+const SNAPSHOT_SECTIONS: [(&str, &[&str]); 5] = [
+    ("messages", &["messages", "messagePage"]),
+    ("commandTasks", &["commandTasks"]),
+    ("permissionRequests", &["permissionRequests"]),
+    ("capabilityGrants", &["capabilityGrants"]),
+    ("skillProposals", &["skillProposals"]),
+];
+
+/// Serialize a complete snapshot, leaving out each section whose digest the
+/// caller already holds. Every section's digest is included either way.
+pub fn sectioned_snapshot(
+    snapshot: &AiAgentSessionSnapshotDto,
+    known_sections: Option<&str>,
+) -> Result<serde_json::Value, serde_json::Error> {
+    let known: BTreeMap<&str, &str> = known_sections
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|pair| pair.split_once(':'))
+        .collect();
+    let mut value = serde_json::to_value(snapshot)?;
+    let Some(object) = value.as_object_mut() else {
+        return Ok(value);
+    };
+    let mut digests = serde_json::Map::new();
+    let mut omitted = Vec::new();
+    for (name, fields) in SNAPSHOT_SECTIONS {
+        let section: serde_json::Map<String, serde_json::Value> = fields
+            .iter()
+            .map(|field| {
+                let content = object.get(*field).cloned().unwrap_or_default();
+                ((*field).to_owned(), content)
+            })
+            .collect();
+        let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&section)?));
+        if known.get(name) == Some(&digest.as_str()) {
+            for field in fields {
+                object.remove(*field);
+            }
+            omitted.push(serde_json::Value::from(name));
+        }
+        digests.insert(name.to_owned(), serde_json::Value::from(digest));
+    }
+    object.insert("sectionDigests".to_owned(), digests.into());
+    object.insert("omittedSections".to_owned(), omitted.into());
+    Ok(value)
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -3932,5 +4020,152 @@ mod command_snapshot_card_tests {
         );
         let dto = PermissionRequestDto::with_file_evidence(request(unknown), "run", &[]);
         assert!(dto.items[0].command_restore_confirmation.is_none());
+    }
+}
+
+#[cfg(test)]
+mod snapshot_section_tests {
+    use super::*;
+
+    fn snapshot(has_more: bool) -> AiAgentSessionSnapshotDto {
+        AiAgentSessionSnapshotDto {
+            temporary_conversation: Some(false),
+            control_revision: 2,
+            main_stopped: false,
+            subagents: Default::default(),
+            action_permission_reasons: BTreeMap::from([("work".into(), "why".into())]),
+            file_scope: FileScopeDto::default(),
+            decision_pause: None,
+            terminal_error: None,
+            goal: None,
+            pending_goal_open_request: None,
+            skill_proposals: Vec::new(),
+            approval_delegation: None,
+            approval_model_readiness: ApprovalModelReadinessDto {
+                available: true,
+                reason: None,
+            },
+            session_id: "session".into(),
+            seq: 3,
+            active: false,
+            request_id: None,
+            active_execution_generation: None,
+            unresolved_outcome: None,
+            latest_input_seq: 1,
+            input_revision: 1,
+            handled_input_seq: 1,
+            main_requests: Vec::new(),
+            task_status_projection: None,
+            permission_requests: Vec::new(),
+            background_tasks: Vec::new(),
+            command_tasks: Vec::new(),
+            capability_grants: Vec::new(),
+            evidence_counts: EvidenceCountsDto {
+                nodes: 2,
+                artifacts: 1,
+            },
+            section_digests: BTreeMap::new(),
+            omitted_sections: Vec::new(),
+            visual_evidence: Vec::new(),
+            messages: Vec::new(),
+            message_page: SnapshotMessagePageDto {
+                has_more,
+                next_before_message_id: None,
+                limit: 100,
+            },
+            context_usage: None,
+            context_notices: Vec::new(),
+            context_attachments: Vec::new(),
+        }
+    }
+
+    fn known(full: &serde_json::Value) -> String {
+        full["sectionDigests"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, digest)| format!("{name}:{}", digest.as_str().unwrap()))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    #[test]
+    fn a_full_read_carries_every_section_and_its_digest() {
+        let complete = snapshot(false);
+        let full = sectioned_snapshot(&complete, None).unwrap();
+        let mut expected = serde_json::to_value(&complete).unwrap();
+        expected["sectionDigests"] = full["sectionDigests"].clone();
+        assert_eq!(full, expected);
+        assert_eq!(full["omittedSections"], serde_json::json!([]));
+        assert_eq!(full["sectionDigests"].as_object().unwrap().len(), 5);
+        // An empty section is sent as an empty value, not left out.
+        assert_eq!(full["commandTasks"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn held_sections_are_left_out_and_restore_the_same_snapshot() {
+        let complete = snapshot(false);
+        let full = sectioned_snapshot(&complete, None).unwrap();
+        let partial = sectioned_snapshot(&complete, Some(&known(&full))).unwrap();
+        let omitted = partial["omittedSections"].as_array().unwrap();
+        assert_eq!(omitted.len(), 5);
+        for field in [
+            "messages",
+            "messagePage",
+            "commandTasks",
+            "permissionRequests",
+            "capabilityGrants",
+            "skillProposals",
+        ] {
+            assert!(partial.get(field).is_none(), "{field}");
+        }
+        assert_eq!(partial["seq"], 3);
+        assert_eq!(partial["evidenceCounts"], full["evidenceCounts"]);
+        assert_eq!(partial["sectionDigests"], full["sectionDigests"]);
+        // Restoring the held sections gives back the full read.
+        let mut restored = partial.clone();
+        for field in [
+            "messages",
+            "messagePage",
+            "commandTasks",
+            "permissionRequests",
+            "capabilityGrants",
+            "skillProposals",
+        ] {
+            restored[field] = full[field].clone();
+        }
+        restored["omittedSections"] = serde_json::json!([]);
+        assert_eq!(restored, full);
+    }
+
+    #[test]
+    fn only_a_changed_section_is_sent_again() {
+        let held = sectioned_snapshot(&snapshot(false), None).unwrap();
+        let changed = sectioned_snapshot(&snapshot(true), Some(&known(&held))).unwrap();
+        // The page cursor belongs to the messages section.
+        assert_eq!(changed["messagePage"]["hasMore"], true);
+        assert!(changed.get("messages").is_some());
+        assert_eq!(
+            changed["omittedSections"],
+            serde_json::json!([
+                "commandTasks",
+                "permissionRequests",
+                "capabilityGrants",
+                "skillProposals"
+            ])
+        );
+        assert_ne!(
+            changed["sectionDigests"]["messages"],
+            held["sectionDigests"]["messages"]
+        );
+    }
+
+    #[test]
+    fn unknown_or_malformed_held_sections_leave_nothing_out() {
+        let complete = snapshot(false);
+        for known in ["", "messages", "messages:zz,bogus:1,:", "commandTasks:"] {
+            let value = sectioned_snapshot(&complete, Some(known)).unwrap();
+            assert_eq!(value["omittedSections"], serde_json::json!([]), "{known}");
+        }
     }
 }

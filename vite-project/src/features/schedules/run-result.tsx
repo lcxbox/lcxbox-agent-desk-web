@@ -10,11 +10,12 @@ import { Button } from '@/components/ui/button';
 import { agentErrorMessage } from '@/lib/agent-error-i18n';
 import { AgentCommandResult } from '@/features/desk/agent-command-result';
 import { deskErrorCodeEnum, type AiAgentSessionSnapshotDto, type SnapshotMessageDto } from '@/services/types';
+import { requireCompleteSnapshot, type CompleteAiAgentSessionSnapshot } from '@/features/desk/agent-snapshot-sections';
 
 export function RunResult({ scheduleId, runId, connected, onBack, client, connectionIds }: { client?: Pick<ScheduleClient, 'request'>; connectionIds?: Record<string, string>; scheduleId: string; runId: string; connected: boolean; onBack: () => void }) {
     const { t } = useTranslation();
     const [messages, setMessages] = useState<SnapshotMessageDto[]>([]);
-    const [snapshot, setSnapshot] = useState<AiAgentSessionSnapshotDto | null>(null);
+    const [snapshot, setSnapshot] = useState<CompleteAiAgentSessionSnapshot | null>(null);
     const [cursor, setCursor] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
@@ -34,7 +35,7 @@ export function RunResult({ scheduleId, runId, connected, onBack, client, connec
             if (!response.ok) throw new Error('snapshot unavailable');
             const body = await response.json();
             if (current !== epoch.current) return;
-            const snapshot = body?.data as AiAgentSessionSnapshotDto | undefined;
+            const snapshot = requireCompleteSnapshot(body?.data as AiAgentSessionSnapshotDto | undefined);
             if (body?.code !== deskErrorCodeEnum.SUCCESS || !snapshot || !Array.isArray(snapshot.messages)
                 || (before && (watermark.current?.session !== snapshot.sessionId || watermark.current?.seq !== snapshot.seq))) throw new Error('snapshot unavailable');
             setSnapshot(snapshot);

@@ -8,6 +8,7 @@ import { deskErrorCodeEnum } from '@/services/types';
 import type { SignalingSubscriber } from './use-desk-signaling';
 import { SIGNALING_TYPE_CODE_ASK_AI_AGENT, SIGNALING_TYPE_CODE_AI_AGENT_CONTEXT_UPDATED,
     SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED, SIGNALING_TYPE_CODE_UPDATE_AI_AGENT_CONTEXT } from './constants';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const approvalApi = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }));
@@ -23,7 +24,7 @@ const empty = (): Chat => ({ sessionId: undefined, hydrating: false, contextUpda
 const renderWithMode = (ui: ReactElement) => render(<QueryClientProvider client={new QueryClient({
     defaultOptions: { queries: { retry: false } },
 })}>{ui}</QueryClientProvider>);
-const persisted = () => ({ sessionId: 'stored-session', seq: 1, inputRevision: 0, controlRevision: 1,
+const persisted = () => ({ ...fullSnapshotSections(), sessionId: 'stored-session', seq: 1, inputRevision: 0, controlRevision: 1,
     mainStopped: false, active: false, messages: [],
     subagents: { subagents: [], parent_session_id: null, subagent_id: null },
     approvalModelReadiness: { available: true }, approvalDelegation: null });

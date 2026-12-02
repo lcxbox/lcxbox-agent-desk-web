@@ -952,3 +952,33 @@ fn ai_decider(reason: &str) -> SkillDecider {
         },
     )
 }
+
+#[tokio::test]
+async fn proposals_created_in_the_same_millisecond_list_in_a_stable_order() {
+    use sea_orm::{ActiveModelTrait, ActiveValue::NotSet, IntoActiveModel, Set};
+    let db = db().await;
+    propose(&db, "call-1", args("a-skill", "x"), true)
+        .await
+        .unwrap();
+    let original = proposal::Entity::find().one(&db).await.unwrap().unwrap();
+    for index in 0..40 {
+        let mut copy = original.clone().into_active_model();
+        copy.id = NotSet;
+        copy.proposal_id = Set(format!("copy-{index:02}"));
+        copy.insert(&db).await.unwrap();
+    }
+    let ids = |views: Vec<SkillProposalView>| {
+        views
+            .into_iter()
+            .map(|view| view.proposal_id)
+            .collect::<Vec<_>>()
+    };
+    let first = ids(list_on(&db, ACTOR, None).await.unwrap());
+    // Ties on the creation time keep the newest rows, newest first.
+    let expected = (8..40)
+        .rev()
+        .map(|index| format!("copy-{index:02}"))
+        .collect::<Vec<_>>();
+    assert_eq!(first, expected);
+    assert_eq!(ids(list_on(&db, ACTOR, None).await.unwrap()), first);
+}

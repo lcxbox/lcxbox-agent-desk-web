@@ -360,11 +360,15 @@ pub async fn decide_ai_agent_goal_open(
         ("message_before" = Option<String>, Query, description = "Exclusive older-message cursor"),
         ("message_around" = Option<String>, Query, description = "Original message anchor; excludes message_before"),
         ("message_limit" = Option<usize>, Query, description = "Message page size, 1 through 100"),
+        ("known_sections" = Option<String>, Query, description = "Held sections as name:digest pairs separated by commas; matching sections are omitted. Ignored for paged reads"),
     ),
     responses((status = 200, description = "Conversation snapshot, or a uniform \
         not-found/not-accessible response", body = RestResponse<AiAgentSessionSnapshotDto>)),
 )]
-#[get("/my/ai-agent-session")]
+#[get(
+    "/my/ai-agent-session",
+    wrap = "actix_web::middleware::Compress::default()"
+)]
 pub async fn get_ai_agent_session(
     connection_map: web::Data<SharedConnectionMap>,
     query: web::Query<AiAgentSessionQuery>,
@@ -480,8 +484,7 @@ pub async fn get_ai_agent_session(
                 &snapshot.permission_requests,
             )
             .await?;
-            let evidence_summary =
-                build_evidence_summary(&snapshot.messages, &snapshot.context_attachments);
+            let counts = evidence_counts(&snapshot.messages, &snapshot.context_attachments);
             let mut permission_requests = Vec::with_capacity(snapshot.permission_requests.len());
             for request in snapshot.permission_requests {
                 let decision = if matches!(
@@ -587,94 +590,102 @@ pub async fn get_ai_agent_session(
                 .map_err(|message| {
                     DeskSignalError::new_custom_error(DeskErrorCode::SYSTEM_ERROR, message)
                 })?;
-            Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(
-                AiAgentSessionSnapshotDto {
-                    temporary_conversation: snapshot.temporary_conversation,
-                    control_revision: snapshot.control_revision,
-                    main_stopped: snapshot.main_stopped,
-                    subagents: snapshot.subagents,
-                    action_permission_reasons,
-                    file_scope: FileScopeDto::with_device_refs(&snapshot.file_scope, |id| {
-                        Some(id.into())
-                    }),
-                    terminal_error: snapshot.terminal_error,
-                    goal: goal.as_ref().map(AiAgentGoalDto::from),
-                    pending_goal_open_request: pending_goal_open_request
-                        .as_ref()
-                        .map(AiAgentGoalOpenRequestDto::from),
-                    skill_proposals: crate::agent_skills::conversation_proposals(
+            let complete = AiAgentSessionSnapshotDto {
+                temporary_conversation: snapshot.temporary_conversation,
+                control_revision: snapshot.control_revision,
+                main_stopped: snapshot.main_stopped,
+                subagents: snapshot.subagents,
+                action_permission_reasons,
+                file_scope: FileScopeDto::with_device_refs(&snapshot.file_scope, |id| {
+                    Some(id.into())
+                }),
+                terminal_error: snapshot.terminal_error,
+                goal: goal.as_ref().map(AiAgentGoalDto::from),
+                pending_goal_open_request: pending_goal_open_request
+                    .as_ref()
+                    .map(AiAgentGoalOpenRequestDto::from),
+                skill_proposals: crate::agent_skills::conversation_proposals(
+                    crate::db::get_db(),
+                    &actor_id,
+                    &session_id,
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    log::warn!("agent snapshot retained without skill proposals");
+                    Vec::new()
+                }),
+                decision_pause: match &snapshot.decision_pause {
+                    Some(pause) => crate::decision_resume::pause_view_on(
                         crate::db::get_db(),
-                        &actor_id,
                         &session_id,
+                        &actor_id,
+                        pause,
                     )
                     .await
-                    .unwrap_or_else(|_| {
-                        log::warn!("agent snapshot retained without skill proposals");
-                        Vec::new()
-                    }),
-                    decision_pause: match &snapshot.decision_pause {
-                        Some(pause) => crate::decision_resume::pause_view_on(
-                            crate::db::get_db(),
-                            &session_id,
-                            &actor_id,
-                            pause,
-                        )
-                        .await
-                        .ok(),
-                        None => None,
-                    },
-                    approval_delegation: approval_delegation
-                        .as_ref()
-                        .map(ApprovalDelegationDto::from),
-                    approval_model_readiness: ApprovalModelReadinessDto {
-                        available: approval_reason.is_none(),
-                        reason: approval_reason,
-                    },
-                    session_id: session_id.clone(),
-
-                    context_usage: snapshot.context_usage.map(Into::into),
-                    seq: snapshot.seq,
-                    active: snapshot.active,
-                    request_id: snapshot.request_id,
-                    active_execution_generation: snapshot.active_execution_generation,
-                    unresolved_outcome: snapshot.unresolved_action.map(|action| {
-                        UnknownOutcomeDto {
-                            work_id: action.work_id,
-                            action_request_id: action.action_request_id,
-                            execution_id: action.execution_id,
-                            work_kind: action.kind.as_str().to_string(),
-                        }
-                    }),
-                    latest_input_seq: snapshot.latest_input_seq,
-                    input_revision: snapshot.input_revision,
-                    handled_input_seq: snapshot.handled_input_seq,
-                    main_requests: main_requests.map_err(|error| {
-                        DeskSignalError::new_custom_error(
-                            DeskErrorCode::SYSTEM_ERROR,
-                            &error.into_agent_error().message,
-                        )
-                    })?,
-                    task_status_projection: snapshot.task_status_projection.map(Into::into),
-                    permission_requests,
-                    background_tasks: background_tasks.into_iter().map(Into::into).collect(),
-                    command_tasks: command_tasks::list(crate::db::get_db(), &session_id).await?,
-                    capability_grants: capability_grants.into_iter().map(Into::into).collect(),
-                    evidence_summary,
-                    visual_evidence,
-                    messages: message_page.messages,
-                    message_page: message_page.page,
-                    context_notices: snapshot
-                        .context_notices
-                        .into_iter()
-                        .map(Into::into)
-                        .collect(),
-                    context_attachments: snapshot
-                        .context_attachments
-                        .into_iter()
-                        .map(Into::into)
-                        .collect(),
+                    .ok(),
+                    None => None,
                 },
-            )))
+                approval_delegation: approval_delegation
+                    .as_ref()
+                    .map(ApprovalDelegationDto::from),
+                approval_model_readiness: ApprovalModelReadinessDto {
+                    available: approval_reason.is_none(),
+                    reason: approval_reason,
+                },
+                session_id: session_id.clone(),
+
+                context_usage: snapshot.context_usage.map(Into::into),
+                seq: snapshot.seq,
+                active: snapshot.active,
+                request_id: snapshot.request_id,
+                active_execution_generation: snapshot.active_execution_generation,
+                unresolved_outcome: snapshot.unresolved_action.map(|action| UnknownOutcomeDto {
+                    work_id: action.work_id,
+                    action_request_id: action.action_request_id,
+                    execution_id: action.execution_id,
+                    work_kind: action.kind.as_str().to_string(),
+                }),
+                latest_input_seq: snapshot.latest_input_seq,
+                input_revision: snapshot.input_revision,
+                handled_input_seq: snapshot.handled_input_seq,
+                main_requests: main_requests.map_err(|error| {
+                    DeskSignalError::new_custom_error(
+                        DeskErrorCode::SYSTEM_ERROR,
+                        &error.into_agent_error().message,
+                    )
+                })?,
+                task_status_projection: snapshot.task_status_projection.map(Into::into),
+                permission_requests,
+                background_tasks: background_tasks.into_iter().map(Into::into).collect(),
+                command_tasks: command_tasks::list(crate::db::get_db(), &session_id).await?,
+                capability_grants: capability_grants.into_iter().map(Into::into).collect(),
+                evidence_counts: counts,
+                section_digests: std::collections::BTreeMap::new(),
+                omitted_sections: Vec::new(),
+                visual_evidence,
+                messages: message_page.messages,
+                message_page: message_page.page,
+                context_notices: snapshot
+                    .context_notices
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+                context_attachments: snapshot
+                    .context_attachments
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+            };
+            // A paged read always carries its whole page.
+            let known = if query.message_before.is_none() && query.message_around.is_none() {
+                query.known_sections.as_deref()
+            } else {
+                None
+            };
+            let body = sectioned_snapshot(&complete, known).map_err(|error| {
+                DeskSignalError::new_custom_error(DeskErrorCode::SYSTEM_ERROR, &error.to_string())
+            })?;
+            Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(body)))
         }
         None => Ok(not_accessible()),
     }
@@ -1463,6 +1474,94 @@ mod tests {
     }
 
     #[test]
+    fn evidence_counts_follow_envelopes_and_valid_file_artifacts() {
+        use desk_agent_protocol::computer_use::{
+            ComputerActionCompleted, ComputerActionOutput, ComputerActionResultClass,
+            CreatedFileArtifactOutput, ObjectKind, ObjectRef,
+        };
+        let envelope = |id: &str| DataEnvelope {
+            schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
+            envelope_id: id.into(),
+            content: ContentRef::ImmutableBlob {
+                blob_id: format!("{id}-blob"),
+                sha256: "a".repeat(64),
+                size_bytes: 7,
+                media_type: "application/json".into(),
+            },
+            provenance: DataProvenance {
+                source_provider_id: "test.provider".into(),
+                source_tool_name: "test_tool".into(),
+                source_object_id: None,
+                source_envelope_ids: Vec::new(),
+            },
+            sensitivity: Sensitivity::Sensitive,
+            allowed_destinations: Vec::new(),
+            retention: RetentionBoundary {
+                expires_at_unix_ms: None,
+                delete_with_run: false,
+            },
+        };
+        let created = |id: &str| {
+            let digest = "b".repeat(64);
+            let completed = ComputerActionCompleted {
+                work_id: "work".into(),
+                action_request_id: id.into(),
+                execution_generation: "generation".into(),
+                result: ComputerActionResultClass::Verified,
+                facts: vec![],
+                message: None,
+                output: Some(ComputerActionOutput::FileArtifact(
+                    CreatedFileArtifactOutput {
+                        file: ObjectRef {
+                            token: format!("{id}-file"),
+                            snapshot_id: "snapshot".into(),
+                            object_kind: ObjectKind::File,
+                            expires_at: "2099-01-01T00:00:00Z".into(),
+                        },
+                        file_name: "notes.txt".into(),
+                        media_type: "text/plain".into(),
+                        size_bytes: 3,
+                        digest_sha256: digest.clone(),
+                        content: ContentRef::Artifact {
+                            artifact_id: format!("{id}-file"),
+                            sha256: digest,
+                            size_bytes: 3,
+                            media_type: "text/plain".into(),
+                        },
+                    },
+                )),
+            };
+            ChatMessage::tool_result(id, id, serde_json::to_string(&completed).unwrap())
+        };
+        // A valid output without an envelope is not counted.
+        assert_eq!(
+            evidence_counts(&[created("bare")], &[]),
+            EvidenceCountsDto::default()
+        );
+        // Two outputs sharing one envelope: one node, two artifacts.
+        let mut first = created("first");
+        first.data_envelope = Some(envelope("shared"));
+        let mut second = created("second");
+        second.data_envelope = Some(envelope("shared"));
+        assert_eq!(
+            evidence_counts(&[first, second], &[]),
+            EvidenceCountsDto {
+                nodes: 1,
+                artifacts: 2,
+            }
+        );
+        // Nodes stop at the summary bound of 128.
+        let many = (0..133)
+            .map(|index| {
+                let mut message = ChatMessage::text(format!("m{index}"), ChatRole::User, "x");
+                message.data_envelope = Some(envelope(&format!("e{index:04}")));
+                message
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(evidence_counts(&many, &[]).nodes, 128);
+    }
+
+    #[test]
     fn evidence_summary_is_bounded_metadata_only_and_checks_graph_integrity() {
         fn envelope(id: &str, sources: Vec<String>, digest: char) -> DataEnvelope {
             DataEnvelope {
@@ -1510,6 +1609,14 @@ mod tests {
         assert!(summary.graph_complete);
         assert!(!summary.truncated);
         assert_eq!(summary.nodes.len(), 2);
+        // The snapshot carries the counts of this same graph.
+        assert_eq!(
+            evidence_counts(&[user.clone(), result.clone()], &[]),
+            EvidenceCountsDto {
+                nodes: summary.nodes.len(),
+                artifacts: summary.artifacts.len(),
+            }
+        );
         assert!(summary.missing_source_envelope_ids.is_empty());
         let json = serde_json::to_string(&summary).unwrap();
         assert!(!json.contains("SECRET"));

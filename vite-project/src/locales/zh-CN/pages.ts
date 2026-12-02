@@ -1962,6 +1962,7 @@ export default {
   'pages.aiAgent.imageOpen': '查看完整截图',
   'pages.aiAgent.imageDelete': '删除图片',
   'pages.aiAgent.imageUnavailable': '图片无法读取，可能已删除或当前无权访问。',
+  'pages.aiAgent.imageRetry': '重试',
   'pages.aiAgent.imageLoading': '正在加载图片…',
   'pages.aiAgent.imageRecordedAt': '观察记录时间：{{time}}',
   'pages.aiAgent.imageTimeUnrecorded': '时间未记录',

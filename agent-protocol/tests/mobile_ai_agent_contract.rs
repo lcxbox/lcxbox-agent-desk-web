@@ -83,12 +83,42 @@ fn canonical_feature_profile_and_mutations_keep_fail_closed_fields_explicit() {
     );
     assert_eq!(root["snapshot"]["controlRevision"], 1);
     assert_eq!(root["snapshot"]["mainStopped"], false);
-    assert_eq!(root["snapshot"]["subagents"]["attention_count"], 0);
-    assert_eq!(
-        root["snapshot"]["subagents"]["active_tasks"],
-        serde_json::json!([])
-    );
+    // The fixture carries the delegation shape the server sends.
+    let subagents: desk_agent_protocol::ai_agent::subagent::AiAgentDelegationSnapshot =
+        serde_json::from_value(root["snapshot"]["subagents"].clone()).unwrap();
+    assert_eq!(subagents, Default::default());
     assert_eq!(root["snapshot"]["capabilityGrants"][0]["inputRevision"], 3);
+    assert_eq!(
+        root["snapshot"]["evidenceCounts"],
+        serde_json::json!({"nodes": 2, "artifacts": 1})
+    );
+    assert!(root["snapshot"].get("evidenceSummary").is_none());
+    // A full read: every section, a digest for each, nothing omitted.
+    for field in [
+        "messages",
+        "messagePage",
+        "commandTasks",
+        "permissionRequests",
+        "capabilityGrants",
+        "skillProposals",
+    ] {
+        assert!(root["snapshot"].get(field).is_some(), "{field}");
+    }
+    assert_eq!(
+        root["snapshot"]["sectionDigests"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        [
+            "capabilityGrants",
+            "commandTasks",
+            "messages",
+            "permissionRequests",
+            "skillProposals"
+        ]
+    );
+    assert_eq!(root["snapshot"]["omittedSections"], serde_json::json!([]));
     assert_eq!(
         root["snapshot"]["permissionRequests"][0]["items"][0].get("externalSendConfirmation"),
         Some(&Value::Null),

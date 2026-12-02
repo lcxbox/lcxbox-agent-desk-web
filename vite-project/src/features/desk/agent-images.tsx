@@ -9,6 +9,9 @@ import { Disclosure } from '@/components/ui/disclosure';
 import { deleteAgentImage, getAgentImage, listAgentImages } from '@/services/clients';
 import type { AiAgentVisualEvidence } from './ai-agent-event';
 
+// Automatic reads after the list fails; a manual retry starts over.
+const IMAGE_RETRY_DELAYS_MS = [2_000, 4_000, 8_000];
+
 function StoredImage({ frame, onDelete, autoLoad = false, readOnly = false }: {
     frame: AiAgentVisualEvidence; onDelete: (id: string) => void; autoLoad?: boolean; readOnly?: boolean;
 }) {
@@ -102,6 +105,9 @@ export function AgentImages({ sessionId, evidence, messages, renderMessage, rend
     const [loading, setLoading] = useState(false);
     const [failed, setFailed] = useState(false);
     const [unplacedOpen, setUnplacedOpen] = useState(false);
+    // Bumped to read the list again after a failure.
+    const [attempt, setAttempt] = useState(0);
+    const retries = useRef(0);
     const run = sessionId ?? evidence[0]?.conversation_id;
     useEffect(() => {
         setStored([]);
@@ -109,19 +115,33 @@ export function AgentImages({ sessionId, evidence, messages, renderMessage, rend
         setCursor(null);
         setUnplacedOpen(false);
         exhausted.current = false;
+        retries.current = 0;
     }, [run]);
     useEffect(() => {
         if (!run) return;
         const controller = new AbortController();
+        let timer: number | undefined;
         void listAgentImages({ session: run }, { signal: controller.signal }).then((result) => {
             if (controller.signal.aborted) return;
             const frames = result.data ?? [];
             setStored((previous) => [...new Map([...previous, ...frames].map((f) => [f.evidence_id, f])).values()]);
             if (!exhausted.current) setCursor((previous) => previous ?? (frames.length === 32 ? frames.at(-1)!.evidence_id : null));
             setFailed(false);
-        }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
-        return () => controller.abort();
-    }, [run, evidence]);
+            retries.current = 0;
+        }).catch(() => {
+            if (controller.signal.aborted) return;
+            setFailed(true);
+            const delay = IMAGE_RETRY_DELAYS_MS[retries.current];
+            if (delay === undefined) return;
+            retries.current += 1;
+            timer = window.setTimeout(() => setAttempt((value) => value + 1), delay);
+        });
+        return () => { controller.abort(); window.clearTimeout(timer); };
+    }, [run, evidence, attempt]);
+    const retry = () => {
+        retries.current = 0;
+        setAttempt((value) => value + 1);
+    };
     // The attachment index is authoritative for durable images. Session frames
     // may still mention a deleted attachment after reopening a conversation.
     const frames = useMemo(() => [...new Map([...evidence.filter((f) => f.content?.kind !== 'artifact'), ...stored].map((f) => [f.evidence_id, f])).values()]
@@ -146,7 +166,10 @@ export function AgentImages({ sessionId, evidence, messages, renderMessage, rend
         </div>
     ) : null;
     const controls = <>
-        {failed && <p className="text-xs text-destructive">{t('pages.aiAgent.imageUnavailable')}</p>}
+        {failed && <p className="flex items-center gap-2 text-xs text-destructive">
+            <span>{t('pages.aiAgent.imageUnavailable')}</span>
+            <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={retry}>{t('pages.aiAgent.imageRetry')}</Button>
+        </p>}
         {cursor && <Button type="button" variant="outline" size="sm" disabled={loading} onClick={() => void more()}>{t('pages.aiAgent.imageMore')}</Button>}
     </>;
     if (messages && renderMessage) {
