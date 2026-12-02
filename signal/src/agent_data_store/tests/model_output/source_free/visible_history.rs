@@ -908,6 +908,86 @@ async fn native_inventory_save_keeps_a_closed_main_trigger_observable_without_mo
     ));
 }
 
+/// An approved command leaves an authority work row and the execution its
+/// claim created under the same call ID. A save that observes the native
+/// inventory counts them as one work item instead of rejecting the session.
+#[tokio::test]
+async fn native_inventory_save_counts_a_claimed_command_and_its_execution_once() {
+    use crate::entity::{agent_action_item as work, agent_exec_task as execution};
+    use sea_orm::ActiveModelTrait;
+    let (store, mut session, _) = fixture("native-inventory-command", true).await;
+    let call = "xp_native_inventory_command";
+    let now = desk_agent_data_store::datetime::utc_now();
+    // The shape `claim_command_dispatch` commits: the authority work links
+    // the execution it created under its own call ID.
+    work::ActiveModel {
+        kind: Set(crate::capability_grant_store::CAPABILITY_WORK_KIND.into()),
+        action_request_id: Set(call.into()),
+        exec_request_id: Set(Some(call.into())),
+        conversation_id: Set(session.conversation_id.clone()),
+        turn_id: Set(session.current_turn_id.clone().unwrap_or_default()),
+        tool_call_id: Set(call.into()),
+        actor_id: Set(session.actor_id.clone()),
+        target_device_id: Set(session.device_id.clone()),
+        status: Set("capability_succeeded".into()),
+        attempt: Set(1),
+        draft_hash: Set("digest".into()),
+        policy_revision: Set(1),
+        is_side_effecting: Set(true),
+        payload_json: Set("{}".into()),
+        payload_schema_version: Set(1),
+        completion_event_id: Set(format!("capability:{call}:done")),
+        completion_delivery_state: Set("pending".into()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&store.db)
+    .await
+    .unwrap();
+    execution::ActiveModel {
+        exec_request_id: Set(call.into()),
+        execution_generation: Set(format!("capability-dispatch-{call}")),
+        conversation_id: Set(session.conversation_id.clone()),
+        tool_call_id: Set("original-model-call".into()),
+        target_connection_id: Set("host".into()),
+        target_device_id: Set(session.device_id.clone()),
+        status: Set("done".into()),
+        event_id: Set(format!("signal-exec:{call}:done")),
+        delivery_state: Set("pending".into()),
+        deadline: Set(now),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&store.db)
+    .await
+    .unwrap();
+
+    host(&store).save(&mut session).await.unwrap();
+    let rows = history::Entity::find()
+        .filter(history::Column::Kind.eq("native_status"))
+        .all(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let snapshot = crate::agent_data_store::history_native::read(&rows[0])
+        .unwrap()
+        .unwrap()
+        .status_snapshot
+        .unwrap();
+    let items = snapshot
+        .items
+        .iter()
+        .filter(|item| item.native_id == call)
+        .collect::<Vec<_>>();
+    assert_eq!(items.len(), 1, "{:?}", snapshot.items);
+    assert_eq!(
+        items[0].kind,
+        desk_diagnose_core::ai_agent::native_history::NativeHistoryTaskKind::Work
+    );
+}
+
 #[tokio::test]
 async fn skill_proposals_take_the_retained_proof_of_their_model_output() {
     use desk_diagnose_core::skills::authoring::AuthoredSkillSource;
