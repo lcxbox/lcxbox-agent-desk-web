@@ -294,7 +294,7 @@ pub(crate) enum ExecLaunch {
     Sandboxed(PreparedSandbox),
     /// A sandboxed PTY execution: the roots are checked, and the restriction
     /// is built once the terminal device exists.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
     SandboxedTerminal {
         sandbox: Arc<ExecSandbox>,
         roots: SandboxRoots,
@@ -546,16 +546,17 @@ impl PreparedSandbox {
         command
     }
 
-    /// Run `spawn` on a dedicated thread that first restricts itself, so
-    /// that only the process it spawns inherits the restriction; the thread
-    /// then exits. For executors without a pre-exec hook (portable-pty). The
-    /// closure must do nothing but spawn: every file it opens is restricted.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn spawn_restricted<T: Send>(
+    /// Start `command` on the terminal `slave` under the restriction. The
+    /// slave is consumed: the parent's copy is closed once the spawn
+    /// returned. The temporary-directory variables must already be on
+    /// `command`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn spawn_pty(
         &self,
-        spawn: impl FnOnce() -> T + Send,
-    ) -> std::io::Result<T> {
-        self.platform.spawn_restricted(spawn)
+        slave: Box<dyn portable_pty::SlavePty + Send>,
+        command: portable_pty::CommandBuilder,
+    ) -> anyhow::Result<Box<dyn portable_pty::Child + Send + Sync>> {
+        self.platform.spawn_pty(slave, command)
     }
 }
 

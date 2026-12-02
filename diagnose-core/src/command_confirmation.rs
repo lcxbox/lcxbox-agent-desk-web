@@ -339,7 +339,24 @@ pub(crate) mod tests {
         assert!(confirmation.is_elevated());
         let mut policy = test_policy();
         policy.exec_pty_elevation = false;
-        assert!(policy.prepare(&canonical, 1).is_err());
+        let refused = policy.prepare(&canonical, 1).unwrap_err();
+        assert_eq!(refused.kind, AgentErrorKind::PermissionDenied);
+        assert_eq!(
+            refused.message,
+            "interactive elevation is not enabled on this device"
+        );
+        // An explicit `sandbox=false` reaches the same check.
+        let unsandboxed = draft_input(
+            "bash",
+            "sudo docker ps",
+            None,
+            CommandIoMode::Pty,
+            Some(false),
+        );
+        assert_eq!(
+            policy.prepare(&unsandboxed, 1).unwrap_err().message,
+            "interactive elevation is not enabled on this device"
+        );
         // Elevation outside a PTY stays blocked.
         assert!(test_policy().prepare(&input("sudo df -h"), 1).is_err());
     }

@@ -6,20 +6,20 @@
 //! approved execution.
 
 use std::sync::Arc;
-// Only the Linux PTY runner polls descriptors directly.
-#[cfg(target_os = "linux")]
+// Only the Unix PTY runner polls descriptors directly.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "exec_pty_io_unix.rs"]
 pub(crate) mod native_io;
 
 use desk_agent_protocol::exec::ExecPlan;
 use desk_agent_protocol::{AgentError, AgentErrorKind, AgentOutcome};
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 use desk_agent_protocol::{ExecOutput, ExecOutputStreams, OperationOutput};
 use desk_ipc_protocol::dual_transport::EventSender;
 use desk_ipc_protocol::message::{ExecSpawnReport, WorkerToService};
 use tokio::sync::watch;
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 use crate::agent_adapter::redaction::{Redactor, RegexRedactor};
 use crate::model::settings::AiExecutionPolicy;
 use crate::worker::exec_registry::ExecRegistry;
@@ -42,7 +42,7 @@ pub struct ExecPtyCapabilities {
 /// launcher readiness probe; a root portable process does not gain it.
 pub fn runtime_support() -> ExecPtyCapabilities {
     ExecPtyCapabilities {
-        exec_pty: cfg!(target_os = "linux"),
+        exec_pty: cfg!(any(target_os = "linux", target_os = "macos")),
         exec_pty_elevation: cfg!(target_os = "linux") && elevation_runtime_ready(),
     }
 }
@@ -81,7 +81,7 @@ fn effective_capabilities_for(
 /// Shared PTY result projector for worker-owned ordinary PTYs and daemon-owned
 /// root-contained PTYs. Raw terminal control strings and unredacted bytes never
 /// cross into the model-visible result.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) fn finish_combined_result(
     exit_code: i32,
     duration: std::time::Duration,
@@ -121,7 +121,7 @@ pub(crate) fn finish_combined_result(
     }))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn finalize_combined(text: String, cap: usize, overflowed: bool) -> (String, bool) {
     if text.len() <= cap && !overflowed {
         return (text, false);
@@ -134,7 +134,7 @@ fn finalize_combined(text: String, cap: usize, overflowed: bool) -> (String, boo
 }
 
 /// Stopped PTYs retain the same combined, redacted stream as normal exits.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) fn finish_stopped_result(
     exit_code: Option<i32>,
     reason: desk_agent_protocol::exec_pty::PtyCloseReason,
@@ -178,7 +178,7 @@ pub(crate) fn finish_stopped_result(
     outcome
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn project_terminal_text(bytes: &[u8]) -> String {
     #[derive(Clone, Copy)]
     enum State {
@@ -420,7 +420,7 @@ mod gate_tests {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform {
     use desk_agent_protocol::OperationOutput;
     use desk_agent_protocol::native_diagnostic::{DiagnosticStage, NativeDiagnostic};
@@ -445,6 +445,8 @@ mod platform {
     use crate::worker::exec_sandbox::ExecLaunch;
     use desk_agent_protocol::ExecOutputStreams;
 
+    const ELEVATION_REFUSED: &str =
+        "interactive elevation cannot run in a session worker; it needs the root PTY executor";
     const REDACTION_MARGIN: usize = 8 * 1024;
     const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(15);
     const STREAM_OK: u8 = 0;
@@ -504,17 +506,16 @@ mod platform {
             });
             return AgentOutcome::Err(agent_error(AgentErrorKind::InvalidInput, error.to_string()));
         }
-        // Interactive elevation has a separate root-daemon/systemd-scope
-        // executor. Letting a session worker run the wrapper would provide a
-        // prompt without the containment/restart guarantees the approval means.
+        // Interactive elevation needs a root executor that can reclaim the
+        // elevated process. Letting a session worker run the wrapper would
+        // provide a prompt without the containment the approval means.
         if plan.requires_root_pty_containment() {
             on_spawn(ExecSpawnReport::Failed {
-                reason: "interactive elevation requires Linux ServiceDaemon containment"
-                    .to_string(),
+                reason: ELEVATION_REFUSED.to_string(),
             });
             return AgentOutcome::Err(agent_error(
                 AgentErrorKind::InvalidInput,
-                "interactive elevation requires Linux ServiceDaemon containment".to_string(),
+                ELEVATION_REFUSED.to_string(),
             ));
         }
 
@@ -591,7 +592,18 @@ mod platform {
         let prepared = match &sandbox {
             None => None,
             Some((sandbox, roots)) => {
-                match sandbox.prepare(roots, pair.master.tty_name().as_deref()) {
+                // Without its name the terminal would not be writable by path
+                // inside the sandbox; refuse instead of running half-working.
+                let prepared = pair
+                    .master
+                    .tty_name()
+                    .ok_or_else(|| "the terminal device has no name".to_owned())
+                    .and_then(|tty| {
+                        sandbox
+                            .prepare(roots, Some(tty.as_path()))
+                            .map_err(|error| error.to_string())
+                    });
+                match prepared {
                     Ok(prepared) => Some(prepared),
                     Err(error) => {
                         let reason = format!("the command sandbox is unavailable: {error}");
@@ -613,22 +625,20 @@ mod platform {
             command.cwd(cwd);
         }
         let started = Instant::now();
+        // The slave is consumed on both paths so the executor never keeps the
+        // terminal open after the child started.
         let slave = pair.slave;
         let spawned = match &prepared {
-            None => slave.spawn_command(command),
+            None => {
+                let spawned = slave.spawn_command(command);
+                drop(slave);
+                spawned
+            }
             Some(prepared) => {
                 for (name, value) in prepared.environment() {
                     command.env(name, value);
                 }
-                // The spawn thread restricts itself first; the slave is
-                // closed there so this thread never holds it afterwards.
-                prepared
-                    .spawn_restricted(move || {
-                        let spawned = slave.spawn_command(command);
-                        drop(slave);
-                        spawned
-                    })
-                    .unwrap_or_else(|error| Err(error.into()))
+                prepared.spawn_pty(slave, command)
             }
         };
         let mut child = match spawned {
@@ -643,11 +653,24 @@ mod platform {
                 ));
             }
         };
-        let pgid = pair.master.process_group_leader();
+        // portable-pty starts the child with `setsid()`, so its PID is the id
+        // of the command's initial process group. Taking it from the child
+        // instead of the terminal's foreground group keeps it valid after the
+        // leader exited.
+        let Some(leader) = child.process_id().map(|pid| pid as libc::pid_t) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            on_spawn(ExecSpawnReport::Failed {
+                reason: "the PTY command has no process id".to_string(),
+            });
+            return AgentOutcome::Err(agent_error(
+                AgentErrorKind::Internal,
+                "the PTY command has no process id".to_string(),
+            ));
+        };
 
-        let containment_identity = pgid.map(|value| format!("pgid:{value}"));
         on_spawn(ExecSpawnReport::Started {
-            containment_identity,
+            containment_identity: Some(format!("pgid:{leader}")),
         });
         if let Err(error) = registry.attach_pty(
             &plan.execution_generation,
@@ -658,7 +681,7 @@ mod platform {
             writer,
             pair.master,
         ) {
-            let _ = reclaim_group(pgid);
+            let _ = reclaim_group(leader);
             let _ = child.kill();
             let _ = child.wait();
             return AgentOutcome::Err(agent_error(AgentErrorKind::Cancelled, error));
@@ -668,7 +691,7 @@ mod platform {
             .try_send(WorkerToService::ExecPtyOpened(opened.clone()))
             .is_err()
         {
-            let _ = reclaim_group(pgid);
+            let _ = reclaim_group(leader);
             let _ = child.kill();
             let _ = child.wait();
             registry.detach_pty(&plan.execution_generation);
@@ -710,6 +733,11 @@ mod platform {
         let mut close_reason = PtyCloseReason::Exited;
         let mut diagnostics = Vec::new();
         let mut status = None;
+        // The leader is only observed here, never reaped: its PID stays
+        // taken until the group signal below was sent, so the group id cannot
+        // be reused by an unrelated process group in between.
+        let mut leader_exited = false;
+        let mut leader_lost = false;
         loop {
             if *cancel.borrow() {
                 close_reason = registry
@@ -732,12 +760,12 @@ mod platform {
                 close_reason = PtyCloseReason::TimedOut;
                 break;
             }
-            match child.try_wait() {
-                Ok(Some(exit)) => {
-                    status = Some(exit);
+            match observe_exit(leader) {
+                Ok(true) => {
+                    leader_exited = true;
                     break;
                 }
-                Ok(None) => std::thread::sleep(CHILD_POLL_INTERVAL),
+                Ok(false) => std::thread::sleep(CHILD_POLL_INTERVAL),
                 Err(error) => {
                     log::warn!(
                         "PTY child wait failed generation={} error={error}",
@@ -751,19 +779,23 @@ mod platform {
                         &error.to_string(),
                     ));
                     close_reason = PtyCloseReason::OutcomeUnknown;
+                    // Without the leader the group id may already be reused:
+                    // no signal is sent by number any more.
+                    leader_lost = error.raw_os_error() == Some(libc::ECHILD);
                     break;
                 }
             }
         }
 
-        // Reclaim the process group on every path, including a successful direct
-        // child exit, so a background helper cannot outlive the approved command.
-        if let Err(error) = reclaim_group(pgid) {
-            diagnostics.push(error);
-            close_reason = PtyCloseReason::OutcomeUnknown;
-        }
-        if status.is_none() {
-            if let Err(error) = child.kill() {
+        if !leader_lost {
+            // Reclaim the process group on every path, including a successful
+            // direct child exit, so a background helper cannot outlive the
+            // approved command.
+            if let Err(error) = reclaim_group(leader) {
+                diagnostics.push(error);
+                close_reason = PtyCloseReason::OutcomeUnknown;
+            }
+            if !leader_exited && let Err(error) = child.kill() {
                 diagnostics.push(NativeDiagnostic::new(
                     DiagnosticStage::ProcessCleanup,
                     "kill PTY child",
@@ -772,6 +804,7 @@ mod platform {
                     &error.to_string(),
                 ));
             }
+            // Only now the leader is reaped and its exit status read.
             let reap_deadline = Instant::now() + Duration::from_millis(500);
             while Instant::now() < reap_deadline {
                 match child.try_wait() {
@@ -971,12 +1004,46 @@ mod platform {
         result
     }
 
-    fn reclaim_group(pgid: Option<libc::pid_t>) -> Result<(), NativeDiagnostic> {
-        if let Some(pgid) = pgid
-            && unsafe { libc::kill(-pgid, libc::SIGKILL) } != 0
-        {
+    /// Whether the child `pid` exited, without reaping it (`WNOWAIT`): the
+    /// zombie keeps the PID, and with it the id of the group it leads.
+    fn observe_exit(pid: libc::pid_t) -> std::io::Result<bool> {
+        // Zeroed so that "no child changed state" reads as `si_pid == 0`.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result != 0 {
             let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                return Ok(false);
+            }
+            return Err(error);
+        }
+        Ok(unsafe { info.si_pid() } == pid)
+    }
+
+    /// Errnos of a group signal that found no live member to signal. Darwin
+    /// skips zombies and answers `EPERM` when nothing was signalled, which is
+    /// the normal case once the unreaped leader was the last member; a live
+    /// member this user may not signal reads the same there.
+    const NO_LIVE_MEMBER: &[i32] = if cfg!(target_os = "macos") {
+        &[libc::ESRCH, libc::EPERM]
+    } else {
+        &[libc::ESRCH]
+    };
+
+    fn reclaim_group(pgid: libc::pid_t) -> Result<(), NativeDiagnostic> {
+        if unsafe { libc::kill(-pgid, libc::SIGKILL) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if !error
+                .raw_os_error()
+                .is_some_and(|errno| NO_LIVE_MEMBER.contains(&errno))
+            {
                 return Err(NativeDiagnostic::from_io(
                     DiagnosticStage::ProcessCleanup,
                     "kill PTY process group",
@@ -1130,18 +1197,22 @@ mod platform {
             assert!(!terminal.contains("lcxbox-pty-input-canary-93f1"));
         }
 
-        /// A sandboxed PTY command writes its root and its own terminal but
-        /// nothing outside the root; the restriction is applied by the
-        /// dedicated spawn thread, so the executor keeps working afterwards.
-        #[tokio::test]
-        async fn a_sandboxed_pty_command_is_restricted_to_its_root_and_terminal() {
-            use crate::worker::exec_sandbox::{ExecSandbox, sandbox_support};
-            if sandbox_support() != desk_agent_protocol::exec::ExecSandboxSupport::Supported {
-                eprintln!("command sandbox unavailable here, skipping");
-                return;
-            }
-            let scratch = tempfile::tempdir().unwrap();
-            let base = std::fs::canonicalize(scratch.path()).unwrap();
+        /// A scratch tree under `/tmp`: the macOS user temporary directory,
+        /// where `tempdir()` lands by default, is writable inside the
+        /// sandbox and would hide an escaped write.
+        struct Scratch {
+            _dir: tempfile::TempDir,
+            private: std::path::PathBuf,
+            root: std::path::PathBuf,
+            outside: std::path::PathBuf,
+        }
+
+        fn scratch() -> Scratch {
+            let dir = tempfile::Builder::new()
+                .prefix("exec-pty")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let base = std::fs::canonicalize(dir.path()).unwrap();
             let (private, root, outside) = (
                 base.join("private"),
                 base.join("root"),
@@ -1150,26 +1221,45 @@ mod platform {
             for directory in [&private, &root, &outside] {
                 std::fs::create_dir(directory).unwrap();
             }
-            let sandbox = std::sync::Arc::new(ExecSandbox::start(
-                Some(private.clone()),
+            Scratch {
+                _dir: dir,
+                private,
+                root,
+                outside,
+            }
+        }
+
+        /// The sandboxed launch over `scratch.root`, or `None` where the
+        /// host cannot sandbox. A non-root macOS user always can, so there
+        /// a missing sandbox fails the test instead of skipping it.
+        fn sandboxed_launch(scratch: &Scratch) -> Option<ExecLaunch> {
+            use crate::worker::exec_sandbox::{ExecSandbox, sandbox_support};
+            let support = sandbox_support();
+            if support != desk_agent_protocol::exec::ExecSandboxSupport::Supported {
+                assert!(
+                    !cfg!(target_os = "macos") || unsafe { libc::geteuid() } == 0,
+                    "sandbox-exec must work on macOS: {support:?}"
+                );
+                eprintln!("command sandbox unavailable here, skipping: {support:?}");
+                return None;
+            }
+            let sandbox = Arc::new(ExecSandbox::start(
+                Some(scratch.private.clone()),
                 crate::worker::exec_snapshot::ProtectedRoots::default(),
                 Vec::new(),
             ));
-            let handle = std::fs::File::open(&root).unwrap();
+            let handle = std::fs::File::open(&scratch.root).unwrap();
             let roots = sandbox.check_roots(vec![handle]).unwrap();
-            let launch = ExecLaunch::SandboxedTerminal { sandbox, roots };
-            let generation = format!("pty-sandbox-{}", uuid::Uuid::new_v4());
-            let script = format!(
-                "printf in > in.txt; (printf x > '{}/escape' 2>/dev/null && echo escaped || echo denied); \
-                 (printf y > \"$(tty)\" && echo tty-ok); echo \"tmp=$TMPDIR\"",
-                outside.display()
-            );
-            let plan = ExecPlan {
-                exec_request_id: ExecRequestId("pty-sandbox-request".into()),
-                execution_generation: generation.clone(),
+            Some(ExecLaunch::SandboxedTerminal { sandbox, roots })
+        }
+
+        fn test_plan(script: &str, cwd: Option<&std::path::Path>, timeout_ms: u32) -> ExecPlan {
+            ExecPlan {
+                exec_request_id: ExecRequestId("pty-test-request".into()),
+                execution_generation: format!("pty-test-{}", uuid::Uuid::new_v4()),
                 program: "/bin/sh".into(),
-                argv: vec!["-c".into(), script],
-                cwd: Some(root.to_str().unwrap().to_owned()),
+                argv: vec!["-c".into(), script.into()],
+                cwd: cwd.map(|path| path.to_str().unwrap().to_owned()),
                 shell: ExecShellKind::Native,
                 risk: RiskLevel::Low,
                 io_mode: ExecIoMode::Pty {
@@ -1178,60 +1268,416 @@ mod platform {
                 },
                 execution_basis: ExecExecutionBasis::Template,
                 template_id: "pty-test".into(),
-                approval_id: ApprovalId("pty-sandbox-approval".into()),
+                approval_id: ApprovalId("pty-test-approval".into()),
                 authorization: Default::default(),
-                fingerprint: "pty-sandbox-fingerprint".into(),
-                timeout_ms: 5_000,
+                fingerprint: "pty-test-fingerprint".into(),
+                timeout_ms,
                 max_stdout_bytes: 4096,
                 max_stderr_bytes: 4096,
                 containment: ExecContainmentSnapshot::default(),
                 snapshot_roots: Vec::new(),
-                sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Sandboxed,
-            };
-            let registry = ExecRegistry::new();
-            let (cancel, _registration) = registry.register(&generation);
-            let (live_tx, mut live_rx) = mpsc::channel(8);
-            let drain = tokio::spawn(async move { while live_rx.recv().await.is_some() {} });
-            let outcome = tokio::task::spawn_blocking(move || {
-                run(
-                    plan,
-                    launch,
-                    "pty-sandbox-stream".into(),
-                    "pty-test-session".into(),
-                    7,
-                    11,
+                sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+            }
+        }
+
+        /// One running executor, driven the way the session worker drives
+        /// it: live frames are drained continuously, input and resize go
+        /// through the registry.
+        struct Session {
+            registry: ExecRegistry,
+            generation: String,
+            _registration: crate::worker::exec_registry::ExecRegistration,
+            live_rx: mpsc::Receiver<WorkerToService>,
+            reports: std::sync::mpsc::Receiver<ExecSpawnReport>,
+            task: tokio::task::JoinHandle<AgentOutcome>,
+            opened: Option<PtyStreamOpened>,
+            output: Vec<u8>,
+            sequence: u64,
+        }
+
+        impl Session {
+            fn start(plan: ExecPlan, launch: ExecLaunch) -> Self {
+                let registry = ExecRegistry::new();
+                let generation = plan.execution_generation.clone();
+                let (cancel, registration) = registry.register(&generation);
+                let (live_tx, live_rx) = mpsc::channel(8);
+                let (report_tx, reports) = std::sync::mpsc::channel();
+                let task_registry = registry.clone();
+                let task = tokio::task::spawn_blocking(move || {
+                    run(
+                        plan,
+                        launch,
+                        "pty-test-stream".into(),
+                        "pty-test-session".into(),
+                        7,
+                        11,
+                        task_registry,
+                        cancel.subscribe(),
+                        live_tx,
+                        move |report| {
+                            let _ = report_tx.send(report);
+                        },
+                    )
+                });
+                Self {
                     registry,
-                    cancel.subscribe(),
-                    live_tx,
-                    |_| {},
-                )
-            })
-            .await
-            .unwrap();
-            drain.await.unwrap();
-            let terminal = match outcome {
-                AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
-                    streams: ExecOutputStreams::PtyCombined { terminal, .. },
-                    ..
-                })) => terminal,
-                other => panic!("expected PTY result, got {other:?}"),
+                    generation,
+                    _registration: registration,
+                    live_rx,
+                    reports,
+                    task,
+                    opened: None,
+                    output: Vec::new(),
+                    sequence: 0,
+                }
+            }
+
+            async fn next(&mut self) -> bool {
+                match self.live_rx.recv().await {
+                    Some(WorkerToService::ExecPtyOpened(opened)) => self.opened = Some(opened),
+                    Some(WorkerToService::ExecPtyOutput(output)) => {
+                        self.output.extend_from_slice(&output.data)
+                    }
+                    Some(_) => {}
+                    None => return false,
+                }
+                true
+            }
+
+            async fn wait_for(&mut self, needle: &str) {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while !String::from_utf8_lossy(&self.output).contains(needle) {
+                        assert!(self.next().await, "PTY stream ended before {needle:?}");
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("no {needle:?} in {:?}", self.output_text()));
+            }
+
+            fn output_text(&self) -> String {
+                String::from_utf8_lossy(&self.output).into_owned()
+            }
+
+            fn opened(&self) -> &PtyStreamOpened {
+                self.opened.as_ref().expect("PTY not opened")
+            }
+
+            fn input(&mut self, data: &[u8]) {
+                let opened = self.opened().clone();
+                self.registry
+                    .write_pty_input(desk_agent_protocol::exec_pty::PtyInputFrame {
+                        stream_id: opened.stream_id,
+                        execution_generation: opened.execution_generation,
+                        session_target_id: opened.session_target_id,
+                        registration_generation: opened.registration_generation,
+                        worker_incarnation: opened.worker_incarnation,
+                        sequence: self.sequence,
+                        data: data.to_vec(),
+                    })
+                    .unwrap();
+                self.sequence += 1;
+            }
+
+            fn resize(&mut self, rows: u16, cols: u16) {
+                let opened = self.opened().clone();
+                self.registry
+                    .resize_pty(desk_agent_protocol::exec_pty::PtyResizeFrame {
+                        stream_id: opened.stream_id,
+                        execution_generation: opened.execution_generation,
+                        session_target_id: opened.session_target_id,
+                        registration_generation: opened.registration_generation,
+                        worker_incarnation: opened.worker_incarnation,
+                        sequence: self.sequence,
+                        rows,
+                        cols,
+                    })
+                    .unwrap();
+                self.sequence += 1;
+            }
+
+            fn cancel(&self) {
+                assert!(self.registry.cancel(&self.generation));
+            }
+
+            fn started_identity(&self) -> Option<String> {
+                match self.reports.try_recv() {
+                    Ok(ExecSpawnReport::Started {
+                        containment_identity,
+                    }) => containment_identity,
+                    other => panic!("expected a started report, got {other:?}"),
+                }
+            }
+
+            /// Drain to the end of the stream and return the receipt.
+            async fn finish(mut self) -> (ExecOutput, Self) {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while self.next().await {}
+                })
+                .await
+                .expect("PTY stream did not end");
+                let outcome = tokio::time::timeout(Duration::from_secs(5), &mut self.task)
+                    .await
+                    .expect("PTY executor did not finish")
+                    .expect("PTY executor task panicked");
+                match outcome {
+                    AgentOutcome::Ok(OperationOutput::Exec(output)) => (output, self),
+                    other => panic!("expected a PTY receipt, got {other:?}"),
+                }
+            }
+        }
+
+        fn terminal(output: &ExecOutput) -> &str {
+            match &output.streams {
+                ExecOutputStreams::PtyCombined { terminal, .. } => terminal,
+                other => panic!("expected combined PTY output, got {other:?}"),
+            }
+        }
+
+        fn read_pid(path: &std::path::Path) -> libc::pid_t {
+            std::fs::read_to_string(path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+                .trim()
+                .parse()
+                .unwrap()
+        }
+
+        /// Whether `pid` is gone; a killed orphan may stay a zombie until
+        /// its new parent reaped it.
+        async fn gone(pid: libc::pid_t) -> bool {
+            for _ in 0..100 {
+                if unsafe { libc::kill(pid, 0) } != 0 {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            false
+        }
+
+        #[tokio::test]
+        async fn a_finished_command_returns_its_output_and_status() {
+            let session = Session::start(
+                test_plan("printf 'first\\n'; printf 'last-line\\n'", None, 5_000),
+                ExecLaunch::Unrestricted,
+            );
+            let (output, _) = session.finish().await;
+            assert_eq!(output.exit_code, Some(0));
+            assert!(output.failure.is_none(), "{:?}", output.failure);
+            assert!(output.diagnostics.is_empty(), "{:?}", output.diagnostics);
+            assert!(
+                terminal(&output).trim_end().ends_with("last-line"),
+                "{output:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn input_reaches_the_command() {
+            let mut session = Session::start(
+                test_plan(
+                    "printf 'READY\\n'; IFS= read -r value; printf 'got:%s\\n' \"$value\"",
+                    None,
+                    5_000,
+                ),
+                ExecLaunch::Unrestricted,
+            );
+            session.wait_for("READY").await;
+            session.input(b"hello\n");
+            let (output, _) = session.finish().await;
+            assert!(terminal(&output).contains("got:hello"), "{output:?}");
+            assert_eq!(output.exit_code, Some(0));
+        }
+
+        #[tokio::test]
+        async fn a_resize_reaches_the_command() {
+            let mut session = Session::start(
+                test_plan(
+                    "printf 'READY\\n'; IFS= read -r _; printf 'size:%s\\n' \"$(stty size)\"",
+                    None,
+                    5_000,
+                ),
+                ExecLaunch::Unrestricted,
+            );
+            session.wait_for("READY").await;
+            session.resize(40, 100);
+            session.input(b"\n");
+            let (output, _) = session.finish().await;
+            assert!(terminal(&output).contains("size:40 100"), "{output:?}");
+        }
+
+        #[derive(Clone, Copy, Debug)]
+        enum Ending {
+            LeaderExits,
+            Cancelled,
+            TimedOut,
+        }
+
+        /// A helper that ignores `SIGHUP` stays in the command's initial
+        /// process group; however the command ends, the executor reclaims
+        /// it with the group.
+        async fn background_helper_is_reclaimed(ending: Ending, sandboxed: bool) {
+            let scratch = scratch();
+            let launch = if sandboxed {
+                match sandboxed_launch(&scratch) {
+                    Some(launch) => launch,
+                    None => return,
+                }
+            } else {
+                ExecLaunch::Unrestricted
             };
+            // The helper reports itself before the leader goes on, so it is
+            // alive when the leader exits or is stopped.
+            let spawn_helper =
+                "(trap '' HUP; exec sleep 30) & echo $! > helper.pid; echo $$ > leader.pid;";
+            let (script, timeout_ms) = match ending {
+                Ending::LeaderExits => (format!("{spawn_helper} printf 'READY\\n'"), 5_000),
+                Ending::Cancelled | Ending::TimedOut => (
+                    format!("{spawn_helper} printf 'READY\\n'; sleep 30"),
+                    if matches!(ending, Ending::TimedOut) {
+                        1_500
+                    } else {
+                        30_000
+                    },
+                ),
+            };
+            let mut plan = test_plan(&script, Some(&scratch.root), timeout_ms);
+            if sandboxed {
+                plan.sandbox_mode = desk_agent_protocol::exec::ExecSandboxMode::Sandboxed;
+            }
+            let mut session = Session::start(plan, launch);
+            session.wait_for("READY").await;
+            let helper = read_pid(&scratch.root.join("helper.pid"));
+            let leader = read_pid(&scratch.root.join("leader.pid"));
+            assert_eq!(unsafe { libc::getpgid(helper) }, leader, "{ending:?}");
+            if matches!(ending, Ending::Cancelled) {
+                session.cancel();
+            }
+            let (output, session) = session.finish().await;
+            assert_eq!(
+                session.started_identity(),
+                Some(format!("pgid:{leader}")),
+                "{ending:?}"
+            );
+            assert!(
+                gone(helper).await,
+                "{ending:?} sandboxed={sandboxed}: helper survived"
+            );
+            match ending {
+                Ending::LeaderExits => {
+                    assert_eq!(output.exit_code, Some(0), "{output:?}");
+                    assert!(output.failure.is_none(), "{output:?}");
+                }
+                Ending::Cancelled => assert_eq!(
+                    output.failure.as_ref().map(|failure| failure.kind),
+                    Some(AgentErrorKind::Cancelled),
+                    "{output:?}"
+                ),
+                Ending::TimedOut => assert_eq!(
+                    output.failure.as_ref().map(|failure| failure.kind),
+                    Some(AgentErrorKind::Timeout),
+                    "{output:?}"
+                ),
+            }
+        }
+
+        #[tokio::test]
+        async fn the_initial_group_is_reclaimed_after_the_leader_exited() {
+            background_helper_is_reclaimed(Ending::LeaderExits, false).await;
+            background_helper_is_reclaimed(Ending::LeaderExits, true).await;
+        }
+
+        #[tokio::test]
+        async fn the_initial_group_is_reclaimed_on_cancel() {
+            background_helper_is_reclaimed(Ending::Cancelled, false).await;
+            background_helper_is_reclaimed(Ending::Cancelled, true).await;
+        }
+
+        #[tokio::test]
+        async fn the_initial_group_is_reclaimed_on_timeout() {
+            background_helper_is_reclaimed(Ending::TimedOut, false).await;
+            background_helper_is_reclaimed(Ending::TimedOut, true).await;
+        }
+
+        /// Observing the leader's exit leaves it unreaped, so its PID (the
+        /// group id) stays taken until the group signal was sent.
+        #[test]
+        fn observing_an_exit_keeps_the_leader_unreaped() {
+            let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+            let pid = child.id() as libc::pid_t;
+            let mut exited = false;
+            for _ in 0..200 {
+                if observe_exit(pid).unwrap() {
+                    exited = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(exited);
+            assert!(observe_exit(pid).unwrap(), "still observable: not reaped");
+            assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the zombie keeps its PID");
+            assert!(child.wait().unwrap().success(), "the status is still there");
+        }
+
+        /// A sandboxed PTY command writes its root, its own terminal and its
+        /// temporary directory but nothing outside the root; the executor
+        /// itself stays unrestricted.
+        #[tokio::test]
+        async fn a_sandboxed_pty_command_is_restricted_to_its_root_and_terminal() {
+            let scratch = scratch();
+            let Some(launch) = sandboxed_launch(&scratch) else {
+                return;
+            };
+            let script = format!(
+                "printf in > in.txt; (printf x > '{}/escape' 2>/dev/null && echo escaped || echo denied); \
+                 (printf y > \"$(tty)\" && echo tty-ok); (printf t > \"$TMPDIR/t\" && echo tmp-ok); \
+                 echo \"tmp=$TMPDIR\"",
+                scratch.outside.display()
+            );
+            let mut plan = test_plan(&script, Some(&scratch.root), 5_000);
+            plan.sandbox_mode = desk_agent_protocol::exec::ExecSandboxMode::Sandboxed;
+            let (output, _) = Session::start(plan, launch).finish().await;
+            let terminal = terminal(&output);
             assert!(terminal.contains("denied"), "{terminal:?}");
             assert!(!terminal.contains("escaped"), "{terminal:?}");
             assert!(terminal.contains("tty-ok"), "{terminal:?}");
+            assert!(terminal.contains("tmp-ok"), "{terminal:?}");
             assert!(
-                terminal.contains(&format!("tmp={}", private.join("exec-tmp").display())),
+                terminal.contains(&format!(
+                    "tmp={}",
+                    scratch.private.join("exec-tmp").display()
+                )),
                 "{terminal:?}"
             );
-            assert!(root.join("in.txt").exists());
-            assert!(!outside.join("escape").exists());
-            // The executor thread itself stays unrestricted.
-            std::fs::write(outside.join("worker.txt"), "ok").unwrap();
+            assert!(scratch.root.join("in.txt").exists());
+            assert!(!scratch.outside.join("escape").exists());
+            std::fs::write(scratch.outside.join("worker.txt"), "ok").unwrap();
+        }
+
+        /// A session worker never runs an elevation wrapper, whatever the
+        /// launch: nothing starts and no terminal opens.
+        #[tokio::test]
+        async fn an_elevation_wrapper_is_refused_before_anything_starts() {
+            let mut plan = test_plan("", None, 5_000);
+            plan.program = "sudo".into();
+            plan.argv = vec!["/usr/bin/true".into()];
+            let mut session = Session::start(plan, ExecLaunch::Unrestricted);
+            let outcome = tokio::time::timeout(Duration::from_secs(5), &mut session.task)
+                .await
+                .unwrap()
+                .unwrap();
+            match outcome {
+                AgentOutcome::Err(error) => assert_eq!(error.message, ELEVATION_REFUSED),
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+            match session.reports.try_recv() {
+                Ok(ExecSpawnReport::Failed { reason }) => assert_eq!(reason, ELEVATION_REFUSED),
+                other => panic!("expected a failed spawn report, got {other:?}"),
+            }
+            assert!(!session.next().await, "no frame is sent");
+            assert!(session.opened.is_none());
         }
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod platform {
     use desk_agent_protocol::exec::ExecPlan;
     use desk_agent_protocol::{AgentErrorKind, AgentOutcome};
