@@ -117,9 +117,9 @@ async fn rows_on<C: ConnectionTrait + ConfigConnection>(
 }
 
 /// Whether a work row and an execution row are the same work: work links the
-/// execution it started, or carries the execution's id as its own action id
-/// (a background call ID derived for the execution, or a capability command
-/// whose claim created the execution under its call ID).
+/// execution it started (a capability command links the execution its claim
+/// created), or carries the execution's id as its own action id (a background
+/// call ID derived for the execution).
 fn work_tracks_execution(
     work_conversation_id: &str,
     work_action_request_id: &str,
@@ -283,8 +283,16 @@ mod tests {
             "run",
             "xp_1"
         ));
-        // A capability command: the claim created the execution under the
-        // work's call ID and left the work's execution link empty.
+        // A capability command: the claim links the execution it created
+        // under the work's call ID.
+        assert!(work_tracks_execution(
+            "run",
+            "xp_1",
+            Some("xp_1"),
+            "run",
+            "xp_1"
+        ));
+        // A background call ID derived for the execution.
         assert!(work_tracks_execution("run", "xp_1", None, "run", "xp_1"));
     }
 

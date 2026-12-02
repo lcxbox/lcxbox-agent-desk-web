@@ -1294,6 +1294,26 @@ impl SignalCapabilityGrantStore {
                 .await
             })
             .await?;
+            // The work names the execution it started, so the work and its
+            // execution carry one identity like any linked exec work.
+            let linked = desk_diagnose_core::future::boxed(|| async {
+                agent_action_item::Entity::update_many()
+                    .col_expr(
+                        agent_action_item::Column::ExecRequestId,
+                        Expr::value(Some(payload.call_id.clone())),
+                    )
+                    .filter(agent_action_item::Column::Id.eq(outbox.work_id))
+                    .filter(agent_action_item::Column::ActionRequestId.eq(&payload.call_id))
+                    .filter(agent_action_item::Column::ExecRequestId.is_null())
+                    .exec(&txn)
+                    .await
+            })
+            .await?;
+            if linked.rows_affected != 1 {
+                return Err(DbErr::Custom(
+                    "command authority work cannot link its execution".into(),
+                ));
+            }
             command_task_id = Some(task.id);
             payload.command_origin = Some(origin.clone());
             payload.command_export = model_export.cloned();
@@ -2689,6 +2709,14 @@ mod tests {
             .unwrap();
         assert_eq!(task.tool_call_id, "original-model-call");
         assert_eq!(task.target_connection_id, "host");
+        // The authority work and the execution it started share one identity.
+        let work = agent_action_item::Entity::find()
+            .filter(agent_action_item::Column::ActionRequestId.eq("command-call"))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(work.exec_request_id.as_deref(), Some("command-call"));
         let other_store = SignalCapabilityGrantStore::new(db.clone());
         assert!(
             other_store
