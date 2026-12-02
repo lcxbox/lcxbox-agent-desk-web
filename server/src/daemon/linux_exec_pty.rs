@@ -720,7 +720,7 @@ pub async fn run_root_pty(
         let mut overflowed = false;
         let mut read_error = None;
         let mut sequence = 0_u64;
-        let mut chunk = vec![0_u8; MAX_PTY_DATA_FRAME_BYTES.min(8192)];
+        let mut chunk = vec![0_u8; MAX_PTY_DATA_FRAME_BYTES];
         let mut drain_deadline = None;
         loop {
             if reader_drain_stop.load(Ordering::Acquire) {
@@ -754,7 +754,12 @@ pub async fn run_root_pty(
                     break;
                 }
             }
-            let count = match reader.read(&mut chunk) {
+            let reader_fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
+            let count = match crate::worker::exec_pty::native_io::read_coalesced(
+                &mut reader,
+                reader_fd,
+                &mut chunk,
+            ) {
                 Ok(0) => break,
                 Ok(count) => count,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -796,6 +801,12 @@ pub async fn run_root_pty(
                 }
             };
             if let Err(error) = reader_carrier.route_daemon_output(frame) {
+                log::warn!(
+                    "[exec-pty] refusing elevated output frame generation={} stream={} error={}",
+                    reader_generation,
+                    reader_stream_id,
+                    error
+                );
                 reader_stop.store(
                     if matches!(
                         error,

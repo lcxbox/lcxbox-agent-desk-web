@@ -928,7 +928,7 @@ mod platform {
         let retain_limit = result_cap.saturating_add(REDACTION_MARGIN);
         let mut result = ReaderResult::default();
         let mut sequence = 0u64;
-        let mut chunk = vec![0u8; MAX_PTY_DATA_FRAME_BYTES.min(8192)];
+        let mut chunk = vec![0u8; MAX_PTY_DATA_FRAME_BYTES];
         let mut drain_deadline = None;
         loop {
             if drain_stop.load(Ordering::Acquire) {
@@ -957,7 +957,11 @@ mod platform {
                     break;
                 }
             }
-            let count = match reader.read(&mut chunk) {
+            let count = match native_io::read_coalesced(
+                &mut **reader,
+                std::os::fd::AsRawFd::as_raw_fd(&poll_fd),
+                &mut chunk,
+            ) {
                 Ok(0) => break,
                 Ok(count) => count,
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -992,6 +996,11 @@ mod platform {
             match live_tx.try_send(WorkerToService::ExecPtyOutput(frame)) {
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(_)) => {
+                    log::warn!(
+                        "[exec-pty] live output queue is full; stopping generation={} stream={}",
+                        frame_header.execution_generation,
+                        frame_header.stream_id
+                    );
                     stream_state.store(STREAM_SLOW, Ordering::Release);
                     break;
                 }
@@ -1292,6 +1301,9 @@ mod platform {
             task: tokio::task::JoinHandle<AgentOutcome>,
             opened: Option<PtyStreamOpened>,
             output: Vec<u8>,
+            /// Sequence and length of every live output frame, in order.
+            frames: Vec<(u64, usize)>,
+            closed: Vec<PtyStreamClosed>,
             sequence: u64,
         }
 
@@ -1328,6 +1340,8 @@ mod platform {
                     task,
                     opened: None,
                     output: Vec::new(),
+                    frames: Vec::new(),
+                    closed: Vec::new(),
                     sequence: 0,
                 }
             }
@@ -1336,8 +1350,10 @@ mod platform {
                 match self.live_rx.recv().await {
                     Some(WorkerToService::ExecPtyOpened(opened)) => self.opened = Some(opened),
                     Some(WorkerToService::ExecPtyOutput(output)) => {
+                        self.frames.push((output.sequence, output.data.len()));
                         self.output.extend_from_slice(&output.data)
                     }
+                    Some(WorkerToService::ExecPtyClosed(closed)) => self.closed.push(closed),
                     Some(_) => {}
                     None => return false,
                 }
@@ -1467,6 +1483,51 @@ mod platform {
                 terminal(&output).trim_end().ends_with("last-line"),
                 "{output:?}"
             );
+        }
+
+        /// A burst of short writes is read as few large frames, so it fits
+        /// the bounded live queue and arrives complete and in order.
+        #[tokio::test]
+        async fn a_burst_of_small_writes_arrives_complete() {
+            const LINES: usize = 20_000;
+            let session = Session::start(
+                test_plan(
+                    &format!("i=0; while [ $i -lt {LINES} ]; do echo l$i; i=$((i+1)); done"),
+                    None,
+                    30_000,
+                ),
+                ExecLaunch::Unrestricted,
+            );
+            let (output, session) = session.finish().await;
+            let expected = (0..LINES).map(|i| format!("l{i}\r\n")).collect::<String>();
+            assert!(output.failure.is_none(), "{:?}", output.failure);
+            assert_eq!(output.exit_code, Some(0));
+            assert!(
+                session.output == expected.as_bytes(),
+                "live output differs: {} of {} bytes",
+                session.output.len(),
+                expected.len()
+            );
+            for (index, (sequence, length)) in session.frames.iter().enumerate() {
+                assert_eq!(*sequence, index as u64);
+                assert!(*length > 0 && *length <= MAX_PTY_DATA_FRAME_BYTES);
+            }
+            let [closed] = session.closed.as_slice() else {
+                panic!("expected one close, got {:?}", session.closed)
+            };
+            assert_eq!(closed.reason, PtyCloseReason::Exited);
+            assert_eq!(closed.output_bytes, expected.len() as u64);
+            // The receipt keeps a budgeted prefix of the same output.
+            let ExecOutputStreams::PtyCombined {
+                terminal,
+                truncated,
+            } = &output.streams
+            else {
+                panic!("expected combined PTY output")
+            };
+            assert!(*truncated);
+            assert!(terminal.starts_with("l0\r\nl1\r\n"), "{terminal:?}");
+            assert!(expected.starts_with(terminal.as_str()), "{terminal:?}");
         }
 
         #[tokio::test]

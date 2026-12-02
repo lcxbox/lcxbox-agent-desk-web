@@ -362,6 +362,9 @@ impl SignalExecPtyCarriers {
         match output_tx.try_send(bytes.to_vec()) {
             Ok(()) => Ok(()),
             Err(mpsc::error::TrySendError::Full(_)) => {
+                log::warn!(
+                    "[exec-pty] browser output queue is full; cancelling carrier {carrier_id}"
+                );
                 self.inner
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
@@ -372,6 +375,9 @@ impl SignalExecPtyCarriers {
                 Ok(())
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
+                log::info!(
+                    "[exec-pty] browser output receiver closed; cancelling carrier {carrier_id}"
+                );
                 self.inner
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
