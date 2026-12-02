@@ -229,7 +229,7 @@ pub(super) async fn run_pipe_server(
         &mut writer,
         &ServiceToWorker::Init(WorkerInitPayload {
             worker_identity,
-            session_id: format!("session-{session_id}"),
+            session_id: super::unkeyed_worker_session_id(session_id),
             os_session_id: session_id,
             desktop_name,
             config_json,
