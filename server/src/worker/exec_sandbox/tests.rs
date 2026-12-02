@@ -517,6 +517,116 @@ mod unix {
         }
         assert!(gone, "the background child was reclaimed with the group");
     }
+
+    fn open_terminal() -> portable_pty::PtyPair {
+        portable_pty::native_pty_system()
+            .openpty(portable_pty::PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap()
+    }
+
+    /// Wait for the command while reading its terminal: on macOS the last
+    /// close of the slave blocks the exiting command until the master has
+    /// read the pending output.
+    fn finish(
+        master: Box<dyn portable_pty::MasterPty + Send>,
+        mut child: Box<dyn portable_pty::Child + Send + Sync>,
+    ) -> (portable_pty::ExitStatus, String) {
+        use std::io::Read;
+        let mut reader = master.try_clone_reader().unwrap();
+        let output = std::thread::spawn(move || {
+            let mut output = Vec::new();
+            let mut buffer = [0u8; 4096];
+            while let Ok(read) = reader.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                output.extend_from_slice(&buffer[..read]);
+            }
+            output
+        });
+        let status = child.wait().unwrap();
+        drop(master);
+        let output = output.join().unwrap();
+        (status, String::from_utf8_lossy(&output).into_owned())
+    }
+
+    /// A sandboxed PTY command writes its own terminal, by `/dev/tty` and
+    /// by path, but not another terminal; on macOS it cannot inject input
+    /// with `TIOCSTI` either.
+    #[test]
+    fn a_pty_command_can_use_its_own_terminal_only() {
+        if !sandbox_available() {
+            return;
+        }
+        let fixture = fixture();
+        let pair = open_terminal();
+        let other = open_terminal();
+        let slave = pair.master.tty_name().unwrap();
+        let other_slave = other.master.tty_name().unwrap();
+        let root = open_directory(&fixture.root);
+        let prepared = fixture
+            .sandbox
+            .prepare_handles(&[&root], Some(&slave))
+            .unwrap();
+        // `TIOCSTI` on macOS; the profile denies it by number.
+        let inject = if cfg!(target_os = "macos") {
+            r#"if perl -e 'my $c = "x"; ioctl(STDIN, 0x80017472, $c) or exit 9'; then echo injected; else echo inject-denied; fi;"#
+        } else {
+            ""
+        };
+        let mut command = portable_pty::CommandBuilder::new("/bin/sh");
+        command.args([
+            "-c",
+            &format!(
+                r#"echo tty-ok > /dev/tty && echo slave-ok > "$(tty)" && stty -a > /dev/null && echo stty-ok;
+                   if echo x > "$OTHER" 2>/dev/null; then echo other-written; else echo other-denied; fi;
+                   if echo x > "$OUT/pty.txt"; then echo outside-written; fi; {inject}"#
+            ),
+        ]);
+        command.env("OUT", &fixture.outside);
+        command.env("OTHER", &other_slave);
+        command.cwd(&fixture.root);
+        for (name, value) in prepared.environment() {
+            command.env(name, value);
+        }
+        let child = prepared.spawn_pty(pair.slave, command).unwrap();
+        let (status, output) = finish(pair.master, child);
+        assert!(status.success(), "{output}");
+        for expected in ["tty-ok", "slave-ok", "stty-ok", "other-denied"] {
+            assert!(output.contains(expected), "{expected}: {output}");
+        }
+        assert!(!output.contains("other-written"), "{output}");
+        assert!(!output.contains("outside-written"), "{output}");
+        assert!(!fixture.outside.join("pty.txt").exists());
+        if cfg!(target_os = "macos") {
+            assert!(output.contains("inject-denied"), "{output}");
+            assert!(!output.contains("injected"), "{output}");
+        }
+        drop(other);
+    }
+
+    /// The `TIOCSTI` probe above only means something if the same call
+    /// succeeds outside the sandbox.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unsandboxed_pty_command_can_inject_input() {
+        let pair = open_terminal();
+        let mut command = portable_pty::CommandBuilder::new("/bin/sh");
+        command.args([
+            "-c",
+            r#"if perl -e 'my $c = "x"; ioctl(STDIN, 0x80017472, $c) or exit 9'; then echo injected; else echo inject-denied; fi"#,
+        ]);
+        let child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let (status, output) = finish(pair.master, child);
+        assert!(status.success(), "{output}");
+        assert!(output.contains("injected"), "{output}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -706,6 +816,7 @@ mod linux {
             let prepared = fixture.sandbox.prepare_handles(&handles, None).unwrap();
             let target = target.to_path_buf();
             prepared
+                .platform
                 .spawn_restricted(move || {
                     std::process::Command::new("/bin/sh")
                         .arg("-c")
@@ -724,64 +835,6 @@ mod linux {
         // The worker's own threads stay unrestricted.
         std::fs::write(fixture.outside.join("worker.txt"), "worker").unwrap();
         std::fs::write(fixture.private.join("vault.txt"), "worker").unwrap();
-    }
-
-    #[test]
-    fn a_pty_command_can_use_its_own_terminal_only() {
-        use portable_pty::{CommandBuilder, PtySize, native_pty_system};
-        use std::io::Read;
-        if !sandbox_available() {
-            return;
-        }
-        let fixture = fixture();
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .unwrap();
-        let slave = pair.master.tty_name().unwrap();
-        let root = open_directory(&fixture.root);
-        let prepared = fixture
-            .sandbox
-            .prepare_handles(&[&root], Some(&slave))
-            .unwrap();
-        let mut command = CommandBuilder::new("/bin/sh");
-        command.args([
-            "-c",
-            r#"echo tty-ok > /dev/tty && echo slave-ok > "$(tty)" && stty -a > /dev/null && echo stty-ok;
-               if echo x > "$OUT/pty.txt"; then echo outside-written; fi"#,
-        ]);
-        command.env("OUT", &fixture.outside);
-        command.cwd(&fixture.root);
-        for (name, value) in prepared.environment() {
-            command.env(name, value);
-        }
-        let slave_pty = pair.slave;
-        let mut child = prepared
-            .spawn_restricted(move || slave_pty.spawn_command(command))
-            .unwrap()
-            .unwrap();
-        let mut reader = pair.master.try_clone_reader().unwrap();
-        let status = child.wait().unwrap();
-        drop(pair.master);
-        let mut output = Vec::new();
-        let mut buffer = [0u8; 4096];
-        while let Ok(read) = reader.read(&mut buffer) {
-            if read == 0 {
-                break;
-            }
-            output.extend_from_slice(&buffer[..read]);
-        }
-        let output = String::from_utf8_lossy(&output);
-        assert!(status.success(), "{output}");
-        for expected in ["tty-ok", "slave-ok", "stty-ok"] {
-            assert!(output.contains(expected), "{expected}: {output}");
-        }
-        assert!(!output.contains("outside-written"), "{output}");
-        assert!(!fixture.outside.join("pty.txt").exists());
     }
 }
 

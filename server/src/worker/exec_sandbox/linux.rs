@@ -151,6 +151,24 @@ impl Prepared {
         command
     }
 
+    /// portable-pty has no pre-exec hook: a dedicated thread restricts
+    /// itself and spawns, so only the child inherits the restriction. The
+    /// slave is closed on that thread, which then exits.
+    pub(super) fn spawn_pty(
+        &self,
+        slave: Box<dyn portable_pty::SlavePty + Send>,
+        command: portable_pty::CommandBuilder,
+    ) -> anyhow::Result<Box<dyn portable_pty::Child + Send + Sync>> {
+        self.spawn_restricted(move || {
+            let spawned = slave.spawn_command(command);
+            drop(slave);
+            spawned
+        })
+        .unwrap_or_else(|error| Err(error.into()))
+    }
+
+    /// Run `spawn` on a dedicated thread that first restricts itself. The
+    /// closure must do nothing but spawn: every file it opens is restricted.
     pub(super) fn spawn_restricted<T: Send>(
         &self,
         spawn: impl FnOnce() -> T + Send,

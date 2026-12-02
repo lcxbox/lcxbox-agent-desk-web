@@ -207,6 +207,26 @@ impl Prepared {
 
     /// `sandbox-exec -p <profile> -D NAME=<path>… -- <program> <args>…`.
     pub(super) fn command_line(&self, program: &str, args: &[String]) -> Vec<OsString> {
+        self.wrap(super::command_line(program, args))
+    }
+
+    /// `sandbox-exec` replaces itself with the command, so the child keeps
+    /// the PID, process group and session portable-pty gave it. The argv is
+    /// rewritten in place: working directory and environment stay on the
+    /// builder unchanged.
+    pub(super) fn spawn_pty(
+        &self,
+        slave: Box<dyn portable_pty::SlavePty + Send>,
+        mut command: portable_pty::CommandBuilder,
+    ) -> anyhow::Result<Box<dyn portable_pty::Child + Send + Sync>> {
+        let argv = std::mem::take(command.get_argv_mut());
+        *command.get_argv_mut() = self.wrap(argv);
+        let spawned = slave.spawn_command(command);
+        drop(slave);
+        spawned
+    }
+
+    fn wrap(&self, argv: Vec<OsString>) -> Vec<OsString> {
         let mut line = vec![
             OsString::from(SANDBOX_EXEC),
             OsString::from("-p"),
@@ -219,7 +239,7 @@ impl Prepared {
             line.push(definition);
         }
         line.push(OsString::from("--"));
-        line.extend(super::command_line(program, args));
+        line.extend(argv);
         line
     }
 
