@@ -6,12 +6,13 @@ import { useAiAgentChat } from './use-ai-agent-chat';
 import { AgentStopConfirmation } from './agent-stop-confirmation';
 import { SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED, SIGNALING_TYPE_CODE_ASK_AI_AGENT } from './constants';
 import type { SignalingSubscriber } from './use-desk-signaling';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const child: AiAgentSubAgentSummary = { subagent_id: 'agent-1', child_session_id: 'child-session', name: 'Research',
     device_refs: null, version: 1, unfinished_tasks: 1, pending_question: false, pending_approval: false,
     unread_tasks: 0, read_through_seq: 0, created_at: '2026-09-30T00:00:00Z', updated_at: '2026-09-30T00:00:01Z' };
-const root = (children: AiAgentSubAgentSummary[] = []) => ({ sessionId: 'main-session', seq: 10,
+const root = (children: AiAgentSubAgentSummary[] = []) => ({ ...fullSnapshotSections(), sessionId: 'main-session', seq: 10,
     inputRevision: 1, controlRevision: 1, mainStopped: false, active: true, requestId: 'main-request',
     messages: [{ id: 'owner-input', role: 'user', text: 'Keep this request' }],
     subagents: { parent_session_id: null, subagent_id: null, subagents: children } });

@@ -1,0 +1,1 @@
+{"type":"object","required":["nodes","artifacts"],"properties":{"artifacts":{"type":"integer","minimum":0},"nodes":{"type":"integer","minimum":0}},"x-readme-ref-name":"EvidenceCountsDto"}

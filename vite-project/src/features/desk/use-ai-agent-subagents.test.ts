@@ -5,6 +5,7 @@ import { deskErrorCodeEnum } from '@/services/types';
 import { tMock } from '@/test-utils/i18n-mock';
 import { useAiAgentSubagents } from './use-ai-agent-subagents';
 import type { PersistedSnapshot } from './use-ai-agent-chat';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const subagent: AiAgentSubAgentSummary = { subagent_id: 'agent-1', child_session_id: 'child-1', name: 'Disk checker',
@@ -16,7 +17,7 @@ const task = (id: string, state: AiAgentSubAgentTask['state'], ended_seq: number
     acceptance_criteria: ['Report the free space'], state, result: state === 'done' ? { summary: '120 GB free', evidence_refs: [] } : null,
     revision: 2, ended_seq, created_at: `2026-11-26T00:00:0${id.length}Z`, updated_at: '2026-11-26T00:00:02Z' });
 const permission = { requestId: 'child-permission', inputRevision: 1, state: 'pending', items: [] } as unknown as PermissionRequestDto;
-const child: PersistedSnapshot = { sessionId: 'child-1', seq: 2, active: false, requestId: 'child-request',
+const child: PersistedSnapshot = { ...fullSnapshotSections(), sessionId: 'child-1', seq: 2, active: false, requestId: 'child-request',
     inputRevision: 1, controlRevision: 1, mainStopped: false, messages: [], permissionRequests: [permission],
     subagents: { parent_session_id: 'root-1', subagent_id: 'agent-1', subagents: [] } };
 const ok = (data: unknown) => ({ ok: true, json: async () => ({ success: true, code: deskErrorCodeEnum.SUCCESS, data }) });

@@ -966,8 +966,11 @@ pub async fn list_on<C: ConnectionTrait>(
         Some(conversation) => select.filter(proposal::Column::ConversationId.eq(conversation)),
         None => select.filter(proposal::Column::Status.eq("pending")),
     };
+    // The primary key breaks creation-time ties, so the same rows always
+    // make the page in the same order.
     let rows = select
         .order_by_desc(proposal::Column::CreatedAtMs)
+        .order_by_desc(proposal::Column::Id)
         .limit(32)
         .all(db)
         .await?;

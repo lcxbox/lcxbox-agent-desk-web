@@ -7,6 +7,7 @@ import type { AiAgentDelegationSnapshot, AiAgentSubAgentSummary, AiAgentSubAgent
 import { projectPersistedSnapshot, type PersistedSnapshot } from './use-ai-agent-chat';
 import type { AgentDirectoryOperation } from './agent-file-scope';
 import { prependSubagentHistory, refreshSubagentHistory, type SubagentHistory } from './agent-subagent-history';
+import { requireCompleteSnapshot } from './agent-snapshot-sections';
 
 export const taskIsEnded = (task: AiAgentSubAgentTask) => ['done', 'unable', 'cancelled'].includes(task.state);
 
@@ -109,11 +110,11 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
         try {
             const [child, page] = await Promise.all([
                 request<PersistedSnapshot>(`/api/my/ai-agent-session?${new URLSearchParams({ connection,
-                    session: subagent.child_session_id })}`),
+                    session: subagent.child_session_id })}`).then(requireCompleteSnapshot),
                 request<AiAgentSubAgentTaskPage>(tasksUrl(subagent.subagent_id)),
             ]);
             if (!isCurrent()) return;
-            if (child.sessionId !== subagent.child_session_id || child.subagents.parent_session_id !== session
+            if (!child || child.sessionId !== subagent.child_session_id || child.subagents.parent_session_id !== session
                 || child.subagents.subagent_id !== subagent.subagent_id || !Array.isArray(child.messages)) {
                 throw new Error(t('pages.aiAgent.subagents.readFailed'));
             }
@@ -243,15 +244,16 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
         const id = selected.subagent_id;
         setHistoryLoading(true);
         try {
-            const page = await request<PersistedSnapshot>(`/api/my/ai-agent-session?${new URLSearchParams({
-                connection, session: selected.child_session_id, message_before: window.nextBefore, message_limit: '100' })}`);
+            const page = requireCompleteSnapshot(await request<PersistedSnapshot>(`/api/my/ai-agent-session?${new URLSearchParams({
+                connection, session: selected.child_session_id, message_before: window.nextBefore, message_limit: '100' })}`));
+            if (!page) throw new Error(t('pages.aiAgent.subagents.readFailed'));
             if (selectedRef.current !== id || historyRef.current?.nextBefore !== window.nextBefore
                 || page.sessionId !== selected.child_session_id || !Array.isArray(page.messages)) return;
             historyRef.current = prependSubagentHistory(historyRef.current, page); setHistory(historyRef.current);
         } catch (reason) {
             if (selectedRef.current === id) failed(reason, 'pages.aiAgent.subagents.readFailed');
         } finally { if (selectedRef.current === id) setHistoryLoading(false); }
-    }, [selected, detail, historyLoading, connection, failed]);
+    }, [selected, detail, historyLoading, connection, failed, t]);
 
     const projected = useMemo(() => detail
         ? projectPersistedSnapshot({ ...detail, messages: history?.messages ?? detail.messages }) : null, [detail, history]);

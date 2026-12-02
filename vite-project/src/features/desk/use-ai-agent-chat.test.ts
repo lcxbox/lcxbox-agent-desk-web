@@ -21,13 +21,14 @@ import type { SignalingSubscriber } from './use-desk-signaling';
 import { projectPersistedSnapshot, useAiAgentChat } from './use-ai-agent-chat';
 import { ownerPendingDirectories } from './agent-decision-receipt';
 import { deskErrorCodeEnum } from '@/services/types';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const toastHarness = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: toastHarness.toast }) }));
 
 const snapshotFields = { controlRevision: 1, inputRevision: 1, mainStopped: false,
-    subagents: { subagents: [], parent_session_id: null, subagent_id: null } };
+    subagents: { subagents: [], parent_session_id: null, subagent_id: null }, ...fullSnapshotSections() };
 
 function stubSnapshotFetch<Args extends unknown[]>(fetchSnapshot: (...args: Args) => unknown) {
     vi.stubGlobal('fetch', (...args: Args) => String(args[0]).includes('/ai-agent-session/requests?')
@@ -3013,5 +3014,162 @@ describe('decision receipts in the persisted snapshot', () => {
         expect(ownerPendingDirectories(pending, pause(false), false).map(item => item.requestId)).toEqual(['d2']);
         expect(ownerPendingDirectories(pending, pause(true), true).map(item => item.requestId)).toEqual(['d1']);
         expect(ownerPendingDirectories(pending, null, false).map(item => item.requestId)).toEqual(['d1', 'd2']);
+    });
+});
+
+describe('sectioned snapshot reads', () => {
+    const SECTIONS: Record<string, string[]> = {
+        messages: ['messages', 'messagePage'], commandTasks: ['commandTasks'], permissionRequests: ['permissionRequests'],
+        capabilityGrants: ['capabilityGrants'], skillProposals: ['skillProposals'],
+    };
+    const digest = (text: string) => [...text].reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0, 2166136261)
+        .toString(16);
+    /** A server that leaves out the sections a read says it holds. */
+    function sectionServer() {
+        const server = {
+            state: { ...snapshotFields, sessionId: 'session', seq: 1, active: false,
+                messages: [{ id: 'answer', role: 'assistant', text: 'First' }] } as Record<string, unknown>,
+            urls: [] as string[],
+            responses: [] as Record<string, unknown>[],
+            /** Digest sent for an omitted section in the next response, instead of the real one. */
+            wrongDigest: null as string | null,
+        };
+        stubSnapshotFetch(async (url: string) => {
+            server.urls.push(url);
+            const query = new URL(url, 'http://localhost').searchParams;
+            const paged = query.has('message_before') || query.has('message_around');
+            const known = new Map((paged ? '' : query.get('known_sections') ?? '').split(',')
+                .filter(Boolean).map(pair => pair.split(':') as [string, string]));
+            const data: Record<string, unknown> = structuredClone(server.state);
+            const sectionDigests: Record<string, string> = {};
+            const omittedSections: string[] = [];
+            for (const [name, fields] of Object.entries(SECTIONS)) {
+                sectionDigests[name] = digest(JSON.stringify(fields.map(field => data[field])));
+                if (known.get(name) === sectionDigests[name]) {
+                    omittedSections.push(name);
+                    for (const field of fields) delete data[field];
+                    if (server.wrongDigest) sectionDigests[name] = server.wrongDigest;
+                }
+            }
+            server.wrongDigest = null;
+            const body = { ...data, sectionDigests, omittedSections };
+            server.responses.push(body);
+            return { ok: true, json: async () => ({ success: true, code: deskErrorCodeEnum.SUCCESS, data: body }) };
+        });
+        return server;
+    }
+    const snapshotUrls = (urls: string[]) => urls.filter(url => !url.includes('/ai-agent-session/requests?'));
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('reads only the changed sections and keeps the unchanged ones as they were', async () => {
+        vi.useFakeTimers();
+        localStorage.setItem('ai-agent-conversation:sections', 'conversation');
+        const server = sectionServer();
+        const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'sections',
+            subscribe: () => () => undefined, sendMessage: () => 'request' }));
+        try {
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            expect(snapshotUrls(server.urls)[0]).not.toContain('known_sections');
+            expect(result.current.messages.map(message => message.text)).toEqual(['First']);
+            const messages = result.current.messages;
+            const tasks = result.current.commandTasks;
+
+            server.state.seq = 2;
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(snapshotUrls(server.urls).at(-1)).toContain('known_sections=');
+            expect(server.responses.at(-1)).not.toHaveProperty('messages');
+            expect(server.responses.at(-1)!.omittedSections).toHaveLength(5);
+            expect(result.current.messages).toBe(messages);
+            expect(result.current.commandTasks).toBe(tasks);
+
+            server.state = { ...server.state, seq: 3, messages: [...server.state.messages as unknown[],
+                { id: 'later', role: 'assistant', text: 'Second' }] };
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(server.responses.at(-1)!.omittedSections).toEqual(
+                ['commandTasks', 'permissionRequests', 'capabilityGrants', 'skillProposals']);
+            expect(result.current.messages.map(message => message.text)).toEqual(['First', 'Second']);
+            expect(result.current.commandTasks).toBe(tasks);
+        } finally { unmount(); }
+    });
+
+    it('drops the held sections after a response it cannot complete, then reads everything', async () => {
+        vi.useFakeTimers();
+        localStorage.setItem('ai-agent-conversation:sections', 'conversation');
+        const server = sectionServer();
+        const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'sections',
+            subscribe: () => () => undefined, sendMessage: () => 'request' }));
+        try {
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            server.state.seq = 2;
+            server.wrongDigest = 'stale';
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            // The incomplete read is not applied.
+            expect(result.current.messages.map(message => message.text)).toEqual(['First']);
+            server.state.seq = 3;
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(snapshotUrls(server.urls).at(-1)).not.toContain('known_sections');
+            expect(server.responses.at(-1)!.omittedSections).toEqual([]);
+            server.state.seq = 4;
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(snapshotUrls(server.urls).at(-1)).toContain('known_sections=');
+            expect(result.current.messages.map(message => message.text)).toEqual(['First']);
+        } finally { unmount(); }
+    });
+
+    it('keeps unchanged core values such as context notices as they were', async () => {
+        vi.useFakeTimers();
+        localStorage.setItem('ai-agent-conversation:sections', 'conversation');
+        const server = sectionServer();
+        server.state.contextNotices = [{ id: 'notice', turnId: 'turn', kind: 'compacted' }];
+        const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'sections',
+            subscribe: () => () => undefined, sendMessage: () => 'request' }));
+        try {
+            await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+            const notices = result.current.contextNotices;
+            expect(notices).toHaveLength(1);
+            server.state.seq = 2;
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(result.current.contextNotices).toBe(notices);
+            server.state = { ...server.state, seq: 3,
+                contextNotices: [{ id: 'notice', turnId: 'turn', kind: 'trimmed' }] };
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(result.current.contextNotices[0].kind).toBe('trimmed');
+        } finally { unmount(); }
+    });
+
+    it('keeps the older-page cursor when that page is not complete', async () => {
+        localStorage.setItem('ai-agent-conversation:sections', 'conversation');
+        const server = sectionServer();
+        server.state.messagePage = { hasMore: true, nextBeforeMessageId: 'answer', limit: 100 };
+        const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'sections',
+            subscribe: () => () => undefined, sendMessage: () => 'request' }));
+        try {
+            await waitFor(() => expect(result.current.hasMoreMessages).toBe(true));
+            // A page without its command tasks is not a complete read.
+            delete server.state.commandTasks;
+            let loaded: boolean | undefined;
+            await act(async () => { loaded = await result.current.loadOlderMessages(); });
+            expect(loaded).toBe(false);
+            expect(result.current.hasMoreMessages).toBe(true);
+            expect(result.current.messages.map(message => message.text)).toEqual(['First']);
+        } finally { unmount(); }
+    });
+
+    it('reads an older page in full', async () => {
+        localStorage.setItem('ai-agent-conversation:sections', 'conversation');
+        const server = sectionServer();
+        server.state.messagePage = { hasMore: true, nextBeforeMessageId: 'answer', limit: 100 };
+        const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'sections',
+            subscribe: () => () => undefined, sendMessage: () => 'request' }));
+        try {
+            await waitFor(() => expect(result.current.hasMoreMessages).toBe(true));
+            server.state = { ...server.state, messages: [{ id: 'older', role: 'assistant', text: 'Older' }],
+                messagePage: { hasMore: false, nextBeforeMessageId: null, limit: 100 } };
+            await act(async () => { await result.current.loadOlderMessages(); });
+            const paged = snapshotUrls(server.urls).at(-1)!;
+            expect(paged).toContain('message_before=answer');
+            expect(paged).not.toContain('known_sections');
+            expect(result.current.messages.map(message => message.text)).toEqual(['Older', 'First']);
+        } finally { unmount(); }
     });
 });

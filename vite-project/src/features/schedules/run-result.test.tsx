@@ -2,16 +2,27 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunResult } from './run-result';
 import { deskErrorCodeEnum, type ScheduleView } from '@/services/types';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const message = (id: string) => ({ id, text: id, role: 'assistant', turnId: 'run-turn' });
-const response = (id: string, more = false, seq = 1) => ({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS, data: { sessionId: 'private-session', seq, messages: [message(id)], messagePage: { hasMore: more, nextBeforeMessageId: more ? id : null } } }) });
+const response = (id: string, more = false, seq = 1) => ({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS, data: { ...fullSnapshotSections(), sessionId: 'private-session', seq, messages: [message(id)], messagePage: { hasMore: more, nextBeforeMessageId: more ? id : null } } }) });
 afterEach(() => vi.unstubAllGlobals());
 describe('scheduled run conversation', () => {
+    it('reports a read without every section as unavailable', async () => {
+        const { commandTasks: _tasks, ...partial } = fullSnapshotSections();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+            code: deskErrorCodeEnum.SUCCESS, data: { ...partial, sessionId: 'private-session', seq: 1,
+                messages: [message('answer')] },
+        }) }));
+        render(<RunResult scheduleId="task" runId="run" connected onBack={() => {}} />);
+        expect(await screen.findByRole('alert')).toBeVisible();
+        expect(screen.queryByText('answer')).not.toBeInTheDocument();
+    });
     it('shows unknown action outcome before expanding its raw receipt', async () => {
         const text = JSON.stringify({ result: 'outcome_unknown', work_id: 'work',
             action_request_id: 'call', execution_generation: 'generation', facts: [] });
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
-            code: deskErrorCodeEnum.SUCCESS, data: { sessionId: 'private-session', seq: 1,
+            code: deskErrorCodeEnum.SUCCESS, data: { ...fullSnapshotSections(), sessionId: 'private-session', seq: 1,
                 messages: [{ id: 'output', role: 'tool', text, turnId: 'run-turn' }],
                 messagePage: { hasMore: false } },
         }) }));
@@ -24,7 +35,7 @@ describe('scheduled run conversation', () => {
         const text = JSON.stringify({ result: 'verified', output: { kind: 'file_artifact',
             value: { file_name: fileName, size_bytes: 123, digest_sha256: 'a'.repeat(64) } } });
         const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
-            code: deskErrorCodeEnum.SUCCESS, data: { sessionId: 'private-session', seq: 1,
+            code: deskErrorCodeEnum.SUCCESS, data: { ...fullSnapshotSections(), sessionId: 'private-session', seq: 1,
                 messages: [{ id: 'output', role: 'tool', text, turnId: 'run-turn' }],
                 messagePage: { hasMore: false } },
         }) });
@@ -39,7 +50,7 @@ describe('scheduled run conversation', () => {
     });
     it('localizes the persisted terminal error without replaying the run', async () => {
         const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({
-            code: deskErrorCodeEnum.SUCCESS, data: { sessionId: 'private-session', seq: 1,
+            code: deskErrorCodeEnum.SUCCESS, data: { ...fullSnapshotSections(), sessionId: 'private-session', seq: 1,
                 messages: [], messagePage: { hasMore: false },
                 terminalError: { error_code: deskErrorCodeEnum.SCHEDULE_MODEL_BUDGET_EXCEEDED,
                     message: 'raw backend budget message' } },
@@ -74,7 +85,7 @@ describe('scheduled run conversation', () => {
             items: [{ itemId: 'read', providerId: 'desktop.session', toolName: 'inspect_desktop_session', reason: 'Read this device', expectedEffect: 'read_device',
                 resourceScope: ['target:device'], operationScope: ['observe'], exportDestinations: [], suggestedTtlSeconds: 60, suggestedMaxUses: 1 }] };
         const saved = (state: string, seq: number) => ({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS,
-            data: { sessionId: 'original-session', requestId: 'run', seq, inputRevision: 1, messages: [message('Saved original conversation')],
+            data: { ...fullSnapshotSections(), sessionId: 'original-session', requestId: 'run', seq, inputRevision: 1, messages: [message('Saved original conversation')],
                 messagePage: { hasMore: false }, permissionRequests: [{ ...pending, state }] } }) });
         const fetch = vi.fn().mockResolvedValueOnce(saved('pending', 1))
             .mockResolvedValueOnce({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS, data: { state: 'approved' } }) })
@@ -104,7 +115,7 @@ describe('scheduled run conversation', () => {
     it('shows approval continuation messages without mislabeling them as the initial turn', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
             code: deskErrorCodeEnum.SUCCESS,
-            data: { sessionId: 'private-session', seq: 2, messages: [
+            data: { ...fullSnapshotSections(), sessionId: 'private-session', seq: 2, messages: [
                 message('initial answer'),
                 { ...message('answer after approval'), turnId: 'permission-resume-decision' },
             ], messagePage: { hasMore: false } },

@@ -7,6 +7,7 @@ import type { SendTrackedOptions, SignalingSubscriber } from '@/features/desk/us
 import { deskErrorCodeEnum } from '@/services/types';
 import { ShellHeaderProvider } from '@/features/layout/shell-header';
 import enUS from '@/locales/en-US';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const transport = vi.hoisted(() => ({ subscriber: (() => {}) as SignalingSubscriber, send: vi.fn(), cancel: vi.fn() }));
@@ -130,7 +131,7 @@ describe('scheduled task management page', () => {
     });
 
     it('opens an occurrence deep link even when its task is not on the first list page', async () => {
-        const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS, data: { sessionId: 'private-session', seq: 1, messages: [{ id: 'answer', role: 'assistant', text: 'Bookmarked result' }], messagePage: { hasMore: false } } }) });
+        const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS, data: { ...fullSnapshotSections(), sessionId: 'private-session', seq: 1, messages: [{ id: 'answer', role: 'assistant', text: 'Bookmarked result' }], messagePage: { hasMore: false } } }) });
         vi.stubGlobal('fetch', fetch);
         render(<MemoryRouter initialEntries={['/schedules?scheduled_task=off-page&scheduled_run=run-2']}><Location /><SchedulePage devices={[]} /></MemoryRouter>);
         expect(await screen.findByText('Bookmarked result')).toBeInTheDocument();
@@ -155,7 +156,7 @@ describe('scheduled task management page', () => {
             resourceScope: ['target:device-1'], operationScope: ['observe'], exportDestinations: [], suggestedTtlSeconds: 60, suggestedMaxUses: 1,
         }] };
         const saved = (state: string) => ({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS, data: {
-            sessionId: 'original-session', seq: state === 'pending' ? 1 : 2, inputRevision: 1, requestId: 'run-2',
+            ...fullSnapshotSections(), sessionId: 'original-session', seq: state === 'pending' ? 1 : 2, inputRevision: 1, requestId: 'run-2',
             messages: [], messagePage: { hasMore: false }, permissionRequests: [{ ...pending, state }],
         } }) });
         const fetch = vi.fn().mockResolvedValueOnce(saved('pending'))

@@ -2567,148 +2567,17 @@ export type DecisionPauseDto = {
     toolCallId: string;
 };
 
-export type EvidenceArtifactDto = {
-    /**
-     * @type string
-    */
-    artifactId: string;
-    /**
-     * @type string
-    */
-    digestSha256: string;
-    /**
-     * @type string
-    */
-    fileName: string;
-    /**
-     * @type string
-    */
-    mediaType: string;
+export type EvidenceCountsDto = {
     /**
      * @minLength 0
-     * @type integer, int64
+     * @type integer
     */
-    sizeBytes: number;
-    /**
-     * @type string
-    */
-    sourceEnvelopeId: string;
-};
-
-export type EvidenceHandoffReceiptDto = {
+    artifacts: number;
     /**
      * @minLength 0
-     * @type integer, int64
+     * @type integer
     */
-    handedOffAtUnixMs: number;
-    /**
-     * @type string
-    */
-    handoffId: string;
-    /**
-     * @type string
-    */
-    preparedPayloadSha256: string;
-    /**
-     * @type string,null
-    */
-    readbackPayloadSha256?: string | null;
-    /**
-     * @type string
-    */
-    runId: string;
-    /**
-     * @type string
-    */
-    sendAuthority: string;
-    /**
-     * @type string
-    */
-    sourceEnvelopeId: string;
-    /**
-     * @type string
-    */
-    surfaceKind: string;
-    /**
-     * @type string
-    */
-    verification: string;
-};
-
-export type EvidenceNodeDto = {
-    /**
-     * @type string
-    */
-    contentKind: string;
-    /**
-     * @type string,null
-    */
-    contentSha256?: string | null;
-    /**
-     * @type string
-    */
-    envelopeId: string;
-    /**
-     * @type string,null
-    */
-    mediaType?: string | null;
-    /**
-     * @type string
-    */
-    sensitivity: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    sizeBytes: number;
-    /**
-     * @type array
-    */
-    sourceEnvelopeIds: string[];
-    /**
-     * @type string,null
-    */
-    sourceObjectId?: string | null;
-    /**
-     * @type string
-    */
-    sourceProviderId: string;
-    /**
-     * @type string
-    */
-    sourceToolName: string;
-};
-
-export type EvidenceSummaryDto = {
-    /**
-     * @type array
-    */
-    artifacts: EvidenceArtifactDto[];
-    /**
-     * @type boolean
-    */
-    graphComplete: boolean;
-    /**
-     * @type array
-    */
-    handoffReceipts: EvidenceHandoffReceiptDto[];
-    /**
-     * @type array
-    */
-    missingSourceEnvelopeIds: string[];
-    /**
-     * @type array
-    */
-    nodes: EvidenceNodeDto[];
-    /**
-     * @minLength 0
-     * @type integer, int32
-    */
-    schemaVersion: number;
-    /**
-     * @type boolean
-    */
-    truncated: boolean;
+    nodes: number;
 };
 
 export type DirectoryConsentDto = {
@@ -4558,15 +4427,15 @@ export type AiAgentSessionSnapshotDto = {
     */
     backgroundTasks: BackgroundTaskDto[];
     /**
-     * @description Server-issued authority metadata. It never proves a call was dispatched.
-     * @type array
+     * @description Server-issued authority metadata. It never proves a call was dispatched.\nLeft out when listed in `omitted_sections`.
+     * @type array | undefined
     */
-    capabilityGrants: CapabilityGrantDto[];
+    capabilityGrants?: CapabilityGrantDto[];
     /**
-     * @description Persisted command executions, including terminal results after reconnect.
-     * @type array
+     * @description Persisted command executions, including terminal results after reconnect.\nLeft out when listed in `omitted_sections`.
+     * @type array | undefined
     */
-    commandTasks: CommandTaskDto[];
+    commandTasks?: CommandTaskDto[];
     /**
      * @description Durable selection metadata only; no UI tree, cells, files or screenshots.
      * @type array
@@ -4585,10 +4454,10 @@ export type AiAgentSessionSnapshotDto = {
     controlRevision: number;
     decisionPause?: (null | DecisionPauseDto);
     /**
-     * @description Bounded metadata-only lineage graph. It contains no message bodies,\ncredentials, cookies, tokens, browser storage or native paths.
+     * @description Sizes of the bounded metadata-only lineage graph.
      * @type object
     */
-    evidenceSummary: EvidenceSummaryDto;
+    evidenceCounts: EvidenceCountsDto;
     /**
      * @type object
     */
@@ -4620,26 +4489,38 @@ export type AiAgentSessionSnapshotDto = {
     */
     mainStopped: boolean;
     /**
-     * @description Cursor metadata for the bounded `messages` page.
-     * @type object
+     * @description Cursor metadata for the bounded `messages` page.\nLeft out when listed in `omitted_sections`.
+     * @type object | undefined
     */
-    messagePage: SnapshotMessagePageDto;
+    messagePage?: SnapshotMessagePageDto;
     /**
-     * @description The persisted conversation, oldest first.
-     * @type array
+     * @description The persisted conversation, oldest first.\nLeft out when listed in `omitted_sections`.
+     * @type array | undefined
     */
-    messages: SnapshotMessageDto[];
+    messages?: SnapshotMessageDto[];
+    /**
+     * @description Sections left out because the caller already holds them.
+     * @type array | undefined
+    */
+    omittedSections?: string[];
     pendingGoalOpenRequest?: (null | AiAgentGoalOpenRequestDto);
     /**
-     * @description Model-proposed, server-normalized requests. Pending is approvable;\nNeedsRevalidation is display-only until the model replaces/reissues it.
-     * @type array
+     * @description Model-proposed, server-normalized requests. Pending is approvable;\nNeedsRevalidation is display-only until the model replaces/reissues it.\nLeft out when listed in `omitted_sections`.
+     * @type array | undefined
     */
-    permissionRequests: PermissionRequestDto[];
+    permissionRequests?: PermissionRequestDto[];
     /**
      * @description AI Agent request currently represented by the persisted turn.
      * @type string,null
     */
     requestId?: string | null;
+    /**
+     * @description Digest of every section, for the caller\'s next `known_sections`.
+     * @type object | undefined
+    */
+    sectionDigests?: {
+        [key: string]: string;
+    };
     /**
      * @description Monotonic session-store snapshot version used for out-of-order reconciliation.
      * @type integer, int64
@@ -4651,7 +4532,7 @@ export type AiAgentSessionSnapshotDto = {
     */
     sessionId: string;
     /**
-     * @description AI-proposed personal skills of this conversation, newest first. A\npending one changes nothing until the AI reviewer or the owner decides.
+     * @description AI-proposed personal skills of this conversation, newest first. A\npending one changes nothing until the AI reviewer or the owner decides.\nLeft out when listed in `omitted_sections`.
      * @type array | undefined
     */
     skillProposals?: SkillProposalView[];
@@ -12904,15 +12785,15 @@ export type RestResponseAiAgentSessionSnapshotDto = {
         */
         backgroundTasks: BackgroundTaskDto[];
         /**
-         * @description Server-issued authority metadata. It never proves a call was dispatched.
-         * @type array
+         * @description Server-issued authority metadata. It never proves a call was dispatched.\nLeft out when listed in `omitted_sections`.
+         * @type array | undefined
         */
-        capabilityGrants: CapabilityGrantDto[];
+        capabilityGrants?: CapabilityGrantDto[];
         /**
-         * @description Persisted command executions, including terminal results after reconnect.
-         * @type array
+         * @description Persisted command executions, including terminal results after reconnect.\nLeft out when listed in `omitted_sections`.
+         * @type array | undefined
         */
-        commandTasks: CommandTaskDto[];
+        commandTasks?: CommandTaskDto[];
         /**
          * @description Durable selection metadata only; no UI tree, cells, files or screenshots.
          * @type array
@@ -12931,10 +12812,10 @@ export type RestResponseAiAgentSessionSnapshotDto = {
         controlRevision: number;
         decisionPause?: (null | DecisionPauseDto);
         /**
-         * @description Bounded metadata-only lineage graph. It contains no message bodies,\ncredentials, cookies, tokens, browser storage or native paths.
+         * @description Sizes of the bounded metadata-only lineage graph.
          * @type object
         */
-        evidenceSummary: EvidenceSummaryDto;
+        evidenceCounts: EvidenceCountsDto;
         /**
          * @type object
         */
@@ -12966,26 +12847,38 @@ export type RestResponseAiAgentSessionSnapshotDto = {
         */
         mainStopped: boolean;
         /**
-         * @description Cursor metadata for the bounded `messages` page.
-         * @type object
+         * @description Cursor metadata for the bounded `messages` page.\nLeft out when listed in `omitted_sections`.
+         * @type object | undefined
         */
-        messagePage: SnapshotMessagePageDto;
+        messagePage?: SnapshotMessagePageDto;
         /**
-         * @description The persisted conversation, oldest first.
-         * @type array
+         * @description The persisted conversation, oldest first.\nLeft out when listed in `omitted_sections`.
+         * @type array | undefined
         */
-        messages: SnapshotMessageDto[];
+        messages?: SnapshotMessageDto[];
+        /**
+         * @description Sections left out because the caller already holds them.
+         * @type array | undefined
+        */
+        omittedSections?: string[];
         pendingGoalOpenRequest?: (null | AiAgentGoalOpenRequestDto);
         /**
-         * @description Model-proposed, server-normalized requests. Pending is approvable;\nNeedsRevalidation is display-only until the model replaces/reissues it.
-         * @type array
+         * @description Model-proposed, server-normalized requests. Pending is approvable;\nNeedsRevalidation is display-only until the model replaces/reissues it.\nLeft out when listed in `omitted_sections`.
+         * @type array | undefined
         */
-        permissionRequests: PermissionRequestDto[];
+        permissionRequests?: PermissionRequestDto[];
         /**
          * @description AI Agent request currently represented by the persisted turn.
          * @type string,null
         */
         requestId?: string | null;
+        /**
+         * @description Digest of every section, for the caller\'s next `known_sections`.
+         * @type object | undefined
+        */
+        sectionDigests?: {
+            [key: string]: string;
+        };
         /**
          * @description Monotonic session-store snapshot version used for out-of-order reconciliation.
          * @type integer, int64
@@ -12997,7 +12890,7 @@ export type RestResponseAiAgentSessionSnapshotDto = {
         */
         sessionId: string;
         /**
-         * @description AI-proposed personal skills of this conversation, newest first. A\npending one changes nothing until the AI reviewer or the owner decides.
+         * @description AI-proposed personal skills of this conversation, newest first. A\npending one changes nothing until the AI reviewer or the owner decides.\nLeft out when listed in `omitted_sections`.
          * @type array | undefined
         */
         skillProposals?: SkillProposalView[];
@@ -23856,6 +23749,11 @@ export type GetAiAgentSessionQueryParams = {
      * @type integer | undefined
     */
     message_limit?: number;
+    /**
+     * @description Held sections as name:digest pairs separated by commas; matching sections are omitted. Ignored for paged reads
+     * @type string | undefined
+    */
+    known_sections?: string;
 };
 
 /**

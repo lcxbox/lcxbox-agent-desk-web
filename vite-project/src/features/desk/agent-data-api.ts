@@ -2,6 +2,7 @@ import type { AgentHistoryWindow, AiAgentSessionSnapshotDto, AgentDataControlRec
     MemoryDeleteRequest, MemoryListResult, MemoryRecord, AgentDataSettingsView,
     AgentDataSettingsUpdate, UserInstructions, UserInstructionsUpdate } from '@/services/types';
 import { deskErrorCodeEnum } from '@/services/types';
+import { requireCompleteSnapshot, type CompleteAiAgentSessionSnapshot } from './agent-snapshot-sections';
 import { deskErrorKeyOr, type ErrorCodeKeyMap } from '@/lib/desk-error-i18n';
 import { agentSourceIdPattern } from '@/components/markdown-source-links';
 
@@ -191,7 +192,7 @@ export function agentSourceAnchor(source: AgentSourceResolution): { session: str
 }
 
 export type SourceHistorySelection = { view: 'around' | 'latest' } | { view: 'older'; cursor: string };
-export type AgentSourceHistory = Pick<AiAgentSessionSnapshotDto, 'messages' | 'messagePage'>
+export type AgentSourceHistory = Pick<CompleteAiAgentSessionSnapshot, 'messages' | 'messagePage'>
     & Partial<Pick<AiAgentSessionSnapshotDto, 'actionPermissionReasons' | 'contextNotices'>>;
 
 export function agentCitations(answer: { id: string; citations?: { answer_message_id: string; answer_revision: number;
@@ -209,8 +210,8 @@ export async function readAgentSourceHistory(source: AgentSourceResolution, sele
     const query = new URLSearchParams({ session: anchor.session, message_limit: '100' });
     if (selection.view === 'around') query.set('message_around', anchor.message);
     if (selection.view === 'older') query.set('message_before', selection.cursor);
-    const snapshot = await request<AiAgentSessionSnapshotDto>(`/api/my/ai-agent-session?${query}`);
-    if (snapshot.sessionId !== anchor.session || !Array.isArray(snapshot.messages)
+    const snapshot = requireCompleteSnapshot(await request<AiAgentSessionSnapshotDto>(`/api/my/ai-agent-session?${query}`));
+    if (!snapshot || snapshot.sessionId !== anchor.session || !Array.isArray(snapshot.messages)
         || snapshot.messages.some(message => typeof message.id !== 'string' || typeof message.text !== 'string' || typeof message.role !== 'string')
         || new Set(snapshot.messages.map(message => message.id)).size !== snapshot.messages.length
         || !snapshot.messagePage || typeof snapshot.messagePage.hasMore !== 'boolean'

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunHistory } from './run-history';
 import { deskErrorCodeEnum } from '@/services/types';
 import type { ScheduleClient } from './client';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 const run = (run_id: string, status = 'succeeded') => ({ run_id, status, source: 'calendar', requested_at: '2026-10-01T12:00:00.000Z', scheduled_at: null, started_at: null, finished_at: null, cancel_requested_at: null, missed_count: 0, issue: null });
@@ -69,7 +70,7 @@ describe('run history', () => {
     it('opens the selected occurrence conversation without executing the task', async () => {
         const started = { ...run('run'), started_at: '2026-10-01T12:00:00.000Z' };
         const request = vi.fn().mockResolvedValue({ result: 'runs', schedule_id: 'task-1', runs: [started], next_cursor: null });
-        const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS, data: { sessionId: 'original-session', seq: 1, messages: [{ id: 'answer', role: 'assistant', text: 'Original answer', turnId: 'run-turn' }], messagePage: { hasMore: false } } }) });
+        const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ code: deskErrorCodeEnum.SUCCESS, data: { ...fullSnapshotSections(), sessionId: 'original-session', seq: 1, messages: [{ id: 'answer', role: 'assistant', text: 'Original answer', turnId: 'run-turn' }], messagePage: { hasMore: false } } }) });
         vi.stubGlobal('fetch', fetch);
         render(<RunHistory client={{ request } as unknown as ScheduleClient} scheduleId="task-1" connected zone="UTC" />);
         fireEvent.click(await screen.findByText('View conversation'));

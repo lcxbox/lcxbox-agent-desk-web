@@ -255,11 +255,8 @@
     "mainStopped": false,
     "subagents": {
       "parent_session_id": null,
-      "task": null,
-      "tasks": null,
-      "active_tasks": [],
-      "attention_tasks": [],
-      "attention_count": 0
+      "subagent_id": null,
+      "subagents": []
     },
     "latestInputSeq": 2,
     "inputRevision": 3,
@@ -342,14 +339,9 @@
         "revokedReason": null
       }
     ],
-    "evidenceSummary": {
-      "schemaVersion": 1,
-      "nodes": [],
-      "artifacts": [],
-      "handoffReceipts": [],
-      "missingSourceEnvelopeIds": [],
-      "truncated": false,
-      "graphComplete": true
+    "evidenceCounts": {
+      "nodes": 2,
+      "artifacts": 1
     },
     "messages": [
       {
@@ -484,7 +476,21 @@
       "requestId": "proposal-1",
       "toolCallId": "call-skill-1",
       "awaitingOwner": true
-    }
+    },
+    "messagePage": {
+      "hasMore": false,
+      "nextBeforeMessageId": null,
+      "limit": 100
+    },
+    "commandTasks": [],
+    "sectionDigests": {
+      "capabilityGrants": "cdbd2a242adf8ada93e45b828d6a03d335e574d8667f9c11651cf688bfe3a7ac",
+      "commandTasks": "314b825548d8d53a436e9094e1530933d44aa6777665e214a3642d2b2e0929be",
+      "messages": "f5cccfb737512bedd4f2e39e7d72425ae8d3ebf8aa8ab6f966bef1fc916f5011",
+      "permissionRequests": "dfcc64304c6b15c9399d594ecf24931a2c9d1f6df66bcdd2e0ea9c02282ecd27",
+      "skillProposals": "9e2f06bfb5ee2b3035b1848bfa29c0af8d30119058cec9211ba8a94092ffa840"
+    },
+    "omittedSections": []
   },
   "session_list": {
     "sessions": [

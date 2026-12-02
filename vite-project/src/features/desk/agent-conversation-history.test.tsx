@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import AiAgentPage from './ai-agent-page';
 import { sourceTextParts } from './agent-source-text';
 import { agentCitations, agentSourceAnchor, readAgentRetainedHistory, readAgentSource } from './agent-data-api';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('@/services/clients', () => ({ listAgentImages: vi.fn().mockResolvedValue({ data: [] }), getAgentImage: vi.fn(), deleteAgentImage: vi.fn() }));
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(module => module.reactI18nextMock()));
@@ -11,7 +12,7 @@ const id = 'src_h42i';
 const source = { source_id:id,revision:1,availability:'available',content:'原始引用',recorded_at_unix_ms:100,statement_timezone:'UTC',source_device:null,
     locator:{conversation_id:'original-run',root_conversation_id:'original-run',message_id:'original-answer',input_event_id:null,action_id:null,result_id:null,
         fragment_index:0,byte_start:0,byte_end:12},notice:null };
-const snapshot = (message='original-answer') => ({sessionId:'original-run',messages:[{id:'input',role:'user',text:'原来的问题'},
+const snapshot = (message='original-answer') => ({...fullSnapshotSections(),sessionId:'original-run',messages:[{id:'input',role:'user',text:'原来的问题'},
     {id:message,role:'assistant',text:'原始引用',toolCalls:[]}],messagePage:{hasMore:true,nextBeforeMessageId:'input',limit:100}});
 const response = (data:unknown) => ({ok:true,json:async()=>({success:true,code:0,data})});
 const show = (suffix='') => render(<MemoryRouter initialEntries={[`/ai-agent/conversation?source=${id}${suffix.replace('?', '&')}`]}><Routes><Route path="/ai-agent/conversation" element={<AiAgentPage/>}/></Routes></MemoryRouter>);

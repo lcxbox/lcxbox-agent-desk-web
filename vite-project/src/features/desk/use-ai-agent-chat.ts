@@ -28,6 +28,10 @@ import type {
 } from '@/services/types';
 import type { SkillProposalView } from '@/services/types';
 import { deskErrorCodeEnum } from '@/services/types';
+import {
+    completeSnapshot, knownSectionsParam, requireCompleteSnapshot, reuseUnchangedCore, reuseUnchangedSections, sameOrNext,
+    sectionBaseOf, type SnapshotSectionBase,
+} from './agent-snapshot-sections';
 import type { AiAgentDocumentPreview, AiAgentDocumentPreviewPageResponse, AiAgentEvent, AiAgentVisualEvidence } from './ai-agent-event';
 import {
     SIGNALING_TYPE_CODE_ERROR,
@@ -176,9 +180,18 @@ function storageKey(scope: string) {
     return `ai-agent-conversation:${scope}`;
 }
 
-function sessionQuery(deskId: string, conversation: string) {
+function sessionQuery(deskId: string, conversation: string, knownSections?: string) {
     const target = deskId ? `connection=${encodeURIComponent(deskId)}&` : '';
-    return `/api/my/ai-agent-session?${target}conversation=${encodeURIComponent(conversation)}`;
+    const known = knownSections ? `&known_sections=${encodeURIComponent(knownSections)}` : '';
+    return `/api/my/ai-agent-session?${target}conversation=${encodeURIComponent(conversation)}${known}`;
+}
+
+function sameEvidence(current: AiAgentVisualEvidence[], next: AiAgentVisualEvidence[]) {
+    // Preview strings compare by identity; they can be large.
+    const plain = ({ preview_data_url: _preview, ...rest }: AiAgentVisualEvidence) => rest;
+    return current.length === next.length && current.every((item, index) =>
+        item.preview_data_url === next[index].preview_data_url
+        && JSON.stringify(plain(item)) === JSON.stringify(plain(next[index])));
 }
 
 function parseDraft(raw: string | null | undefined): ComputerActionDraftPreview | null {
@@ -652,6 +665,15 @@ export function useAiAgentChat({
         }
     };
     const snapshotAcceptanceFloor = useRef(0);
+    // Sections of the last applied tail snapshot, sent back as `known_sections`.
+    const snapshotSections = useRef<{ conversationId: string; epoch: number; base: SnapshotSectionBase } | null>(null);
+    // The last applied tail snapshot, whose unchanged values are reused.
+    const appliedSnapshot = useRef<Record<string, unknown> | null>(null);
+    // Message and tool projections, kept while their inputs are the same objects.
+    const projectionCache = useRef<{
+        inputs: unknown[];
+        output: Pick<ReturnType<typeof projectPersistedSnapshot>, 'messages' | 'tools' | 'draft'>;
+    } | null>(null);
     const snapshotWatermark = useRef<{
         conversationId: string;
         sessionId: string;
@@ -819,6 +841,9 @@ export function useAiAgentChat({
         const expectedEpoch = snapshotEpoch.current;
         const expectedRequestOrder = ++snapshotRequestOrder.current;
         const expectedQueueOrder = queueReadOrder.current;
+        const held = snapshotSections.current;
+        const sectionBase = held?.conversationId === expectedConversationId && held.epoch === expectedEpoch
+            ? held.base : null;
         if (showHydrating) setHydrating(true);
         const failed = () => {
             if ((reportFailure || showHydrating) && snapshotEpoch.current === expectedEpoch
@@ -833,7 +858,7 @@ export function useAiAgentChat({
         const timeout = window.setTimeout(() => controller.abort(), SNAPSHOT_TIMEOUT_MS);
         try {
             const response = await fetch(
-                sessionQuery(deskId, expectedConversationId),
+                sessionQuery(deskId, expectedConversationId, sectionBase ? knownSectionsParam(sectionBase) : undefined),
             { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal },
             );
             const body = response.ok ? await response.json() : null;
@@ -842,12 +867,17 @@ export function useAiAgentChat({
                 || expectedRequestOrder < snapshotAcceptanceFloor.current
                 || conversationId.current !== expectedConversationId
             ) return 'ignored';
-            if (!Array.isArray(body?.data?.messages)) {
+            // Omitted sections come from the base held when this read was sent.
+            const completed = body?.success === false ? null : completeSnapshot(body?.data, sectionBase);
+            if (!Array.isArray(completed?.messages)) {
+                if (sectionBase && body?.data != null && snapshotSections.current?.base === sectionBase) {
+                    snapshotSections.current = null;
+                }
                 const missing = response.ok && body?.success === false
                     && body?.code === deskErrorCodeEnum.PERMISSION_ERROR && body.data == null;
                 return missing && !reportFailure ? 'missing' : failed();
             }
-            const snapshot = body.data as PersistedSnapshot;
+            let snapshot = completed as unknown as PersistedSnapshot;
             const pending = pendingDelivery.current;
             if (pending?.conversation === expectedConversationId
                 && snapshot.messages.some(message => message.id === pending.id && message.role === 'user')) {
@@ -885,6 +915,12 @@ export function useAiAgentChat({
                     )
                 )
             ) return 'ignored';
+            // Unchanged content keeps the objects already applied, so it does
+            // not re-render what shows it.
+            const current = snapshotSections.current?.conversationId === expectedConversationId
+                && snapshotSections.current.epoch === expectedEpoch ? snapshotSections.current.base : null;
+            snapshot = reuseUnchangedCore(reuseUnchangedSections(completed!, current), appliedSnapshot.current) as unknown as PersistedSnapshot;
+            appliedSnapshot.current = snapshot as unknown as Record<string, unknown>;
             if (typeof snapshot.temporaryConversation === 'boolean') {
                 temporaryConversationRef.current = snapshot.temporaryConversation;
                 setTemporaryConversation(snapshot.temporaryConversation);
@@ -938,15 +974,34 @@ export function useAiAgentChat({
                 if (!stopPending.current) clearStopping();
             }
             setContextUsage(snapshot.contextUsage ?? null);
-            setContextNotices([...new Map((snapshot.contextNotices ?? []).map(notice => [notice.id, notice])).values()]);
-            const projected = projectPersistedSnapshot(snapshot);
+            const notices = [...new Map((snapshot.contextNotices ?? []).map(notice => [notice.id, notice])).values()];
+            setContextNotices(currentNotices => sameOrNext(currentNotices, notices));
+            // Everything the message and tool projection reads.
+            const projectionInputs = [snapshot.messages, snapshot.actionPermissionReasons, snapshot.permissionRequests,
+                snapshot.skillProposals, snapshot.fileScope, snapshot.decisionPause];
+            const cached = projectionCache.current;
+            const reusedProjection = cached !== null
+                && cached.inputs.every((input, index) => input === projectionInputs[index]);
+            const projected = projectPersistedSnapshot(reusedProjection ? { ...snapshot, messages: [] } : snapshot);
+            if (reusedProjection) {
+                projected.messages = cached.output.messages;
+                projected.tools = cached.output.tools;
+                projected.draft = cached.output.draft;
+            } else {
+                projectionCache.current = {
+                    inputs: projectionInputs,
+                    output: { messages: projected.messages, tools: projected.tools, draft: projected.draft },
+                };
+            }
             const previous = historyWindow.current;
             const expanded = previous?.conversationId === expectedConversationId
                 && previous.sessionId === snapshot.sessionId && previous.expanded;
             const windowMessages = expanded
-                ? mergeAgentMessages(previous.messages, projected.messages) : projected.messages;
+                ? (reusedProjection ? previous.messages : mergeAgentMessages(previous.messages, projected.messages))
+                : projected.messages;
             const windowTools = expanded
-                ? projected.tools.reduce((items, tool) => upsertTool(items, tool), previous.tools) : projected.tools;
+                ? (reusedProjection ? previous.tools : projected.tools.reduce((items, tool) => upsertTool(items, tool), previous.tools))
+                : projected.tools;
             const page = expanded ? previous.page : {
                 hasMore: Boolean(snapshot.messagePage?.hasMore),
                 nextBeforeMessageId: snapshot.messagePage?.nextBeforeMessageId ?? null,
@@ -974,15 +1029,18 @@ export function useAiAgentChat({
             setCapabilityGrants(projected.capabilityGrants);
             setPendingInputCount(projected.pendingInputCount);
             setMessagePage(page);
-            setVisualEvidence((current) => (snapshot.visualEvidence ?? []).reduce(
-                (items, next) => upsertVisualEvidence(items, next),
-                [] as AiAgentVisualEvidence[],
-            ).map((next) => {
-                const live = current.find((item) => item.evidence_id === next.evidence_id);
-                return live?.preview_data_url && !next.preview_data_url
-                    ? { ...next, status: live.status, preview_data_url: live.preview_data_url }
-                    : next;
-            }));
+            setVisualEvidence((current) => {
+                const merged = (snapshot.visualEvidence ?? []).reduce(
+                    (items, next) => upsertVisualEvidence(items, next),
+                    [] as AiAgentVisualEvidence[],
+                ).map((next) => {
+                    const live = current.find((item) => item.evidence_id === next.evidence_id);
+                    return live?.preview_data_url && !next.preview_data_url
+                        ? { ...next, status: live.status, preview_data_url: live.preview_data_url }
+                        : next;
+                });
+                return sameEvidence(current, merged) ? current : merged;
+            });
             // The stream can preview text, but only the snapshot orders
             // committed reasoning, tool calls, and results.
             setMessages(windowMessages);
@@ -1050,6 +1108,10 @@ export function useAiAgentChat({
                     setError(null);
                 }
             }
+            const base = sectionBaseOf(snapshot as unknown as Record<string, unknown>);
+            snapshotSections.current = base
+                ? { conversationId: expectedConversationId, epoch: expectedEpoch, base }
+                : null;
             return 'ready';
         } catch {
             // A transient poll failure must not erase the last durable view.
@@ -1112,7 +1174,7 @@ export function useAiAgentChat({
                 { credentials: 'include', headers: { Accept: 'application/json' } },
             );
             const body = response.ok ? await response.json() : null;
-            const snapshot = body?.data as PersistedSnapshot | undefined;
+            const snapshot = requireCompleteSnapshot(body?.data as PersistedSnapshot | undefined);
             if (
                 !snapshot
                 || snapshotEpoch.current !== expectedEpoch

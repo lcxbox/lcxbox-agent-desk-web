@@ -8,6 +8,7 @@ import { SIGNALING_TYPE_CODE_AI_AGENT_UPDATED } from './constants';
 import type { SignalingSubscriber } from './use-desk-signaling';
 import { useAiAgentChat } from './use-ai-agent-chat';
 import { deskErrorCodeEnum } from '@/services/types';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 
@@ -22,7 +23,7 @@ const subagents = { subagents: [], parent_session_id: null, subagent_id: null };
 /** A server whose snapshot and queue list reads can be held to model in-flight responses. */
 async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boolean } = {}) {
     const server = {
-        snapshot: { controlRevision: 1, inputRevision: 1, mainStopped: false, subagents, sessionId: 'root',
+        snapshot: { ...fullSnapshotSections(), controlRevision: 1, inputRevision: 1, mainStopped: false, subagents, sessionId: 'root',
             seq: 1, active: false, messages: [], mainRequests: [], ...initial } as Snapshot,
         /** List reads mirror the snapshot receipts unless set. */
         list: null as Receipt[] | null,

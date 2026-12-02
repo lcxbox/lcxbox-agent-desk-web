@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentImages } from './agent-images';
 import { AgentReasoning } from './agent-reasoning';
@@ -16,6 +16,8 @@ const frame: AiAgentVisualEvidence = {
     turn_id: 'turn', tool_call_id: 'capture-call', frame_id: 'frame', phase: 'observation', status: 'available',
     captured_at_unix_ms: 1000, expires_at_unix_ms: null, device_id: 'device', size_bytes: 3, media_type: 'image/png',
 };
+const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms).then(() => undefined));
+
 beforeEach(() => {
     vi.mocked(listAgentImages).mockResolvedValue({ data: [frame], success: true, code: 0 });
     vi.mocked(getAgentImage).mockResolvedValue(new Blob(['image'], { type: 'image/png' }) as never);
@@ -156,6 +158,46 @@ describe('durable agent images', () => {
         await waitFor(() => expect(listAgentImages).toHaveBeenCalledTimes(1));
         expect(getAgentImage).not.toHaveBeenCalled();
         expect(screen.queryByRole('img')).toBeNull();
+    });
+    it('reads the image list again after a failure, a bounded number of times', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.mocked(listAgentImages).mockRejectedValue(new Error('offline'));
+            render(<AgentImages sessionId="stored-run" evidence={[]} />);
+            await advance(0);
+            expect(listAgentImages).toHaveBeenCalledTimes(1);
+            expect(screen.getByText('pages.aiAgent.imageUnavailable')).toBeTruthy();
+            await advance(2_000);
+            expect(listAgentImages).toHaveBeenCalledTimes(2);
+            await advance(4_000);
+            expect(listAgentImages).toHaveBeenCalledTimes(3);
+            await advance(8_000);
+            expect(listAgentImages).toHaveBeenCalledTimes(4);
+            // Automatic reads stop after the last delay.
+            await advance(60_000);
+            expect(listAgentImages).toHaveBeenCalledTimes(4);
+            vi.mocked(listAgentImages).mockResolvedValue({ data: [frame], success: true, code: 0 });
+            fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.imageRetry' }));
+            await advance(0);
+            expect(listAgentImages).toHaveBeenCalledTimes(5);
+            expect(screen.queryByText('pages.aiAgent.imageUnavailable')).toBeNull();
+            expect(screen.getByRole('button', { name: 'pages.aiAgent.imageOpen' })).toBeTruthy();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+    it('stops retrying a session that is no longer shown', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.mocked(listAgentImages).mockRejectedValue(new Error('offline'));
+            const view = render(<AgentImages sessionId="stored-run" evidence={[]} />);
+            await advance(0);
+            view.unmount();
+            await advance(20_000);
+            expect(listAgentImages).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
     });
     it('does not treat an unavailable attachment as a retained live preview', async () => {
         vi.mocked(getAgentImage).mockRejectedValue(new Error('not found'));

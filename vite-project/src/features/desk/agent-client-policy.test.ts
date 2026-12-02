@@ -2,6 +2,7 @@ import { agentSourceId } from '@/test/agent-source-id';
 import { afterEach, expect, it, vi } from 'vitest';
 import { agentCitations, getAgentProcessing, listAgentMemories, listRetainedAgentConversations,
     readAgentRetainedHistory, readAgentSourceHistory, searchAgentHistory } from './agent-data-api';
+import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 function nativeId(prefix: string, index: number) {
     const bytes = new Uint8Array(16); bytes[15] = index;
@@ -31,7 +32,7 @@ it('accepts server memory pages above the former client count and still rejects 
 
 it('accepts large complete source pages while checking their original session and anchor', async () => {
     const messages = Array.from({ length: 101 }, (_, index) => ({ id: index ? `message-${index}` : 'answer', role: 'assistant', text: content }));
-    const page = { sessionId: 'original', messages, messagePage: { hasMore: false, limit: 200 } };
+    const page = { ...fullSnapshotSections(), sessionId: 'original', messages, messagePage: { hasMore: false, limit: 200 } };
     respond(page);
     expect((await readAgentSourceHistory(source(), { view: 'around' })).messages).toHaveLength(101);
     respond({ ...page, sessionId: 'other' });

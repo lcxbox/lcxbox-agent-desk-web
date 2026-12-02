@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AgentPermissionRequest } from '@/features/desk/agent-permission-request';
-import { deskErrorCodeEnum, type AiAgentSessionSnapshotDto, type PermissionDecisionBody, type PermissionRequestDto, type ScheduleView } from '@/services/types';
+import { deskErrorCodeEnum, type PermissionDecisionBody, type PermissionRequestDto, type ScheduleView } from '@/services/types';
 import type { ScheduleClient } from './client';
+import type { CompleteAiAgentSessionSnapshot } from '@/features/desk/agent-snapshot-sections';
 
-type ApprovalSnapshot = Pick<AiAgentSessionSnapshotDto, 'sessionId' | 'seq' | 'requestId' | 'inputRevision' | 'permissionRequests' | 'active'>;
+type ApprovalSnapshot = Pick<CompleteAiAgentSessionSnapshot, 'sessionId' | 'seq' | 'requestId' | 'inputRevision' | 'permissionRequests' | 'active'>;
 
 export function RunPermissions({ client, scheduleId, runId, snapshot, connectionIds = {}, connected, loading, onReload }: {
     client: Pick<ScheduleClient, 'request'>; scheduleId: string; runId: string; snapshot: ApprovalSnapshot;

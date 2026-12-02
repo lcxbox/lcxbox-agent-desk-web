@@ -1965,6 +1965,7 @@ export default {
   'pages.aiAgent.imageOpen': 'View full screenshot',
   'pages.aiAgent.imageDelete': 'Delete image',
   'pages.aiAgent.imageUnavailable': 'Image unavailable. It may have been deleted or access is no longer allowed.',
+  'pages.aiAgent.imageRetry': 'Retry',
   'pages.aiAgent.imageLoading': 'Loading image…',
   'pages.aiAgent.imageRecordedAt': 'Observation recorded: {{time}}',
   'pages.aiAgent.imageTimeUnrecorded': 'Time not recorded',
