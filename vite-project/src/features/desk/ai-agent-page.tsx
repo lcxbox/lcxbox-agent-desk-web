@@ -13,8 +13,7 @@ import { AgentGoalPanel, goalPlanningAction } from './agent-goal-panel';
 import { AgentConversationMessages } from './agent-conversation-messages';
 import { AgentConversationHistory } from './agent-conversation-history';
 import { AgentQueuedMessages } from './agent-queued-messages';
-import { permissionToolLabel, permissionResourceLabel, permissionOperationLabel, isReusableWebHost, distinctOperationScopes } from './agent-permission-labels';
-import { BindingFingerprintNote, splitBindingFingerprints } from './agent-permission-fingerprints';
+import { AgentCapabilityGrants } from './agent-capability-grants';
 import { AgentAttachments } from './agent-attachments';
 import { requireRecoveryZip } from '@/lib/file-recovery-error';
 import { AgentComposerInput } from './agent-composer-input';
@@ -582,76 +581,10 @@ export function AiAgentWorkspace({
                         </div>
                     )}
 
-                                {chat.capabilityGrants.length > 0 && (
-                        <div data-testid="ai-agent-capability-grants" className="space-y-3 rounded-md border border-emerald-500/40 p-3">
-                            <div>
-                                <p className="flex items-center gap-2 text-sm font-medium">
-                                    <ShieldCheck className="h-4 w-4" />
-                                    {t('pages.aiAgent.grantTitle')}
-                                </p>
-                                <p className="text-xs text-muted-foreground">
-                                    {t('pages.aiAgent.grantDescription')}
-                                </p>
-                            </div>
-                            {chat.capabilityGrants.map((grant) => {
-                                const expired = grant.expiresAtUnixMs <= Date.now();
-                                const state = grant.revokedAtUnixMs != null
-                                    ? 'revoked'
-                                    : expired
-                                        ? 'expired'
-                                        : grant.remainingUses === 0
-                                            ? 'exhausted'
-                                            : 'active';
-                                const grantScopes = splitBindingFingerprints(grant.resourceScope);
-                                return (
-                                    <div key={grant.grantId} className="space-y-2 rounded-md bg-muted/50 p-3">
-                                        <div className="flex flex-wrap items-start justify-between gap-2">
-                                            <div>
-                                                <p className="break-all text-sm font-medium">
-                                                    {permissionToolLabel(t, grant.toolName)}
-                                                </p>
-                                                <p className="break-all text-xs text-muted-foreground">
-                                                    {grant.providerId} · {grant.capabilityId} · {grant.riskTier}
-                                                </p>
-                                            </div>
-                                            <Badge variant={state === 'active' ? 'default' : 'outline'}>
-                                                {t(`pages.aiAgent.grantState.${state}`)}
-                                            </Badge>
-                                        </div>
-                                        <div className="space-y-1 text-xs text-muted-foreground">
-                                            <p>{isReusableWebHost(grant)
-                                                ? t('pages.aiAgent.webHostReusableUntilExpiry')
-                                                : t('pages.aiAgent.grantRemainingUses', { count: grant.remainingUses })}</p>
-                                            <p>{t('pages.aiAgent.grantExpiresAt', {
-                                                time: new Date(grant.expiresAtUnixMs).toLocaleString(),
-                                            })}</p>
-                                            {[...grantScopes.shown, ...distinctOperationScopes(t, grant)].length > 0 && (
-                                                <p className="break-all">
-                                                    {[...grantScopes.shown.map((scope) => permissionResourceLabel(t, scope)), ...distinctOperationScopes(t, grant).map((scope) => permissionOperationLabel(t, scope, grant.toolName))].join(' · ')}
-                                                </p>
-                                            )}
-                                            <BindingFingerprintNote fingerprints={grantScopes.fingerprints} grant />
-                                            {grant.revokedReason && <p className="break-all">{grant.revokedReason}</p>}
-                                        </div>
-                                        {featureProfile.grant_revoke && state === 'active' && (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                disabled={chat.grantRevoking !== null}
-                                                onClick={() => void chat.revokeCapabilityGrant(grant.grantId)}
-                                            >
-                                                {chat.grantRevoking === grant.grantId
-                                                    ? <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />
-                                                    : <X className="mr-2 h-4 w-4" />}
-                                                {t('pages.aiAgent.grantRevoke')}
-                                            </Button>
-                                        )}
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    )}
+                                <AgentCapabilityGrants grants={chat.capabilityGrants}
+                                    canRevoke={featureProfile.grant_revoke}
+                                    revoking={chat.grantRevoking}
+                                    onRevoke={chat.revokeCapabilityGrant} />
 
                                 {chat.draft && (
                         <Card data-testid="computer-action-draft-preview" className="border-violet-500/40">
