@@ -92,6 +92,9 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
         }
     };
 
+    // A decided request keeps its card only while it holds a terminal.
+    if (!client && request.state !== 'pending') return null;
+
     return (
         <div className="space-y-2" data-testid="agent-interactive-command">
             <p className="flex items-center gap-1.5 text-xs font-medium">
