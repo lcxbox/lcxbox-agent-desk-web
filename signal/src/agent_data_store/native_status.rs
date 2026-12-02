@@ -116,6 +116,22 @@ async fn rows_on<C: ConnectionTrait + ConfigConnection>(
     }))
 }
 
+/// Whether a work row and an execution row are the same work: work links the
+/// execution it started, or carries the execution's id as its own action id
+/// (a background call ID derived for the execution, or a capability command
+/// whose claim created the execution under its call ID).
+fn work_tracks_execution(
+    work_conversation_id: &str,
+    work_action_request_id: &str,
+    work_exec_request_id: Option<&str>,
+    conversation_id: &str,
+    exec_request_id: &str,
+) -> bool {
+    work_conversation_id == conversation_id
+        && (work_exec_request_id == Some(exec_request_id)
+            || work_action_request_id == exec_request_id)
+}
+
 pub(super) async fn prepare_on<C: ConnectionTrait + ConfigConnection>(
     db: &C,
     session: &PersistedAgentSession,
@@ -176,25 +192,16 @@ pub(super) async fn prepare_on<C: ConnectionTrait + ConfigConnection>(
         });
     }
     for row in &rows.executions {
-        if rows
-            .work
-            .iter()
-            // Work can use a derived background call ID while execution keeps
-            // the original foreground call ID. An original link or the exact
-            // turn/call mapping identifies the same work; both complete rows
-            // remain in the immutable source fingerprint.
-            .any(|work| {
-                work.conversation_id == row.conversation_id
-                    && (work.exec_request_id.as_deref() == Some(row.exec_request_id.as_str())
-                        || (work.action_request_id == row.exec_request_id
-                            && work.action_request_id
-                                == desk_diagnose_core::native_ids::background_action(
-                                    &work.conversation_id,
-                                    &work.turn_id,
-                                    &row.tool_call_id,
-                                )))
-            })
-        {
+        // Both complete rows remain in the immutable source fingerprint.
+        if rows.work.iter().any(|work| {
+            work_tracks_execution(
+                &work.conversation_id,
+                &work.action_request_id,
+                work.exec_request_id.as_deref(),
+                &row.conversation_id,
+                &row.exec_request_id,
+            )
+        }) {
             continue;
         }
         items.push(NativeHistoryStatus {
@@ -261,3 +268,36 @@ impl PreparedNativeStatus {
 
 mod scoped;
 pub(crate) use scoped::{NativeStatusScope, ReclaimObservation, scope_on};
+
+#[cfg(test)]
+mod tests {
+    use super::work_tracks_execution;
+
+    #[test]
+    fn work_and_execution_of_one_call_are_one_item() {
+        // An execution started by linked work.
+        assert!(work_tracks_execution(
+            "run",
+            "act_1",
+            Some("xp_1"),
+            "run",
+            "xp_1"
+        ));
+        // A capability command: the claim created the execution under the
+        // work's call ID and left the work's execution link empty.
+        assert!(work_tracks_execution("run", "xp_1", None, "run", "xp_1"));
+    }
+
+    #[test]
+    fn other_work_stays_separate() {
+        assert!(!work_tracks_execution("run", "act_1", None, "run", "xp_1"));
+        assert!(!work_tracks_execution(
+            "run",
+            "act_1",
+            Some("xp_2"),
+            "run",
+            "xp_1"
+        ));
+        assert!(!work_tracks_execution("child", "xp_1", None, "run", "xp_1"));
+    }
+}
