@@ -2036,7 +2036,6 @@ export default {
   'pages.aiAgent.interactiveCommand.unavailable': '当前连接尚未就绪，暂时无法打开终端；请稍候或刷新后重试。',
   'pages.aiAgent.interactiveCommand.openFailed': '终端打开失败，请重试。',
   'pages.aiAgent.interactiveCommand.stop': '停止',
-  'pages.aiAgent.interactiveCommand.closed': '终端已关闭。',
   'pages.aiAgent.interactiveCommand.dismiss': '收起',
   'pages.aiAgent.interactiveCommand.unsupportedHere': '交互终端命令只能在支持终端的会话页面中批准。',
   'pages.aiAgent.permissionSubmitSelection': '提交所选权限',

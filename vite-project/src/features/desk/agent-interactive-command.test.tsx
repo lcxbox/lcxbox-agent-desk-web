@@ -67,22 +67,37 @@ function Session() {
 }
 
 describe('interactive command approval', () => {
-    it('keeps the approved terminal attached and usable until the owner dismisses it', async () => {
+    const approve = async () => {
+        const client = clients.length;
         render(<Session />);
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.interactiveCommand.openAndApprove' }));
         await waitFor(() => expect(screen.getByText('pages.aiAgent.permissionState.approved')).toBeTruthy());
+        return clients[client];
+    };
+
+    it('keeps the approved terminal attached and usable while the command runs', async () => {
+        const client = await approve();
         // The approved card collapses and its review is disabled while the
         // turn runs; the terminal stays mounted, enabled and connected.
-        const terminal = screen.getByTestId('pty-terminal');
-        expect(terminal).toBeEnabled();
+        expect(screen.getByTestId('pty-terminal')).toBeEnabled();
         expect(screen.getByRole('button', { name: 'pages.aiAgent.interactiveCommand.stop' })).toBeEnabled();
         expect(screen.getByTestId('ai-agent-permission-requests')).toBeTruthy();
-        expect(clients[0].disposed).toBe(false);
+        expect(client.disposed).toBe(false);
 
-        act(() => clients[0].events.onPhase('closed'));
-        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.interactiveCommand.dismiss' }));
+        // A finished command releases the terminal and its card.
+        act(() => client.events.onPhase('closed'));
         expect(screen.queryByTestId('pty-terminal')).toBeNull();
         expect(screen.queryByTestId('ai-agent-permission-requests')).toBeNull();
-        expect(clients[0].disposed).toBe(true);
+        expect(client.disposed).toBe(true);
+    });
+
+    it('keeps a failed terminal with its error until the owner dismisses it', async () => {
+        const client = await approve();
+        act(() => client.events.onPhase('error', 'PTY carrier transport failed'));
+        expect(screen.getByRole('alert')).toHaveTextContent('PTY carrier transport failed');
+        expect(screen.getByTestId('ai-agent-permission-requests')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.interactiveCommand.dismiss' }));
+        expect(screen.queryByTestId('ai-agent-permission-requests')).toBeNull();
+        expect(client.disposed).toBe(true);
     });
 });
