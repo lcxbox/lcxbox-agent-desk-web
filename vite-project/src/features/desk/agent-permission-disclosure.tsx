@@ -7,13 +7,18 @@ import { Badge } from '@/components/ui/badge';
 
 const completedStates = new Set(['approved', 'partially_approved', 'denied', 'replaced', 'withdrawn']);
 
-export function AgentPermissionDisclosure({ state, tools, children }: {
+export function AgentPermissionDisclosure({ state, tools, attached, children }: {
     state: string;
     tools: string[];
+    /** Content that stays mounted and visible across status changes. */
+    attached?: ReactNode;
     children: ReactNode;
 }) {
     // Remount disclosure state on status changes, including remote decisions.
-    return <PermissionDisclosure key={state} state={state} tools={tools}>{children}</PermissionDisclosure>;
+    return <div className="space-y-3 rounded-md bg-muted/50 p-3">
+        <PermissionDisclosure key={state} state={state} tools={tools}>{children}</PermissionDisclosure>
+        {attached}
+    </div>;
 }
 
 function PermissionDisclosure({ state, tools, children }: { state: string; tools: string[]; children: ReactNode }) {
@@ -25,7 +30,7 @@ function PermissionDisclosure({ state, tools, children }: { state: string; tools
         <span className="min-w-0 flex-1 truncate text-sm" title={tools.map((tool) => permissionToolLabel(t, tool)).join(', ')}>{tools.map((tool) => permissionToolLabel(t, tool)).join(', ')}</span>
         <Badge variant={completed ? 'outline' : 'default'}>{t(`pages.aiAgent.permissionState.${state}`)}</Badge>
     </>;
-    return <div className="space-y-3 rounded-md bg-muted/50 p-3">
+    return <>
         {completed ? <Button variant="unstyled" type="button" className="flex w-full items-center gap-2 text-left"
             aria-expanded={visible} onClick={() => setExpanded((value) => !value)}>
             {visible ? <ChevronDown className="h-4 w-4 shrink-0" /> : <ChevronRight className="h-4 w-4 shrink-0" />}
@@ -33,5 +38,5 @@ function PermissionDisclosure({ state, tools, children }: { state: string; tools
             <span className="sr-only">{t('pages.aiAgent.permissionDetails')}</span>
         </Button> : <div className="flex items-center gap-2">{summary}</div>}
         {visible && children}
-    </div>;
+    </>;
 }

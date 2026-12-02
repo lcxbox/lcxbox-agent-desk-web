@@ -91,7 +91,25 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
     };
 
 
-    return <AgentPermissionDisclosure state={request.state} tools={request.items.map((item) => item.toolName)}>
+    // The terminal stays outside the remounting, collapsing and disabled
+    // review: unmounting it closes the carrier and stops the command.
+    const attached = interactiveItem && (interactive ? (
+        <AgentInteractiveCommand request={request} item={interactiveItem} context={interactive}
+            canDecide={canDecide} disabled={disabled || busy || waitingForTurn}
+            onApprove={(carrierId) => onDecide(request, [{
+                itemId: interactiveItem.itemId,
+                decision: 'approve',
+                resource_scope: interactiveItem.resourceScope,
+                operation_scope: interactiveItem.operationScope,
+                export_destinations: [],
+                ttl_seconds: interactiveItem.suggestedTtlSeconds,
+                max_uses: 1,
+            }], carrierId)} />
+    ) : request.state === 'pending' && (
+        <p className="text-xs text-muted-foreground">{t('pages.aiAgent.interactiveCommand.unsupportedHere')}</p>
+    ));
+    return <AgentPermissionDisclosure state={request.state} tools={request.items.map((item) => item.toolName)}
+        attached={attached}>
         <fieldset disabled={disabled || busy || waitingForTurn} className="min-w-0 space-y-3">
             {waitingForTurn && request.state === 'pending' && <p role="status" className="text-xs text-muted-foreground">
                 {t('pages.aiAgent.permissionWaitingForTurn')}
@@ -361,21 +379,6 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                     );
                 })}
             </div>
-            {interactiveItem && (interactive ? (
-                <AgentInteractiveCommand request={request} item={interactiveItem} context={interactive}
-                    canDecide={canDecide} disabled={disabled || busy || waitingForTurn}
-                    onApprove={(carrierId) => onDecide(request, [{
-                        itemId: interactiveItem.itemId,
-                        decision: 'approve',
-                        resource_scope: interactiveItem.resourceScope,
-                        operation_scope: interactiveItem.operationScope,
-                        export_destinations: [],
-                        ttl_seconds: interactiveItem.suggestedTtlSeconds,
-                        max_uses: 1,
-                    }], carrierId)} />
-            ) : request.state === 'pending' && (
-                <p className="text-xs text-muted-foreground">{t('pages.aiAgent.interactiveCommand.unsupportedHere')}</p>
-            ))}
             {canDecide
                 && request.state === 'pending' && (
                 <div className="space-y-2">

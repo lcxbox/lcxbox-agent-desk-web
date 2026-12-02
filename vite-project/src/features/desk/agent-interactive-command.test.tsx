@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import type { PermissionRequestDto } from '@/services/types';
-import { AgentInteractiveCommand } from './agent-interactive-command';
+import type { GrantRequestItemDto, PermissionRequestDto } from '@/services/types';
 import { AgentPermissionRecords } from './agent-permission-records';
+import { AgentPermissionRequest } from './agent-permission-request';
 
 type FakeClient = {
     events: { onPhase: (phase: string, message?: string) => void };
@@ -29,37 +29,53 @@ vi.mock('@/features/exec/exec-pty-client', () => ({
     },
 }));
 vi.mock('@/features/exec/exec-pty-terminal', () => ({
-    ExecPtyTerminal: () => <div data-testid="pty-terminal" />,
+    ExecPtyTerminal: () => <textarea data-testid="pty-terminal" />,
 }));
 
-const pending = {
-    requestId: 'interactive-1',
-    state: 'pending',
-    items: [{
-        itemId: 'item-1',
-        commandConfirmation: { interactive: { execRequestId: 'exec-1', targetConnectionId: 'target-1' } },
-    }],
-} as unknown as PermissionRequestDto;
+const item: GrantRequestItemDto = {
+    itemId: 'command', providerId: 'system.command', toolName: 'exec_command',
+    reason: 'Check the terminal', expectedEffect: 'execute_command',
+    resourceScope: ['command_input:sha256:x'], operationScope: ['exec_command'],
+    exportDestinations: [], suggestedMaxUses: 1, suggestedTtlSeconds: 60,
+    commandConfirmation: {
+        command: 'echo start; sleep 1; echo end', shell: 'bash', cwd: null, targetDeviceId: 'd',
+        targetSessionId: 'host:1', timeoutMs: 15000, maxStdoutBytes: 1, maxStderrBytes: 1,
+        executionBasis: 'template', oneShot: true,
+        sandbox: { mode: 'unrestricted', attention: 'neutral', writableRoots: [], implicitWritable: [], identity: null },
+        interactive: { execRequestId: 'exec-1', targetConnectionId: 'host', elevated: false },
+    },
+};
+const pending: PermissionRequestDto = {
+    schemaVersion: 1, requestId: 'interactive-1', inputRevision: 1,
+    createdAt: '2026-12-02T00:00:00Z', state: 'pending', items: [item],
+};
 
 function Session() {
     const [requests, setRequests] = useState([pending]);
+    const [running, setRunning] = useState(false);
     return <AgentPermissionRecords requests={requests} open={false} onOpenChange={() => {}}>
-        {request => <AgentInteractiveCommand key={request.requestId} request={request} item={request.items[0]}
-            context={{ runId: 'run-1', browserConnectionId: 'browser-1' }} canDecide disabled={false}
-            onApprove={async () => {
+        {request => <AgentPermissionRequest key={request.requestId} request={request} canDecide
+            waitingForTurn={running} disabled={running}
+            interactive={{ runId: 'run-1', browserConnectionId: 'browser-1' }}
+            onDecide={async () => {
+                // The session refresh reports the decision while the resumed turn runs.
                 setRequests([{ ...request, state: 'approved' }]);
+                setRunning(true);
                 return true;
             }} />}
     </AgentPermissionRecords>;
 }
 
 describe('interactive command approval', () => {
-    it('keeps the approved terminal attached until the owner dismisses it', async () => {
+    it('keeps the approved terminal attached and usable until the owner dismisses it', async () => {
         render(<Session />);
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.interactiveCommand.openAndApprove' }));
-        await waitFor(() => expect(screen.getByTestId('pty-terminal')).toBeTruthy());
-        // Approval moves the request out of the pending state; the card and
-        // its carrier stay, or the running command would be stopped.
+        await waitFor(() => expect(screen.getByText('pages.aiAgent.permissionState.approved')).toBeTruthy());
+        // The approved card collapses and its review is disabled while the
+        // turn runs; the terminal stays mounted, enabled and connected.
+        const terminal = screen.getByTestId('pty-terminal');
+        expect(terminal).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'pages.aiAgent.interactiveCommand.stop' })).toBeEnabled();
         expect(screen.getByTestId('ai-agent-permission-requests')).toBeTruthy();
         expect(clients[0].disposed).toBe(false);
 
