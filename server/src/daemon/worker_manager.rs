@@ -116,6 +116,12 @@ pub struct RetiredWorker {
 
 pub type RetiredWorkerReceiver = mpsc::UnboundedReceiver<RetiredWorker>;
 
+/// The session id a worker without a keyed identity is initialised with;
+/// execution dispatches to such a worker name it as their session target.
+pub(crate) fn unkeyed_worker_session_id(os_session_id: u32) -> String {
+    format!("session-{os_session_id}")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecWorkerTarget {
     pub worker_key: Option<WorkerKey>,
@@ -1952,7 +1958,7 @@ impl WorkerManager {
         let remote_access_state = self.remote_access_state();
         let init_payload = WorkerInitPayload {
             worker_identity: None,
-            session_id: format!("session-{session_id}"),
+            session_id: unkeyed_worker_session_id(session_id),
             os_session_id: session_id,
             desktop_name: desktop_name.clone(),
             config_json,
@@ -3388,7 +3394,7 @@ impl WorkerManager {
         Ok(ExecWorkerTarget {
             worker_key: None,
             source_incarnation: worker.incarnation,
-            session_target_id: worker.session_id.to_string(),
+            session_target_id: unkeyed_worker_session_id(worker.session_id),
             registration_generation: 0,
             wire_worker_incarnation: 0,
         })
@@ -3531,7 +3537,7 @@ impl WorkerManager {
         Ok(ExecWorkerTarget {
             worker_key: None,
             source_incarnation: worker.incarnation,
-            session_target_id: worker.session_id.to_string(),
+            session_target_id: unkeyed_worker_session_id(worker.session_id),
             registration_generation: 0,
             wire_worker_incarnation: 0,
         })

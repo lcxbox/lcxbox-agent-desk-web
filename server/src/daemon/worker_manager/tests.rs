@@ -439,6 +439,17 @@ async fn execution_dispatch_requires_original_worker_incarnation() {
     let (tx, mut original) = mpsc::unbounded_channel();
     manager.install_active_for_test(tx).await;
     let target = manager.exec_worker_target_for_session(None).await.unwrap();
+    // The worker compares the dispatch target with its init session id.
+    assert_eq!(
+        target.session_target_id,
+        super::unkeyed_worker_session_id(0)
+    );
+    assert_eq!(target.session_target_id, "session-0");
+    let by_connection = manager
+        .exec_worker_target_for_connection(None)
+        .await
+        .unwrap();
+    assert_eq!(by_connection.session_target_id, "session-0");
     let cancel = || {
         ServiceToWorker::ExecCancel(desk_ipc_protocol::message::ExecCancelPayload {
             execution_generation: "original-generation".into(),
