@@ -541,7 +541,7 @@ export function AiAgentWorkspace({
         return key ? t(key, { defaultValue: name }) : name;
     }, [t, capabilities.snapshot]);
 
-    const detailsContent = (
+    const detailsContent = () => (
         <div className="space-y-4">
             <p className="text-sm text-muted-foreground">{t('pages.aiAgent.providerBoundary', {
                 provider: providerConfig?.wire_protocol ?? t('pages.aiAgent.providerUnknown'),
@@ -651,7 +651,7 @@ export function AiAgentWorkspace({
     const issueSources = <AgentIssueSources value={selectedIssues} onChange={setSelectedIssues}
         disabled={!agentEnabled || chat.hydrating || !!chat.deliveryState || chat.historyRestoreFailed} />;
 
-    const contextSection = <>
+    const contextSection = () => <>
         {featureProfile.object_context && (hasDevice || personalScope) && (
             <Card data-testid="ai-agent-context-selector">
                 <CardHeader>
@@ -770,15 +770,15 @@ export function AiAgentWorkspace({
                 details: detailsContent,
                 context: contextSection,
                 ...(hasDevice ? {
-                capabilities: <AgentCapabilityList entries={capabilities.snapshot?.entries ?? []}
+                capabilities: () => <AgentCapabilityList entries={capabilities.snapshot?.entries ?? []}
                     loading={capabilities.loading} error={Boolean(capabilities.error)}
                     refreshDisabled={!agentEnabled || !isConnected} onRefresh={capabilities.refresh} />,
-                connection: <>
+                connection: () => <>
             {(recoveryConnection?.connection_id === deskId) && <FileRecoverySettings
                 key={deskId} target={{ connection: deskId, device_id: recoveryConnection?.device_id }} />}
             {localPairingAvailable && <AgentBrowserPairing agentEnabled={agentEnabled} />}
 </>,
-                observation: <>            <div className="grid gap-4 lg:grid-cols-2">
+                observation: () => <>            <div className="grid gap-4 lg:grid-cols-2">
                 <ObservationCard
                     title={t('pages.aiAgent.sessionTitle')}
                     description={t('pages.aiAgent.sessionDescription')}

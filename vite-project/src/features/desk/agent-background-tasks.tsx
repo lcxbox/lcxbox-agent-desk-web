@@ -25,7 +25,8 @@ export function AgentBackgroundTasks({ open, onOpenChange, commands, providers, 
     const { t } = useTranslation();
     const [notice, setNotice] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const tasks = [
+    // The list is built only while the sheet shows it, not on every page render.
+    const tasks = !open ? [] : [
         ...commands.map(task => ({ kind: 'command' as const, id: task.taskId, name: t('pages.aiAgent.tasks.command'),
             deviceId: task.deviceId, state: task.state, updatedAt: task.updatedAt, reference: task.taskId,
             result: task.result, truncated: task.resultTruncated, supportsCancel: connected })),
