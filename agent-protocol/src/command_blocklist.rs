@@ -76,7 +76,17 @@ impl BlocklistRule {
     pub fn matches(&self, lowercased: &str) -> bool {
         match &self.matcher {
             BlocklistMatcher::Substring { patterns } => {
-                patterns.iter().any(|p| lowercased.contains(p.as_str()))
+                // Built-in signatures name whole commands and keywords, so they
+                // do not hit inside a longer word (`iex` in `iexten`, `| sh`
+                // in `| shasum`). Custom rules keep plain substring matching.
+                let whole_word = self.rule_id.starts_with(BUILTIN_RULE_PREFIX);
+                patterns.iter().any(|p| {
+                    if whole_word {
+                        contains_word(lowercased, p)
+                    } else {
+                        lowercased.contains(p.as_str())
+                    }
+                })
             }
             BlocklistMatcher::ServiceVerb { services, verbs } => {
                 services.iter().any(|s| lowercased.contains(s.as_str()))
@@ -84,6 +94,29 @@ impl BlocklistRule {
             }
         }
     }
+}
+
+/// The `rule_id` prefix of every built-in rule.
+pub const BUILTIN_RULE_PREFIX: &str = "builtin.";
+
+fn is_word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// Whether `pattern` occurs in `text` without extending a word: where the
+/// pattern starts (ends) with a word character, the character before (after)
+/// the occurrence must not be one.
+fn contains_word(text: &str, pattern: &str) -> bool {
+    let (Some(&first), Some(&last)) = (pattern.as_bytes().first(), pattern.as_bytes().last())
+    else {
+        return false;
+    };
+    let bytes = text.as_bytes();
+    text.match_indices(pattern).any(|(start, _)| {
+        let end = start + pattern.len();
+        (!is_word_byte(first) || start == 0 || !is_word_byte(bytes[start - 1]))
+            && (!is_word_byte(last) || end == bytes.len() || !is_word_byte(bytes[end]))
+    })
 }
 
 /// Apply a blocklist rule set to an already-lowercased command form, returning
@@ -211,5 +244,16 @@ mod tests {
             json,
             r#"{"service_verb":{"services":["windefend"],"verbs":["stop"]}}"#
         );
+    }
+
+    #[test]
+    fn custom_rules_keep_plain_substring_matching() {
+        let custom = substring_rule("custom.1", "custom", &["rm -rf", "iex"]);
+        assert!(custom.matches("rm -rfv /tmp/x"));
+        assert!(custom.matches("stty -a | grep iexten"));
+        let builtin = substring_rule("builtin.custom_shape", "custom", &["rm -rf", "iex"]);
+        assert!(!builtin.matches("rm -rfv /tmp/x"));
+        assert!(!builtin.matches("stty -a | grep iexten"));
+        assert!(builtin.matches("rm -rf /tmp/x"));
     }
 }
