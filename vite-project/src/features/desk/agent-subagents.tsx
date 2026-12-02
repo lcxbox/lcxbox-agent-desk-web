@@ -142,7 +142,7 @@ export function AgentSubagents({ agents, connected, canDecide, interactive, expo
         target?.scrollIntoView({ block: 'center', behavior: 'smooth' }); target?.focus({ preventScroll: true });
     };
     const cancelTask = (task: AiAgentSubAgentTask) => { void agents.cancelTask(task); };
-    const detailsContent = <div className="space-y-4">
+    const detailsContent = () => <div className="space-y-4">
         <p className="text-sm font-medium">{subagent.name}</p>
         <p className="break-words text-xs text-muted-foreground">{subagent.device_refs?.length
             ? subagent.device_refs.join(' · ') : t('pages.aiAgent.subagents.allDevices')}</p>
@@ -246,7 +246,7 @@ export function AgentSubagents({ agents, connected, canDecide, interactive, expo
             </AlertDialogContent>
         </AlertDialog>
         <AgentDetailsSheet panel={panel === 'details' || panel === 'context' || panel === 'capabilities' ? panel : null}
-            onPanelChange={next => setPanel(next === 'details' || next === 'context' || next === 'capabilities' ? next : null)} sections={{ details: detailsContent, ...(capabilityList ? { capabilities: capabilityList } : {}), context: child ? <div className="space-y-3">
+            onPanelChange={next => setPanel(next === 'details' || next === 'context' || next === 'capabilities' ? next : null)} sections={{ details: detailsContent, ...(capabilityList ? { capabilities: () => capabilityList } : {}), context: () => child ? <div className="space-y-3">
                         {!!child.contextAttachments?.length && <Disclosure title={t('pages.aiAgent.attachmentTitle')} defaultOpen summaryClassName="text-sm">
                             {child.contextAttachments.map(attachment => <div key={`${child.sessionId}:${attachment.id}`} className="mt-2 space-y-1 rounded-md border p-2">
                                 <p className="break-words text-xs">{attachment.displaySummary}</p>

@@ -8,7 +8,8 @@ export type AgentPanelId = 'details' | 'capabilities' | 'context' | 'connection'
 export function AgentDetailsSheet({ panel, onPanelChange, sections }: {
     panel: AgentPanelId | null;
     onPanelChange: (panel: AgentPanelId | null) => void;
-    sections: Partial<Record<AgentPanelId, ReactNode>>;
+    /** Each panel renders only while it is open, not on every page render. */
+    sections: Partial<Record<AgentPanelId, () => ReactNode>>;
 }) {
     const { t } = useTranslation();
     return (
@@ -26,7 +27,7 @@ export function AgentDetailsSheet({ panel, onPanelChange, sections }: {
                     ))}
                 </nav>
                 <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain py-4 [overflow-wrap:anywhere]">
-                    {panel && sections[panel]}
+                    {panel && sections[panel]?.()}
                 </div>
             </SheetContent>
         </Sheet>
