@@ -451,6 +451,18 @@ impl TriggerOrigin {
     pub fn is_request_input(self) -> bool {
         matches!(self, Self::User | Self::IssueSubscription)
     }
+
+    /// Whether a turn may request an interactive (PTY) command: the owner's
+    /// own input, or an owner decision resuming a requirement, where the owner
+    /// is at hand to open the terminal. Approving one always needs the owner's
+    /// live terminal, so other origins would only raise cards no one can
+    /// approve.
+    pub fn admits_interactive_requests(self) -> bool {
+        matches!(
+            self,
+            Self::User | Self::PermissionDecision | Self::ProposalDecision
+        )
+    }
     /// A permission decision can lead to another legitimate request under the
     /// same owner task, as can a continuation of that task after its background
     /// result. Scheduled runs may use AI review for each action but never the
@@ -4703,6 +4715,37 @@ mod tests {
             ))),
         };
         assert!(!issue.has_direct_approval_origin());
+    }
+
+    #[test]
+    fn interactive_requests_follow_the_owner_at_hand() {
+        let admitted = [
+            TriggerOrigin::User,
+            TriggerOrigin::PermissionDecision,
+            TriggerOrigin::ProposalDecision,
+        ];
+        for origin in [
+            TriggerOrigin::User,
+            TriggerOrigin::IssueSubscription,
+            TriggerOrigin::PermissionDecision,
+            TriggerOrigin::ProposalDecision,
+            TriggerOrigin::ScheduledContinuation,
+            TriggerOrigin::ScheduledTask,
+            TriggerOrigin::GoalContinuation,
+            TriggerOrigin::SubAgentMailbox,
+            TriggerOrigin::SubAgentCompletion,
+            TriggerOrigin::WorkContinuation,
+            TriggerOrigin::ExecCompletion,
+            TriggerOrigin::WorkCompletion {
+                kind: WorkKind::AgentExec,
+            },
+        ] {
+            assert_eq!(
+                origin.admits_interactive_requests(),
+                admitted.contains(&origin),
+                "{origin:?}"
+            );
+        }
     }
 
     #[test]

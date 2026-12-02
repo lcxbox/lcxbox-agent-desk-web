@@ -661,7 +661,7 @@ pub(super) async fn build_request(
                                 })?;
                                 // An interactive command needs the owner's live terminal
                                 // at approval time; unattended turns cannot provide one.
-                                if session.trigger_origin != crate::session::TriggerOrigin::User
+                                if !session.trigger_origin.admits_interactive_requests()
                                     && request.items.iter().any(|item| {
                                         item.command_confirmation
                                             .as_ref()
