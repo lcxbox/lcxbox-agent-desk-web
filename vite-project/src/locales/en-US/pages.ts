@@ -2039,7 +2039,6 @@ export default {
   'pages.aiAgent.interactiveCommand.unavailable': 'The connection is not ready yet, so the terminal cannot be opened; wait a moment or refresh and try again.',
   'pages.aiAgent.interactiveCommand.openFailed': 'The terminal could not be opened. Try again.',
   'pages.aiAgent.interactiveCommand.stop': 'Stop',
-  'pages.aiAgent.interactiveCommand.closed': 'The terminal has closed.',
   'pages.aiAgent.interactiveCommand.dismiss': 'Dismiss',
   'pages.aiAgent.interactiveCommand.unsupportedHere': 'Interactive terminal commands can only be approved from a conversation page that supports terminals.',
   'pages.aiAgent.permissionSubmitSelection': 'Submit selected permissions',

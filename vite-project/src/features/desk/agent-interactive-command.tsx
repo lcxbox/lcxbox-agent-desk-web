@@ -66,11 +66,17 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
         current.current?.dispose();
         const next = new ExecPtyClient({
             onPhase: (value, message) => {
+                // A finished command releases its terminal; the result
+                // returns to the conversation.
+                if (value === 'closed') {
+                    close();
+                    return;
+                }
                 setPhase(value);
                 if (value === 'error' && message) setError(message);
             },
             onOpened: () => setPhase('opened'),
-            onClosed: () => setPhase('closed'),
+            onClosed: close,
         });
         current.current = next;
         setClient(next);
@@ -123,17 +129,14 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
             {client && (
                 <div>
                     <ExecPtyTerminal client={client} />
-                    {phase !== 'closed' && phase !== 'error' && (
+                    {phase !== 'error' && (
                         <Button type="button" size="sm" variant="outline" className="mt-2 gap-1.5 px-2.5"
                             onClick={() => client.cancel()}>
                             <X className="h-4 w-4" />
                             {t('pages.aiAgent.interactiveCommand.stop')}
                         </Button>
                     )}
-                    {phase === 'closed' && (
-                        <p className="mt-1 text-xs text-muted-foreground">{t('pages.aiAgent.interactiveCommand.closed')}</p>
-                    )}
-                    {(phase === 'closed' || phase === 'error') && (
+                    {phase === 'error' && (
                         <Button type="button" size="sm" variant="outline" className="mt-2 px-2.5" onClick={close}>
                             {t('pages.aiAgent.interactiveCommand.dismiss')}
                         </Button>
