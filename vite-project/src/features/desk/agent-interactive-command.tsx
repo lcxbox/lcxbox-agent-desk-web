@@ -131,7 +131,12 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
                     <ExecPtyTerminal client={client} />
                     {phase !== 'error' && (
                         <Button type="button" size="sm" variant="outline" className="mt-2 gap-1.5 px-2.5"
-                            onClick={() => client.cancel()}>
+                            onClick={() => {
+                                // Cancelling disposes the carrier without a
+                                // phase event, so the card releases itself.
+                                client.cancel();
+                                close();
+                            }}>
                             <X className="h-4 w-4" />
                             {t('pages.aiAgent.interactiveCommand.stop')}
                         </Button>

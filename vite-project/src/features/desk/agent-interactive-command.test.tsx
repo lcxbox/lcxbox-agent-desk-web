@@ -8,6 +8,7 @@ import { AgentPermissionRequest } from './agent-permission-request';
 type FakeClient = {
     events: { onPhase: (phase: string, message?: string) => void };
     disposed: boolean;
+    cancelled: boolean;
 };
 
 const { clients } = vi.hoisted(() => ({ clients: [] as FakeClient[] }));
@@ -16,13 +17,19 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 vi.mock('@/features/exec/exec-pty-client', () => ({
     ExecPtyClient: class {
         disposed = false;
+        cancelled = false;
         constructor(public events: FakeClient['events']) {
             clients.push(this);
         }
         async prepare() {
             return 'carrier-1';
         }
-        cancel() {}
+        // Like the real client: cancel sends the stop and disposes without
+        // reporting a phase.
+        cancel() {
+            this.cancelled = true;
+            this.dispose();
+        }
         dispose() {
             this.disposed = true;
         }
@@ -89,6 +96,14 @@ describe('interactive command approval', () => {
         expect(screen.queryByTestId('pty-terminal')).toBeNull();
         expect(screen.queryByTestId('ai-agent-permission-requests')).toBeNull();
         expect(client.disposed).toBe(true);
+    });
+
+    it('releases the terminal and its card when the owner stops the command', async () => {
+        const client = await approve();
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.interactiveCommand.stop' }));
+        expect(client.cancelled).toBe(true);
+        expect(screen.queryByTestId('pty-terminal')).toBeNull();
+        expect(screen.queryByTestId('ai-agent-permission-requests')).toBeNull();
     });
 
     it('keeps a failed terminal with its error until the owner dismisses it', async () => {
