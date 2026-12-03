@@ -690,7 +690,23 @@ impl SessionSeam for MemSession {
                 error_code: None,
             });
         }
-        *self.inner.borrow_mut() = Some(session.clone());
+        // Like both hosts, the save is conditional on the held lease token
+        // and version, so a concurrent writer of the row fences this owner.
+        // The double does not advance versions itself: a test that models a
+        // concurrent writer advances the stored version past the held one.
+        let mut slot = self.inner.borrow_mut();
+        if slot.as_ref().is_some_and(|stored| {
+            stored.version > session.version || stored.lease_token != session.lease_token
+        }) {
+            return Err(AgentError {
+                kind: AgentErrorKind::Internal,
+                message: "agent session lease or version was lost".into(),
+                retryable: true,
+                safe_for_model: false,
+                error_code: None,
+            });
+        }
+        *slot = Some(session.clone());
         Ok(())
     }
 
@@ -707,7 +723,27 @@ impl SessionSeam for MemSession {
         _now: &str,
     ) -> Result<bool, AgentError> {
         *self.superseded_settles.borrow_mut() += 1;
-        *self.inner.borrow_mut() = Some(stale_session.clone());
+        // Like the hosts, settling keeps the newer input already stored for
+        // this conversation instead of writing the stale turn over it.
+        let mut slot = self.inner.borrow_mut();
+        let mut settled = stale_session.clone();
+        if let Some(stored) = slot.as_ref() {
+            let known = stale_session
+                .conversation
+                .iter()
+                .map(|message| message.message_id.as_str())
+                .collect::<HashSet<_>>();
+            settled.conversation.extend(
+                stored
+                    .conversation
+                    .iter()
+                    .filter(|message| !known.contains(message.message_id.as_str()))
+                    .cloned(),
+            );
+            settled.input_revision = settled.input_revision.max(stored.input_revision);
+            settled.version = stored.version;
+        }
+        *slot = Some(settled);
         Ok(true)
     }
 }

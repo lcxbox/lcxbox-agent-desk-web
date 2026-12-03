@@ -172,7 +172,7 @@ fn completed_tool_call_and_result_remain_paired_on_next_day_followup() {
     .unwrap()
     .unwrap();
     assert_eq!(repair.notice_kind, ContextNoticeKind::Refreshed);
-    let repaired = apply_floor_reconciliation(&repair, &restricted).unwrap();
+    let repaired = repair.next_state.clone();
     assert!(repaired.entries[0].floor_group_head_message_id.is_none());
     let ContextBuildPlan::Ready(restored) = plan_model_context(
         &conversation,
@@ -333,14 +333,15 @@ fn checkpoint(conversation: &[ChatMessage]) -> (ModelContextState, ModelContextV
     let turn = response(&input);
     let mut validated = parse_validated_context_summary(&turn.text, &plan, provenance()).unwrap();
     bind_context_summary_lineage(&policy(), &mut validated, &turn, &input).unwrap();
-    apply_validated_checkpoint(
+    let (state, view, _) = apply_validated_checkpoint(
         &plan,
         validated,
         conversation,
         &ModelContextState::default(),
         7,
     )
-    .unwrap()
+    .unwrap();
+    (state, view)
 }
 
 #[test]
@@ -463,11 +464,6 @@ fn required_inputs_cannot_be_pruned_rebound_or_mutated_before_compression() {
     let frozen = plan(&conversation, &ModelContextState::default());
     conversation[0].text.push('!');
     assert!(authorize_compression_input(&policy(), &frozen, &conversation).is_err());
-    let conversation = history();
-    let mut forged = plan(&conversation, &ModelContextState::default());
-    forged.input.continuation_lens[0].text = "not the frozen lens".into();
-    forged.input_canonical_json = canonical_json(&forged.input).unwrap();
-    assert!(authorize_compression_input(&policy(), &forged, &conversation).is_err());
 }
 
 fn completed_read_history(tool_name: &str) -> Vec<ChatMessage> {
@@ -612,7 +608,7 @@ fn legacy_checkpoint_remains_readable_but_never_gains_strict_export_authority() 
     let input = authorize_compression_input(&policy(), &frozen, &conversation).unwrap();
     let turn = response(&input);
     let validated = parse_validated_context_summary(&turn.text, &frozen, provenance()).unwrap();
-    let (state, _) = apply_validated_checkpoint(
+    let (state, _, _) = apply_validated_checkpoint(
         &frozen,
         validated,
         &conversation,
@@ -648,18 +644,16 @@ fn summary_output_and_persisted_dependency_tampering_are_rejected() {
     let mut validated = parse_validated_context_summary(&turn.text, &frozen, provenance()).unwrap();
     turn.text.push(' ');
     assert!(bind_context_summary_lineage(&policy(), &mut validated, &turn, &input).is_err());
-    let turn = response(&input);
-    bind_context_summary_lineage(&policy(), &mut validated, &turn, &input).unwrap();
-    validated.lineage.as_mut().unwrap().sources.pop();
+    // A persisted checkpoint whose lineage lost a source binding cannot be
+    // reused or sent again.
+    let (mut state, _) = checkpoint(&conversation);
+    let Some(ContextCheckpoint::V1(persisted)) = state.entries[0].checkpoint.as_mut() else {
+        unreachable!()
+    };
+    persisted.lineage.as_mut().unwrap().sources.pop();
     assert!(
-        apply_validated_checkpoint(
-            &frozen,
-            validated,
-            &conversation,
-            &ModelContextState::default(),
-            7
-        )
-        .is_err()
+        authorize_context_checkpoint(&policy(), &state, &context_policy().key(), &conversation)
+            .is_err()
     );
     let (mut state, _) = checkpoint(&conversation);
     let Some(ContextCheckpoint::V1(checkpoint)) = state.entries[0].checkpoint.as_mut() else {
@@ -696,7 +690,7 @@ fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
     let mut validated =
         parse_validated_context_summary(&turn.text, &next_plan, provenance()).unwrap();
     bind_context_summary_lineage(&policy(), &mut validated, &turn, &input).unwrap();
-    let (next_state, _) =
+    let (next_state, _, _) =
         apply_validated_checkpoint(&next_plan, validated, &conversation, &state, 7).unwrap();
     let lineage = next_state.entries[0]
         .checkpoint
@@ -787,7 +781,7 @@ fn exercise_revised_destination_generation() {
     let mut validated =
         parse_validated_context_summary(&turn.text, &next_plan, provenance()).unwrap();
     bind_context_summary_lineage(&revised, &mut validated, &turn, &input).unwrap();
-    let (next_state, _) =
+    let (next_state, _, _) =
         apply_validated_checkpoint(&next_plan, validated, &conversation, &state, 7).unwrap();
     let lineage = next_state.entries[0]
         .checkpoint

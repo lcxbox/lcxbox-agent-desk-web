@@ -2586,7 +2586,7 @@ mod tests {
         );
         assert!(!provenance.provider_call_key.is_empty());
         let summary = parse_validated_context_summary(&result.text, &plan, provenance).unwrap();
-        let (next, view) =
+        let (next, view, _) =
             apply_validated_checkpoint(&plan, summary, &conversation, &state, 7).unwrap();
         assert!(
             view.messages

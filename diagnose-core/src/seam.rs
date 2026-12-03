@@ -1719,8 +1719,9 @@ pub trait LeaseHeartbeat {
     fn start(&self, conversation_id: String, lease_token: u64) -> Box<dyn HeartbeatGuard>;
 
     /// Whether every attempted renewal for this turn has succeeded. A runtime
-    /// with a real lease flips this false at the first renewal error; checkpoint
-    /// commits then fail closed even when no competing owner has taken over yet.
+    /// with a real lease flips this false at the first renewal error; the turn
+    /// then sends no further summary or model request and dispatches no tool,
+    /// even when no competing owner has taken over yet.
     fn is_healthy(&self) -> bool {
         true
     }

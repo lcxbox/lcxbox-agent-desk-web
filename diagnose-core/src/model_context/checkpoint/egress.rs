@@ -225,25 +225,15 @@ pub fn authorize_context_checkpoint(
     Ok(())
 }
 
-/// The frozen compression plan must match the full, unchanged conversation.
-/// Unlike a normal history request, none of its required inputs may be silently
-/// pruned: that would leave the citation range and checkpoint CAS inconsistent.
+/// Authorize every source of a compression plan computed in this process for
+/// the model destination. Unlike a normal history request, none of its required
+/// inputs may be silently pruned: that would leave the citation range
+/// inconsistent with the summary.
 pub fn authorize_compression_input(
     policy: &ModelEgressPolicy,
     plan: &CompressionPlan,
     conversation: &[ChatMessage],
 ) -> Result<AuthorizedCompressionInput, ModelContextError> {
-    match plan_model_context_with_options(
-        conversation,
-        &plan.base_state,
-        &plan.policy,
-        &plan.protection,
-        plan.base_session_version,
-        plan.planning_options,
-    )? {
-        ContextBuildPlan::NeedsCompression(rebuilt) if rebuilt.as_ref() == plan => {}
-        _ => return Err(ModelContextError::StaleCompressionPlan),
-    }
     authorize_context_checkpoint(policy, &plan.base_state, &plan.policy_key, conversation)?;
     let sources = compression_source_bindings(plan, conversation)?;
     let mut parents = authorize_sources(policy, &sources, conversation)?;
