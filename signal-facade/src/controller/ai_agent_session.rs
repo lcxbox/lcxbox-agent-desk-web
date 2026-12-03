@@ -1736,9 +1736,22 @@ pub struct CommandTaskDto {
     pub updated_at: String,
     pub result: Option<String>,
     pub result_truncated: bool,
+    /// Started with `run_in_background`: a resident service rather than a
+    /// command that ends within its time limit.
+    pub run_in_background: bool,
+    /// When the command was dispatched to its device. It does not claim the
+    /// device has started it.
+    pub dispatched_at: Option<String>,
 }
 
 impl CommandTaskDto {
+    /// Add the run mode and dispatch time recorded with the command.
+    pub fn with_run(mut self, run_in_background: bool, dispatched_at: String) -> Self {
+        self.run_in_background = run_in_background;
+        self.dispatched_at = Some(dispatched_at);
+        self
+    }
+
     pub fn project(
         device_id: String,
         task_id: String,
@@ -1799,7 +1812,72 @@ impl CommandTaskDto {
             updated_at,
             result,
             result_truncated,
+            run_in_background: false,
+            dispatched_at: None,
         }
+    }
+}
+
+/// One running `run_in_background` command of the owner's conversations,
+/// for `GET /my/ai-agent-session/background-services`. `task_id` and
+/// `execution_generation` are the command DTO's fields; stopping uses them
+/// with `session_id` and an empty connection on the command stop endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundServiceDto {
+    pub task_id: String,
+    pub execution_generation: String,
+    /// The conversation that runs the command, a subagent's own one included.
+    pub session_id: String,
+    /// The conversation to open for it: a subagent's root conversation, or
+    /// `session_id` itself.
+    pub navigation_session_id: String,
+    /// The workbench of a workbench work or of one of its subagents.
+    pub workbench_id: Option<String>,
+    pub device_id: String,
+    /// The device's name while it is connected.
+    pub device_name: Option<String>,
+    /// The command line, shortened.
+    pub command: String,
+    /// When the command was dispatched to its device.
+    pub dispatched_at: String,
+}
+
+/// Longest command line a background service row carries, in bytes.
+pub const BACKGROUND_SERVICE_COMMAND_BYTES: usize = 256;
+
+impl BackgroundServiceDto {
+    /// The command line of a command's canonical input, shortened to
+    /// [`BACKGROUND_SERVICE_COMMAND_BYTES`] on a character boundary.
+    pub fn command_summary(canonical_input_json: &str) -> String {
+        let command = serde_json::from_str::<serde_json::Value>(canonical_input_json)
+            .ok()
+            .and_then(|input| input.get("command")?.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        if command.len() <= BACKGROUND_SERVICE_COMMAND_BYTES {
+            return command;
+        }
+        let mut end = BACKGROUND_SERVICE_COMMAND_BYTES;
+        while !command.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &command[..end])
+    }
+
+    /// The conversation to open for a command of `session`.
+    pub fn navigation(
+        session: &desk_diagnose_core::session::PersistedAgentSession,
+    ) -> (String, Option<String>) {
+        let navigation = session
+            .agent_role
+            .subagent()
+            .map_or(session.conversation_id.as_str(), |identity| {
+                identity.root_conversation_id.as_str()
+            });
+        (
+            navigation.to_owned(),
+            session.agent_role.workbench_id().map(str::to_owned),
+        )
     }
 }
 
@@ -2098,6 +2176,10 @@ pub struct CommandConfirmationDto {
     pub max_stderr_bytes: u32,
     pub execution_basis: desk_agent_protocol::exec::ExecExecutionBasis,
     pub one_shot: bool,
+    /// The command runs in the background as a resident service until it is
+    /// stopped or its conversation is deleted, without a time limit;
+    /// `timeout_ms` does not apply to it.
+    pub run_in_background: bool,
     /// Present for an interactive (PTY) command: the client opens a terminal
     /// carrier for exactly this execution before approving.
     pub interactive: Option<InteractiveCommandDto>,
@@ -2368,6 +2450,7 @@ impl From<desk_diagnose_core::dynamic_run::PermissionRequest> for PermissionRequ
                                 max_stderr_bytes: confirmation.plan.max_stderr_bytes,
                                 execution_basis: confirmation.plan.execution_basis,
                                 one_shot: true,
+                                run_in_background: confirmation.plan.run_mode.is_background(),
                                 interactive: confirmation.is_interactive().then(|| {
                                     InteractiveCommandDto {
                                         exec_request_id: String::new(),

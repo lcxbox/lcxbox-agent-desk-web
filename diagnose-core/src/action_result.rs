@@ -664,6 +664,189 @@ mod tests {
         assert!(plain.open_command_notification_window(terminal).is_err());
     }
 
+    /// `read_task_output` answers are authorized at the current model egress:
+    /// the frozen recipient and scope must still hold, and only the one answer
+    /// is exported to that recipient under the command's label. A refusal
+    /// gives only the public status.
+    #[test]
+    fn a_task_output_read_is_exported_to_the_frozen_recipient_only() {
+        use crate::wait_tools::{TaskOutputStatus, authorize_task_output_read, task_output_read};
+        use desk_agent_protocol::exec_lifecycle::ExecOutputTail;
+        let (mut session, mut call) = prepared();
+        let mut policy = crate::command_confirmation::test_policy();
+        policy.actor_id = session.actor_id.clone();
+        policy.target_device_id = session.device_id.clone();
+        policy.directory_grants = crate::file_scope::TrustedDirectoryGrants::from_session(
+            &session,
+            &session.device_id,
+            1,
+        );
+        call.name = crate::command_confirmation::COMMAND_TOOL.into();
+        call.arguments_json = crate::permission_tools::canonical_tool_permission_input_json(
+            &call.name,
+            serde_json::json!({"schema_version":2,"shell":"bash","command":"npm run dev","run_in_background":true}),
+        )
+        .unwrap();
+        let confirmation = policy
+            .prepare(&call.arguments_json, session.input_revision)
+            .unwrap();
+        session.conversation.last_mut().unwrap().tool_calls = vec![ToolCallRef {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments_json: call.arguments_json.clone(),
+        }];
+        let registry = crate::ai_agent::ai_agent_provider_registry();
+        let mut origin = ActionResultOrigin::capture_confirmed_command(
+            &registry,
+            &session,
+            &confirmation,
+            &call,
+            1000,
+        )
+        .unwrap();
+        origin.sensitivity = Sensitivity::Sensitive;
+        let recipient = origin
+            .command_completion
+            .as_ref()
+            .unwrap()
+            .destination
+            .clone();
+        let tail = ExecOutputTail {
+            stdout: "ready on :5173\n".into(),
+            stdout_total_bytes: 15,
+            ..Default::default()
+        };
+        // Hours after dispatch, with no completion window open.
+        let now = 1000 + 6 * 3_600_000;
+        let read = task_output_read(
+            &origin,
+            "task-1",
+            TaskOutputStatus::Running,
+            &tail,
+            &recipient,
+            "read-1",
+            now,
+        )
+        .unwrap();
+        let envelope = read.data_envelope.unwrap();
+        assert_eq!(envelope.envelope_id, "read-1");
+        assert_eq!(envelope.allowed_destinations, vec![recipient.clone()]);
+        assert_eq!(envelope.provenance.source_tool_name, "exec_command");
+        assert_eq!(
+            envelope.content.size_bytes(),
+            read.output.content.len() as u64
+        );
+        assert_eq!(envelope.retention.expires_at_unix_ms, None);
+        assert!(read.output.content.contains("ready on :5173"));
+
+        let other = DestinationIdentity::Model {
+            connection_id: "another-model".into(),
+            connection_revision: 1,
+            model_id: "another".into(),
+            profile_revision: 1,
+        };
+        let refused =
+            authorize_task_output_read(&origin, "task-1", TaskOutputStatus::Exited, &other, now)
+                .unwrap_err();
+        assert!(refused.safe_for_model);
+        assert!(
+            refused.message.ends_with("the task is exited"),
+            "{}",
+            refused.message
+        );
+        assert!(
+            task_output_read(
+                &origin,
+                "task-1",
+                TaskOutputStatus::Running,
+                &tail,
+                &other,
+                "r",
+                now
+            )
+            .is_err()
+        );
+        let mut expired = origin.clone();
+        expired
+            .command_completion
+            .as_mut()
+            .unwrap()
+            .context
+            .scope
+            .expires_at = Some("1970-01-01T00:00:02Z".into());
+        assert!(
+            authorize_task_output_read(
+                &expired,
+                "task-1",
+                TaskOutputStatus::Running,
+                &recipient,
+                now
+            )
+            .is_err()
+        );
+        let mut secret = origin;
+        secret.sensitivity = Sensitivity::Secret;
+        assert!(
+            task_output_read(
+                &secret,
+                "task-1",
+                TaskOutputStatus::Running,
+                &tail,
+                &recipient,
+                "r",
+                now
+            )
+            .is_err()
+        );
+    }
+
+    /// A settled command answers `read_task_output` from its stored result:
+    /// the end of each stream on a character boundary, with its totals.
+    #[test]
+    fn a_stored_result_answers_with_the_end_of_each_stream() {
+        use crate::wait_tools::stored_output_tail;
+        use desk_agent_protocol::{AgentOutcome, ExecOutput, ExecOutputStreams, OperationOutput};
+        let output = |streams| {
+            AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
+                started: true,
+                termination_signal: None,
+                failure: None,
+                diagnostics: vec![],
+                exit_code: Some(0),
+                duration_ms: 1,
+                redactions: vec![],
+                streams,
+                file_changes: None,
+            }))
+        };
+        let split = output(ExecOutputStreams::Split {
+            stdout: "abc→def".into(),
+            stderr: "warn".into(),
+            stdout_truncated: false,
+            stderr_truncated: true,
+            stdout_total_bytes: 900,
+            stderr_total_bytes: 12,
+        });
+        let tail = stored_output_tail(Some(&split), "", 4);
+        // `→` is three bytes and does not fit before `def`.
+        assert_eq!(tail.stdout, "def");
+        assert!(tail.stdout_truncated);
+        assert_eq!(tail.stderr, "warn");
+        assert!(tail.stderr_truncated);
+        assert_eq!(
+            (tail.stdout_total_bytes, tail.stderr_total_bytes),
+            (900, 12)
+        );
+        let pty = output(ExecOutputStreams::PtyCombined {
+            terminal: "prompt$ ".into(),
+            truncated: false,
+        });
+        assert_eq!(stored_output_tail(Some(&pty), "", 64).stdout, "prompt$ ");
+        let failed = stored_output_tail(None, "execution did not complete: denied", 64);
+        assert_eq!(failed.stderr, "execution did not complete: denied");
+        assert!(failed.stdout.is_empty());
+    }
+
     #[test]
     fn confirmed_command_freezes_new_result_window_without_extending_proposal() {
         let (mut session, mut call) = prepared();

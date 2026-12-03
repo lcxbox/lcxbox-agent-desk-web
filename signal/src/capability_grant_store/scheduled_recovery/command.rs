@@ -218,15 +218,27 @@ async fn reconcile_inner_on(
     {
         return Err(invalid());
     }
-    let unknown = task.status != crate::agent_exec_store::STATUS_RUNNING
-        || task.deadline <= timestamp(now_ms)?
-        || outbox.state == DISPATCH_OUTBOX_OUTCOME_UNKNOWN
-        || matches!(
-            session.execution_state.execution(&action.execution_id),
-            Some(ExecutionState::OutcomeUnknown { .. })
-        );
+    let run_mode = crate::agent_exec_store::run_mode(&task);
+    let now = timestamp(now_ms)?;
+    // A background command keeps its task while it is dispatching or
+    // running: its unknown outcome comes only from the reconcile that
+    // expires its dispatch deadline, and an unknown outbox only keeps it from
+    // being sent again.
+    let unknown = if run_mode.is_background() {
+        task.status == crate::agent_exec_store::STATUS_UNKNOWN
+    } else {
+        task.status != crate::agent_exec_store::STATUS_RUNNING
+            || task.deadline.is_none_or(|deadline| deadline <= now)
+            || outbox.state == DISPATCH_OUTBOX_OUTCOME_UNKNOWN
+            || matches!(
+                session.execution_state.execution(&action.execution_id),
+                Some(ExecutionState::OutcomeUnknown { .. })
+            )
+    };
     let text: &'static str = if unknown {
         "The original command outcome is unknown. Do not retry automatically."
+    } else if run_mode.is_background() {
+        "The original background command keeps running as a service. Use read_task_output or stop_task with its id; do not dispatch the command again."
     } else {
         "Awaiting the original command result. Do not dispatch the command again."
     };
@@ -288,7 +300,7 @@ async fn reconcile_inner_on(
     } else {
         ExecutionState::Executing {
             action: action.clone(),
-            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+            run_mode,
         }
     });
     Ok((call.id, action, true))

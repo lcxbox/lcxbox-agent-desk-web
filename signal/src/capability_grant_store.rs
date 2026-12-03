@@ -1069,7 +1069,7 @@ impl SignalCapabilityGrantStore {
         target_connection_id: &str,
         conversation_id: &str,
         tool_call_id: &str,
-        timeout_ms: u32,
+        (timeout_ms, run_mode): (u32, desk_agent_protocol::exec::ExecRunMode),
         snapshot_roots: &[desk_agent_protocol::exec::ExecSnapshotRoot],
         origin: &desk_diagnose_core::action_result::ActionResultOrigin,
         model_export: Option<&computer_export::ComputerExportContext>,
@@ -1081,7 +1081,7 @@ impl SignalCapabilityGrantStore {
                 target_connection_id,
                 conversation_id,
                 tool_call_id,
-                timeout_ms,
+                (timeout_ms, run_mode),
                 snapshot_roots,
                 origin,
                 model_export,
@@ -1099,7 +1099,7 @@ impl SignalCapabilityGrantStore {
             &str,
             &str,
             &str,
-            u32,
+            (u32, desk_agent_protocol::exec::ExecRunMode),
             &[desk_agent_protocol::exec::ExecSnapshotRoot],
             &desk_diagnose_core::action_result::ActionResultOrigin,
             Option<&computer_export::ComputerExportContext>,
@@ -1238,8 +1238,15 @@ impl SignalCapabilityGrantStore {
             return Err(DbErr::Custom("capability dispatch claim conflicted".into()));
         }
         let mut command_task_id = None;
-        if let Some((target, conversation, call, timeout, snapshot_roots, origin, model_export)) =
-            command
+        if let Some((
+            target,
+            conversation,
+            call,
+            (timeout, run_mode),
+            snapshot_roots,
+            origin,
+            model_export,
+        )) = command
         {
             if payload.tool_name != desk_diagnose_core::command_confirmation::COMMAND_TOOL {
                 return Err(DbErr::Custom(
@@ -1280,12 +1287,21 @@ impl SignalCapabilityGrantStore {
                     status: Set(crate::agent_exec_store::STATUS_DISPATCHING.into()),
                     event_id: Set(format!("signal-exec:{}:done", payload.call_id)),
                     delivery_state: Set(crate::agent_exec_store::DELIVERY_PENDING.into()),
-                    deadline: Set(now
-                        + desk_agent_data_store::datetime::database_interval(
+                    run_mode: Set(crate::agent_exec_store::run_mode_value(run_mode).into()),
+                    // A background command has no time limit; until the device
+                    // reports running it, its dispatch has the deadline of a
+                    // command with the default limit.
+                    deadline: Set(Some(
+                        now + desk_agent_data_store::datetime::database_interval(
                             jiff::SignedDuration::from_millis(
-                                crate::agent_exec::result_wait_ms(timeout) + 60000,
+                                crate::agent_exec::result_wait_ms(if run_mode.is_background() {
+                                    desk_agent_protocol::exec_policy::DEFAULT_TIMEOUT_MS
+                                } else {
+                                    timeout
+                                }) + 60000,
                             ),
-                        )),
+                        ),
+                    )),
                     created_at: Set(now),
                     updated_at: Set(now),
                     ..Default::default()
@@ -2670,7 +2686,7 @@ mod tests {
                     "host",
                     "wrong-run",
                     "original-model-call",
-                    10000,
+                    (10000, desk_agent_protocol::exec::ExecRunMode::Foreground),
                     &[],
                     &origin,
                     None
@@ -2693,7 +2709,7 @@ mod tests {
                     "host",
                     "run-1",
                     "original-model-call",
-                    10000,
+                    (10000, desk_agent_protocol::exec::ExecRunMode::Foreground),
                     &[],
                     &origin,
                     Some(&export)
@@ -2726,7 +2742,7 @@ mod tests {
                     "host",
                     "run-1",
                     "original-model-call",
-                    10000,
+                    (10000, desk_agent_protocol::exec::ExecRunMode::Foreground),
                     &[],
                     &origin,
                     None

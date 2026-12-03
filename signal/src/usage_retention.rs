@@ -1226,7 +1226,7 @@ mod tests {
             result_text: Set(None),
             event_id: Set("event-1".into()),
             delivery_state: Set("pending".into()),
-            deadline: Set(old),
+            deadline: Set(Some(old)),
             created_at: Set(old),
             updated_at: Set(old),
             ..Default::default()

@@ -1755,6 +1755,28 @@ async fn recover_dangling_calls(
         return Ok(());
     }
     match task {
+        // A background command still in flight keeps its task id as a
+        // running service; only its durable state can make it unknown.
+        Some(task)
+            if crate::agent_exec_store::run_mode(&task).is_background()
+                && matches!(
+                    task.status.as_str(),
+                    crate::agent_exec_store::STATUS_DISPATCHING
+                        | crate::agent_exec_store::STATUS_RUNNING
+                ) =>
+        {
+            session.recover_session(
+                RecoveryVerdict::BackgroundRunning {
+                    tool_call_id: task.tool_call_id.clone(),
+                    action: ActionIdentity::agent_exec(
+                        task.id,
+                        task.exec_request_id.clone(),
+                        task.execution_generation.clone(),
+                    ),
+                },
+                now,
+            );
+        }
         Some(task) => {
             session.recover_session(
                 RecoveryVerdict::OutcomeUnknown {
@@ -5656,7 +5678,7 @@ mod tests {
             result_text: Set(Some("command output".into())),
             event_id: Set("event-1".into()),
             delivery_state: Set("pending".into()),
-            deadline: Set(now),
+            deadline: Set(Some(now)),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
@@ -5683,6 +5705,74 @@ mod tests {
         assert!(result("waiting").is_empty());
         assert!(session.awaiting_permission.is_some());
         assert!(session.execution_state.tasks().is_empty());
+    }
+
+    /// A failed turn whose background command is still in flight keeps its
+    /// task id as a running service that does not hold up goal completion; a
+    /// foreground command in the same state is recovered as unknown.
+    #[tokio::test]
+    async fn a_failed_turn_keeps_an_in_flight_background_command_running() {
+        use desk_diagnose_core::chat::{ChatMessage, ToolCallRef};
+        use sea_orm::{ActiveModelTrait, Set};
+
+        for background in [true, false] {
+            let store = store().await;
+            let mut session = store.claim_turn(claim("turn-1")).await.unwrap();
+            session.conversation.push(ChatMessage::agent_tool_calls(
+                "agent-tools",
+                String::new(),
+                vec![ToolCallRef {
+                    id: "service".into(),
+                    name: "exec_command".into(),
+                    arguments_json: "{}".into(),
+                }],
+            ));
+            let now = desk_agent_data_store::datetime::utc_now();
+            crate::entity::agent_exec_task::ActiveModel {
+                exec_request_id: Set("exec-1".into()),
+                execution_generation: Set("generation-1".into()),
+                conversation_id: Set("conversation-1".into()),
+                tool_call_id: Set("service".into()),
+                target_connection_id: Set("host".into()),
+                target_device_id: Set("device-1".into()),
+                status: Set(crate::agent_exec_store::STATUS_RUNNING.into()),
+                event_id: Set("event-1".into()),
+                delivery_state: Set("pending".into()),
+                run_mode: Set(if background {
+                    crate::agent_exec_store::RUN_MODE_BACKGROUND
+                } else {
+                    crate::agent_exec_store::RUN_MODE_FOREGROUND
+                }
+                .into()),
+                deadline: Set(Some(now)),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&store.db)
+            .await
+            .unwrap();
+
+            store
+                .recover_failed_turn(&mut session, &now.to_rfc3339())
+                .await
+                .unwrap();
+
+            assert!(session.unclosed_tool_call_ids().is_empty());
+            assert_eq!(session.execution_state.tasks().len(), 1);
+            assert_eq!(
+                session.execution_state.is_background_task("exec-1"),
+                background
+            );
+            assert_eq!(
+                session.execution_state.awaited_tasks().is_empty(),
+                background
+            );
+            assert_eq!(
+                session.execution_state.has_unresolved_outcome(),
+                !background
+            );
+        }
     }
 
     #[tokio::test]

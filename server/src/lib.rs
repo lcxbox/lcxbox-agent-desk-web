@@ -361,6 +361,7 @@ pub fn configure_api_surface(
                         .service(desk_signal::controller::ai_agent_session::respond_to_owner_question)
                         .service(desk_signal::controller::ai_agent_session::stop_ai_agent_session)
                         .service(desk_signal::controller::ai_agent_session::cancel_ai_agent_command)
+                        .service(desk_signal::controller::ai_agent_session::list_ai_agent_background_services)
                         .service(desk_signal::controller::ai_agent_session::control_ai_agent_directory)
                         .service(desk_signal::controller::ai_agent_session::mark_ai_agent_subagent_read)
                         .service(desk_signal::controller::goal_budget_policy::get_my_goal_budget_policy)

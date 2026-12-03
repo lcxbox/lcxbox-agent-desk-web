@@ -16,7 +16,10 @@ pub(crate) struct ComputerExportContext {
     pub export_authorization_id: String,
     context: Box<desk_diagnose_core::command_completion::CommandSessionContext>,
     captured_at_unix_ms: u64,
-    expires_at_unix_ms: u64,
+    /// End of the export window. `None` only for a background command that
+    /// has not settled: its window opens at its first terminal time, together
+    /// with the window of its result origin.
+    expires_at_unix_ms: Option<u64>,
 }
 
 fn invalid() -> DbErr {
@@ -29,9 +32,24 @@ impl ComputerExportContext {
         session: &PersistedAgentSession,
         completion: &desk_diagnose_core::command_completion::CommandCompletionContext,
     ) -> Result<Self, DbErr> {
-        completion
-            .check(session, &policy.destination, completion.captured_at_unix_ms)
-            .map_err(|_| invalid())?;
+        match completion.expires_at_unix_ms {
+            Some(_) => completion
+                .check(session, &policy.destination, completion.captured_at_unix_ms)
+                .map_err(|_| invalid())?,
+            // A background command has no window before it settles; the
+            // recipient and context it is frozen with must still be current.
+            None => {
+                completion.validate().map_err(|_| invalid())?;
+                if !desk_diagnose_core::model_egress::same_recipient(
+                    &completion.destination,
+                    &policy.destination,
+                ) || *completion.context
+                    != *desk_diagnose_core::command_completion::session_context(session)
+                {
+                    return Err(invalid());
+                }
+            }
+        }
         let value = Self {
             schema_version: 1,
             destination: policy.destination.clone(),
@@ -41,8 +59,7 @@ impl ComputerExportContext {
             export_authorization_id: policy.export_authorization_id.clone(),
             context: desk_diagnose_core::command_completion::session_context(session),
             captured_at_unix_ms: completion.captured_at_unix_ms,
-            // `check` above refuses a background command without a window.
-            expires_at_unix_ms: completion.expires_at_unix_ms.ok_or_else(invalid)?,
+            expires_at_unix_ms: completion.expires_at_unix_ms,
         };
         if !policy
             .selected_source_tools
@@ -80,7 +97,7 @@ impl ComputerExportContext {
             export_authorization_id: policy.export_authorization_id.clone(),
             context: desk_diagnose_core::command_completion::session_context(session),
             captured_at_unix_ms: now,
-            expires_at_unix_ms: expires_at,
+            expires_at_unix_ms: Some(expires_at),
         };
         context.validate()?;
         if expires_at <= now {
@@ -89,11 +106,21 @@ impl ComputerExportContext {
         Ok(context)
     }
 
+    /// Open the export window of a background command with the same end as
+    /// its result origin's notification window. A set window is unchanged.
+    pub(crate) fn open_notification_window(&mut self, expires_at_unix_ms: Option<u64>) {
+        if self.expires_at_unix_ms.is_none() {
+            self.expires_at_unix_ms = expires_at_unix_ms;
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<(), DbErr> {
         self.destination.validate().map_err(|_| invalid())?;
         if self.schema_version != 1
             || self.captured_at_unix_ms == 0
-            || self.expires_at_unix_ms <= self.captured_at_unix_ms
+            || self
+                .expires_at_unix_ms
+                .is_some_and(|expires| expires <= self.captured_at_unix_ms)
             || self.export_authorization_id.is_empty()
             || self.export_authorization_id.len() > 256
             || self.export_authorization_id.chars().any(char::is_control)
@@ -151,7 +178,7 @@ impl SignalCapabilityGrantStore {
                     )
                     .map_err(|_| invalid())?;
                 if export.captured_at_unix_ms != completion.captured_at_unix_ms
-                    || Some(export.expires_at_unix_ms) != completion.expires_at_unix_ms
+                    || export.expires_at_unix_ms != completion.expires_at_unix_ms
                     || export.context != completion.context
                 {
                     return Err(invalid());
@@ -205,7 +232,9 @@ impl SignalCapabilityGrantStore {
                     &export.destination,
                     destination,
                 )
-                || export.expires_at_unix_ms <= now
+                || export
+                    .expires_at_unix_ms
+                    .is_none_or(|expires| expires <= now)
                 || now < export.captured_at_unix_ms
                 || export.context
                     != desk_diagnose_core::command_completion::session_context(session)
@@ -269,7 +298,9 @@ impl SignalCapabilityGrantStore {
             let now =
                 u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| invalid())?;
             if !desk_diagnose_core::model_egress::same_recipient(&export.destination, destination)
-                || export.expires_at_unix_ms <= now
+                || export
+                    .expires_at_unix_ms
+                    .is_none_or(|expires| expires <= now)
                 || now < export.captured_at_unix_ms
                 || export.context
                     != desk_diagnose_core::command_completion::session_context(session)

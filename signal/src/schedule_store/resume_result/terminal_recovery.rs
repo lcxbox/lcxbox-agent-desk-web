@@ -305,7 +305,7 @@ async fn uncertain_action_blocks_terminal_recovery_even_with_a_committed_answer(
         result_text: Set(None),
         event_id: Set("completion".into()),
         delivery_state: Set("pending".into()),
-        deadline: Set(now),
+        deadline: Set(Some(now)),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()

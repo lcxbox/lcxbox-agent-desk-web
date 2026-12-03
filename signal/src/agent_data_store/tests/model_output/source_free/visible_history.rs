@@ -955,7 +955,7 @@ async fn native_inventory_save_counts_a_claimed_command_and_its_execution_once()
         status: Set("done".into()),
         event_id: Set(format!("signal-exec:{call}:done")),
         delivery_state: Set("pending".into()),
-        deadline: Set(now),
+        deadline: Set(Some(now)),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()

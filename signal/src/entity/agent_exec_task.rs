@@ -25,7 +25,14 @@ pub struct Model {
     /// changes the native status, result, delivery, or dispatch deadline.
     pub cancel_requested_at: Option<DateTimeUtc>,
     pub cancel_requested_by: Option<String>,
-    pub deadline: DateTimeUtc,
+    /// `foreground` or `background`, from the approved plan. A background
+    /// command is a resident service without a time limit.
+    #[sea_orm(default_value = "foreground")]
+    pub run_mode: String,
+    /// Until when the dispatch may go without evidence that the device runs
+    /// it. A background command clears it at the first `Reserved` or `Running`
+    /// report of its generation; `None` means that evidence was received.
+    pub deadline: Option<DateTimeUtc>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }

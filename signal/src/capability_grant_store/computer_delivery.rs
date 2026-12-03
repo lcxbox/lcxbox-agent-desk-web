@@ -336,6 +336,21 @@ impl SignalCapabilityGrantStore {
                     continue;
                 }
                 if outbox.computer_binding_json.is_none() {
+                    // A background command keeps its task: the command
+                    // recovery rebuilds it from its own task row.
+                    if crate::entity::agent_exec_task::Entity::find()
+                        .filter(
+                            crate::entity::agent_exec_task::Column::ExecutionGeneration
+                                .eq(&outbox.dispatch_id),
+                        )
+                        .one(&txn)
+                        .await?
+                        .is_some_and(|task| {
+                            crate::agent_exec_store::run_mode(&task).is_background()
+                        })
+                    {
+                        return Ok(false);
+                    }
                     session.recover_session(RecoveryVerdict::InterruptedUnknown, now);
                     return Ok(true);
                 }
