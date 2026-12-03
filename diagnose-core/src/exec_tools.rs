@@ -179,8 +179,12 @@ pub fn exec_tool_registry_for_shells_with_timeout(
 ///
 /// A missing model value adopts the ceiling. An explicit shorter value is kept;
 /// a larger one is narrowed. Central and edge both call this helper so the sealed
-/// draft remains byte-for-byte reproducible.
+/// draft remains byte-for-byte reproducible. A background command has no wall
+/// time, so its input is left as is.
 pub fn apply_exec_runtime_ceiling(input: &mut ExecInput, max_runtime_ms: u32) {
+    if input.run_mode.is_background() {
+        return;
+    }
     let ceiling = max_runtime_ms.clamp(
         desk_agent_protocol::exec_policy::MIN_TIMEOUT_MS,
         desk_agent_protocol::exec_policy::MAX_TIMEOUT_MS,
@@ -190,6 +194,22 @@ pub fn apply_exec_runtime_ceiling(input: &mut ExecInput, max_runtime_ms: u32) {
     } else {
         input.timeout_ms.min(ceiling)
     };
+}
+
+/// The run mode a call asks for: background only for an exact command whose
+/// input sets `run_in_background`. The host approved and dispatched exactly
+/// this input, so its sealed plan carries the same mode.
+pub fn call_run_mode(call: &ToolCall) -> desk_agent_protocol::exec::ExecRunMode {
+    let background = call.name == EXEC_TOOL_NAME
+        && serde_json::from_str::<serde_json::Value>(&call.arguments_json)
+            .ok()
+            .and_then(|arguments| arguments.get("run_in_background")?.as_bool())
+            == Some(true);
+    if background {
+        desk_agent_protocol::exec::ExecRunMode::Background
+    } else {
+        desk_agent_protocol::exec::ExecRunMode::Foreground
+    }
 }
 
 /// Normalize a model-provided interpreter name to the canonical executor name.
@@ -291,6 +311,7 @@ pub fn build_exec_input(call: &ToolCall) -> Result<(OperationInput, Option<Strin
         max_stderr_bytes: DEFAULT_EXEC_MAX_STDERR_BYTES,
         snapshot_roots: Vec::new(),
         sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     };
     Ok((OperationInput::Exec(input), params.reason))
 }
@@ -382,6 +403,12 @@ mod tests {
         input.timeout_ms = 0;
         apply_exec_runtime_ceiling(&mut input, 300_000);
         assert_eq!(input.timeout_ms, 300_000);
+
+        // A background command keeps its unset wall time.
+        input.timeout_ms = 0;
+        input.run_mode = desk_agent_protocol::exec::ExecRunMode::Background;
+        apply_exec_runtime_ceiling(&mut input, 300_000);
+        assert_eq!(input.timeout_ms, 0);
     }
 
     #[test]
@@ -418,6 +445,38 @@ mod tests {
                 assert!(matches!(e.target, ExecTarget::Shell { shell } if shell == "powershell"));
             }
             other => panic!("expected Exec, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_an_exact_command_asking_for_it_runs_in_the_background() {
+        use desk_agent_protocol::exec::ExecRunMode;
+        let call = |name: &str, args: &str| ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments_json: args.into(),
+        };
+        assert_eq!(
+            call_run_mode(&call(
+                EXEC_TOOL_NAME,
+                r#"{"command":"npm run dev","run_in_background":true}"#
+            )),
+            ExecRunMode::Background
+        );
+        for (name, args) in [
+            (
+                EXEC_TOOL_NAME,
+                r#"{"command":"ls","run_in_background":false}"#,
+            ),
+            (EXEC_TOOL_NAME, r#"{"command":"ls"}"#),
+            (EXEC_TOOL_NAME, "{not json"),
+            ("launch_application", r#"{"run_in_background":true}"#),
+        ] {
+            assert_eq!(
+                call_run_mode(&call(name, args)),
+                ExecRunMode::Foreground,
+                "{name} {args}"
+            );
         }
     }
 

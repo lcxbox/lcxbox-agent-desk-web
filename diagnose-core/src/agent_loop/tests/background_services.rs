@@ -1,0 +1,375 @@
+//! Commands started with `run_in_background`: resident services the
+//! conversation reads and stops instead of waiting for.
+use super::*;
+use desk_agent_protocol::exec::ExecRunMode;
+
+fn service() -> crate::session::ActionIdentity {
+    crate::session::ActionIdentity::agent_exec(8, "exec_service", "gen-service")
+}
+
+fn registry() -> Vec<RegisteredTool> {
+    let mut reg = vec![
+        mutating_tool("exec_command", Capability::ShellExecConfirmed),
+        read_tool("read_sys", Capability::SystemInfo),
+    ];
+    reg.extend(crate::wait_tools::wait_tool_registry());
+    reg
+}
+
+/// A session with a running background service, plus optional other tasks.
+fn seeded(extra: Vec<ExecutionState>) -> MemSession {
+    let mut s = PersistedAgentSession::new(
+        "conv",
+        "actor",
+        "device",
+        1,
+        exec_scope(),
+        "2026-06-20T00:00:00Z",
+    );
+    let mut states = vec![ExecutionState::Executing {
+        action: service(),
+        run_mode: ExecRunMode::Background,
+    }];
+    states.extend(extra);
+    s.execution_state = ExecutionState::from_states(states);
+    MemSession {
+        inner: RefCell::new(Some(s)),
+        ..Default::default()
+    }
+}
+
+fn output(content: &str) -> ToolRunOutput {
+    ToolRunOutput {
+        format: crate::seam::ToolOutputFormat::Text,
+        content: content.into(),
+        image_data_url: None,
+        document_preview: None,
+    }
+}
+
+fn result<'a>(session: &'a PersistedAgentSession, call_id: &str) -> &'a ChatMessage {
+    session
+        .conversation
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some(call_id))
+        .expect("the call has a result")
+}
+
+fn advertised(model: &ScriptModel, request: usize) -> Vec<String> {
+    model.requests.borrow()[request]
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_explicit_background_command_is_a_service_that_does_not_hold_completion() {
+    let sess = MemSession::default();
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args(
+                    "c1",
+                    "exec_command",
+                    r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
+                ),
+                answer("the dev server is running"),
+            ]
+            .into(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools(vec![ExecOutcome::Dispatched(service())]);
+    let reg = registry();
+    let clock = || "t".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "start the dev server"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+
+    let saved = sess.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    assert_eq!(
+        saved.execution_state,
+        ExecutionState::Executing {
+            action: service(),
+            run_mode: ExecRunMode::Background,
+        }
+    );
+    assert!(saved.execution_state.awaited_tasks().is_empty());
+    assert!(!crate::goal_continuation::completion_pending(
+        saved, "control"
+    ));
+    let receipt: serde_json::Value = serde_json::from_str(&result(saved, "c1").text).unwrap();
+    assert_eq!(receipt["background_task_id"], "exec_service");
+    assert_eq!(receipt["run_in_background"], true);
+    assert!(
+        receipt["next_step"]
+            .as_str()
+            .unwrap()
+            .contains("read_task_output")
+    );
+    // The next step offers reading and stopping the service but nothing to
+    // wait for.
+    let next = advertised(&model, 1);
+    assert!(next.contains(&"read_task_output".to_string()), "{next:?}");
+    assert!(next.contains(&"stop_task".to_string()), "{next:?}");
+    assert!(!next.contains(&"wait_for_task".to_string()), "{next:?}");
+}
+
+#[tokio::test]
+async fn a_command_past_the_foreground_threshold_still_holds_completion() {
+    let sess = MemSession::default();
+    let model = ScriptModel {
+        turns: RefCell::new([tool_use("c1", "exec_command"), answer("running")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools(vec![ExecOutcome::Dispatched(service())]);
+    let reg = registry();
+    let clock = || "t".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "run it"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let saved = sess.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    assert!(!saved.execution_state.is_background_task("exec_service"));
+    assert!(crate::goal_continuation::completion_pending(
+        saved, "control"
+    ));
+    assert!(advertised(&model, 1).contains(&"wait_for_task".to_string()));
+}
+
+#[tokio::test]
+async fn waiting_for_a_service_is_refused_while_a_command_beside_it_is_awaited() {
+    let command = crate::session::ActionIdentity::agent_exec(9, "exec_command_task", "gen-c");
+    let sess = seeded(vec![ExecutionState::Executing {
+        action: command.clone(),
+        run_mode: ExecRunMode::Foreground,
+    }]);
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args("w1", "wait_for_task", r#"{"task_id":"exec_service"}"#),
+                tool_use_args("w2", "wait_for_task", r#"{"task_id":"exec_command_task"}"#),
+                answer("done"),
+            ]
+            .into(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools_with_waits(
+        vec![],
+        vec![WaitOutcome::Completed {
+            output: output("exit 0"),
+            event_id: Some("work:9:done".into()),
+        }],
+    );
+    let reg = registry();
+    let clock = || "t".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "wait"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    // Only the command was waited for.
+    assert_eq!(*scripted.wait_calls.borrow(), vec!["exec_command_task"]);
+    let saved = sess.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    assert!(
+        result(saved, "w1")
+            .text
+            .contains("long-running service started with run_in_background")
+    );
+    // The command settled; the service keeps running and no longer offers a wait.
+    assert!(saved.execution_state.task("exec_command_task").is_none());
+    assert!(saved.execution_state.is_background_task("exec_service"));
+    assert!(!advertised(&model, 2).contains(&"wait_for_task".to_string()));
+}
+
+#[tokio::test]
+async fn read_task_output_records_the_device_output_as_the_call_result() {
+    let sess = seeded(vec![]);
+    let tail = desk_agent_protocol::exec_lifecycle::ExecOutputTail {
+        stdout: "VITE ready on http://localhost:5173\n".into(),
+        stderr: String::new(),
+        stdout_total_bytes: 40,
+        stderr_total_bytes: 0,
+        stdout_truncated: false,
+        stderr_truncated: false,
+    };
+    let content = crate::wait_tools::task_output_content(
+        "exec_service",
+        crate::wait_tools::TaskOutputStatus::Running,
+        &tail,
+    );
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args(
+                    "r1",
+                    "read_task_output",
+                    r#"{"background_task_id":"exec_service","max_bytes":1024}"#,
+                ),
+                answer("it is ready"),
+            ]
+            .into(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools(vec![]);
+    scripted
+        .task_outputs
+        .borrow_mut()
+        .push_back(crate::seam::TaskOutputRead {
+            output: output(&content),
+            data_envelope: None,
+        });
+    let reg = registry();
+    let clock = || "t".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "is it up?"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        *scripted.task_calls.borrow(),
+        vec![("read_task_output".into(), "exec_service".into(), 1024)]
+    );
+    let saved = sess.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    assert_eq!(result(saved, "r1").text, content);
+    assert_eq!(result(saved, "r1").tool_ok, Some(true));
+    // Reading changes nothing.
+    assert!(saved.execution_state.is_background_task("exec_service"));
+    assert!(scripted.acks.borrow().is_empty());
+}
+
+#[tokio::test]
+async fn a_settled_stop_is_the_call_result_and_acked_after_the_whole_group() {
+    let sess = seeded(vec![]);
+    let mut group = tool_use_args(
+        "s1",
+        "stop_task",
+        r#"{"background_task_id":"exec_service"}"#,
+    );
+    group.tool_calls.push(ToolCall {
+        id: "r2".into(),
+        name: "read_sys".into(),
+        arguments_json: "{}".into(),
+    });
+    let model = ScriptModel {
+        turns: RefCell::new([group, answer("stopped")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools(vec![]);
+    scripted
+        .stops
+        .borrow_mut()
+        .push_back(crate::seam::StopTaskOutcome::Stopped {
+            output: output("terminated by signal 15"),
+            event_id: "work:8:done".into(),
+            data_envelope: None,
+        });
+    let reg = registry();
+    let clock = || "t".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "stop it and check"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let saved = sess.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    let stopped = result(saved, "s1");
+    assert_eq!(
+        stopped.message_id, "work:8:done",
+        "keyed on the delivery id"
+    );
+    assert_eq!(stopped.text, "terminated by signal 15");
+    assert_eq!(saved.execution_state, ExecutionState::None);
+    assert_eq!(*scripted.acks.borrow(), vec!["work:8:done".to_string()]);
+    // The delivery was acknowledged only after the later call of the same
+    // group had run and been saved.
+    assert_eq!(*scripted.ack_reads.borrow(), vec![1]);
+    assert!(
+        saved
+            .conversation
+            .iter()
+            .any(|message| message.tool_call_id.as_deref() == Some("r2"))
+    );
+}
+
+#[tokio::test]
+async fn a_turn_that_cannot_start_mutations_can_still_stop_a_service() {
+    let sess = seeded(vec![]);
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args(
+                    "s1",
+                    "stop_task",
+                    r#"{"background_task_id":"exec_service"}"#,
+                ),
+                answer("stop requested"),
+            ]
+            .into(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools(vec![]);
+    scripted
+        .stops
+        .borrow_mut()
+        .push_back(crate::seam::StopTaskOutcome::StopRequested);
+    let reg = registry();
+    let clock = || "t".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    let mut claim = exec_claim();
+    claim.trigger_origin = crate::session::TriggerOrigin::ExecCompletion;
+    assert!(!claim.trigger_origin.allows_new_mutation());
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        claim,
+        ChatMessage::text("u", ChatRole::User, "the build finished"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let first = advertised(&model, 0);
+    assert!(!first.contains(&"exec_command".to_string()), "{first:?}");
+    assert!(first.contains(&"stop_task".to_string()), "{first:?}");
+    assert_eq!(
+        *scripted.task_calls.borrow(),
+        vec![("stop_task".into(), "exec_service".into(), 0)]
+    );
+    let saved = sess.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    let requested: serde_json::Value = serde_json::from_str(&result(saved, "s1").text).unwrap();
+    assert_eq!(requested["status"], "stop_requested");
+    // The result arrives later by normal delivery.
+    assert!(saved.execution_state.is_background_task("exec_service"));
+    assert!(scripted.acks.borrow().is_empty());
+}

@@ -980,6 +980,7 @@ mod tests {
             max_stderr_bytes: 1_024,
             snapshot_roots: Vec::new(),
             sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         }));
         let err = agent.invoke(env).await.expect_err("exec must reject");
         assert_eq!(err.kind, AgentErrorKind::UnsupportedCapability);

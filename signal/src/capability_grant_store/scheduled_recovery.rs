@@ -288,7 +288,10 @@ async fn reconcile_inner_on(
                     since: work.dispatch_intent_at.ok_or_else(invalid)?.to_rfc3339(),
                 }
             } else {
-                ExecutionState::Executing { action }
+                ExecutionState::Executing {
+                    action,
+                    run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+                }
             });
         }
     }

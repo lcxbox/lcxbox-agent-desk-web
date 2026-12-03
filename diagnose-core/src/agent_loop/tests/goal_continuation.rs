@@ -57,6 +57,7 @@ fn fixture(background: bool) -> (MemSession, PersistedAgentSession) {
     if background {
         session.execution_state = ExecutionState::Executing {
             action: crate::session::ActionIdentity::agent_exec(1, "task", "generation"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
     }
     let store = MemSession {

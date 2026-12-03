@@ -2067,6 +2067,7 @@ mod tests {
             running_ms: Some(9_000),
             detail: None,
             result_json: None,
+            output_tail: None,
         };
         assert!(!pending.deliver_state_reply("edge-b", reply.clone()));
         assert!(pending.deliver_state_reply("edge-a", reply));
@@ -2093,6 +2094,7 @@ mod tests {
                 running_ms: Some(1),
                 detail: None,
                 result_json: None,
+                output_tail: None,
             }
         ));
         assert_eq!(next.await.unwrap().state, ExecState::Running);

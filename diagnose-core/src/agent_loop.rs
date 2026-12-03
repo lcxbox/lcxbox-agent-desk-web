@@ -53,7 +53,7 @@ use crate::chat::{ChatMessage, ChatRole, ModelTurnError, TurnDisposition, classi
 use crate::registry::{RegisteredTool, ToolEffect, exposed_for_session, lookup_for_session};
 use crate::seam::{
     ClaimError, ClaimTurnParams, ExecContext, ExecOutcome, ModelRequest, ModelSeam, ReadOutcome,
-    SessionSeam, ToolSeam, TurnSink, WaitOutcome,
+    SessionSeam, StopTaskOutcome, ToolSeam, TurnSink, WaitOutcome,
 };
 use crate::session::{
     AgentSessionSurface, ExecutionState, PersistedAgentSession, SubjectMismatch, TriggerOrigin,
@@ -2303,6 +2303,7 @@ async fn run_inner_impl(
         required_tool_choice_rejected,
         physical_model_attempt,
         exact_mismatch_hinted: HashSet::new(),
+        deferred_acks: Vec::new(),
     });
     loop {
         let outcome = phases::run_iteration(deps, session, turn_id, sink, &mut state).await?;
@@ -3323,10 +3324,11 @@ fn append_background_running(
     call: &crate::chat::ToolCall,
     message_id: String,
     task_id: &str,
+    run_mode: desk_agent_protocol::exec::ExecRunMode,
 ) -> Result<(), AgentError> {
-    let message = ChatMessage::background_task_running(message_id, &call.id, task_id);
+    let message = ChatMessage::background_task_running(message_id, &call.id, task_id, run_mode);
     let content = crate::model_content::ModelContent::server_text(
-        crate::chat::background_task_running_result(task_id),
+        crate::chat::background_task_running_result(task_id, run_mode),
     );
     push_mutating_result(
         deps,
@@ -4150,10 +4152,21 @@ async fn run_mutating<F: FnMut() -> String>(
             // dispatch. The real result is appended later as a completion
             // notification. Further authorized commands remain available; the host
             // atomically enforces capacity across all callers.
-            append_background_running(deps, session, call, mint(), &id.action_request_id)?;
-            session
-                .execution_state
-                .insert(ExecutionState::Executing { action: id });
+            // The approved exact input decides the run mode: a resident
+            // service does not hold up goal completion or `wait_for_task`.
+            let run_mode = crate::exec_tools::call_run_mode(call);
+            append_background_running(
+                deps,
+                session,
+                call,
+                mint(),
+                &id.action_request_id,
+                run_mode,
+            )?;
+            session.execution_state.insert(ExecutionState::Executing {
+                action: id,
+                run_mode,
+            });
             finish_tool(session, &call.id, true, sink);
         }
         // A model-safe execution error becomes an error tool-result; a backend
@@ -4248,6 +4261,29 @@ async fn run_wait<F: FnMut() -> String>(
             return Ok(None);
         }
     };
+    // A resident background command never finishes by itself; waiting for it
+    // would only hold the turn. Its result still arrives if it exits.
+    if session.execution_state.is_background_task(&task_id) {
+        observation.reject(
+            crate::model_observability::Stage::Reference,
+            crate::model_observability::InputIssue::UnknownReference,
+        );
+        append_mutating_result(
+            deps,
+            session,
+            call,
+            mint(),
+            &call_text(
+                call,
+                issuing_label(session, call).as_ref(),
+                format!(
+                    "background task `{task_id}` is a long-running service started with run_in_background and cannot be waited for; use read_task_output to see its output or stop_task to stop it"
+                ),
+            ),
+            ServerResultSource::ExecutionPlaceholder,
+        )?;
+        return Ok(None);
+    }
     // Only the session's own in-flight task may be waited on, matched by its stable
     // id. No task, or a mismatched id, is a well-formed error result.
     let Some(action) = session.execution_state.task(&task_id).cloned() else {
@@ -4427,7 +4463,14 @@ async fn run_wait<F: FnMut() -> String>(
             }
         }
         Ok(WaitOutcome::StillRunning) => {
-            append_background_running(deps, session, call, mint(), &action.action_request_id)?;
+            append_background_running(
+                deps,
+                session,
+                call,
+                mint(),
+                &action.action_request_id,
+                desk_agent_protocol::exec::ExecRunMode::Foreground,
+            )?;
             finish_tool(session, &call.id, true, sink);
         }
         Ok(WaitOutcome::UnknownWithIdentity {
@@ -4527,6 +4570,7 @@ mod permission_proposal;
 mod read_call;
 mod released_dispatch;
 mod step_calls;
+mod task_control;
 mod task_permission;
 
 async fn read_conversation_attachment(

@@ -19,6 +19,7 @@ fn original_task_session() -> MemSession {
             "accepted-status",
             "c1",
             "exec_task9",
+            desk_agent_protocol::exec::ExecRunMode::Foreground,
         ));
     drop(inner);
     sess

@@ -2652,7 +2652,7 @@ mod tests {
             source_envelope_ids: vec!["original-envelope".into()],
             sensitivity: desk_agent_protocol::data_lineage::Sensitivity::Secret,
             retention: desk_agent_protocol::data_lineage::RetentionBoundary {
-                expires_at_unix_ms: Some(completion.expires_at_unix_ms),
+                expires_at_unix_ms: completion.expires_at_unix_ms,
                 delete_with_run: true,
             },
             ephemeral: false,
@@ -2825,7 +2825,7 @@ mod tests {
         assert_eq!(first.1, staged.1);
         assert_eq!(
             first.1.envelope.retention.expires_at_unix_ms,
-            Some(completion.expires_at_unix_ms)
+            completion.expires_at_unix_ms
         );
         let mut message = desk_diagnose_core::chat::ChatMessage::untrusted_output(
             &finished.event_id,

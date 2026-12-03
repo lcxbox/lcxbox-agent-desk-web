@@ -34,6 +34,10 @@
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use wincode::{SchemaRead, SchemaWrite};
+
+/// Upper bound of [`ExecControlAction::ReadOutput::max_bytes`], per stream.
+pub const MAX_READ_OUTPUT_BYTES: u32 = 32 * 1024;
 
 /// Host → upstream: something happened to an execution that is not its result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -80,6 +84,13 @@ pub enum ExecControlAction {
     },
     /// Report what the host believes about this generation, changing nothing.
     QueryState,
+    /// Report the state together with the recent output of a running
+    /// background execution, changing nothing. The answer goes back only on
+    /// the connection that asked and never carries the stored result.
+    ReadOutput {
+        /// Tail bytes wanted per stream, at most [`MAX_READ_OUTPUT_BYTES`].
+        max_bytes: u32,
+    },
 }
 
 /// Upstream → host control frame.
@@ -173,7 +184,8 @@ pub struct ExecStateReplyPayload {
     /// Milliseconds since reservation, while the execution is still in flight.
     pub running_ms: Option<u64>,
     /// Model-safe elaboration — why a state is indeterminate, or why a spawn
-    /// failed. Never the command's output, which travels on the result path.
+    /// failed. Never the command's output: a finished result travels on the
+    /// result path and in `result_json`, a running one in `output_tail`.
     pub detail: Option<String>,
     /// The stored result of a settled execution, as the exact bytes the host
     /// recorded (a serialized outcome). Present only for a [`ExecState::Terminal`]
@@ -187,6 +199,26 @@ pub struct ExecStateReplyPayload {
     /// gave — never a re-interpretation of it.
     #[serde(default)]
     pub result_json: Option<String>,
+    /// The redacted recent output of a running execution, answering
+    /// [`ExecControlAction::ReadOutput`] only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tail: Option<ExecOutputTail>,
+}
+
+/// The end of a running execution's output streams, already redacted on the
+/// device, with how much each stream has produced in total.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct ExecOutputTail {
+    pub stdout: String,
+    pub stderr: String,
+    /// Raw bytes written to each stream so far, before redaction.
+    pub stdout_total_bytes: u64,
+    pub stderr_total_bytes: u64,
+    /// Whether earlier output of the stream is not included.
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
 }
 
 #[cfg(test)]
@@ -288,6 +320,10 @@ mod tests {
                 execution_generation: "gen-1".into(),
                 action: ExecControlAction::QueryState,
             },
+            ExecControlPayload {
+                execution_generation: "gen-1".into(),
+                action: ExecControlAction::ReadOutput { max_bytes: 4096 },
+            },
         ];
         for frame in &frames {
             let json = serde_json::to_string(&frame).expect("encode");
@@ -313,6 +349,15 @@ mod tests {
         );
         let json = serde_json::to_string(&ExecControlAction::QueryState).unwrap();
         assert!(json.contains("\"action\":\"query_state\""), "{json}");
+        let read_json = serde_json::to_value(&frames[2]).expect("encode read");
+        assert_eq!(
+            read_json,
+            serde_json::json!({
+                "execution_generation": "gen-1",
+                "action": "read_output",
+                "max_bytes": 4096
+            })
+        );
     }
 
     #[test]
@@ -332,10 +377,44 @@ mod tests {
                 running_ms: Some(10),
                 detail: None,
                 result_json: None,
+                output_tail: None,
             };
             let json = serde_json::to_string(&reply).expect("encode");
+            assert!(!json.contains("output_tail"), "{json}");
             let back: ExecStateReplyPayload = serde_json::from_str(&json).expect("decode");
             assert_eq!(reply, back);
         }
+    }
+
+    #[test]
+    fn a_read_output_reply_carries_the_tail_and_no_result() {
+        let reply = ExecStateReplyPayload {
+            execution_generation: "gen-1".into(),
+            state: ExecState::Running,
+            containment_identity: None,
+            running_ms: Some(60_000),
+            detail: None,
+            result_json: None,
+            output_tail: Some(ExecOutputTail {
+                stdout: "listening on :5173\n".into(),
+                stderr: String::new(),
+                stdout_total_bytes: 70_000,
+                stderr_total_bytes: 0,
+                stdout_truncated: true,
+                stderr_truncated: false,
+            }),
+        };
+        let json = serde_json::to_value(&reply).expect("encode");
+        assert_eq!(json["output_tail"]["stdout_total_bytes"], 70_000);
+        assert_eq!(json["output_tail"]["stdout_truncated"], true);
+        let back: ExecStateReplyPayload = serde_json::from_value(json).expect("decode");
+        assert_eq!(back, reply);
+        let tail = reply.output_tail.unwrap();
+        let config = wincode::config::Configuration::default();
+        let bytes = wincode::config::serialize(&tail, config).unwrap();
+        assert_eq!(
+            wincode::config::deserialize::<ExecOutputTail, _>(&bytes, config).unwrap(),
+            tail
+        );
     }
 }

@@ -108,6 +108,7 @@ fn roots_participate_in_the_fingerprint() {
             ExecIoMode::NonInteractive,
             roots,
             mode,
+            crate::exec::ExecRunMode::Foreground,
         )
     };
     let print =
@@ -248,6 +249,8 @@ fn exec_output_reports_changes_only_for_rooted_plans() {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: 0,
+            stderr_total_bytes: 0,
         },
         duration_ms: 1,
         redactions: vec![],

@@ -885,6 +885,8 @@ pub(crate) mod tests {
                 stderr: "small error".into(),
                 stdout_truncated: true,
                 stderr_truncated: false,
+                stdout_total_bytes: 0,
+                stderr_total_bytes: 0,
             },
             file_changes: None,
         });

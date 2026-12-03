@@ -14,7 +14,8 @@ fn confirmation() -> CommandConfirmation {
                 shell: "bash".into(),
                 command: "docker ps".into(),
                 cwd: None,
-                timeout_ms: 30_000,
+                timeout_ms: Some(30_000),
+                run_in_background: false,
                 io_mode: desk_agent_protocol::exec::CommandIoMode::NonInteractive,
                 sandbox: None,
             })

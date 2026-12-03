@@ -25,8 +25,24 @@ pub const BACKGROUND_TASK_RUNNING_STATUS: &str = "background_running";
 /// Build the model-facing result for a command that continues in the background.
 ///
 /// The task id is a structured field rather than prose so every model dialect can
-/// reliably correlate a later completion or call `wait_for_task`.
-pub fn background_task_running_result(background_task_id: &str) -> String {
+/// reliably correlate a later completion or call `wait_for_task`. A command
+/// started with `run_in_background` is a resident service: its receipt says it
+/// keeps running and how to read or stop it instead of how to wait for it.
+pub fn background_task_running_result(
+    background_task_id: &str,
+    run_mode: desk_agent_protocol::exec::ExecRunMode,
+) -> String {
+    if run_mode.is_background() {
+        return serde_json::json!({
+            "status": BACKGROUND_TASK_RUNNING_STATUS,
+            "background_task_id": background_task_id,
+            "run_in_background": true,
+            "completion_delivery": "on_exit",
+            "polling_required": false,
+            "next_step": "The command keeps running as a service until stop_task, the owner stops it or the conversation is deleted, and it does not keep the task from completing. Use read_task_output to see its recent output and stop_task when it is no longer needed. Do not wait for it with wait_for_task. If it exits, its result is delivered automatically.",
+        })
+        .to_string();
+    }
     serde_json::json!({
         "status": BACKGROUND_TASK_RUNNING_STATUS,
         "background_task_id": background_task_id,
@@ -549,6 +565,7 @@ impl ChatMessage {
         message_id: impl Into<String>,
         tool_call_id: impl Into<String>,
         background_task_id: impl Into<String>,
+        run_mode: desk_agent_protocol::exec::ExecRunMode,
     ) -> Self {
         let background_task_id = background_task_id.into();
         Self {
@@ -557,7 +574,7 @@ impl ChatMessage {
             message_id: message_id.into(),
             turn_id: None,
             role: ChatRole::Tool,
-            text: background_task_running_result(&background_task_id),
+            text: background_task_running_result(&background_task_id, run_mode),
             image_data_url: None,
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
@@ -1018,8 +1035,33 @@ mod tests {
     }
 
     #[test]
+    fn background_service_receipt_points_to_reading_and_stopping() {
+        let msg = ChatMessage::background_task_running(
+            "m9",
+            "call_9",
+            "exec_task_9",
+            desk_agent_protocol::exec::ExecRunMode::Background,
+        );
+        assert_eq!(msg.background_task_id.as_deref(), Some("exec_task_9"));
+        let value: serde_json::Value = serde_json::from_str(&msg.text).unwrap();
+        assert_eq!(value["status"], BACKGROUND_TASK_RUNNING_STATUS);
+        assert_eq!(value["run_in_background"], true);
+        assert_eq!(value["completion_delivery"], "on_exit");
+        let next_step = value["next_step"].as_str().unwrap();
+        assert!(next_step.contains("read_task_output"), "{next_step}");
+        assert!(next_step.contains("stop_task"), "{next_step}");
+        assert!(next_step.contains("Do not wait for it"), "{next_step}");
+        assert!(!next_step.contains("truncat"), "{next_step}");
+    }
+
+    #[test]
     fn background_task_running_result_is_structured_and_correlated() {
-        let msg = ChatMessage::background_task_running("m8", "call_8", "exec_task_8");
+        let msg = ChatMessage::background_task_running(
+            "m8",
+            "call_8",
+            "exec_task_8",
+            desk_agent_protocol::exec::ExecRunMode::Foreground,
+        );
         assert_eq!(msg.role, ChatRole::Tool);
         assert_eq!(msg.tool_call_id.as_deref(), Some("call_8"));
         assert_eq!(msg.background_task_id.as_deref(), Some("exec_task_8"));

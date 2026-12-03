@@ -205,6 +205,28 @@ pub struct ExecCancelPayload {
     pub execution_generation: String,
 }
 
+/// Payload for [`ServiceToWorker::ReadExecOutput`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead)]
+pub struct ReadExecOutputRequest {
+    /// Correlates the reply; unique per read, so concurrent reads of one
+    /// generation never answer each other.
+    pub request_id: String,
+    pub execution_generation: String,
+    /// Tail bytes wanted per stream, at most
+    /// [`desk_agent_protocol::exec_lifecycle::MAX_READ_OUTPUT_BYTES`].
+    pub max_bytes: u32,
+}
+
+/// Payload for [`WorkerToService::ExecOutputRead`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead)]
+pub struct ExecOutputReadPayload {
+    pub request_id: String,
+    pub execution_generation: String,
+    /// `None` when the worker runs no background execution under the
+    /// generation (it never ran here, or it has already finished).
+    pub tail: Option<desk_agent_protocol::exec_lifecycle::ExecOutputTail>,
+}
+
 /// Payload for [`WorkerToService::ExecutionCompleted`]. Embeds the
 /// [`desk_agent_protocol::exec::ExecResultPayload`] (tagged with
 /// `exec_request_id`) the daemon ships to the control end verbatim, plus the

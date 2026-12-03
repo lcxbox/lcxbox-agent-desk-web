@@ -1820,6 +1820,14 @@ pub async fn run_signaling_proxy(
                     )
                     .await;
             }
+            WorkerToService::ExecOutputRead(reply) => {
+                // The daemon issues no output reads yet, so no read awaits it.
+                log::debug!(
+                    "[proxy] unrequested exec output read: generation={} request_id={}",
+                    reply.execution_generation,
+                    reply.request_id
+                );
+            }
             WorkerToService::ExecSandboxLabelsRevoked(reply) => {
                 // Only a resident session worker is ever asked to revoke.
                 #[cfg(windows)]

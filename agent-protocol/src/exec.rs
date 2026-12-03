@@ -190,6 +190,56 @@ impl ExecIoMode {
     }
 }
 
+/// Whether a confirmed command ends with its tool call or keeps running.
+///
+/// Sealed into the plan and fingerprinted, so an approval for a foreground
+/// command can never start a resident one. A background command has no wall
+/// time: it runs until it exits, is stopped, or its conversation is deleted.
+/// It is always non-interactive.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    SchemaWrite,
+    SchemaRead,
+    ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecRunMode {
+    /// Bounded by the plan's `timeout_ms`; the tool call waits for it and it
+    /// may continue as a tracked background task after the foreground wait.
+    #[default]
+    Foreground,
+    /// A resident process (a dev server, a watcher) the conversation starts and
+    /// later reads or stops. The plan's `timeout_ms` does not bound it.
+    Background,
+}
+
+impl ExecRunMode {
+    pub fn is_foreground(&self) -> bool {
+        *self == Self::Foreground
+    }
+
+    pub fn is_background(self) -> bool {
+        self == Self::Background
+    }
+
+    /// The fingerprint item of a background plan. A foreground plan feeds
+    /// nothing, so its fingerprint is the one it would have without a mode.
+    pub(crate) fn fingerprint_byte(self) -> Option<u8> {
+        match self {
+            Self::Foreground => None,
+            Self::Background => Some(1),
+        }
+    }
+}
+
 /// The result of classifying a command. Server-internal (produced by the risk
 /// classifier, consumed by the confirm flow), but a wire type so it can be
 /// recorded / round-tripped consistently.
@@ -318,7 +368,14 @@ pub struct CommandDraft {
     pub shell: String,
     pub command: String,
     pub cwd: Option<String>,
-    pub timeout_ms: u32,
+    /// Required for a foreground command and absent for a background one,
+    /// which has no wall time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u32>,
+    /// Whether the command keeps running after its tool call as a resident
+    /// background task. Never combined with `pty`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_in_background: bool,
     /// Whether the command needs an interactive terminal. `pty` commands run
     /// attached to the approving owner's live terminal carrier.
     #[serde(default, skip_serializing_if = "CommandIoMode::is_non_interactive")]
@@ -393,10 +450,28 @@ impl CommandDraft {
         if let Some(cwd) = &self.cwd {
             validate_command_text("cwd", cwd, MAX_COMMAND_DRAFT_CWD_BYTES)?;
         }
-        if self.timeout_ms == 0 || self.timeout_ms > MAX_COMMAND_DRAFT_TIMEOUT_MS {
-            return Err(CommandContractError::InvalidTimeout);
+        match (self.run_in_background, self.timeout_ms) {
+            (true, _) if self.io_mode == CommandIoMode::Pty => {
+                return Err(CommandContractError::BackgroundPty);
+            }
+            (true, Some(_)) => return Err(CommandContractError::BackgroundTimeout),
+            (true, None) => {}
+            (false, None) => return Err(CommandContractError::MissingTimeout),
+            (false, Some(timeout)) => {
+                if timeout == 0 || timeout > MAX_COMMAND_DRAFT_TIMEOUT_MS {
+                    return Err(CommandContractError::InvalidTimeout);
+                }
+            }
         }
         Ok(())
+    }
+
+    pub fn run_mode(&self) -> ExecRunMode {
+        if self.run_in_background {
+            ExecRunMode::Background
+        } else {
+            ExecRunMode::Foreground
+        }
     }
 }
 
@@ -459,6 +534,10 @@ impl CanonicalCommandIdentity {
         {
             return Err(CommandContractError::InvalidSealedPlan);
         }
+        // A PTY is bound to the owner's live terminal and cannot outlive it.
+        if self.plan.run_mode.is_background() && self.plan.io_mode.is_pty() {
+            return Err(CommandContractError::InvalidSealedPlan);
+        }
         validate_sha256(&self.canonical_input_digest_sha256)?;
         Ok(())
     }
@@ -469,6 +548,9 @@ pub enum CommandContractError {
     UnsupportedSchemaVersion(u16),
     InvalidField(&'static str),
     InvalidTimeout,
+    MissingTimeout,
+    BackgroundTimeout,
+    BackgroundPty,
     InvalidRevision,
     InvalidSealedPlan,
     InvalidDigest,
@@ -482,6 +564,15 @@ impl fmt::Display for CommandContractError {
             }
             Self::InvalidField(field) => write!(formatter, "invalid {field}"),
             Self::InvalidTimeout => formatter.write_str("invalid command timeout"),
+            Self::MissingTimeout => formatter.write_str(
+                "timeout_ms is required for a foreground command; omit it only with run_in_background true",
+            ),
+            Self::BackgroundTimeout => formatter.write_str(
+                "omit timeout_ms with run_in_background true: a background command has no time limit",
+            ),
+            Self::BackgroundPty => {
+                formatter.write_str("run_in_background cannot be combined with io_mode pty")
+            }
             Self::InvalidRevision => formatter.write_str("invalid command binding revision"),
             Self::InvalidSealedPlan => formatter.write_str("invalid sealed command plan"),
             Self::InvalidDigest => formatter.write_str("invalid command sha256 digest"),
@@ -692,6 +783,9 @@ pub struct ExecPlanDraft {
     /// [`crate::ExecInput`] and fingerprinted. A sandboxed plan's write roots
     /// are its `snapshot_roots`.
     pub sandbox_mode: ExecSandboxMode,
+    /// Copied from the classified [`crate::ExecInput`] and fingerprinted. A
+    /// background plan's `timeout_ms` bounds nothing on the device.
+    pub run_mode: ExecRunMode,
 }
 
 impl ExecPlanDraft {
@@ -812,6 +906,8 @@ pub struct ExecPlan {
     /// Copied verbatim from the sealed draft. An executor that cannot apply
     /// the sandbox must refuse a [`ExecSandboxMode::Sandboxed`] plan.
     pub sandbox_mode: ExecSandboxMode,
+    /// Copied verbatim from the sealed draft.
+    pub run_mode: ExecRunMode,
 }
 
 impl ExecPlan {
@@ -838,6 +934,7 @@ impl ExecPlan {
             && draft.containment == self.containment
             && draft.snapshot_roots == self.snapshot_roots
             && draft.sandbox_mode == self.sandbox_mode
+            && draft.run_mode == self.run_mode
     }
 }
 
@@ -881,6 +978,7 @@ impl ExecPlan {
             containment: draft.containment,
             snapshot_roots: draft.snapshot_roots,
             sandbox_mode: draft.sandbox_mode,
+            run_mode: draft.run_mode,
         }
     }
 }
@@ -975,6 +1073,7 @@ mod tests {
             containment: ExecContainmentSnapshot::default(),
             snapshot_roots: vec![],
             sandbox_mode: ExecSandboxMode::Unrestricted,
+            run_mode: crate::exec::ExecRunMode::Foreground,
         }
     }
 
@@ -1001,7 +1100,8 @@ mod tests {
             shell: "powershell".into(),
             command: "Get-Service -Name Spooler".into(),
             cwd: None,
-            timeout_ms: 10_000,
+            timeout_ms: Some(10_000),
+            run_in_background: false,
             io_mode: CommandIoMode::NonInteractive,
             sandbox: None,
         };
@@ -1023,6 +1123,143 @@ mod tests {
             draft.validate(),
             Err(CommandContractError::InvalidField("command"))
         );
+    }
+
+    #[test]
+    fn command_draft_binds_its_time_limit_to_its_run_mode() {
+        let decode = |value: serde_json::Value| {
+            let mut draft = serde_json::json!({
+                "schema_version": COMMAND_DRAFT_SCHEMA_VERSION,
+                "shell": "bash",
+                "command": "npm run dev",
+            });
+            draft
+                .as_object_mut()
+                .unwrap()
+                .extend(value.as_object().unwrap().clone());
+            serde_json::from_value::<CommandDraft>(draft).unwrap()
+        };
+        let foreground = decode(serde_json::json!({"timeout_ms": 1000}));
+        foreground.validate().unwrap();
+        assert_eq!(foreground.run_mode(), ExecRunMode::Foreground);
+        // The default stays off the wire, so an omitted and an explicit false
+        // are the same exact input.
+        let encoded = serde_json::to_value(&foreground).unwrap();
+        assert!(encoded.get("run_in_background").is_none());
+        assert_eq!(
+            decode(serde_json::json!({"timeout_ms": 1000, "run_in_background": false})),
+            foreground
+        );
+
+        let background = decode(serde_json::json!({"run_in_background": true}));
+        background.validate().unwrap();
+        assert_eq!(background.run_mode(), ExecRunMode::Background);
+        let encoded = serde_json::to_value(&background).unwrap();
+        assert_eq!(encoded["run_in_background"], true);
+        assert!(encoded.get("timeout_ms").is_none());
+
+        let rejected = [
+            (
+                serde_json::json!({}),
+                CommandContractError::MissingTimeout,
+                "timeout_ms is required",
+            ),
+            (
+                serde_json::json!({"run_in_background": true, "timeout_ms": 1000}),
+                CommandContractError::BackgroundTimeout,
+                "omit timeout_ms",
+            ),
+            (
+                serde_json::json!({"run_in_background": true, "io_mode": "pty"}),
+                CommandContractError::BackgroundPty,
+                "cannot be combined with io_mode pty",
+            ),
+            (
+                serde_json::json!({"timeout_ms": 0}),
+                CommandContractError::InvalidTimeout,
+                "invalid command timeout",
+            ),
+        ];
+        for (input, error, reason) in rejected {
+            let draft = decode(input);
+            assert_eq!(draft.validate(), Err(error.clone()));
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn run_mode_is_sealed_fingerprinted_and_never_interactive() {
+        let foreground = sample_draft();
+        let mut background = foreground.clone();
+        background.run_mode = ExecRunMode::Background;
+        let plan = ExecPlan::from_draft(
+            ExecRequestId("exec_1".into()),
+            "gen_1",
+            ApprovalId("appr_1".into()),
+            background.clone(),
+        );
+        assert_eq!(plan.run_mode, ExecRunMode::Background);
+        assert!(plan.matches_draft(&background));
+        assert!(!plan.matches_draft(&foreground));
+        let encoded = serde_json::to_value(&plan).unwrap();
+        assert_eq!(encoded["run_mode"], "background");
+        let bytes = wincode::config::serialize(&plan, unbounded_config()).unwrap();
+        let back: ExecPlan = wincode::config::deserialize(&bytes, unbounded_config()).unwrap();
+        assert_eq!(back, plan);
+
+        let limits = crate::exec_policy::ExecLimits {
+            timeout_ms: 10_000,
+            max_stdout_bytes: 65_536,
+            max_stderr_bytes: 65_536,
+        };
+        let print = |run_mode| {
+            crate::exec_policy::fingerprint_with_io_mode(
+                "bash",
+                &["-lc".into(), "npm run dev".into()],
+                None,
+                &limits,
+                &ExecContainmentSnapshot::default(),
+                ExecIoMode::NonInteractive,
+                &[],
+                ExecSandboxMode::Unrestricted,
+                run_mode,
+            )
+        };
+        assert_ne!(
+            print(ExecRunMode::Foreground),
+            print(ExecRunMode::Background)
+        );
+        // A foreground plan keeps the fingerprint it has without a run mode.
+        assert_eq!(
+            print(ExecRunMode::Foreground),
+            crate::exec_policy::fingerprint(
+                "bash",
+                &["-lc".into(), "npm run dev".into()],
+                None,
+                &limits,
+                &ExecContainmentSnapshot::default(),
+            )
+        );
+
+        let mut identity = CanonicalCommandIdentity {
+            schema_version: COMMAND_PLAN_SCHEMA_VERSION,
+            target_device_id: "device-1".into(),
+            policy_revision: 1,
+            input_revision: 1,
+            plan: background,
+            canonical_input_digest_sha256: "a".repeat(64),
+        };
+        identity.validate().unwrap();
+        identity.plan.io_mode = ExecIoMode::Pty {
+            initial_rows: 24,
+            initial_cols: 80,
+        };
+        assert_eq!(
+            identity.validate(),
+            Err(CommandContractError::InvalidSealedPlan)
+        );
+        identity.plan.run_mode = ExecRunMode::Foreground;
+        identity.validate().unwrap();
     }
 
     #[test]
@@ -1326,6 +1563,8 @@ mod tests {
                     stderr: String::new(),
                     stdout_truncated: false,
                     stderr_truncated: false,
+                    stdout_total_bytes: 0,
+                    stderr_total_bytes: 0,
                 },
                 duration_ms: 12,
                 redactions: vec![],

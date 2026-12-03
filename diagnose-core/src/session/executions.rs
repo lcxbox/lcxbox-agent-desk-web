@@ -1,5 +1,6 @@
 //! Task-addressed execution state with independent late-result reconciliation.
 use super::{ActionIdentity, ExecutionState};
+use desk_agent_protocol::exec::ExecRunMode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +13,9 @@ pub struct UnknownExecution {
 pub struct BackgroundExecution {
     pub action: ActionIdentity,
     pub unknown: Option<UnknownExecution>,
+    /// The run mode of a running task; an unknown outcome is always awaited.
+    #[serde(default, skip_serializing_if = "ExecRunMode::is_foreground")]
+    pub run_mode: ExecRunMode,
 }
 
 impl BackgroundExecution {
@@ -24,6 +28,7 @@ impl BackgroundExecution {
             },
             None => ExecutionState::Executing {
                 action: self.action.clone(),
+                run_mode: self.run_mode,
             },
         }
     }
@@ -65,7 +70,7 @@ impl ExecutionState {
 
     pub fn tasks(&self) -> Vec<&ActionIdentity> {
         match self {
-            Self::Executing { action } | Self::OutcomeUnknown { action, .. } => vec![action],
+            Self::Executing { action, .. } | Self::OutcomeUnknown { action, .. } => vec![action],
             Self::Concurrent { tasks, .. } => tasks.iter().map(|task| &task.action).collect(),
             _ => vec![],
         }
@@ -75,6 +80,38 @@ impl ExecutionState {
         self.tasks()
             .into_iter()
             .find(|action| action.action_request_id == task_id)
+    }
+
+    /// The tasks whose result the conversation waits for: every task except a
+    /// running background command, which is a resident service. Goal
+    /// completion, `wait_for_task` and a goal's wait use this set; result
+    /// delivery, recovery and settlement still cover every task.
+    pub fn awaited_tasks(&self) -> Vec<&ActionIdentity> {
+        let running_services = self.background_tasks();
+        self.tasks()
+            .into_iter()
+            .filter(|action| !running_services.contains(action))
+            .collect()
+    }
+
+    /// The running background commands of this conversation.
+    pub fn background_tasks(&self) -> Vec<&ActionIdentity> {
+        match self {
+            Self::Executing { action, run_mode } if run_mode.is_background() => vec![action],
+            Self::Concurrent { tasks, .. } => tasks
+                .iter()
+                .filter(|task| task.unknown.is_none() && task.run_mode.is_background())
+                .map(|task| &task.action)
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// Whether `task_id` names a running background command.
+    pub fn is_background_task(&self, task_id: &str) -> bool {
+        self.background_tasks()
+            .iter()
+            .any(|action| action.action_request_id == task_id)
     }
 
     pub fn execution(&self, execution_id: &str) -> Option<Self> {
@@ -142,9 +179,10 @@ impl ExecutionState {
         let mut interrupted_since = None;
         for state in states.into_iter().flat_map(|state| state.states()) {
             match state {
-                Self::Executing { action } => tasks.push(BackgroundExecution {
+                Self::Executing { action, run_mode } => tasks.push(BackgroundExecution {
                     action,
                     unknown: None,
+                    run_mode,
                 }),
                 Self::OutcomeUnknown {
                     action,
@@ -156,6 +194,7 @@ impl ExecutionState {
                         placeholder_message_id,
                         since,
                     }),
+                    run_mode: ExecRunMode::Foreground,
                 }),
                 Self::Interrupted { since } => interrupted_since = Some(since),
                 Self::None | Self::Concurrent { .. } => unreachable!("flattened execution state"),

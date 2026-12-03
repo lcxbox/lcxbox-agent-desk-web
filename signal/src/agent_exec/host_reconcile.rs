@@ -156,6 +156,7 @@ mod tests {
                     running_ms: None,
                     detail: None,
                     result_json: None,
+                    output_tail: None,
                 };
                 if pending.deliver_state_reply(connection_id, reply) {
                     return;

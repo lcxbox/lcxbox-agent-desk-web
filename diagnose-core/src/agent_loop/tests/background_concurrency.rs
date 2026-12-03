@@ -55,7 +55,10 @@ async fn wait_selects_second_task_and_keeps_first_running() {
         .as_mut()
         .unwrap()
         .execution_state
-        .insert(ExecutionState::Executing { action: b });
+        .insert(ExecutionState::Executing {
+            action: b,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        });
     let model = ScriptModel {
         turns: RefCell::new(
             [

@@ -44,6 +44,7 @@ fn shell_plan(shell: ExecShellKind, program: &str, argv: Vec<String>) -> ExecPla
         containment: Default::default(),
         snapshot_roots: Vec::new(),
         sandbox_mode: ExecSandboxMode::Unrestricted,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     }
 }
 
@@ -202,6 +203,8 @@ fn report_outcome(cwd: &str, paths: &[&str]) -> AgentOutcome {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: 0,
+            stderr_total_bytes: 0,
         },
         duration_ms: 1,
         redactions: Vec::new(),

@@ -863,6 +863,37 @@ pub enum WaitOutcome {
     Unknown,
 }
 
+/// What `read_task_output` returns: the task's status and output tail,
+/// rendered with [`crate::wait_tools::task_output_content`] by the host, and
+/// the host's label for it as device-produced data. The loop records it as the
+/// read call's own result.
+#[derive(Debug, Clone)]
+pub struct TaskOutputRead {
+    pub output: ToolRunOutput,
+    pub data_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
+}
+
+/// The result of [`ToolSeam::stop_task`].
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Returned once per stop call and consumed immediately; boxing the settled result would only add an allocation"
+)]
+pub enum StopTaskOutcome {
+    /// The task settled within the stop wait. Its result becomes the stop
+    /// call's result, keyed on the stable delivery id `event_id`; the loop
+    /// acknowledges the delivery only after the whole tool-call group is
+    /// saved, so the settled task starts no further automatic continuation.
+    Stopped {
+        output: ToolRunOutput,
+        event_id: String,
+        data_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
+    },
+    /// The stop intent is durable but the task has not settled yet; its
+    /// result is delivered later like any background result.
+    StopRequested,
+}
+
 /// Per-call context the loop hands the mutating seam: the turn's identity, the
 /// session subject the durable work item is pinned to, and the authorization it is
 /// minted under. The loop owns all of these (they come from the persisted session),
@@ -1171,13 +1202,41 @@ pub trait ToolSeam {
         execution_id: &str,
     ) -> Result<WaitOutcome, AgentError> {
         let _ = (action_request_id, execution_id);
-        Err(AgentError {
-            kind: AgentErrorKind::UnsupportedCapability,
-            message: "waiting for background tasks is not supported by this runtime".into(),
-            retryable: false,
-            safe_for_model: true,
-            error_code: None,
-        })
+        Err(unsupported_task_control("waiting for background tasks"))
+    }
+
+    /// Read the status and recent output of one command task of this
+    /// session, identified by its `background_task_id`, at most `max_bytes`
+    /// per stream. The runtime resolves the task from its own durable records,
+    /// so a finished task still answers with its final output, and refuses a
+    /// task of another conversation. The default is not supported.
+    async fn read_task_output(
+        &self,
+        task_id: &str,
+        max_bytes: u32,
+    ) -> Result<TaskOutputRead, AgentError> {
+        let _ = (task_id, max_bytes);
+        Err(unsupported_task_control("reading background task output"))
+    }
+
+    /// Durably request that one command task of this session stops, then wait
+    /// a bounded time for its terminal result. Stopping only takes back an
+    /// action that was already authorized, so it needs no approval. The
+    /// runtime refuses a task of another conversation. The default is not
+    /// supported.
+    async fn stop_task(&self, task_id: &str) -> Result<StopTaskOutcome, AgentError> {
+        let _ = task_id;
+        Err(unsupported_task_control("stopping background tasks"))
+    }
+}
+
+fn unsupported_task_control(what: &str) -> AgentError {
+    AgentError {
+        kind: AgentErrorKind::UnsupportedCapability,
+        message: format!("{what} is not supported by this runtime"),
+        retryable: false,
+        safe_for_model: true,
+        error_code: None,
     }
 }
 

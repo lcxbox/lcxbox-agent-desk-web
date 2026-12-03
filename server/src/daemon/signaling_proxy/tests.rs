@@ -1156,6 +1156,7 @@ fn wrapped_confirm_exec_model(request_id: &str, audience: &str) -> SignalingMode
                     max_stderr_bytes: 0,
                     snapshot_roots: Vec::new(),
                     sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+                    run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
                 }),
             },
             reason: Some("operator promoted a agent suggestion".to_string()),
@@ -1217,6 +1218,7 @@ fn edge_exec_validation_input() -> desk_agent_protocol::ExecInput {
         max_stderr_bytes: 0,
         snapshot_roots: Vec::new(),
         sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     }
 }
 

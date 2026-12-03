@@ -39,6 +39,7 @@ pub fn prepare_command(
             stderr,
             stdout_truncated,
             stderr_truncated,
+            ..
         } => vec![
             OutputPart {
                 name: "stdout".into(),
@@ -114,6 +115,8 @@ mod tests {
                     stderr: "error".repeat(1000),
                     stdout_truncated: false,
                     stderr_truncated: false,
+                    stdout_total_bytes: 0,
+                    stderr_total_bytes: 0,
                 },
                 duration_ms: 100,
                 redactions: vec![],
@@ -182,6 +185,8 @@ mod tests {
                     stderr: String::new(),
                     stdout_truncated: false,
                     stderr_truncated: false,
+                    stdout_total_bytes: 0,
+                    stderr_total_bytes: 0,
                 },
                 file_changes: None,
             },

@@ -593,7 +593,7 @@ impl SignalCapabilityGrantStore {
             let identity = desk_diagnose_core::session::ActionIdentity::new(
                 work.id, &payload.call_id, generation, WorkKind::ComputerAction
             );
-            if !matches!(session.execution_state.execution(&identity.execution_id), Some(ExecutionState::Executing { action }) if action == identity) {
+            if !matches!(session.execution_state.execution(&identity.execution_id), Some(ExecutionState::Executing { action, .. }) if action == identity) {
                 return Ok(());
             }
             let now = desk_agent_data_store::datetime::utc_now();

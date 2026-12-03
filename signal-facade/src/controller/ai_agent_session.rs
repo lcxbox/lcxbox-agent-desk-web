@@ -3250,6 +3250,8 @@ mod command_task_projection_tests {
                     stderr: "".into(),
                     stdout_truncated: false,
                     stderr_truncated: false,
+                    stdout_total_bytes: 0,
+                    stderr_total_bytes: 0,
                 },
                 duration_ms: 1,
                 redactions: vec![],
@@ -3962,7 +3964,7 @@ mod command_snapshot_card_tests {
         };
         let text = serde_json::json!({"Exec":{
             "started":true,"exit_code":0,"termination_signal":null,"failure":null,"diagnostics":[],
-            "streams":{"type":"split","stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false},
+            "streams":{"type":"split","stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false,"stdout_total_bytes":0,"stderr_total_bytes":0},
             "duration_ms":200,"redactions":[],"file_changes":changes
         }})
         .to_string();

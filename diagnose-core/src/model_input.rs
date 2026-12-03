@@ -1321,7 +1321,18 @@ mod tests {
     fn input_error_explains_required_fields_and_example_without_versions() {
         let text = describe_error("exec_command", "missing field `shell`");
         assert!(text.contains("missing field `shell`"));
-        assert!(text.contains("timeout_ms"));
+        // timeout_ms depends on the run mode, so it is not a required field;
+        // a foreground draft without it is refused with its own reason.
+        assert!(
+            text.contains(r#"Required fields: ["shell","command"]"#),
+            "{text}"
+        );
+        let missing = desk_agent_protocol::exec::CommandContractError::MissingTimeout.to_string();
+        let text = describe_error(
+            "exec_command",
+            &format!("Invalid exact command input: {missing}"),
+        );
+        assert!(text.contains("timeout_ms is required for a foreground command"));
         assert!(text.contains("\"command\":\"pwd\""));
         assert!(!text.contains("schema_version"));
     }

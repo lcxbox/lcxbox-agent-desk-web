@@ -587,6 +587,7 @@ async fn expired_background_becomes_reconcilable_unknown_then_accepts_original_l
             &f.plan.execution_generation,
             WorkKind::ComputerAction,
         ),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     };
     session.finish_turn(
         TurnState::Idle,

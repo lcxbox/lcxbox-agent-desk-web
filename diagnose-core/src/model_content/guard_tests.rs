@@ -37,6 +37,11 @@ const ALLOWED: &[(&str, &str, usize)] = &[
         1,
     ),
     (
+        "diagnose-core/src/agent_loop/task_control.rs",
+        "Unverified::new(",
+        1,
+    ),
+    (
         "diagnose-core/src/agent_loop/read_call.rs",
         "Unverified::new(",
         1,

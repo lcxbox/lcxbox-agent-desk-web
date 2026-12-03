@@ -5213,6 +5213,7 @@ mod tests {
         );
         session.execution_state = ExecutionState::Executing {
             action: ActionIdentity::agent_exec(7, "task-bg-1", "generation-bg-1"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         store.save(&mut session).await.unwrap();
         let active = store
@@ -5712,6 +5713,7 @@ mod tests {
         let mut session = store.claim_turn(claim("turn-1")).await.unwrap();
         session.execution_state = ExecutionState::Executing {
             action: ActionIdentity::agent_exec(7, "task-1", "generation-1"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         session.finish_turn(
             TurnState::Idle,
@@ -5904,12 +5906,14 @@ mod tests {
         let mut session = store.claim_turn(claim("turn-1")).await.unwrap();
         let a = ActionIdentity::agent_exec(101, "task-a", "gen-a");
         let b = ActionIdentity::agent_exec(102, "task-b", "gen-b");
-        session
-            .execution_state
-            .insert(ExecutionState::Executing { action: a.clone() });
-        session
-            .execution_state
-            .insert(ExecutionState::Executing { action: b.clone() });
+        session.execution_state.insert(ExecutionState::Executing {
+            action: a.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        });
+        session.execution_state.insert(ExecutionState::Executing {
+            action: b.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        });
         session.finish_turn(
             TurnState::Idle,
             desk_utils::datetime::rfc3339(jiff::Timestamp::now()),

@@ -132,6 +132,7 @@ fn browser_read_outcome(outcome: ExecOutcome) -> Result<ReadOutcome, AgentError>
                 format: desk_diagnose_core::seam::ToolOutputFormat::Text,
                 content: desk_diagnose_core::chat::background_task_running_result(
                     &action.action_request_id,
+                    desk_agent_protocol::exec::ExecRunMode::Foreground,
                 ),
                 image_data_url: None,
                 document_preview: None,

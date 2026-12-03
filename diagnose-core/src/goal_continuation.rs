@@ -24,9 +24,11 @@ pub fn pending_approval(session: &PersistedAgentSession) -> bool {
         .any(|request| request.state == crate::dynamic_run::PermissionRequestState::Pending)
 }
 
+/// Whether completing the goal must wait. A running background command is a
+/// resident service and does not hold completion; every other task does.
 pub fn completion_pending(session: &PersistedAgentSession, control_call_id: &str) -> bool {
     unresolved_work_except(session, control_call_id)
-        || !session.execution_state.tasks().is_empty()
+        || !session.execution_state.awaited_tasks().is_empty()
         || pending_approval(session)
         || session.subagent_wait.is_some()
 }
@@ -188,13 +190,57 @@ mod tests {
         session.execution_state = ExecutionState::from_states(vec![
             ExecutionState::Executing {
                 action: ActionIdentity::agent_exec(1, "a", "generation-a"),
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
             },
             ExecutionState::Executing {
                 action: ActionIdentity::agent_exec(2, "b", "generation-b"),
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
             },
         ]);
         assert!(!unresolved_work(&session));
         assert!(completion_pending(&session, "control"));
+    }
+
+    #[test]
+    fn a_running_service_does_not_hold_completion_but_a_command_does() {
+        use desk_agent_protocol::exec::ExecRunMode;
+        let mut session = session();
+        session.execution_state = ExecutionState::Executing {
+            action: ActionIdentity::agent_exec(1, "service", "generation-s"),
+            run_mode: ExecRunMode::Background,
+        };
+        assert!(!completion_pending(&session, "control"));
+        assert!(session.execution_state.is_background_task("service"));
+        // A command that crossed the foreground threshold is still awaited.
+        session.execution_state.insert(ExecutionState::Executing {
+            action: ActionIdentity::agent_exec(2, "command", "generation-c"),
+            run_mode: ExecRunMode::Foreground,
+        });
+        assert!(completion_pending(&session, "control"));
+        let awaited: Vec<_> = session
+            .execution_state
+            .awaited_tasks()
+            .iter()
+            .map(|action| action.action_request_id.clone())
+            .collect();
+        assert_eq!(awaited, vec!["command".to_string()]);
+        // The run mode survives the concurrent encoding.
+        let decoded: ExecutionState =
+            serde_json::from_value(serde_json::to_value(&session.execution_state).unwrap())
+                .unwrap();
+        assert_eq!(decoded, session.execution_state);
+        assert!(decoded.is_background_task("service"));
+        // A service whose outcome became unknown is unresolved work again.
+        let service = ActionIdentity::agent_exec(1, "service", "generation-s");
+        session
+            .execution_state
+            .insert(ExecutionState::OutcomeUnknown {
+                action: service,
+                placeholder_message_id: "placeholder".into(),
+                since: "now".into(),
+            });
+        assert!(!session.execution_state.is_background_task("service"));
+        assert!(unresolved_work(&session));
     }
 
     #[test]
@@ -207,6 +253,7 @@ mod tests {
                     placeholder_message_id: "placeholder".into(),
                     since: "now".into(),
                 }),
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
             }],
             interrupted_since: None,
         };

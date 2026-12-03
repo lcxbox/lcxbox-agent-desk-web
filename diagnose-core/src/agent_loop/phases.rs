@@ -21,6 +21,9 @@ pub(super) struct LoopState<M> {
     pub physical_model_attempt: u32,
     /// Tools whose exact-input mismatch was already explained in this turn.
     pub exact_mismatch_hinted: HashSet<String>,
+    /// Deliveries settled by a call of the current tool-call group, to be
+    /// acknowledged once every result of the group is saved.
+    pub deferred_acks: Vec<String>,
 }
 
 enum PhaseResult<F> {

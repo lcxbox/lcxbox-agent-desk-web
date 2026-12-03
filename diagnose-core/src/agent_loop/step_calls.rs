@@ -868,6 +868,38 @@ pub(super) async fn run<M: FnMut() -> String>(
 
                 Ok(None)
             }),
+            ToolEffect::TaskControl => crate::future::phase(|| async {
+                let remaining = &calls[call_index + 1..];
+                let outcome = if call.name == crate::wait_tools::STOP_TASK_TOOL_NAME {
+                    crate::future::boxed(|| {
+                        task_control::run_stop(
+                            deps,
+                            session,
+                            call,
+                            remaining,
+                            &mut (state.mint),
+                            &mut state.deferred_acks,
+                            sink,
+                            &tool_observation,
+                        )
+                    })
+                    .await?
+                } else {
+                    crate::future::boxed(|| {
+                        task_control::run_read(
+                            deps,
+                            session,
+                            call,
+                            remaining,
+                            &mut (state.mint),
+                            sink,
+                            &tool_observation,
+                        )
+                    })
+                    .await?
+                };
+                Ok(outcome)
+            }),
             ToolEffect::GoalControl => crate::future::phase(|| async {
                 sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
                 match crate::goal_tools::parse(call) {
@@ -1660,6 +1692,12 @@ pub(super) async fn run<M: FnMut() -> String>(
             released_dispatch::set_dispatching(session, None);
         }
     }
+    // Every call of the group has its saved result: a delivery a call settled
+    // is now consumed. A lost ack only lets the publisher redeliver, which
+    // deduplicates on the same id.
+    for event_id in std::mem::take(&mut state.deferred_acks) {
+        let _ = deps.tools.ack_delivery(&event_id).await;
+    }
     Ok(None)
 }
 
@@ -1678,6 +1716,7 @@ pub(super) fn continuable(effect: ToolEffect) -> bool {
         | ToolEffect::ExternalRead
         | ToolEffect::Mutating
         | ToolEffect::WaitTask
+        | ToolEffect::TaskControl
         | ToolEffect::RunProjection
         | ToolEffect::CapabilityDiscovery
         | ToolEffect::MemoryQuery

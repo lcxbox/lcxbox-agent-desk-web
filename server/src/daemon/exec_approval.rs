@@ -217,6 +217,7 @@ mod tests {
             max_stderr_bytes: 65_536,
             snapshot_roots: Vec::new(),
             sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         }
     }
 
@@ -237,6 +238,7 @@ mod tests {
             containment: Default::default(),
             snapshot_roots: Vec::new(),
             sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         }
     }
 

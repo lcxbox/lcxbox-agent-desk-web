@@ -24,8 +24,8 @@ use crate::command_blocklist::{
 };
 use crate::command_template::SyncedCommandTemplate;
 use crate::exec::{
-    ExecContainmentSnapshot, ExecExecutionBasis, ExecIoMode, ExecPlanDraft, ExecSandboxMode,
-    ExecShellKind, ExecSnapshotRoot,
+    ExecContainmentSnapshot, ExecExecutionBasis, ExecIoMode, ExecPlanDraft, ExecRunMode,
+    ExecSandboxMode, ExecShellKind, ExecSnapshotRoot,
 };
 
 // ============================ Execution limits ============================
@@ -191,6 +191,7 @@ pub fn build_exact_argv_draft_with_io_mode(
         io_mode,
         &[],
         ExecSandboxMode::Unrestricted,
+        ExecRunMode::Foreground,
     );
     ExecPlanDraft {
         program,
@@ -209,6 +210,7 @@ pub fn build_exact_argv_draft_with_io_mode(
         containment,
         snapshot_roots: Vec::new(),
         sandbox_mode: ExecSandboxMode::Unrestricted,
+        run_mode: ExecRunMode::Foreground,
     }
 }
 
@@ -247,11 +249,12 @@ pub fn fingerprint(
         ExecIoMode::NonInteractive,
         &[],
         ExecSandboxMode::Unrestricted,
+        ExecRunMode::Foreground,
     )
 }
 
 /// Fingerprint a plan including its sealed standard-I/O contract, the
-/// snapshot roots of a mutating AI command and its sandbox mode.
+/// snapshot roots of a mutating AI command, its sandbox mode and its run mode.
 #[allow(clippy::too_many_arguments)]
 pub fn fingerprint_with_io_mode(
     program: &str,
@@ -262,6 +265,7 @@ pub fn fingerprint_with_io_mode(
     io_mode: ExecIoMode,
     snapshot_roots: &[ExecSnapshotRoot],
     sandbox_mode: ExecSandboxMode,
+    run_mode: ExecRunMode,
 ) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
@@ -331,6 +335,12 @@ pub fn fingerprint_with_io_mode(
     // root's variant byte never precedes directly.
     if let Some(mode) = sandbox_mode.fingerprint_byte() {
         feed(b"sandbox");
+        feed(&[mode]);
+    }
+    // A background plan is a different approval than the same argv run in the
+    // foreground: it feeds its own marked item.
+    if let Some(mode) = run_mode.fingerprint_byte() {
+        feed(b"run_mode");
         feed(&[mode]);
     }
     format!("{hash:016x}")
@@ -589,6 +599,7 @@ mod tests {
             max_stderr_bytes: 0,
             snapshot_roots: vec![],
             sandbox_mode: ExecSandboxMode::Unrestricted,
+            run_mode: crate::exec::ExecRunMode::Foreground,
         }
     }
 

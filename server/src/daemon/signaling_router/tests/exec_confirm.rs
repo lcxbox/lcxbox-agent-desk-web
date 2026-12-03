@@ -18,6 +18,7 @@ pub(super) fn confirm_exec_model(request_id: &str, command: &str) -> SignalingMo
         max_stderr_bytes: 0,
         snapshot_roots: Vec::new(),
         sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     };
     let data = desk_agent_protocol::exec::ConfirmExecData {
         operation: AgentOperation {

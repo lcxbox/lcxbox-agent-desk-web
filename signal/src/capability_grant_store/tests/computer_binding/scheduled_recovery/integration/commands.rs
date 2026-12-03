@@ -90,7 +90,7 @@ async fn fixture(db: DatabaseConnection) -> (ScheduleStore, String, String) {
         60000,
     )
     .unwrap();
-    origin.retention.expires_at_unix_ms = Some(context.expires_at_unix_ms);
+    origin.retention.expires_at_unix_ms = context.expires_at_unix_ms;
     origin.command_completion = Some(context);
     let capability = registry.capability_for_tool(&call.name).unwrap();
     let mut permission = grant(1);
@@ -362,7 +362,7 @@ async fn scheduled_command_recovery_uses_original_exec_identity_and_atomic_recei
         if mode == 1 {
             assert_eq!(recovered.status, "running");
             assert!(
-                matches!(&projected.execution_state, ExecutionState::Executing { action } if action.kind == desk_diagnose_core::session::WorkKind::AgentExec && action.work_id == command.id)
+                matches!(&projected.execution_state, ExecutionState::Executing { action, .. } if action.kind == desk_diagnose_core::session::WorkKind::AgentExec && action.work_id == command.id)
             );
             assert!(
                 store

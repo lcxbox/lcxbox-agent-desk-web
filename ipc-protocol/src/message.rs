@@ -281,6 +281,11 @@ pub enum ServiceToWorker {
     /// naming a generation the worker is not running is not an error there.
     ExecCancel(ExecCancelPayload),
 
+    /// Daemon → worker: snapshot the redacted recent output of the background
+    /// execution running under this generation. Answered with
+    /// [`WorkerToService::ExecOutputRead`]; reading changes nothing.
+    ReadExecOutput(ReadExecOutputRequest),
+
     /// Daemon → worker notification that the host-wide locale changed.
     ///
     /// The daemon has already persisted it; the worker applies it to its own
@@ -592,6 +597,9 @@ pub enum WorkerToService {
     /// query against the daemon's ledger.
     ExecHeartbeat(ExecHeartbeatPayload),
 
+    /// Worker → daemon reply to [`ServiceToWorker::ReadExecOutput`].
+    ExecOutputRead(ExecOutputReadPayload),
+
     /// Worker → daemon: the PTY child is attached and ready for live I/O.
     ExecPtyOpened(desk_agent_protocol::exec_pty::PtyStreamOpened),
 
@@ -698,7 +706,10 @@ impl WorkerToService {
             Self::ExecutionCompleted(payload) => payload.connection_id.as_deref(),
             Self::ExecSpawnReport(payload) => payload.connection_id.as_deref(),
             Self::ExecHeartbeat(payload) => payload.connection_id.as_deref(),
-            Self::ExecPtyOpened(_) | Self::ExecPtyOutput(_) | Self::ExecPtyClosed(_) => None,
+            Self::ExecPtyOpened(_)
+            | Self::ExecPtyOutput(_)
+            | Self::ExecPtyClosed(_)
+            | Self::ExecOutputRead(_) => None,
             Self::LinuxAiInputEndpoint(_)
             | Self::ComputerTurnQuery(_)
             | Self::LocalFileRecoveryManaged(_)

@@ -1157,6 +1157,7 @@ mod platform {
                 containment: ExecContainmentSnapshot::default(),
                 snapshot_roots: Vec::new(),
                 sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
             };
             let registry = ExecRegistry::new();
             let (cancel, _registration) = registry.register(&generation);
@@ -1335,6 +1336,7 @@ mod platform {
                 containment: ExecContainmentSnapshot::default(),
                 snapshot_roots: Vec::new(),
                 sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
             }
         }
 

@@ -302,6 +302,7 @@ async fn exercise(stack_bytes: Option<usize>) {
                 "running",
                 &f.call.id,
                 &f.plan.action_request_id,
+                desk_agent_protocol::exec::ExecRunMode::Foreground,
             );
             running.turn_id = Some("turn-1".into());
             running.data_envelope = desk_diagnose_core::model_message_labels::named_envelope(
@@ -324,6 +325,7 @@ async fn exercise(stack_bytes: Option<usize>) {
                     &f.plan.execution_generation,
                     WorkKind::ComputerAction,
                 ),
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
             };
             session.finish_turn(
                 TurnState::Idle,

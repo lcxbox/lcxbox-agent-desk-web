@@ -41,7 +41,8 @@ impl ComputerExportContext {
             export_authorization_id: policy.export_authorization_id.clone(),
             context: desk_diagnose_core::command_completion::session_context(session),
             captured_at_unix_ms: completion.captured_at_unix_ms,
-            expires_at_unix_ms: completion.expires_at_unix_ms,
+            // `check` above refuses a background command without a window.
+            expires_at_unix_ms: completion.expires_at_unix_ms.ok_or_else(invalid)?,
         };
         if !policy
             .selected_source_tools
@@ -150,7 +151,7 @@ impl SignalCapabilityGrantStore {
                     )
                     .map_err(|_| invalid())?;
                 if export.captured_at_unix_ms != completion.captured_at_unix_ms
-                    || export.expires_at_unix_ms != completion.expires_at_unix_ms
+                    || Some(export.expires_at_unix_ms) != completion.expires_at_unix_ms
                     || export.context != completion.context
                 {
                     return Err(invalid());
