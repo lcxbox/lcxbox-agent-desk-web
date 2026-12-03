@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import AgentHistorySearch from './agent-history-search';
 import { selectOption } from '@/test-utils/select-option';
 vi.mock('./agent-retained-conversations', () => ({ AgentRetainedConversations: () => null }));
+vi.mock('./agent-background-services', () => ({ AgentBackgroundServices: () => null }));
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(module => module.reactI18nextMock()));
 const inputPolicy = vi.hoisted(() => ({ queryChars: 256, windowDays: 90 }));
 vi.mock('./agent-data-api', async importOriginal => ({

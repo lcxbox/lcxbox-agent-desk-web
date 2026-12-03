@@ -287,3 +287,14 @@ export async function getAgentProcessing(): Promise<import('@/services/types').A
     return value;
 }
 
+
+export function listBackgroundServices(): Promise<import('@/services/types').BackgroundServiceDto[]> {
+    return request('/api/my/ai-agent-session/background-services');
+}
+
+/** Stop one service on the command stop endpoint, resolved from its executing conversation. */
+export async function stopBackgroundService(service: import('@/services/types').BackgroundServiceDto): Promise<void> {
+    const body: import('@/services/types').AiAgentCommandCancelBody = { connection: '', session: service.sessionId,
+        exec_request_id: service.taskId, execution_generation: service.executionGeneration };
+    await request<boolean>('/api/my/ai-agent-session/command/cancel', body);
+}

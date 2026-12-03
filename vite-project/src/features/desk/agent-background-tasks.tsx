@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import type { AiAgentToolActivity } from './use-ai-agent-chat';
 import { formatLocalTime } from '@/lib/local-time';
+import { AgentRunDuration } from './agent-run-duration';
 
 export function AgentBackgroundTasks({ open, onOpenChange, commands, providers, tools,
     connected, canCancelProvider, cancelling, onCancel }: {
@@ -27,13 +28,15 @@ export function AgentBackgroundTasks({ open, onOpenChange, commands, providers, 
     const [error, setError] = useState<string | null>(null);
     // The list is built only while the sheet shows it, not on every page render.
     const tasks = !open ? [] : [
-        ...commands.map(task => ({ kind: 'command' as const, id: task.taskId, name: t('pages.aiAgent.tasks.command'),
+        ...commands.map(task => ({ kind: 'command' as const, id: task.taskId,
+            name: t(task.runInBackground ? 'pages.aiAgent.tasks.service' : 'pages.aiAgent.tasks.command'),
             deviceId: task.deviceId, state: task.state, updatedAt: task.updatedAt, reference: task.taskId,
-            result: task.result, truncated: task.resultTruncated, supportsCancel: connected })),
+            result: task.result, truncated: task.resultTruncated, supportsCancel: connected,
+            runningSince: task.runInBackground && task.state === 'running' ? task.dispatchedAt ?? null : null })),
         ...providers.map(task => ({ kind: 'provider' as const, id: task.taskId, name: task.toolName,
             deviceId: task.deviceId, state: task.state, updatedAt: task.updatedAt, reference: task.taskId,
             result: tools.find(tool => tool.callId === task.callId)?.output ?? null,
-            truncated: false, supportsCancel: canCancelProvider && task.supportsCancel })),
+            truncated: false, supportsCancel: canCancelProvider && task.supportsCancel, runningSince: null })),
     ].sort((a, b) => {
         const active = (state: string) => ['running', 'cancel_requested', 'outcome_unknown'].includes(state) ? 1 : 0;
         return active(b.state) - active(a.state) || b.updatedAt.localeCompare(a.updatedAt);
@@ -65,7 +68,9 @@ export function AgentBackgroundTasks({ open, onOpenChange, commands, providers, 
                     </div>
                     {task.deviceId && <p className="break-all text-xs text-muted-foreground">{task.deviceId}</p>}
                     <p className="break-all text-xs text-muted-foreground">{task.reference}</p>
-                    <p className="text-xs text-muted-foreground">{t('pages.aiAgent.backgroundUpdated', { time: formatLocalTime(task.updatedAt) })}</p>
+                    <p className="text-xs text-muted-foreground">{task.runningSince
+                        ? <AgentRunDuration since={task.runningSince} />
+                        : t('pages.aiAgent.backgroundUpdated', { time: formatLocalTime(task.updatedAt) })}</p>
                     {task.result != null ? <Disclosure title={<>{t('pages.aiAgent.tasks.result')}</>} summaryClassName="cursor-pointer text-sm">
 
                         <AgentCodeBlock text={task.result} />

@@ -84,17 +84,18 @@ pub(crate) async fn background_services(
         .await?;
     let mut services = Vec::with_capacity(rows.len());
     for row in rows {
-        let Some(session) = agent_session::Entity::find()
-            .filter(agent_session::Column::ConversationId.eq(&row.conversation_id))
-            .filter(agent_session::Column::ActorId.eq(actor))
-            .one(db)
-            .await?
-        else {
+        let stored = |conversation: String| {
+            agent_session::Entity::find()
+                .filter(agent_session::Column::ConversationId.eq(conversation))
+                .filter(agent_session::Column::ActorId.eq(actor))
+                .one(db)
+        };
+        let Some(session_row) = stored(row.conversation_id.clone()).await? else {
             continue;
         };
-        let Ok(session) =
-            desk_diagnose_core::session::PersistedAgentSession::decode_json(&session.state_json)
-        else {
+        let Ok(session) = desk_diagnose_core::session::PersistedAgentSession::decode_json(
+            &session_row.state_json,
+        ) else {
             continue;
         };
         let command = outbox::Entity::find()
@@ -115,12 +116,30 @@ pub(crate) async fn background_services(
             .current_oss_server(&row.target_device_id)
             .and_then(|host| host.model.peer.display_name.clone());
         let (navigation_session_id, workbench_id) = BackgroundServiceDto::navigation(&session);
+        let (navigation_conversation_id, navigation_device_id) = if navigation_session_id
+            == row.conversation_id
+        {
+            BackgroundServiceDto::conversation_target(&session, &session_row.device_id)
+        } else {
+            stored(navigation_session_id.clone())
+                .await?
+                .and_then(|root| {
+                    desk_diagnose_core::session::PersistedAgentSession::decode_json(
+                        &root.state_json,
+                    )
+                    .ok()
+                    .map(|state| BackgroundServiceDto::conversation_target(&state, &root.device_id))
+                })
+                .unwrap_or_default()
+        };
         services.push(BackgroundServiceDto {
             task_id: row.exec_request_id,
             execution_generation: row.execution_generation,
             session_id: row.conversation_id,
             navigation_session_id,
             workbench_id,
+            navigation_conversation_id,
+            navigation_device_id,
             device_id: row.target_device_id,
             device_name,
             command,
@@ -212,7 +231,7 @@ mod tests {
         let now = desk_agent_data_store::datetime::utc_now();
         let session = |conversation: &str, actor: &str, subagent_of: Option<&str>| {
             use desk_diagnose_core::session::PersistedAgentSession;
-            let state = match subagent_of {
+            let mut state = match subagent_of {
                 Some(root) => PersistedAgentSession::subagent_for_test(
                     conversation,
                     actor,
@@ -233,6 +252,9 @@ mod tests {
                     &now.to_rfc3339(),
                 ),
             };
+            if subagent_of.is_none() {
+                state.client_conversation_id = Some(format!("chat-{conversation}"));
+            }
             crate::entity::agent_session::ActiveModel {
                 conversation_id: Set(conversation.into()),
                 actor_id: Set(actor.into()),
@@ -299,6 +321,14 @@ mod tests {
                 ("child-service", "child", "main"),
             ]
         );
+        // A subagent's service opens its root conversation's page.
+        for service in &services {
+            assert_eq!(
+                service.navigation_conversation_id.as_deref(),
+                Some("chat-main")
+            );
+            assert_eq!(service.navigation_device_id.as_deref(), Some("device-1"));
+        }
         assert_eq!(services[0].execution_generation, "service-generation");
         assert_eq!(services[0].device_id, "device-1");
         assert_eq!(services[0].device_name, None);

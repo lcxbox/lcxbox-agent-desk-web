@@ -10,6 +10,7 @@ import { SelectItem } from '@/components/ui/select';
 import { SelectField } from '@/components/ui/select-field';
 import type { AgentHistorySearchRequest, AgentHistorySearchResult, AgentSourceKind } from '@/services/types';
 import { AgentRetainedConversations } from './agent-retained-conversations';
+import { AgentBackgroundServices } from './agent-background-services';
 import { AiAgentHubLayout } from './ai-agent-hub-layout';
 import { agentDataErrorKey, getAgentDataSettings, searchAgentHistory } from './agent-data-api';
 
@@ -87,6 +88,7 @@ export default function AgentHistorySearch() {
             </label>
             <Button type="submit" disabled={loading || !limits || Array.from(text).length > limits.queryChars}>{t(`${prefix}search`)}</Button>
         </form>
+        {!input && <AgentBackgroundServices />}
         {!input && <AgentRetainedConversations />}
         {loading && <p role="status">{t('pages.aiAgent.memory.loading')}</p>}
         {error && <p role="alert" className="text-destructive">{t(error)}</p>}
