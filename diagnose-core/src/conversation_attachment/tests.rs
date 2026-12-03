@@ -173,6 +173,28 @@ fn search_merges_context_preserves_crlf_and_binds_cursor() {
 }
 
 #[test]
+fn a_line_range_past_the_end_reports_the_stored_line_count() {
+    let content = "one\r\ntwo\r\nthree";
+    let meta = metadata("a", ContentKind::Text, content);
+    let mut req = request();
+    req.selection = ReadMode::Read {
+        start_line: Some(5),
+        end_line: Some(9),
+    };
+    let past = read_page(&meta, content.as_bytes(), &req).unwrap();
+    assert!(past.lines.is_empty());
+    assert_eq!(past.total_lines, 3);
+    req.selection = ReadMode::Read {
+        start_line: Some(3),
+        end_line: Some(9),
+    };
+    let last = read_page(&meta, content.as_bytes(), &req).unwrap();
+    assert_eq!(last.lines.len(), 1);
+    assert_eq!(last.lines[0].text, "three");
+    assert_eq!(last.total_lines, 3);
+}
+
+#[test]
 fn evicted_is_not_an_empty_search_and_no_hit_is_success() {
     let mut meta = metadata("a", ContentKind::Text, "hello");
     let mut req = request();
