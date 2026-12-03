@@ -23,6 +23,7 @@ import './agent-responsive.css';
 import { AgentSchedules } from './agent-schedules';
 import { AgentDocumentPreviews } from './agent-document-preview';
 import { AgentBackgroundTasks } from './agent-background-tasks';
+import { AgentRunningCommands } from './agent-running-commands';
 import { AgentSubagentApprovalNotice, AgentSubagents, AgentConversationTabs, type AgentSubagentPanel } from './agent-subagents';
 import { AgentStopConfirmation } from './agent-stop-confirmation';
 import { AgentComposerActions } from './agent-composer-actions';
@@ -1081,6 +1082,8 @@ export function AiAgentWorkspace({
                         </Button>
                     )}
                     </div>
+                    {!subagents.selected && <AgentRunningCommands key={`running:${permissionHistoryKey}`} commands={chat.commandTasks}
+                        tools={chat.tools} connected={isConnected} cancelling={chat.taskCancelling} onCancel={chat.cancelTask} />}
                     <form onSubmit={submit} className="agent-composer mx-auto w-full max-w-[840px] shrink-0 space-y-2 rounded-xl border bg-background p-3 shadow-sm">
 
 

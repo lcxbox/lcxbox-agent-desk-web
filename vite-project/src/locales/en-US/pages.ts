@@ -2015,6 +2015,7 @@ export default {
   'pages.aiAgent.tasks.result': 'View result',
   'pages.aiAgent.tasks.noResult': 'No result available yet.',
   'pages.aiAgent.tasks.cancel': 'Cancel task',
+  'pages.aiAgent.tasks.stopCommand': 'Stop {{command}}',
   'pages.aiAgent.tasks.cancelSent': 'Cancellation requested. Waiting for the task status to update.',
   'pages.aiAgent.tasks.cancelFailed': 'Cancellation failed. Refresh the status and try again.',
   'pages.aiAgent.tasks.offline': 'The device is disconnected. Reconnect to cancel command tasks.',

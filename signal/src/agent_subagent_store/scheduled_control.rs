@@ -162,7 +162,14 @@ pub(crate) async fn close_scheduled_group_on(
     .map_err(store_error)?
     {
         desk_diagnose_core::future::boxed(|| {
-            super::deletion::stop_subagent_on(txn, &child, TaskActor::SourceEnded, &key, now)
+            super::deletion::stop_subagent_on(
+                txn,
+                &child,
+                TaskActor::SourceEnded,
+                &key,
+                now,
+                super::native_cancel::Services::Stop,
+            )
         })
         .await?;
         closed += 1;

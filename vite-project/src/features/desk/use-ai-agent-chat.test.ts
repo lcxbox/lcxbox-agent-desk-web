@@ -360,6 +360,20 @@ describe('useAiAgentChat', () => {
             expect(result.current.canStop).toBe(expected);
         } finally { unmount(); }
     });
+    it.each([[true, false], [false, true]])('a running command with runInBackground=%s shows the stop control: %s', async (runInBackground, expected) => {
+        localStorage.setItem('ai-agent-conversation:service-stop', 'conversation');
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {
+            ...snapshotFields, sessionId: 'session', seq: 1, active: false, messages: [],
+            commandTasks: [{ taskId: 'command', callId: 'call', executionGeneration: 'generation', state: 'running',
+                updatedAt: 'now', runInBackground }],
+        } }) }));
+        const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'service-stop',
+            subscribe: () => () => undefined, sendMessage: () => 'request' }));
+        try {
+            await waitFor(() => expect(result.current.commandTasks).toHaveLength(1));
+            expect(result.current.canStop).toBe(expected);
+        } finally { unmount(); }
+    });
     it('clears a disconnected local turn when a newer idle snapshot settles it', async () => {
         vi.useFakeTimers();
         localStorage.setItem('ai-agent-conversation:recovered-stop', 'conversation');

@@ -232,7 +232,14 @@ impl SubAgentStore {
         if control.subagent_choice == Some(SubAgentStopChoice::IncludeSubAgents) {
             for child in &children {
                 let cancelled = desk_diagnose_core::future::boxed(|| {
-                    super::deletion::stop_subagent_on(&txn, child, TaskActor::Owner, scope.key, now)
+                    super::deletion::stop_subagent_on(
+                        &txn,
+                        child,
+                        TaskActor::Owner,
+                        scope.key,
+                        now,
+                        super::native_cancel::Services::Keep,
+                    )
                 })
                 .await?;
                 effects.cancel_request_ids.extend(cancelled);
@@ -450,6 +457,7 @@ async fn stop_native_parent_on(
             parent,
             scope.key,
             now.timestamp_millis(),
+            super::native_cancel::Services::Keep,
         )
         .await
     })

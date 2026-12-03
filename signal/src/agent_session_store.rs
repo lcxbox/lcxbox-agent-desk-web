@@ -1317,21 +1317,28 @@ impl SignalAgentSessionStore {
                     return Ok(EventAppend::AlreadyPresent);
                 }
             }
-            let retired = session.agent_role.is_main()
-                && input.is_some_and(|input| {
-                    let (input_revision, control_revision) = match input {
-                        CompletionInput::Command {
-                            input_revision,
-                            control_revision,
-                        } => (input_revision, Some(control_revision)),
-                        CompletionInput::Provider { input_revision } => (input_revision, None),
-                    };
-                    session.main_stopped
-                        || input_revision != session.input_revision
-                        || control_revision
-                            .is_some_and(|revision| revision != session.control_revision)
-                });
-            if retired && matches!(input, Some(CompletionInput::Command { .. })) {
+            let (input_revision, control_revision) = match input {
+                Some(CompletionInput::Command {
+                    input_revision,
+                    control_revision,
+                }) => (Some(input_revision), Some(control_revision)),
+                Some(CompletionInput::Provider { input_revision }) => (Some(input_revision), None),
+                None => (None, None),
+            };
+            // The owner stopped the request: a command's result is only archived.
+            let stopped = session.agent_role.is_main()
+                && input.is_some()
+                && (session.main_stopped
+                    || control_revision
+                        .is_some_and(|revision| revision != session.control_revision));
+            // A newer owner input does not drop a command's result: the owner
+            // may talk while it runs, and its result joins the conversation
+            // after the turn running then. Only the original request's own
+            // follow-up is retired with it.
+            let retired = stopped
+                || (session.agent_role.is_main()
+                    && input_revision.is_some_and(|revision| revision != session.input_revision));
+            if stopped && matches!(input, Some(CompletionInput::Command { .. })) {
                 let action = desk_diagnose_core::session::ActionIdentity::new(
                     work_id,
                     background_task_id,
@@ -5795,6 +5802,82 @@ mod tests {
                 .unwrap(),
             EventAppend::Busy
         );
+    }
+
+    /// The owner may talk while a command runs: the next turn starts with the
+    /// command still running, its result waits until that turn ends and then
+    /// joins the conversation. Only the original request's own follow-up is
+    /// retired by the newer input. A stop archives the result instead.
+    #[tokio::test]
+    async fn a_command_result_waits_for_a_newer_turn_and_then_joins_the_conversation() {
+        for stopped in [false, true] {
+            let store = store().await;
+            let mut session = store.claim_turn(claim("turn-1")).await.unwrap();
+            let original = (session.input_revision, session.control_revision);
+            session.execution_state = ExecutionState::Executing {
+                action: ActionIdentity::agent_exec(7, "task-1", "generation-1"),
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+            };
+            session.finish_turn(
+                TurnState::Idle,
+                desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            );
+            session.input_revision += 1;
+            if stopped {
+                session.control_revision += 1;
+            }
+            store.save(&mut session).await.unwrap();
+            let _newer = store.claim_turn(claim("turn-2")).await.unwrap();
+            let deliver = || {
+                store.deliver_work_completion_with_envelope(
+                    "conversation-1",
+                    7,
+                    WorkKind::AgentExec,
+                    "event-1",
+                    "generation-1",
+                    "call-1",
+                    "task-1",
+                    "done",
+                    None,
+                    desk_diagnose_core::seam::ToolOutputFormat::Text,
+                    Some(CompletionInput::Command {
+                        input_revision: original.0,
+                        control_revision: original.1,
+                    }),
+                    "2026-01-01T00:00:00Z",
+                )
+            };
+            assert_eq!(deliver().await.unwrap(), EventAppend::Busy);
+            let row = find(&store.db, "conversation-1").await.unwrap().unwrap();
+            let mut current: PersistedAgentSession = serde_json::from_str(&row.state_json).unwrap();
+            current.version = row.version;
+            assert!(current.turn_state.is_active());
+            assert!(
+                !current
+                    .conversation
+                    .iter()
+                    .any(|m| m.message_id == "event-1")
+            );
+            current.finish_turn(
+                TurnState::Idle,
+                desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            );
+            store.save(&mut current).await.unwrap();
+
+            deliver().await.unwrap();
+            let row = find(&store.db, "conversation-1").await.unwrap().unwrap();
+            let saved: PersistedAgentSession = serde_json::from_str(&row.state_json).unwrap();
+            assert!(matches!(saved.execution_state, ExecutionState::None));
+            assert!(saved.pending_auto_triggers.is_empty());
+            assert_eq!(
+                saved
+                    .conversation
+                    .iter()
+                    .any(|message| message.message_id == "event-1" && message.text == "done"),
+                !stopped,
+                "stopped={stopped}"
+            );
+        }
     }
 
     #[tokio::test]

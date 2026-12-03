@@ -33,6 +33,43 @@ pub(crate) fn run_mode_value(run_mode: ExecRunMode) -> &'static str {
     }
 }
 
+/// The dispatch generations of a conversation's running commands, or of its
+/// running background services only. A command whose outcome became unknown is
+/// no longer running.
+pub(crate) fn running_commands(
+    conversation: &str,
+    services_only: bool,
+) -> sea_orm::sea_query::SelectStatement {
+    use sea_orm::QueryTrait;
+    let query = agent_exec_task::Entity::find()
+        .select_only()
+        .column(agent_exec_task::Column::ExecutionGeneration)
+        .filter(agent_exec_task::Column::ConversationId.eq(conversation))
+        .filter(agent_exec_task::Column::Status.is_in([STATUS_DISPATCHING, STATUS_RUNNING]));
+    if services_only {
+        query.filter(agent_exec_task::Column::RunMode.eq(RUN_MODE_BACKGROUND))
+    } else {
+        query
+    }
+    .into_query()
+}
+
+/// The work items of the commands [`running_commands`] selects.
+pub(crate) fn running_command_work(
+    conversation: &str,
+    services_only: bool,
+) -> sea_orm::sea_query::SelectStatement {
+    use crate::entity::agent_capability_dispatch_outbox as dispatch;
+    use sea_orm::QueryTrait;
+    dispatch::Entity::find()
+        .select_only()
+        .column(dispatch::Column::WorkId)
+        .filter(
+            dispatch::Column::DispatchId.in_subquery(running_commands(conversation, services_only)),
+        )
+        .into_query()
+}
+
 /// The run mode a task was dispatched with.
 pub(crate) fn run_mode(task: &agent_exec_task::Model) -> ExecRunMode {
     if task.run_mode == RUN_MODE_BACKGROUND {

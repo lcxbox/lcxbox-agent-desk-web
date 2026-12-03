@@ -2012,6 +2012,7 @@ export default {
   'pages.aiAgent.tasks.result': '查看结果',
   'pages.aiAgent.tasks.noResult': '暂无可显示的结果。',
   'pages.aiAgent.tasks.cancel': '取消任务',
+  'pages.aiAgent.tasks.stopCommand': '停止 {{command}}',
   'pages.aiAgent.tasks.cancelSent': '已发送取消请求，请等待任务状态更新。',
   'pages.aiAgent.tasks.cancelFailed': '取消请求未成功，请刷新状态后重试。',
   'pages.aiAgent.tasks.offline': '设备未连接，命令任务需连接设备后才能取消。',

@@ -6,6 +6,16 @@ use crate::entity::{
 };
 use sea_orm::ActiveModelTrait;
 
+/// Whether a stop also ends the conversation's running background services.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Services {
+    /// An owner stop ends the current work; resident services keep running
+    /// until they are stopped one by one.
+    Keep,
+    /// Deleting the conversation or ending its source ends them too.
+    Stop,
+}
+
 pub(crate) async fn cancel_native_actions_on<
     C: ConnectionTrait + crate::config::ConfigConnection,
 >(
@@ -13,6 +23,7 @@ pub(crate) async fn cancel_native_actions_on<
     session: &PersistedAgentSession,
     operation: &str,
     now_ms: i64,
+    services: Services,
 ) -> Result<(), DbErr> {
     desk_agent_data_store::issue_reply::lifecycle::cancel_request_on(
         txn,
@@ -34,6 +45,7 @@ pub(crate) async fn cancel_native_actions_on<
         &session.device_id,
         operation,
         now_ms,
+        services,
     )
     .await
 }
@@ -47,12 +59,19 @@ pub(crate) async fn cancel_native_actions_for_subject_on<
     device: &str,
     operation: &str,
     now_ms: i64,
+    services: Services,
 ) -> Result<(), DbErr> {
     let now =
         sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now_ms).ok_or_else(|| invalid())?;
     let rows = work::Entity::find()
         .filter(work::Column::ConversationId.eq(conversation))
         .filter(work::Column::ActorId.eq(actor));
+    let rows = match services {
+        Services::Keep => rows.filter(work::Column::Id.not_in_subquery(
+            crate::agent_exec_store::running_command_work(conversation, true),
+        )),
+        Services::Stop => rows,
+    };
     let rows = if device.is_empty() {
         rows
     } else {
@@ -105,8 +124,14 @@ pub(crate) async fn cancel_native_actions_for_subject_on<
         active.cancel_generation = Set(generation);
         active.update(txn).await?;
     }
-    let commands = command::Entity::find()
-        .filter(command::Column::ConversationId.eq(conversation))
+    let commands = command::Entity::find().filter(command::Column::ConversationId.eq(conversation));
+    let commands = match services {
+        Services::Keep => commands.filter(command::Column::ExecutionGeneration.not_in_subquery(
+            crate::agent_exec_store::running_commands(conversation, true),
+        )),
+        Services::Stop => commands,
+    };
+    let commands = commands
         .filter(command::Column::Status.is_in(["dispatching", "running", "unknown"]))
         .filter(command::Column::CancelRequestedAt.is_null())
         .order_by_asc(command::Column::Id)
