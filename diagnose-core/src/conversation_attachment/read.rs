@@ -52,6 +52,9 @@ pub struct ReadPage {
     pub body_bytes: usize,
     pub has_more: bool,
     pub cursor: Option<String>,
+    /// Lines in the stored attachment, so an empty page of a line range past
+    /// the end is told apart from an unreadable attachment.
+    pub total_lines: usize,
     pub storage_truncated: bool,
     pub json_fragment: bool,
 }
@@ -180,6 +183,7 @@ pub(crate) fn read_verified_page(
         body_bytes: 0,
         has_more: false,
         cursor: None,
+        total_lines: lines.len(),
         storage_truncated: metadata.storage_truncated,
         json_fragment: metadata.kind == ContentKind::Json,
     };
