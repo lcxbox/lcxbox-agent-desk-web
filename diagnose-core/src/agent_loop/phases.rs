@@ -1521,7 +1521,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         &mut state.compression_attempted,
                         &mut state.pressure_release_step,
                         &request,
-                        authority.as_ref(),
                         sink,
                     )
                 })

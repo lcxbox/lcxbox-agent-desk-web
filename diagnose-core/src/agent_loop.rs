@@ -1736,11 +1736,9 @@ async fn prepare_model_context(
     compression_attempted: &mut HashSet<String>,
     pressure_release_step: &mut Option<u32>,
     template: &ModelRequest,
-    authority: Option<&crate::grant_disclosure::GrantDisclosureSnapshot>,
     sink: &mut dyn TurnSink,
 ) -> Result<Option<crate::model_context::ModelContextView>, AgentError> {
     let mut planning_policy = pinned_context.clone();
-    let authority_observed_at = authority.map(|_| current_unix_ms(deps.clock)).transpose()?;
     let options = deps.model.context_planning_options();
     let mut last_over_budget: Option<crate::model_preparation::ModelRequestPreparation> = None;
     let mut planning_snapshots = HashSet::new();
@@ -1818,18 +1816,6 @@ async fn prepare_model_context(
             return Err(report_context_compression_failure(
                 deps.model,
                 crate::seam::ContextCompressionFailureKind::ProtectedStateTooLarge,
-                None,
-                None,
-            )
-            .await);
-        }
-        if planning_policy.strategy
-            == crate::model_context::ContextManagementStrategy::CheckpointSummary
-            && !lease_is_current(deps).await
-        {
-            return Err(report_context_compression_failure(
-                deps.model,
-                crate::seam::ContextCompressionFailureKind::StaleContext,
                 None,
                 None,
             )
@@ -1925,27 +1911,6 @@ async fn prepare_model_context(
             Err(error) => return Err(model_context_error(error)),
         };
 
-        if !matches!(
-            &plan,
-            crate::model_context::ContextBuildPlan::NeedsFloorReconciliation(_)
-        ) && let Some(policy) = deps.model.model_egress_policy()?
-            && crate::model_context::authorize_context_checkpoint(
-                &policy,
-                &compatible_state,
-                &planning_policy.key(),
-                &session.model_conversation(),
-            )
-            .is_err()
-        {
-            return Err(report_context_compression_failure(
-                deps.model,
-                crate::seam::ContextCompressionFailureKind::StaleContext,
-                None,
-                None,
-            )
-            .await);
-        }
-
         match plan {
             crate::model_context::ContextBuildPlan::Ready(ready) => {
                 let candidate = assemble_context_request(template, &ready.view, session)?;
@@ -1998,26 +1963,12 @@ async fn prepare_model_context(
                         (deps.clock)(),
                     );
                 }
-                if changed || floor_advanced {
-                    if planning_policy.strategy
-                        == crate::model_context::ContextManagementStrategy::CheckpointSummary
-                        && !lease_is_current(deps).await
-                    {
-                        session.model_context_state = previous_state;
-                        session.context_notices = previous_notices;
-                        return Err(report_context_compression_failure(
-                            deps.model,
-                            crate::seam::ContextCompressionFailureKind::StaleContext,
-                            None,
-                            None,
-                        )
-                        .await);
-                    }
-                    if let Err(error) = deps.session_seam.save(session).await {
-                        session.model_context_state = previous_state;
-                        session.context_notices = previous_notices;
-                        return Err(error);
-                    }
+                if (changed || floor_advanced)
+                    && let Err(error) = deps.session_seam.save(session).await
+                {
+                    session.model_context_state = previous_state;
+                    session.context_notices = previous_notices;
+                    return Err(error);
                 }
                 if floor_advanced {
                     if ready.view.notice_kind == crate::model_context::ContextNoticeKind::Trimmed {
@@ -2032,66 +1983,16 @@ async fn prepare_model_context(
             crate::model_context::ContextBuildPlan::NeedsFloorReconciliation(plan) => {
                 let previous_state = session.model_context_state.clone();
                 let previous_notices = session.context_notices.clone();
-                session.model_context_state = match crate::model_context::apply_floor_reconciliation(
-                    &plan,
-                    &compatible_state,
-                ) {
-                    Ok(state) => state,
-                    Err(error) => {
-                        let kind = compression_failure_for_context_error(&error);
-                        return Err(report_context_compression_failure(
-                            deps.model, kind, None, None,
-                        )
-                        .await);
-                    }
-                };
-                let policy_key = planning_policy.key();
-                let previous_entry = previous_state
-                    .entries
-                    .iter()
-                    .find(|entry| entry.policy_key == policy_key);
-                let next_entry = session
-                    .model_context_state
-                    .entries
-                    .iter()
-                    .find(|entry| entry.policy_key == policy_key);
-                if previous_entry
-                    .zip(next_entry)
-                    .is_some_and(|(before, after)| {
-                        before.floor_group_head_message_id == after.floor_group_head_message_id
-                            && before.floor_after_group_head_message_id
-                                == after.floor_after_group_head_message_id
-                            && before.checkpoint == after.checkpoint
-                    })
-                {
-                    session.model_context_state = previous_state;
-                    return Err(report_context_compression_failure(
-                        deps.model,
-                        crate::seam::ContextCompressionFailureKind::StaleContext,
-                        None,
-                        None,
-                    )
-                    .await);
-                }
+                // A reconciliation that changes nothing repeats this planning
+                // snapshot, which the loop guard above rejects.
+                session.model_context_state = plan.next_state.clone();
                 session.record_context_notice(
                     crate::model_context::ContextNotice::adjusted(turn_id, plan.notice_kind),
                     (deps.clock)(),
                 );
-                if !lease_is_current(deps).await {
+                if deps.session_seam.save(session).await.is_err() {
                     session.model_context_state = previous_state;
                     session.context_notices = previous_notices;
-                    return Err(report_context_compression_failure(
-                        deps.model,
-                        crate::seam::ContextCompressionFailureKind::StaleContext,
-                        None,
-                        None,
-                    )
-                    .await);
-                }
-                if let Err(error) = deps.session_seam.save(session).await {
-                    session.model_context_state = previous_state;
-                    session.context_notices = previous_notices;
-                    let _ = error;
                     return Err(report_context_compression_failure(
                         deps.model,
                         crate::seam::ContextCompressionFailureKind::StaleContext,
@@ -2127,10 +2028,8 @@ async fn prepare_model_context(
                         pinned_context,
                         compression_attempted,
                         template,
-                        authority,
                         sink,
                         &planning_policy,
-                        authority_observed_at,
                         configuration_changed,
                         thinking_bound,
                         plan,

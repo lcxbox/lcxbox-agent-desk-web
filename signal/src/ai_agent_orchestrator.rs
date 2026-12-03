@@ -4529,7 +4529,7 @@ expected_revision: 0, summary_max_output_tokens: 4096, strategy: desk_signal_fac
             .unwrap();
         let mut summary = parse_validated_context_summary(&turn.text, &plan, provenance).unwrap();
         bind_context_summary_lineage(&policy, &mut summary, &turn, &input).unwrap();
-        let (next, _) =
+        let (next, _, _) =
             apply_validated_checkpoint(&plan, summary, &conversation, &state, 7).unwrap();
         let restored: ModelContextState =
             serde_json::from_str(&serde_json::to_string(&next).unwrap()).unwrap();

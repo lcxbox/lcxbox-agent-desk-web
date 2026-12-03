@@ -396,19 +396,32 @@ async fn approval_recovery_can_compress_without_reasking_or_losing_exact_argumen
     run_permission_compaction_case(0).await;
 }
 
+/// Revocation here only changes the grant, as in the OSS host. Manager
+/// revocation also advances the session version, so its conditional save
+/// rejects the checkpoint there (covered by the Manager permission store).
 #[tokio::test]
-async fn revocation_during_compression_does_not_publish_the_stale_candidate_or_execute() {
+async fn revocation_during_compression_commits_the_summary_but_never_executes_the_grant() {
     run_permission_compaction_case(1).await;
 }
 
 #[tokio::test]
-async fn expiry_during_compression_keeps_the_original_floor_and_does_not_execute() {
+async fn expiry_during_compression_commits_the_summary_but_never_executes_the_grant() {
     run_permission_compaction_case(2).await;
 }
 
 #[tokio::test]
 async fn new_owner_input_during_compression_cannot_be_overwritten_by_the_old_candidate() {
     run_permission_compaction_case(3).await;
+}
+
+#[tokio::test]
+async fn a_takeover_during_compression_keeps_the_new_holder_and_rejects_the_candidate() {
+    run_permission_compaction_case(4).await;
+}
+
+#[tokio::test]
+async fn an_unrelated_spent_grant_expiring_during_compression_does_not_stop_the_turn() {
+    run_permission_compaction_case(5).await;
 }
 
 async fn run_permission_compaction_case(mutation: u8) {
@@ -553,7 +566,19 @@ async fn run_permission_compaction_case(mutation: u8) {
             reads: std::cell::Cell::new(0),
         },
     };
+    if mutation == 5 {
+        // An earlier one-shot grant, already used, whose lifetime ends while
+        // the summary request is in flight.
+        let mut spent = tools.snapshot.borrow().grants[0].clone();
+        spent.grant_id = "spent-earlier".into();
+        spent.remaining_uses = 0;
+        spent.canonical_input_digest_sha256 = Some("b".repeat(64));
+        spent.expires_at_unix_ms = 600;
+        tools.snapshot.borrow_mut().grants.push(spent);
+    }
     let expired = std::cell::Cell::new(false);
+    let advanced = std::cell::Cell::new(false);
+    let new_holder_token = std::cell::Cell::new(0u64);
     let change_during_summary = || match mutation {
         1 => {
             let mut state = tools.snapshot.borrow_mut();
@@ -561,7 +586,34 @@ async fn run_permission_compaction_case(mutation: u8) {
             state.grants[0].revoked_reason = Some("owner".into());
         }
         2 => expired.set(true),
-        3 => *session.latest_revision.borrow_mut() = Some(2),
+        3 => {
+            // The owner's newer input is written to the row, advancing its
+            // version and input revision.
+            let mut slot = session.inner.borrow_mut();
+            let stored = slot.as_mut().unwrap();
+            stored.conversation.push(ChatMessage::text(
+                "newer-owner-input",
+                ChatRole::User,
+                "Stop and do something else",
+            ));
+            stored.input_revision += 1;
+            stored.version += 1;
+            *session.latest_revision.borrow_mut() = Some(stored.input_revision);
+        }
+        4 => {
+            // Another holder takes the session over with a new lease token.
+            let mut slot = session.inner.borrow_mut();
+            let stored = slot.as_mut().unwrap();
+            stored.lease_token += 1;
+            stored.version += 1;
+            new_holder_token.set(stored.lease_token);
+            stored.conversation.push(ChatMessage::text(
+                "new-holder-message",
+                ChatRole::Assistant,
+                "Written by the new holder",
+            ));
+        }
+        5 => advanced.set(true),
         _ => {}
     };
     let model = RebuildingModel {
@@ -596,6 +648,8 @@ async fn run_permission_compaction_case(mutation: u8) {
     let clock = || {
         if expired.get() {
             "2099-01-01T00:00:00Z"
+        } else if advanced.get() {
+            "1970-01-01T00:00:00.700Z"
         } else {
             "1970-01-01T00:00:00.500Z"
         }
@@ -613,36 +667,73 @@ async fn run_permission_compaction_case(mutation: u8) {
     claim.trigger_origin = crate::session::TriggerOrigin::PermissionDecision;
     let outcome =
         resume_agent_turn_after_permission(&dependencies, claim, bridge, &mut NullTurnSink).await;
-    if mutation != 0 {
-        if mutation == 3 {
-            assert!(matches!(outcome, Ok(LoopOutcome::Superseded { .. })));
-        } else {
-            assert!(outcome.is_err());
+    let summaries = model
+        .requests
+        .borrow()
+        .iter()
+        .filter(|request| {
+            request.use_case == crate::model_profile::ModelUseCase::ContextCompression
+        })
+        .count();
+    let checkpointed = session
+        .inner
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .model_context_state
+        .entries
+        .iter()
+        .any(|entry| entry.checkpoint.is_some());
+    if matches!(mutation, 1..=4) {
+        match mutation {
+            1 | 2 => {
+                // The summary does not depend on grants: it is committed, and
+                // the revoked or expired grant still authorizes nothing.
+                assert!(
+                    !matches!(&outcome, Err(error) if error.message.contains("stale_context")),
+                    "{outcome:?}"
+                );
+                assert!(checkpointed);
+            }
+            3 => {
+                assert!(matches!(outcome, Ok(LoopOutcome::Superseded { .. })));
+                assert!(!checkpointed);
+                assert!(
+                    session
+                        .inner
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .conversation
+                        .iter()
+                        .any(|message| message.message_id == "newer-owner-input")
+                );
+            }
+            _ => {
+                assert_eq!(
+                    outcome.unwrap_err().message,
+                    "model context compression failed: stale_context"
+                );
+                assert!(!checkpointed);
+                let stored = session.inner.borrow();
+                let stored = stored.as_ref().unwrap();
+                assert_eq!(stored.lease_token, new_holder_token.get());
+                assert!(
+                    stored
+                        .conversation
+                        .iter()
+                        .any(|message| message.message_id == "new-holder-message")
+                );
+            }
         }
         assert_eq!(tools.reads.get(), 0);
-        assert!(
-            session
-                .inner
-                .borrow()
-                .as_ref()
-                .unwrap()
-                .model_context_state
-                .entries
-                .iter()
-                .all(|entry| entry.checkpoint.is_none())
-        );
-        assert_eq!(
-            model
-                .requests
-                .borrow()
-                .iter()
-                .filter(|request| request.use_case
-                    == crate::model_profile::ModelUseCase::ContextCompression)
-                .count(),
-            1
-        );
+        assert_eq!(summaries, 1);
         assert_eq!(tools.snapshot.borrow().grants[0].remaining_uses, 1);
         return;
+    }
+    if mutation == 5 {
+        assert_eq!(summaries, 1);
+        assert!(checkpointed);
     }
     assert_eq!(outcome.unwrap(), LoopOutcome::Answered("done".into()));
     assert_eq!(tools.reads.get(), 1);

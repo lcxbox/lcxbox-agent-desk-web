@@ -1,4 +1,5 @@
-//! Provider compression and fenced checkpoint acceptance.
+//! Provider compression and checkpoint acceptance under the host's
+//! conditional session save.
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -9,10 +10,8 @@ pub(super) async fn apply_checkpoint(
     pinned_context: &mut crate::model_context::PinnedContextPolicy,
     compression_attempted: &mut HashSet<String>,
     template: &ModelRequest,
-    authority: Option<&crate::grant_disclosure::GrantDisclosureSnapshot>,
     sink: &mut dyn TurnSink,
     planning_policy: &crate::model_context::PinnedContextPolicy,
-    authority_observed_at: Option<u64>,
     configuration_changed: bool,
     thinking_bound: bool,
     plan: Box<crate::model_context::CompressionPlan>,
@@ -30,6 +29,18 @@ pub(super) async fn apply_checkpoint(
             error_code: Some(desk_utils::error::DeskErrorCode::AI_CONTEXT_ITEM_TOO_LARGE.code()) });
     }
     use crate::seam::ContextCompressionFailureKind as FailureKind;
+    // A turn whose lease is already known to be lost sends no paid summary
+    // request. Later session changes are decided by the host's conditional
+    // save of the checkpoint.
+    if !lease_is_current(deps).await {
+        return Err(report_context_compression_failure(
+            deps.model,
+            FailureKind::StaleContext,
+            None,
+            None,
+        )
+        .await);
+    }
 
     let audit_context = compression_audit_context(&plan, &deps.content_safety);
     let compression_identity = format!(
@@ -201,21 +212,9 @@ pub(super) async fn apply_checkpoint(
         .await);
     }
     let created_at = (deps.clock)();
-    let provenance = match deps
+    let provenance = deps
         .model
-        .context_compression_provenance(turn_id, &created_at)
-    {
-        Ok(provenance) => provenance,
-        Err(_) => {
-            return Err(report_context_compression_failure(
-                deps.model,
-                FailureKind::StaleContext,
-                Some(audit_context),
-                Some(compression_usage),
-            )
-            .await);
-        }
-    };
+        .context_compression_provenance(turn_id, &created_at)?;
     let mut validated = match crate::model_context::parse_validated_context_summary(
         &turn.text, &plan, provenance,
     ) {
@@ -290,96 +289,27 @@ pub(super) async fn apply_checkpoint(
             .await);
         }
     }
-    if !lease_is_current(deps).await {
-        return Err(report_context_compression_failure(
-            deps.model,
-            FailureKind::StaleContext,
-            Some(audit_context),
-            Some(compression_usage),
-        )
-        .await);
-    }
-    // Content review may wait on another service. Recheck expiry
-    // immediately before applying the checkpoint, without extending
-    // the accepted model output's retention boundary.
-    if let Some(input) = &authorized_input {
-        let policy = deps.model.model_egress_policy()?;
-        if policy.as_ref().is_none_or(|policy| {
-            crate::model_context::bind_context_summary_lineage(policy, &mut validated, &turn, input)
-                .is_err()
-        }) {
-            return Err(report_context_compression_failure(
-                deps.model,
-                FailureKind::StaleContext,
-                Some(audit_context),
-                Some(compression_usage),
-            )
-            .await);
-        }
-    }
     let generation = plan.generation;
     let covered_message_count = plan.covered_message_count;
-    let (next_state, view) = match crate::model_context::apply_validated_checkpoint(
-        &plan,
-        validated,
-        &session.model_conversation(),
-        compatible_state,
-        session.version,
-    ) {
-        Ok(value) => value,
-        Err(_) => {
-            return Err(report_context_compression_failure(
-                deps.model,
-                FailureKind::StaleContext,
-                Some(audit_context),
-                Some(compression_usage),
-            )
-            .await);
-        }
-    };
-    let final_context_cost: Result<u64, ()> =
-        view.messages.iter().try_fold(0u64, |sum, message| {
-            let cost = u64::try_from(crate::trim::model_context_cost(message)).map_err(|_| ())?;
-            sum.checked_add(cost).ok_or(())
-        });
-    let final_context_cost = match final_context_cost {
-        Ok(cost) => cost,
-        Err(()) => {
-            return Err(report_context_compression_failure(
-                deps.model,
-                FailureKind::InputTooLarge,
-                Some(audit_context),
-                Some(compression_usage),
-            )
-            .await);
-        }
-    };
-    let candidate_now = authority
-        .map(|_| current_unix_ms(deps.clock))
-        .transpose()?
-        .unwrap_or(0);
-    let authority_expired = authority.is_some_and(|snapshot| {
-        snapshot.grants.iter().any(|grant| {
-            authority_observed_at.is_some_and(|observed| grant.expires_at_unix_ms > observed)
-                && grant.expires_at_unix_ms <= candidate_now
-        })
-    });
-    if input_revision_advanced(deps, session).await?.is_some()
-        || authority_expired
-        || if let Some(expected) = authority {
-            deps.tools.current_grant_disclosure().await?.as_ref() != Some(expected)
-        } else {
-            false
-        }
-    {
-        return Err(report_context_compression_failure(
-            deps.model,
-            FailureKind::StaleContext,
-            Some(audit_context),
-            Some(compression_usage),
-        )
-        .await);
-    }
+    let (next_state, view, final_context_cost) =
+        match crate::model_context::apply_validated_checkpoint(
+            &plan,
+            validated,
+            &session.model_conversation(),
+            compatible_state,
+            session.version,
+        ) {
+            Ok(value) => value,
+            Err(_) => {
+                return Err(report_context_compression_failure(
+                    deps.model,
+                    FailureKind::StaleContext,
+                    Some(audit_context),
+                    Some(compression_usage),
+                )
+                .await);
+            }
+        };
     let candidate_check = assemble_context_request(template, &view, session).and_then(|request| {
         if let Some(prepared) = deps.model.prepare_request(&request)? {
             prepared.require_fit()?;
@@ -423,25 +353,14 @@ pub(super) async fn apply_checkpoint(
         crate::model_context::ContextNotice::compacted(turn_id, generation, covered_message_count),
         (deps.clock)(),
     );
-    if !lease_is_current(deps).await {
+    // The host's conditional save decides every concurrent session change
+    // (new input, takeover, a host write such as Manager grant revocation).
+    // The caller classifies a newer input as superseded.
+    if deps.session_seam.save(session).await.is_err() {
         session.model_context_state = previous_state;
         session.ui_references = previous_references;
         session.context_notices = previous_notices;
         session.latest_model_context = previous_observation;
-        return Err(report_context_compression_failure(
-            deps.model,
-            FailureKind::StaleContext,
-            Some(audit_context),
-            Some(compression_usage),
-        )
-        .await);
-    }
-    if let Err(error) = deps.session_seam.save(session).await {
-        session.model_context_state = previous_state;
-        session.ui_references = previous_references;
-        session.context_notices = previous_notices;
-        session.latest_model_context = previous_observation;
-        let _ = error;
         return Err(report_context_compression_failure(
             deps.model,
             FailureKind::StaleContext,

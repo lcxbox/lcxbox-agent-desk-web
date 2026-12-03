@@ -712,72 +712,18 @@ pub fn parse_validated_context_summary(
     })
 }
 
+/// Build the checkpoint and its model view from a plan computed in this
+/// process and a summary already validated against it. Concurrent session
+/// changes are decided by the host's conditional save, not here. Returns the
+/// view's total context cost along with the new state.
 pub fn apply_validated_checkpoint(
     plan: &CompressionPlan,
     validated: ValidatedContextSummary,
     conversation: &[ChatMessage],
     state: &ModelContextState,
     session_version: i64,
-) -> Result<(ModelContextState, ModelContextView), ModelContextError> {
-    if state != &plan.base_state || session_version != plan.base_session_version {
-        return Err(ModelContextError::StaleCompressionPlan);
-    }
-    // Re-run the pure planner from the exact base inputs instead of trusting the
-    // plan's own cached projection fields. This proves that the provider result is
-    // being applied to the same protected prefix, continuation lens, policy and
-    // cumulative coverage that produced the outbound request.
-    match plan_model_context_with_options(
-        conversation,
-        state,
-        &plan.policy,
-        &plan.protection,
-        session_version,
-        plan.planning_options,
-    ) {
-        Ok(ContextBuildPlan::NeedsCompression(rebuilt)) if rebuilt.as_ref() == plan => {}
-        _ => return Err(ModelContextError::StaleCompressionPlan),
-    }
+) -> Result<(ModelContextState, ModelContextView, u64), ModelContextError> {
     let groups = group_messages_for_policy(conversation, &plan.policy)?;
-    if plan.raw_suffix_group_index == 0 || plan.raw_suffix_group_index > groups.len() {
-        return Err(ModelContextError::StaleCompressionPlan);
-    }
-    let covered_start = groups
-        .iter()
-        .position(|group| conversation[group.start].message_id == plan.covered_from_message_id)
-        .ok_or(ModelContextError::StaleCompressionPlan)?;
-    let full = coverage_projection(
-        conversation,
-        &groups,
-        covered_start,
-        plan.raw_suffix_group_index,
-    )?;
-    if sha256_hex(&canonical_bytes(&full)?) != plan.covered_projection_sha256 {
-        return Err(ModelContextError::StaleCompressionPlan);
-    }
-    validate_summary(&validated.summary, plan)?;
-    validate_compressor_provenance(&validated.compressor, plan)?;
-    let canonical_summary = canonical_json(&validated.summary)?;
-    if let Some(lineage) = &validated.lineage {
-        validate_summary_lineage(lineage, &canonical_summary, conversation)?;
-        if lineage.sources != compression_source_bindings(plan, conversation)?
-            || lineage.derivations.last().is_none_or(|step| {
-                step.compressor != validated.compressor || step.generation != plan.generation
-            })
-        {
-            return Err(ModelContextError::StaleCompressionPlan);
-        }
-    }
-    let actual_summary_cost = u64::try_from(model_context_cost(&ChatMessage::context_summary(
-        "checkpoint:validated",
-        canonical_summary,
-    )))
-    .map_err(|_| ModelContextError::InvalidCheckpoint("summary cost overflow".into()))?;
-    if actual_summary_cost != validated.summary_model_context_cost {
-        return Err(ModelContextError::InvalidCheckpoint(
-            "summary context cost mismatch".into(),
-        ));
-    }
-
     let checkpoint = ContextCheckpoint::V1(ContextCheckpointV1 {
         generation: plan.generation,
         policy_key: plan.policy_key.clone(),
@@ -827,17 +773,9 @@ pub fn apply_validated_checkpoint(
             plan.policy.history_context_bytes()
         )));
     }
-    Ok((next_state, view))
-}
-
-pub fn apply_floor_reconciliation(
-    plan: &FloorReconciliationPlan,
-    state: &ModelContextState,
-) -> Result<ModelContextState, ModelContextError> {
-    if state != &plan.base_state {
-        return Err(ModelContextError::StaleCompressionPlan);
-    }
-    Ok(plan.next_state.clone())
+    let final_cost =
+        u64::try_from(final_cost).map_err(|_| ModelContextError::ContextCostOverflow)?;
+    Ok((next_state, view, final_cost))
 }
 
 pub fn compression_request_messages(plan: &CompressionPlan) -> Vec<ChatMessage> {
@@ -1172,22 +1110,6 @@ fn ensure_omitted_evidence(summary: &mut ContextSummaryV1, plan: &CompressionPla
     }
 }
 
-fn validate_compressor_provenance(
-    compressor: &CompressorProvenanceV1,
-    plan: &CompressionPlan,
-) -> Result<(), ModelContextError> {
-    if compressor.source_context_key != plan.policy.source_context_key.as_str()
-        || compressor.model_profile_revision != plan.policy.profile_revision
-        || compressor.prompt_version != CONTEXT_SUMMARY_PROMPT_VERSION
-        || compressor.schema_version != CONTEXT_SUMMARY_SCHEMA_VERSION
-    {
-        return Err(ModelContextError::InvalidCheckpoint(
-            "compressor provenance does not match the pinned plan".into(),
-        ));
-    }
-    validate_provenance_shape(compressor)
-}
-
 fn validate_provenance_shape(compressor: &CompressorProvenanceV1) -> Result<(), ModelContextError> {
     let is_sha256 =
         |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -1483,7 +1405,7 @@ pub fn compacted_history_for_test(
     };
     let validated =
         parse_validated_context_summary(summary_json, &plan, provenance).expect("test summary");
-    let (state, _) = apply_validated_checkpoint(
+    let (state, _, _) = apply_validated_checkpoint(
         &plan,
         validated,
         &conversation,
@@ -1690,7 +1612,7 @@ mod tests {
             provenance("turn"),
         )
         .unwrap();
-        let (_, view) = apply_validated_checkpoint(
+        let (_, view, _) = apply_validated_checkpoint(
             &plan,
             summary,
             &conversation,
@@ -1745,7 +1667,7 @@ mod tests {
         })
         .to_string();
         let validated = parse_validated_context_summary(&raw, &plan, provenance("turn")).unwrap();
-        let (mut state, _) = apply_validated_checkpoint(
+        let (mut state, _, _) = apply_validated_checkpoint(
             &plan,
             validated,
             &conversation,
@@ -1796,22 +1718,7 @@ mod tests {
         })
         .to_string();
         let validated = parse_validated_context_summary(&raw, &plan, provenance("turn-7")).unwrap();
-        let mut tampered_plan = plan.clone();
-        tampered_plan.input.summarize_prefix[0]
-            .text
-            .push_str(" tampered after provider dispatch");
-        tampered_plan.input_canonical_json = canonical_json(&tampered_plan.input).unwrap();
-        assert!(matches!(
-            apply_validated_checkpoint(
-                &tampered_plan,
-                validated.clone(),
-                &conversation,
-                &ModelContextState::default(),
-                7,
-            ),
-            Err(ModelContextError::StaleCompressionPlan)
-        ));
-        let (state, view) = apply_validated_checkpoint(
+        let (state, view, _) = apply_validated_checkpoint(
             &plan,
             validated,
             &conversation,
@@ -1927,7 +1834,7 @@ mod tests {
         })
         .to_string();
         let validated = parse_validated_context_summary(&raw, &plan, provenance("turn")).unwrap();
-        let (state, _) = apply_validated_checkpoint(
+        let (state, _, _) = apply_validated_checkpoint(
             &plan,
             validated,
             &conversation,
@@ -2009,7 +1916,7 @@ mod tests {
             provenance("turn-before-rollback"),
         )
         .unwrap();
-        let (checkpoint_state, _) = apply_validated_checkpoint(
+        let (checkpoint_state, _, _) = apply_validated_checkpoint(
             &checkpoint_plan,
             validated,
             &conversation,
@@ -2136,7 +2043,7 @@ mod tests {
             panic!("expected floor reconciliation");
         };
         assert_eq!(plan.discarded_through_message_id, "bad-tool");
-        let state = apply_floor_reconciliation(&plan, &ModelContextState::default()).unwrap();
+        let state = plan.next_state.clone();
         assert_eq!(
             state.entries[0].floor_group_head_message_id.as_deref(),
             Some("recent")
@@ -2327,7 +2234,7 @@ mod tests {
         assert!(validated.summary.omitted_evidence.iter().any(|fact| {
             fact.source_message_ids == ["old-image"] && fact.text.contains("was not reviewed")
         }));
-        let (state, _) = apply_validated_checkpoint(
+        let (state, _, _) = apply_validated_checkpoint(
             &plan,
             validated,
             &conversation,
@@ -2373,7 +2280,7 @@ mod tests {
                 .iter()
                 .any(|fact| fact.source_message_ids == ["old-a"])
         );
-        let (state, _) = apply_validated_checkpoint(
+        let (state, _, _) = apply_validated_checkpoint(
             &first_plan,
             first,
             &conversation,
@@ -2434,9 +2341,8 @@ mod tests {
             "generation two preserves the prior server-authored omission marker"
         );
 
-        let (state_two, _) =
-            apply_validated_checkpoint(&second_plan, second.clone(), &conversation, &state, 8)
-                .unwrap();
+        let (state_two, _, _) =
+            apply_validated_checkpoint(&second_plan, second, &conversation, &state, 8).unwrap();
         let mut third_conversation = conversation.clone();
         third_conversation.push(user("delta-3", 5000));
         third_conversation.push(user("current-3", 7000));
@@ -2456,12 +2362,19 @@ mod tests {
         assert!(third_plan.input.prior_checkpoint.is_some());
 
         // Change an already-covered generation-one message while leaving the
-        // generation-two delta untouched. Both the full history and cumulative
-        // covered projection are bound by the plan, so apply must reject it.
+        // generation-two delta untouched. The persisted generation-two
+        // checkpoint binds the cumulative covered projection, so reusing it
+        // against the changed history is rejected.
         conversation[0].text.push_str("mutated");
         assert!(matches!(
-            apply_validated_checkpoint(&second_plan, second, &conversation, &state, 8),
-            Err(ModelContextError::StaleCompressionPlan)
+            plan_model_context(
+                &conversation,
+                &state_two,
+                &policy(),
+                &ContextProtectionSet::default(),
+                9,
+            ),
+            Err(ModelContextError::InvalidCheckpoint(_))
         ));
     }
 
@@ -2561,7 +2474,7 @@ mod tests {
             let mut compressor = provenance(&format!("turn-{generation}"));
             compressor.provider_call_key = format!("{generation:064x}");
             let validated = parse_validated_context_summary(&raw, &plan, compressor).unwrap();
-            let (next_state, view) = apply_validated_checkpoint(
+            let (next_state, view, _) = apply_validated_checkpoint(
                 &plan,
                 validated,
                 &conversation,
@@ -2665,7 +2578,7 @@ mod tests {
             panic!("expected discard-only reconciliation for an early oversized group");
         };
         assert_eq!(plan.discarded_through_message_id, "oversized-old");
-        let state = apply_floor_reconciliation(&plan, &ModelContextState::default()).unwrap();
+        let state = plan.next_state.clone();
         let ContextBuildPlan::Ready(ready) = plan_model_context(
             &conversation,
             &state,
