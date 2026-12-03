@@ -24,6 +24,8 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use crate::worker::exec::ExecCancel;
+use crate::worker::exec_output::ExecOutputBuffer;
+use desk_agent_protocol::exec_lifecycle::ExecOutputTail;
 use desk_agent_protocol::exec_pty::{PtyCloseReason, PtyInputFrame, PtyResizeFrame};
 use portable_pty::{MasterPty, PtySize};
 
@@ -32,6 +34,10 @@ use portable_pty::{MasterPty, PtySize};
 pub struct ExecRegistry {
     running: Arc<Mutex<HashMap<String, ExecCancel>>>,
     pty: Arc<Mutex<HashMap<String, PtyControl>>>,
+    /// The readable output of each running background execution.
+    outputs: Arc<Mutex<HashMap<String, Arc<ExecOutputBuffer>>>>,
+    /// Woken whenever an execution deregisters.
+    deregistered: Arc<tokio::sync::Notify>,
 }
 
 struct PtyControl {
@@ -101,6 +107,23 @@ impl Drop for ExecRegistration {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.generation);
+        self.registry
+            .outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.generation);
+        self.registry.deregistered.notify_waiters();
+    }
+}
+
+/// Stops every running execution when dropped: the worker's run loop holds
+/// one, so a loop that is aborted rather than shut down (an in-process worker
+/// being replaced) still reclaims what it started.
+pub struct StopExecutionsOnDrop(ExecRegistry);
+
+impl Drop for StopExecutionsOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel_all();
     }
 }
 
@@ -176,6 +199,51 @@ impl ExecRegistry {
                 generation: generation.to_string(),
             },
         )
+    }
+
+    /// Make the output of the background execution registered under
+    /// `generation` readable; it is forgotten with the registration.
+    pub(crate) fn attach_output(&self, generation: &str, output: Arc<ExecOutputBuffer>) {
+        self.outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(generation.to_string(), output);
+    }
+
+    /// The redacted recent output of the background execution running under
+    /// `generation`, or `None` when none is running here.
+    pub fn read_output(&self, generation: &str, max_bytes: u32) -> Option<ExecOutputTail> {
+        let output = self
+            .outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(generation)
+            .cloned()?;
+        let max_bytes = max_bytes.min(desk_agent_protocol::exec_lifecycle::MAX_READ_OUTPUT_BYTES);
+        Some(output.tail(max_bytes as usize))
+    }
+
+    /// A guard that stops every running execution when dropped.
+    pub fn stop_on_drop(&self) -> StopExecutionsOnDrop {
+        StopExecutionsOnDrop(self.clone())
+    }
+
+    /// Wait until no execution is registered, at most `limit`. Returns
+    /// whether that happened.
+    pub async fn wait_idle(&self, limit: std::time::Duration) -> bool {
+        tokio::time::timeout(limit, async {
+            loop {
+                let deregistered = self.deregistered.notified();
+                tokio::pin!(deregistered);
+                deregistered.as_mut().enable();
+                if self.running() == 0 {
+                    return;
+                }
+                deregistered.await;
+            }
+        })
+        .await
+        .is_ok()
     }
 
     /// Stop the execution running under `generation`.
@@ -488,6 +556,56 @@ mod tests {
             !*b.subscribe().borrow(),
             "an unrelated execution was stopped"
         );
+    }
+
+    /// Output is readable only while its execution is registered, and the
+    /// read is capped at the protocol maximum.
+    #[test]
+    fn background_output_is_readable_while_registered() {
+        let registry = ExecRegistry::new();
+        let output = Arc::new(ExecOutputBuffer::new(Default::default()));
+        output.push(
+            crate::worker::exec_output::OutputStream::Stdout,
+            "0123456789\n".repeat(4_000).as_bytes(),
+        );
+        {
+            let (_cancel, _guard) = registry.register("gen-bg");
+            registry.attach_output("gen-bg", output);
+            let tail = registry.read_output("gen-bg", u32::MAX).expect("readable");
+            assert_eq!(
+                tail.stdout.len(),
+                desk_agent_protocol::exec_lifecycle::MAX_READ_OUTPUT_BYTES as usize
+            );
+            assert_eq!(tail.stdout_total_bytes, 44_000);
+            assert!(registry.read_output("gen-other", 10).is_none());
+        }
+        assert!(registry.read_output("gen-bg", 10).is_none());
+    }
+
+    /// Waiting for idle returns once the last execution deregisters, and
+    /// dropping the stop guard asks every running execution to stop.
+    #[tokio::test]
+    async fn idle_is_observed_and_the_drop_guard_stops_everything() {
+        let registry = ExecRegistry::new();
+        let (cancel, guard) = registry.register("gen-a");
+        let watcher = cancel.subscribe();
+        assert!(
+            !registry
+                .wait_idle(std::time::Duration::from_millis(50))
+                .await
+        );
+        drop(registry.stop_on_drop());
+        assert!(
+            *watcher.borrow(),
+            "the drop guard did not stop the execution"
+        );
+        let waiter = {
+            let registry = registry.clone();
+            tokio::spawn(async move { registry.wait_idle(std::time::Duration::from_secs(5)).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        drop(guard);
+        assert!(waiter.await.unwrap());
     }
 
     #[test]

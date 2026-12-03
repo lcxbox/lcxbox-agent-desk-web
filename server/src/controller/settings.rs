@@ -737,6 +737,7 @@ mod tests {
             .set_json(AiExecutionPolicyUpdate {
                 exec_enabled: Some(true),
                 max_concurrent_executions: None,
+                max_background_executions: Some(6),
                 max_command_runtime_seconds: None,
                 exec_pty_enabled: Some(true),
                 interactive_elevation_enabled: Some(true),
@@ -751,6 +752,7 @@ mod tests {
 
         let stored = shared.read().await;
         assert!(stored.ai_policy.allow_secrets_over_lan_plain_ws);
+        assert_eq!(stored.ai_policy.max_background_executions, 6);
         assert!(stored.ai_policy.exec_enabled);
         assert!(stored.ai_policy.exec_pty_enabled);
         assert!(!stored.ai_policy.interactive_elevation_enabled);

@@ -27,6 +27,15 @@ pub const DEFAULT_MAX_CONCURRENT_EXECUTIONS: u32 = 4;
 pub const MIN_MAX_CONCURRENT_EXECUTIONS: u32 = 1;
 pub const MAX_MAX_CONCURRENT_EXECUTIONS: u32 = 64;
 
+/// Default and accepted range of how many background tasks (resident
+/// processes an AI conversation starts and later stops) may run at once on
+/// this device. Counted apart from the foreground ceiling: that one bounds
+/// short bursts of commands, this one the long-lived processes holding ports
+/// and memory.
+pub const DEFAULT_MAX_BACKGROUND_EXECUTIONS: u32 = 4;
+pub const MIN_MAX_BACKGROUND_EXECUTIONS: u32 = 1;
+pub const MAX_MAX_BACKGROUND_EXECUTIONS: u32 = 16;
+
 /// Default and accepted range for one AI command's total wall time. Eight
 /// seconds only controls when an agent stops waiting in the foreground; this
 /// separate ceiling bounds the worker process after it becomes a background
@@ -65,6 +74,9 @@ pub struct AiExecutionPolicy {
     /// open-source signal server bypasses it entirely, so the device keeps its own
     /// ceiling.
     pub max_concurrent_executions: u32,
+    /// How many background tasks may run concurrently on this device, across
+    /// every caller and independent of `max_concurrent_executions`.
+    pub max_background_executions: u32,
     /// Total wall-time ceiling for each AI-started command, in seconds.
     pub max_command_runtime_seconds: u32,
     /// Whether one-shot PTY execution is allowed on this device. This is a
@@ -93,6 +105,7 @@ impl Default for AiExecutionPolicy {
         Self {
             exec_enabled: false,
             max_concurrent_executions: DEFAULT_MAX_CONCURRENT_EXECUTIONS,
+            max_background_executions: DEFAULT_MAX_BACKGROUND_EXECUTIONS,
             max_command_runtime_seconds: DEFAULT_MAX_COMMAND_RUNTIME_SECONDS,
             exec_pty_enabled: true,
             interactive_elevation_enabled: false,
@@ -112,6 +125,7 @@ impl AiExecutionPolicy {
         AiExecutionPolicyPublic {
             exec_enabled: self.exec_enabled,
             max_concurrent_executions: self.max_concurrent_executions,
+            max_background_executions: self.max_background_executions(),
             max_command_runtime_seconds: self.max_command_runtime_seconds,
             exec_pty_enabled: self.exec_pty_enabled,
             interactive_elevation_enabled: self.interactive_elevation_enabled,
@@ -135,6 +149,10 @@ impl AiExecutionPolicy {
         if let Some(max) = update.max_concurrent_executions {
             self.max_concurrent_executions =
                 max.clamp(MIN_MAX_CONCURRENT_EXECUTIONS, MAX_MAX_CONCURRENT_EXECUTIONS);
+        }
+        if let Some(max) = update.max_background_executions {
+            self.max_background_executions =
+                max.clamp(MIN_MAX_BACKGROUND_EXECUTIONS, MAX_MAX_BACKGROUND_EXECUTIONS);
         }
         if let Some(seconds) = update.max_command_runtime_seconds {
             self.max_command_runtime_seconds = seconds.clamp(
@@ -162,6 +180,13 @@ impl AiExecutionPolicy {
         }
     }
 
+    /// The background task ceiling, clamped: a hand-edited `config.toml`
+    /// value never passes through [`Self::apply_update`].
+    pub fn max_background_executions(&self) -> u32 {
+        self.max_background_executions
+            .clamp(MIN_MAX_BACKGROUND_EXECUTIONS, MAX_MAX_BACKGROUND_EXECUTIONS)
+    }
+
     /// The label idle time, clamped: a hand-edited `config.toml` value never
     /// passes through [`Self::apply_update`].
     pub fn windows_sandbox_label_idle_minutes(&self) -> u32 {
@@ -179,6 +204,8 @@ pub struct AiExecutionPolicyPublic {
     pub exec_enabled: bool,
     /// How many commands may run on this device at once.
     pub max_concurrent_executions: u32,
+    /// How many background tasks may run on this device at once.
+    pub max_background_executions: u32,
     /// Total wall-time ceiling for one AI command, in seconds.
     pub max_command_runtime_seconds: u32,
     /// Machine-wide local switch for ordinary one-shot PTY execution.
@@ -208,6 +235,10 @@ pub struct AiExecutionPolicyUpdate {
     /// `None` leaves the stored ceiling unchanged. Out-of-range values are clamped
     /// into [`MIN_MAX_CONCURRENT_EXECUTIONS`]..=[`MAX_MAX_CONCURRENT_EXECUTIONS`].
     pub max_concurrent_executions: Option<u32>,
+    /// `None` leaves the stored background task ceiling unchanged.
+    /// Out-of-range values are clamped into
+    /// [`MIN_MAX_BACKGROUND_EXECUTIONS`]..=[`MAX_MAX_BACKGROUND_EXECUTIONS`].
+    pub max_background_executions: Option<u32>,
     /// `None` leaves the stored wall-time ceiling unchanged. Out-of-range values
     /// are clamped into the device-supported range.
     pub max_command_runtime_seconds: Option<u32>,
@@ -328,6 +359,52 @@ mod tests {
         });
         assert!(policy.exec_enabled);
         assert_eq!(policy.max_concurrent_executions, 3);
+    }
+
+    /// The background ceiling defaults to four, also for a config written
+    /// before the field existed, is clamped into 1..=16, is kept when an
+    /// update omits it, and moves independently of the foreground ceiling.
+    #[test]
+    fn the_background_ceiling_defaults_clamps_and_is_independent() {
+        let legacy: AiExecutionPolicy = toml::from_str("exec_enabled = true").unwrap();
+        assert_eq!(legacy.max_background_executions, 4);
+        assert_eq!(AiExecutionPolicy::default().max_background_executions(), 4);
+
+        let mut policy = AiExecutionPolicy::default();
+        policy.apply_update(AiExecutionPolicyUpdate {
+            max_background_executions: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(policy.max_background_executions, 1);
+        policy.apply_update(AiExecutionPolicyUpdate {
+            max_background_executions: Some(99),
+            ..Default::default()
+        });
+        assert_eq!(policy.max_background_executions, 16);
+        policy.apply_update(AiExecutionPolicyUpdate {
+            max_background_executions: Some(7),
+            ..Default::default()
+        });
+        assert_eq!(policy.max_background_executions, 7);
+        assert_eq!(
+            policy.max_concurrent_executions,
+            DEFAULT_MAX_CONCURRENT_EXECUTIONS
+        );
+
+        policy.apply_update(AiExecutionPolicyUpdate {
+            max_concurrent_executions: Some(2),
+            ..Default::default()
+        });
+        assert_eq!(policy.max_background_executions, 7);
+        assert_eq!(policy.public_view(true, false).max_background_executions, 7);
+
+        let edited = AiExecutionPolicy {
+            max_background_executions: 0,
+            ..Default::default()
+        };
+        assert_eq!(edited.max_background_executions(), 1);
+        let saved: AiExecutionPolicy = toml::from_str(&toml::to_string(&policy).unwrap()).unwrap();
+        assert_eq!(saved.max_background_executions, 7);
     }
 
     #[test]

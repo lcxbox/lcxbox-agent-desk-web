@@ -5,6 +5,7 @@ pub mod command_templates;
 pub mod exec_approval;
 pub mod exec_capacity;
 pub mod exec_ledger;
+pub mod exec_output_reads;
 pub mod exec_pty_carrier;
 pub(crate) mod file_recovery_authority;
 pub(crate) mod frame_decode;

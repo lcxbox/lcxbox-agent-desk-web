@@ -582,6 +582,8 @@ pub(super) async fn make_router_ctx() -> (RouterContext, broadcast::Sender<Strin
     let (worker_mgr, _rx) = WorkerManager::new(settings.clone(), pc_registry.clone());
     let ctx = RouterContext {
         exec_capacity: Arc::new(crate::daemon::exec_capacity::ExecCapacity::new()),
+        exec_output_reads: Default::default(),
+        connection_tx: None,
         exec_ledger: Arc::new(
             crate::daemon::exec_ledger::ExecLedger::open_in_memory()
                 .await

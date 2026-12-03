@@ -3481,8 +3481,20 @@ impl WorkerManager {
         target: &ExecWorkerTarget,
         msg: ServiceToWorker,
     ) -> Result<(), String> {
+        self.exec_target_sender(target)
+            .await?
+            .send(msg)
+            .map_err(|error| format!("failed to send to original execution worker: {error}"))
+    }
+
+    /// The command queue of the admitted worker instance, for a sender that
+    /// must enqueue synchronously inside its own critical section.
+    pub async fn exec_target_sender(
+        &self,
+        target: &ExecWorkerTarget,
+    ) -> Result<mpsc::UnboundedSender<ServiceToWorker>, String> {
         let inner = self.inner.lock().await;
-        let worker = match target.worker_key.as_ref() {
+        match target.worker_key.as_ref() {
             Some(key) => inner.resident_workers.get(key),
             None if !self.session_targeting_enabled.load(Ordering::Acquire) => {
                 inner.active_worker.as_ref()
@@ -3490,11 +3502,8 @@ impl WorkerManager {
             None => None,
         }
         .filter(|worker| worker.incarnation == target.source_incarnation)
-        .ok_or_else(|| "original execution worker is no longer current".to_string())?;
-        worker
-            .ipc_tx
-            .send(msg)
-            .map_err(|error| format!("failed to send to original execution worker: {error}"))
+        .map(|worker| worker.ipc_tx.clone())
+        .ok_or_else(|| "original execution worker is no longer current".to_string())
     }
 
     /// Resolve an already authenticated session selection once for both PTY and

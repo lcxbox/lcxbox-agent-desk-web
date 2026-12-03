@@ -139,6 +139,16 @@ impl Containment {
         self.inner.job()
     }
 
+    /// Windows: start a non-sandboxed command already inside the job object,
+    /// so no descendant can be created before the command belongs to it.
+    #[cfg(target_os = "windows")]
+    pub fn spawn_in_job(
+        &self,
+        cmd: &mut std::process::Command,
+    ) -> std::io::Result<std::process::Child> {
+        self.inner.spawn_in_job(cmd)
+    }
+
     /// Reclaim the whole tree now, rather than waiting for the drop.
     pub fn reclaim(
         &mut self,

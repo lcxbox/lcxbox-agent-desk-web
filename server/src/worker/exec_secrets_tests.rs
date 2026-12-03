@@ -423,3 +423,29 @@ async fn powershell_expands_the_value_before_a_letter() {
         format!("{value}abc")
     );
 }
+
+/// A value written in two pieces is still replaced whole: the first piece is
+/// held until the rest arrives, and released as it is at EOF.
+#[test]
+fn a_value_split_across_reads_is_replaced_whole() {
+    let values = secrets(&[(REF, "hunter2-secret")]);
+    let mut held = Vec::new();
+    let first = restore_streaming(&mut held, b"pw=hunter2-", &values, false);
+    assert_eq!(first, b"pw=");
+    assert_eq!(held, b"hunter2-");
+    let second = restore_streaming(&mut held, b"secret done\n", &values, false);
+    assert_eq!(
+        String::from_utf8(second).unwrap(),
+        format!("{} done\n", placeholder(REF))
+    );
+    assert!(held.is_empty());
+    // A prefix that never completes is passed on at the end of the stream.
+    let third = restore_streaming(&mut held, b"hunter", &values, false);
+    assert!(third.is_empty());
+    assert_eq!(restore_streaming(&mut held, b"", &values, true), b"hunter");
+    // Without values nothing is held.
+    assert_eq!(
+        restore_streaming(&mut held, b"plain", &SecretValues::default(), false),
+        b"plain"
+    );
+}

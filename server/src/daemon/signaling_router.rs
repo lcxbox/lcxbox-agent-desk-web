@@ -45,10 +45,10 @@ use desk_ipc_protocol::message::{
     AgentRequestPayload, ApplyMediaSettingsPayload, AudioPipelinePhase, CloseTerminalPayload,
     CreateDirectoryPayload, DeleteFilePayload, ExecCancelPayload, ExecPlanPayload,
     ListFilesPayload, ListTerminalCommandsPayload, ManagerRequestRefPayload, MediaCodec, MediaKind,
-    MediaSettingsAction, PhysicalDisplayAction, ResizeTerminalPayload, SendTerminalInputPayload,
-    ServiceToWorker, SetPhysicalDisplayModePayload, SetPrivateScreenVisibilityPayload,
-    SetVirtualDisplayModePayload, StartAudioSettings, StartMediaPayload, StartTerminalPayload,
-    UpdateMediaSettingsPayload,
+    MediaSettingsAction, PhysicalDisplayAction, ReadExecOutputRequest, ResizeTerminalPayload,
+    SendTerminalInputPayload, ServiceToWorker, SetPhysicalDisplayModePayload,
+    SetPrivateScreenVisibilityPayload, SetVirtualDisplayModePayload, StartAudioSettings,
+    StartMediaPayload, StartTerminalPayload, UpdateMediaSettingsPayload,
 };
 use desk_signal_facade::model::files::{CreateDirectoryRequest, DeleteFileRequest, FileListParams};
 use desk_signal_facade::model::media_pipeline::{MediaPipelinePhase, MediaPipelineStateData};
@@ -564,6 +564,14 @@ pub struct RouterContext {
     /// and a control end can reach this host through an open-source signal server
     /// without the manager being involved at all.
     pub exec_capacity: Arc<crate::daemon::exec_capacity::ExecCapacity>,
+    /// Output reads waiting for a worker's reply. One per host, like the
+    /// capacity whose bindings say which worker to ask.
+    pub exec_output_reads: Arc<crate::daemon::exec_output_reads::ExecOutputReads>,
+    /// The sending half of this upstream connection alone. A reply that must
+    /// not reach the other upstreams (an execution's output) goes here rather
+    /// than to the broadcast `outbound_tx`; it dies with the connection.
+    /// `None` outside a connection.
+    pub connection_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 async fn current_exec_pty_capabilities(
@@ -628,19 +636,32 @@ pub async fn admit_exec(ctx: &RouterContext, plan: &ExecPlan) -> ExecAdmission {
     // reserving first would burn the generation permanently on a dispatch that was
     // never accepted, and the caller's legitimate retry would then be read as a
     // redelivery of something that had already run.
-    let limit = ctx
-        .settings
-        .read()
-        .await
-        .ai_policy
-        .max_concurrent_executions as usize;
-    let timeout = std::time::Duration::from_millis(u64::from(plan.timeout_ms));
-    let new_slot = match ctx
-        .exec_capacity
-        .try_admit(&plan.execution_generation, limit, timeout)
-    {
-        Ok(new_slot) => new_slot,
-        Err(full) => return ExecAdmission::AtCapacity(full.to_string()),
+    //
+    // The slot is taken under the settings read lock: switching commands or the
+    // AI off takes the write lock and then stops background slots, so a
+    // background admission either sees the switch off or is stopped by it.
+    let new_slot = {
+        let settings = ctx.settings.read().await;
+        let limit = if plan.run_mode.is_background() {
+            if !(settings.ai_agent.enabled && settings.ai_policy.exec_enabled) {
+                return ExecAdmission::Refused(
+                    "AI command execution is disabled on this device".to_string(),
+                );
+            }
+            settings.ai_policy.max_background_executions()
+        } else {
+            settings.ai_policy.max_concurrent_executions
+        };
+        let timeout = std::time::Duration::from_millis(u64::from(plan.timeout_ms));
+        match ctx.exec_capacity.try_admit(
+            &plan.execution_generation,
+            plan.run_mode,
+            limit as usize,
+            timeout,
+        ) {
+            Ok(new_slot) => new_slot,
+            Err(full) => return ExecAdmission::AtCapacity(full.to_string()),
+        }
     };
 
     let reservation = ctx

@@ -230,7 +230,10 @@ pub(super) async fn maintain_proxy_connection(
         RemoteAccessCentralLink::Local => "local-signal",
         RemoteAccessCentralLink::None => "untrusted",
     };
+    // Replies meant for this connection alone (see `RouterContext::connection_tx`).
+    let (connection_tx, mut connection_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let effective_router_ctx = RouterContext {
+        connection_tx: Some(connection_tx),
         file_recovery_authority: crate::daemon::file_recovery_authority::bind(
             recovery_lane,
             &url_clean,
@@ -572,6 +575,17 @@ pub(super) async fn maintain_proxy_connection(
                         info!("[Proxy] Outbound broadcast channel closed");
                         break;
                     }
+                }
+            }
+
+            private = connection_rx.recv() => {
+                // The context holds a sender for as long as this loop runs.
+                let Some(text) = private else {
+                    break;
+                };
+                if let Err(e) = sink.send(awc::ws::Message::Text(text.into())).await {
+                    error!("[Proxy] WS send error: {e}");
+                    break;
                 }
             }
 

@@ -50,7 +50,12 @@ fn bound(
     daemon_pty: bool,
 ) {
     capacity
-        .try_admit(generation, 8, Duration::from_secs(60))
+        .try_admit(
+            generation,
+            desk_agent_protocol::exec::ExecRunMode::Foreground,
+            8,
+            Duration::from_secs(60),
+        )
         .unwrap();
     capacity
         .bind(
@@ -110,6 +115,25 @@ fn central_execution_output_comes_only_from_its_dispatched_worker() {
         &capacity,
         &requests
     ));
+}
+
+/// An output read is answered only by the worker running that execution:
+/// another session's worker cannot supply (or overwrite) its tail.
+#[test]
+fn an_output_read_comes_only_from_the_dispatched_worker() {
+    let capacity = ExecCapacity::new();
+    let requests = ResidentRequestRoutes::default();
+    bound(&capacity, "g1", &key("a"), None, false);
+    let read = |generation: &str| {
+        WorkerToService::ExecOutputRead(desk_ipc_protocol::message::ExecOutputReadPayload {
+            request_id: "read-1".into(),
+            execution_generation: generation.into(),
+            tail: None,
+        })
+    };
+    assert!(admitted(&read("g1"), &key("a"), &capacity, &requests));
+    assert!(!admitted(&read("g1"), &key("b"), &capacity, &requests));
+    assert!(!admitted(&read("unbound"), &key("a"), &capacity, &requests));
 }
 
 #[test]

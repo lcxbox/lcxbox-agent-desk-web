@@ -94,9 +94,18 @@ pub struct SettingsCoordinator {
     /// exists; before that (and in a host that never runs one) a commit is
     /// durable and live but has nobody to notify.
     worker_manager: OnceLock<WorkerManager>,
+    /// The host's command slots. A commit that turns AI commands off stops
+    /// the background ones while it still holds the settings write lock.
+    exec_capacity: OnceLock<std::sync::Arc<crate::daemon::exec_capacity::ExecCapacity>>,
     /// Serializes commits so two of them cannot each read the settings, build a
     /// candidate from it, and write back over the other.
     commit_lock: TokioMutex<()>,
+}
+
+/// Whether these settings let background commands run: the AI switch and the
+/// device command switch are both on.
+fn background_allowed(settings: &Settings) -> bool {
+    settings.ai_agent.enabled && settings.ai_policy.exec_enabled
 }
 
 impl std::fmt::Debug for SettingsCoordinator {
@@ -117,6 +126,7 @@ impl SettingsCoordinator {
             policy_events,
             ai_policy_events: watch::channel(()).0,
             worker_manager: OnceLock::new(),
+            exec_capacity: OnceLock::new(),
             commit_lock: TokioMutex::new(()),
         }
     }
@@ -132,6 +142,15 @@ impl SettingsCoordinator {
     /// soon as the daemon has one.
     pub fn bind_worker_manager(&self, manager: WorkerManager) {
         let _ = self.worker_manager.set(manager);
+    }
+
+    /// Name the command slots a switch-off stops. Called once, by the
+    /// signaling proxy that owns them.
+    pub fn bind_exec_capacity(
+        &self,
+        capacity: std::sync::Arc<crate::daemon::exec_capacity::ExecCapacity>,
+    ) {
+        let _ = self.exec_capacity.set(capacity);
     }
 
     /// Return the currently bound desktop worker manager for local host actions.
@@ -304,7 +323,15 @@ impl SettingsCoordinator {
         F: FnOnce(&mut Settings) -> Result<(), DeskError>,
         E: FnOnce(&Settings),
     {
-        let (outcome, published, application_policy, label_idle_moved, ai_policy_moved, durability) = {
+        let (
+            outcome,
+            published,
+            application_policy,
+            label_idle_moved,
+            ai_policy_moved,
+            durability,
+            stopped_background,
+        ) = {
             let mut live = self.settings.write().await;
             let mut candidate = live.clone();
             change(&mut candidate)?;
@@ -354,6 +381,18 @@ impl SettingsCoordinator {
                 .clone()
                 .unwrap_or_else(|| crate::locale::DEFAULT_LOCALE.to_string());
             let security = candidate.security.clone();
+            // Lock order: settings, then slots. A background admission reads
+            // the switches under the read lock, so it either saw them on and
+            // holds a slot stopped here, or sees them off.
+            let stopped_background = if background_allowed(&live) && !background_allowed(&candidate)
+            {
+                self.exec_capacity
+                    .get()
+                    .map(|capacity| capacity.stop_background())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let application_policy = (candidate
                 .computer_use
                 .local_policy(candidate.collection_policy)
@@ -388,6 +427,7 @@ impl SettingsCoordinator {
                 label_idle_moved,
                 ai_policy_moved,
                 durability,
+                stopped_background,
             )
             // The settings write guard drops here, before anything is sent to
             // the worker. `WorkerManager::start_worker` takes its own lock and
@@ -398,6 +438,7 @@ impl SettingsCoordinator {
         if ai_policy_moved {
             self.ai_policy_events.send_replace(());
         }
+        self.cancel_background(stopped_background).await;
         if let Some(snapshot) = published {
             self.policy_events.send_replace(snapshot.clone());
             self.publish(snapshot).await;
@@ -425,6 +466,34 @@ impl SettingsCoordinator {
             )
         })?;
         Ok(outcome)
+    }
+
+    /// Stop the background commands already queued to a worker when AI
+    /// commands were turned off. Their slots stay until the terminal result,
+    /// which is still accepted as usual.
+    async fn cancel_background(
+        &self,
+        stopped: Vec<(String, crate::daemon::exec_capacity::ExecBinding)>,
+    ) {
+        let Some(manager) = self.worker_manager.get() else {
+            return;
+        };
+        for (generation, binding) in stopped {
+            log::info!(
+                "[settings] AI commands turned off; stopping background command {generation}"
+            );
+            if let Err(error) = manager
+                .send_to_exec_target(
+                    &binding.target,
+                    ServiceToWorker::ExecCancel(desk_ipc_protocol::message::ExecCancelPayload {
+                        execution_generation: generation,
+                    }),
+                )
+                .await
+            {
+                log::warn!("[settings] could not stop a background command: {error}");
+            }
+        }
     }
 
     async fn publish(&self, snapshot: PolicySnapshot) {

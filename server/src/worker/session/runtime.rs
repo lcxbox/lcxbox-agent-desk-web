@@ -750,6 +750,8 @@ impl WorkerSession {
         // Stop switches for the commands currently running, so a cancel arriving
         // on this loop can reach an execution running in a task of its own.
         let exec_registry = crate::worker::exec_registry::ExecRegistry::new();
+        // A loop that is aborted rather than shut down still stops them.
+        let _stop_executions = exec_registry.stop_on_drop();
         let (pty_control_tx, _pty_control_task) = exec_registry.spawn_pty_control_lane();
         let file_transfer_dispatcher = (worker_profile == WorkerProfile::SessionUser).then(|| {
             FileTransferDispatcher::new(
@@ -961,11 +963,18 @@ impl WorkerSession {
                                 if let Some(session) = desk_session.as_mut() {
                                     reject_locked_file_write(session, &msg).await;
                                 }
+                                // The daemon reserved a slot and a ledger entry
+                                // for a command; answer it as not started so
+                                // both are released.
+                                reject_locked_exec(&writer_tx, msg);
                                 continue;
                             }
                             match msg {
                                 ServiceToWorker::Shutdown => {
                                     info!("Received Shutdown command");
+                                    // Commands are stopped before the slower
+                                    // session teardown, and awaited below.
+                                    exec_registry.cancel_all();
                                     if let Some(session) = desk_session.take()
                                         && let Err(e) = session.shutdown().await
                                     {
@@ -3262,6 +3271,20 @@ impl WorkerSession {
                                     // cancel racing the spawn still finds it.
                                     let (cancel, registration) =
                                         exec_registry.register(&payload.plan.execution_generation);
+                                    // A background command's output stays
+                                    // readable while it runs.
+                                    let output = payload.plan.run_mode.is_background().then(|| {
+                                        let output = Arc::new(
+                                            crate::worker::exec_output::ExecOutputBuffer::new(
+                                                payload.secrets.clone(),
+                                            ),
+                                        );
+                                        exec_registry.attach_output(
+                                            &payload.plan.execution_generation,
+                                            Arc::clone(&output),
+                                        );
+                                        output
+                                    });
                                     let snapshots = exec_snapshots.clone();
                                     let sandbox = Arc::clone(&exec_sandbox);
                                     tokio::spawn(async move {
@@ -3318,7 +3341,7 @@ impl WorkerSession {
                                         // scans are not part of its timeout.
                                         let mut outcome = snapshots
                                             .run(&payload.plan, payload.file_recovery.clone(), &sandbox, |started, launch| {
-                                                crate::worker::exec::execute_plan_cancellable(
+                                                crate::worker::exec::execute_plan_with_output(
                                                     &payload.plan,
                                                     &payload.secrets,
                                                     launch,
@@ -3342,6 +3365,7 @@ impl WorkerSession {
                                                         }
                                                     },
                                                     Some(cancel.subscribe()),
+                                                    output,
                                                 )
                                             })
                                             .await;
@@ -3602,14 +3626,15 @@ impl WorkerSession {
                                     );
                                 }
                                 ServiceToWorker::ReadExecOutput(request) => {
-                                    // No execution keeps a readable output
-                                    // snapshot yet; the answer is "nothing
-                                    // running under this generation".
+                                    // `None` once the execution is no longer
+                                    // running here.
+                                    let tail = exec_registry
+                                        .read_output(&request.execution_generation, request.max_bytes);
                                     let _ = writer_tx.send(WorkerToService::ExecOutputRead(
                                         desk_ipc_protocol::message::ExecOutputReadPayload {
                                             request_id: request.request_id,
                                             execution_generation: request.execution_generation,
-                                            tail: None,
+                                            tail,
                                         },
                                     ));
                                 }
@@ -3814,6 +3839,9 @@ impl WorkerSession {
         // operations may still retain sender clones; only messages already
         // queued at that boundary are drained before the forwarder exits.
         heartbeat_task.abort();
+        // Whatever ended the loop, running commands are stopped first and
+        // their completions reach the writer before it closes.
+        exec_registry.cancel_all();
         input_dispatcher.shutdown();
         #[cfg(target_os = "linux")]
         drop(linux_turn_monitor);
@@ -3857,6 +3885,9 @@ impl WorkerSession {
             dispatcher.shutdown().await;
         }
         drop(file_recovery_quota);
+        if !exec_registry.wait_idle(EXEC_SHUTDOWN_GRACE).await {
+            warn!("Commands were still being reclaimed when the worker exited");
+        }
         drop(writer_tx);
         let _ = writer_shutdown.send(());
         let _ = writer_task.await;
@@ -3864,6 +3895,56 @@ impl WorkerSession {
         info!("WorkerSession IPC loop exiting");
         Ok(())
     }
+}
+
+/// How long a stopping worker waits for its cancelled commands to report.
+/// Within the daemon's three-second wait for a worker process to exit.
+const EXEC_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Answer a command that arrived while remote access is locked as not
+/// started, with the same two frames as any other refused start.
+pub(super) fn reject_locked_exec(
+    writer_tx: &mpsc::UnboundedSender<WorkerToService>,
+    msg: ServiceToWorker,
+) {
+    let (request_id, connection_id, exec_request_id, audit_source_request_id) = match msg {
+        ServiceToWorker::ExecPlan(payload) => (
+            payload.request_id,
+            payload.connection_id,
+            payload.plan.exec_request_id,
+            payload.audit_source_request_id,
+        ),
+        ServiceToWorker::ExecPtyStart(payload) => (
+            payload.request_id,
+            payload.connection_id,
+            payload.plan.exec_request_id,
+            payload.audit_source_request_id,
+        ),
+        _ => return,
+    };
+    let message = "Command was not started: remote access to this device is locked";
+    let _ = writer_tx.send(WorkerToService::ExecSpawnReport(ExecSpawnReportPayload {
+        request_id: request_id.clone(),
+        connection_id: connection_id.clone(),
+        report: desk_ipc_protocol::message::ExecSpawnReport::Failed {
+            reason: message.to_string(),
+        },
+    }));
+    let _ = writer_tx.send(WorkerToService::ExecutionCompleted(ExecResultIpcPayload {
+        request_id,
+        connection_id,
+        result: desk_agent_protocol::exec::ExecResultPayload {
+            exec_request_id,
+            outcome: AgentOutcome::Err(desk_agent_protocol::AgentError {
+                kind: desk_agent_protocol::AgentErrorKind::PermissionDenied,
+                message: message.to_string(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: None,
+            }),
+        },
+        audit_source_request_id,
+    }));
 }
 
 /// Records a dispatched controller input for echo with the connection's next

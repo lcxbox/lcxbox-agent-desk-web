@@ -130,7 +130,12 @@ pub(super) async fn a_cancel_reaches_the_worker_and_still_answers_from_the_ledge
         .await
         .unwrap();
     ctx.exec_capacity
-        .try_admit("gen-1", 2, Duration::from_secs(60))
+        .try_admit(
+            "gen-1",
+            desk_agent_protocol::exec::ExecRunMode::Foreground,
+            2,
+            Duration::from_secs(60),
+        )
         .unwrap();
     ctx.exec_capacity
         .bind(
@@ -823,7 +828,12 @@ async fn replacing_worker_or_controlling_channel_never_retargets_cancel() {
         .await
         .unwrap();
     ctx.exec_capacity
-        .try_admit("gen-1", 2, Duration::from_secs(60))
+        .try_admit(
+            "gen-1",
+            desk_agent_protocol::exec::ExecRunMode::Foreground,
+            2,
+            Duration::from_secs(60),
+        )
         .unwrap();
     ctx.exec_capacity
         .bind(
@@ -885,7 +895,11 @@ async fn redelivered_execution_does_not_erase_original_stop_binding_or_capacity(
         admit_exec(&ctx, &plan).await,
         ExecAdmission::AcceptedOutcomeUnknown(_)
     ));
-    assert_eq!(ctx.exec_capacity.in_flight(), 1);
+    assert_eq!(
+        ctx.exec_capacity
+            .in_flight(desk_agent_protocol::exec::ExecRunMode::Foreground),
+        1
+    );
     assert_eq!(
         ctx.exec_capacity.binding_for_owner("gen-1", None),
         Some(original)

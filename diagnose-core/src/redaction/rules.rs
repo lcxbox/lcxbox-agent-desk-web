@@ -276,6 +276,50 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
     }
 });
 
+/// How one line of output relates to a PEM private key block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateKeyLine {
+    /// Opens a block that this line does not close.
+    Begin,
+    /// Closes a block.
+    End,
+    /// Can be inside a block: base64, a legacy header or blank.
+    Body,
+    /// Anything else, which a block never contains.
+    Other,
+}
+
+static PRIVATE_KEY_BEGIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----").expect("static PEM begin pattern")
+});
+static PRIVATE_KEY_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"-----END [A-Z0-9 ]*PRIVATE KEY-----").expect("static PEM end pattern")
+});
+static PRIVATE_KEY_BODY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[ \t]*(?:[A-Za-z0-9+/=]+|(?:Proc-Type|DEK-Info):.*)?[ \t]*$")
+        .expect("static PEM body pattern")
+});
+
+/// Classify one line (without its line break) against the PEM private key
+/// rule, for a reader that sees a block one line at a time.
+pub fn private_key_line(line: &str) -> PrivateKeyLine {
+    let line = line.trim_end_matches(['\r', '\n']);
+    if let Some(begin) = PRIVATE_KEY_BEGIN.find(line) {
+        return if PRIVATE_KEY_END.is_match(&line[begin.end()..]) {
+            PrivateKeyLine::Other
+        } else {
+            PrivateKeyLine::Begin
+        };
+    }
+    if PRIVATE_KEY_END.is_match(line) {
+        PrivateKeyLine::End
+    } else if PRIVATE_KEY_BODY.is_match(line) {
+        PrivateKeyLine::Body
+    } else {
+        PrivateKeyLine::Other
+    }
+}
+
 /// Formats recognizable without a field name. Member names run only these.
 pub(super) fn format_rules<'a>(text: &'a str, kinds: &mut Vec<&'static str>) -> Cow<'a, str> {
     let mut text = Cow::Borrowed(text);
