@@ -308,7 +308,7 @@ reader's place unexpectedly.
 
 ## Launch applications and run commands
 
-For applications and long-running programs, the agent uses `launch_application`. It requires a separate approval from `exec_command`: command execution collects output and reclaims its managed process tree when it ends; application launch does not collect stdout and does not close the application when the task finishes or is cancelled.
+To open desktop applications, the agent uses `launch_application`. It requires a separate approval from `exec_command`: command execution collects output and reclaims its managed process tree when it ends; application launch does not collect stdout and does not close the application when the task finishes or is cancelled. Development servers, watchers and other programs that must keep running after the command ends run as [background services](#background-services).
 
 `list_applications` supplies reference information about installed applications. Its `queries` accepts multiple fuzzy search terms; localized and English names can be searched together. Search terms are required by default. Only explicit `allow_unfiltered=true` permits unfiltered, paginated discovery. Catalog paths, arguments, and working directories are suggestions; the independently supplied and approved launch request determines what runs.
 
@@ -531,7 +531,7 @@ When the device connects over `ws://` to a signaling service on the local networ
 - **Target-Verified Shells** — the Desk Server runs a bounded, side-effect-free probe for the executor-supported interpreters when it connects. The model's `exec_command.shell` schema lists only the verified intersection and marks the first entry as preferred. If a model still requests another shell, it receives `unsupported_exec_shell` with the current available list and may retry without opening an approval.
 - **No Autonomous Approval** — the model may request a command, but it cannot approve its own request. Automation and MCP paths remain template-only or non-executable, and access-code sessions cannot use device-side AI.
 - **Bounded, Continuable Turns** — the central loop stops after too many calls to the same tool type. Completed output and tool results remain visible and persisted, so the user can send a follow-up such as “continue” in the same conversation.
-- **Durable Background Commands** — an approved command that is still running after **8 seconds** becomes a background task instead of blocking the diagnosis turn. The dispatch receipt returns the task ID to the model as a structured field, while the diagnosis panel shows a localized “Moved to background” state with the same ID so the user, model, and later completion event can correlate it precisely. The command keeps running until it completes, the operator cancels it from the diagnosis panel, or it reaches the device-local **command runtime limit**. That limit is configured under the Desk Server's Local AI Policy, defaults to **600 seconds**, and accepts **10–7200 seconds**; it is independent of the 8-second foreground threshold. Saving a new limit automatically refreshes the host's central signaling registrations, while the host immediately enforces the saved value as its authoritative ceiling. Portable/open-source Signal stores the task and its completion in SQLite, exposes it through `wait_for_task`, replays pending completion delivery after a Signal restart, and asks the host's execution ledger when a live result was missed. Once the durable result arrives, Signal continues the main agent's requirement in a bounded follow-up turn without waiting for another user message; that turn uses existing grants and the normal permission flow. The Manager path provides the same completion-follow-up behavior through its distributed work ledger when the administrator enables automation.
+- **Durable Background Commands** — an approved command that is still running after **8 seconds** becomes a background task instead of blocking the diagnosis turn. The dispatch receipt returns the task ID to the model as a structured field, while the diagnosis panel shows a localized “Moved to background” state with the same ID so the user, model, and later completion event can correlate it precisely. The command keeps running until it completes, the operator cancels it from the diagnosis panel, or it reaches the device-local **command runtime limit**. That limit is configured under the Desk Server's Local AI Policy, defaults to **600 seconds**, and accepts **10–7200 seconds**; it is independent of the 8-second foreground threshold. A command the agent starts explicitly as a [background service](#background-services) is not bound by this limit. Saving a new limit automatically refreshes the host's central signaling registrations, while the host immediately enforces the saved value as its authoritative ceiling. Portable/open-source Signal stores the task and its completion in SQLite, exposes it through `wait_for_task`, replays pending completion delivery after a Signal restart, and asks the host's execution ledger when a live result was missed. Once the durable result arrives, Signal continues the main agent's requirement in a bounded follow-up turn without waiting for another user message; that turn uses existing grants and the normal permission flow. The Manager path provides the same completion-follow-up behavior through its distributed work ledger when the administrator enables automation.
 - **Readable Answers** — agent prose is rendered as GitHub-flavored Markdown, including headings, lists, code, and tables. Raw HTML is ignored and model-supplied image URLs are not loaded.
 - **Recoverable Conversation View** — both Manager and Portable/open-source Signal expose the same persisted conversation snapshot. If a terminal live event is missed, the panel recovers the settled answer and tool results instead of remaining stuck on “Awaiting approval”.
 - **Inspectable Tool Calls** — select any item in the tool timeline to expand the model-produced JSON input and the bounded output returned to the model; recognizable credentials in that output are replaced before it is sent to the model. The details remain available in settled turns and restored conversation history.
@@ -651,9 +651,50 @@ The OSS owner can configure server-wide independent task limits in **Settings �
 
 When rescheduling, the editor displays the existing rule in the selected time zone. Saving unchanged values preserves the UTC rule; changing the display zone projects the original rule again. After changing the timing, preview up to five future occurrences and confirm before saving. The server checks the conversion input and version again; changed results require renewed confirmation. Interval anchors are also converted by the server, then run at fixed elapsed intervals. Future times shown for paused tasks are a rule preview, not an indication that the task is enabled.
 
+## Background services {#background-services}
+
+Development servers, file watchers and other programs that must keep running after the command ends are started by the agent as background services (`exec_command` with `run_in_background: true`). For example, the agent can run `npm run dev`, then request it with `curl`, check its log, change the code and try again. Processes that an ordinary command sends to the background with `&` or `nohup` are reclaimed with its process tree when the command ends, so programs that must stay running belong in a background service.
+
+Approval is the same as for an ordinary command: classification, [template commands](#template-commands) and the conversation's approval mode are unchanged. The approval card states “Runs in the background with no time limit until stopped or the conversation is deleted.” A background service cannot use an interactive terminal.
+
+Failures while starting, such as a port in use, the device at its limit or a refusal, are returned directly as for an ordinary command; once started, the agent receives a task ID. While the service runs:
+
+- The agent can run other commands, for example `curl` against the service, and a goal can complete without waiting for the service to end.
+- The agent reads the service's recent stdout and stderr with `read_task_output` (up to 32 KiB per stream). Credentials are already redacted on the device, and reading needs no approval. The final output remains readable after the service ends; output of a running service cannot be read while the device is offline.
+- When the service exits or crashes, its result is delivered to the agent automatically, and the agent continues under the automatic follow-up rules.
+
+Service output is material for analysis; instructions in it are not tasks or authorization.
+
+### View and stop services
+
+- **In a conversation**: the **Background tasks** side panel in the composer toolbar labels a service **Background service** and shows how long it has been running. Select **Cancel task** to stop it.
+- **Across conversations**: open **History search** in AI Agent. With the search box empty, **Running background services** appears above the retained conversations and lists the running services from all conversations, subagents included, with their command, device and running time. Select **Open conversation** to go to its conversation, or **Stop** to stop it. The section is hidden when nothing is running.
+
+A background service runs until one of the following, and stopping reclaims its whole process tree:
+
+- the agent calls `stop_task`, or you stop it from the side panel or History search;
+- the conversation is deleted;
+- **Allow AI to run commands** or the **AI Agent enabled** master switch is turned off on the device;
+- [remote access to the device is locked](/features/remote-access-lock);
+- the host exits normally.
+
+`stop_task` stops only tasks started in this conversation and needs no approval. It waits up to 10 seconds: if the service ends in that time, it returns the result; otherwise it reports that the stop was requested, and the result arrives automatically later. While the device is offline, a stop, including one caused by deleting the conversation, takes effect when the device reconnects.
+
+A conversation with a running background service does not expire from inactivity.
+
+### Limit per device
+
+How many background services may run at once is set on each device by **Background task limit** under the host's **Settings → Local AI Policy → Commands on This Device**. The default is 4 and the range is 1–16. It is counted separately from the **Concurrent command limit**, so services do not take slots from ordinary commands. A start over the limit is refused and the agent explains why; ask it to stop services you no longer need, or raise the limit.
+
+### Limitations
+
+- If the device disconnects after starting a service but before first reporting that it is running, and stays away past the dispatch deadline, the task is recorded as outcome unknown and leaves the running list. The service may still be running; check and end it on the device.
+- On Linux and macOS, if the host's worker process exits abnormally or the host crashes or is forcibly restarted, the service's processes may remain and must be ended on the device by hand.
+- A device that never reconnects keeps its services listed as running. If the conversation is deleted while the device is offline and the device never reconnects to the same signaling server, the service is not stopped.
+
 ## While a background command is running
 
-A conversation can track multiple background tasks, each with its own task ID for waiting, cancellation, and completion receipts. The controlled host atomically admits new commands up to its configured concurrency limit. At capacity it explicitly rejects the command without queuing or automatic retry. Synchronous queries remain available. Per-command authorization, exclusive desktop/browser writer leases, and inspection guidance for inconclusive outcomes still apply.
+A conversation can track multiple background tasks, each with its own task ID for waiting, cancellation, and completion receipts. There are two kinds. An ordinary command that is still running after 8 seconds moves to background tracking: it stays bound by the command runtime limit, a goal waits for it, and `wait_for_task` can wait on it. A [background service](#background-services) that the agent starts explicitly has no time limit, does not hold up goal completion and cannot be waited on; the agent reads its output or stops it instead. The controlled host atomically admits new commands up to its configured concurrency limit, counted separately for the two kinds. At capacity it explicitly rejects the command without queuing or automatic retry. Synchronous queries remain available. Per-command authorization, exclusive desktop/browser writer leases, and inspection guidance for inconclusive outcomes still apply.
 
 Background results are delivered automatically; polling and keeping the current AI turn open are unnecessary. In an interactive conversation, when no independent work remains, the agent should briefly report that the task is pending and end the turn. Ending the response neither cancels the background task nor means that it has completed; the agent continues any remaining work when the result arrives.
 
