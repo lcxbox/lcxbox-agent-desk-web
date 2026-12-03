@@ -866,14 +866,7 @@ async fn drive_claimed_inner(
     // new input. Goal and scheduled turns keep their own recovery. The
     // decisions above that inspect unclosed calls are already made; the turn
     // state and terminal error are settled below.
-    if (terminal == TurnState::Failed || result.is_err())
-        && !matches!(
-            session.trigger_origin,
-            TriggerOrigin::GoalContinuation
-                | TriggerOrigin::ScheduledTask
-                | TriggerOrigin::ScheduledContinuation
-        )
-    {
+    if (terminal == TurnState::Failed || result.is_err()) && recovers_failed_turn(&session) {
         let dangling = session.unclosed_tool_call_ids();
         if !dangling.is_empty()
             && deps
@@ -3137,6 +3130,17 @@ fn validate_permission_request_availability(
 /// Emit a tool's terminal UI event from the authoritative result that was just
 /// appended to the conversation. Tool output reaches the UI through the same
 /// redacted, bounded path used for model context.
+/// Whether a failed turn of `session` closes its dangling calls through the
+/// host's durable recovery. Goal and scheduled turns keep their own recovery.
+fn recovers_failed_turn(session: &PersistedAgentSession) -> bool {
+    !matches!(
+        session.trigger_origin,
+        TriggerOrigin::GoalContinuation
+            | TriggerOrigin::ScheduledTask
+            | TriggerOrigin::ScheduledContinuation
+    )
+}
+
 fn finish_tool(
     session: &mut crate::session::PersistedAgentSession,
     call_id: &str,

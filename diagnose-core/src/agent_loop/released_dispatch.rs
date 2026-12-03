@@ -244,6 +244,15 @@ fn record_failure<F: FnMut() -> String>(
     let Some(tool) = exposed.iter().find(|tool| tool.name() == call.name) else {
         return Ok(());
     };
+    // A background command may already hold its durable task id: the failed
+    // turn's recovery answers its call from that record, keeping the task
+    // running, or closes it as not executed when nothing was dispatched.
+    if call.name == crate::exec_tools::EXEC_TOOL_NAME
+        && crate::exec_tools::call_run_mode(call).is_background()
+        && recovers_failed_turn(session)
+    {
+        return Ok(());
+    }
     if matches!(tool.effect, ToolEffect::Mutating) {
         append_internal_tool_result(
             session,
@@ -635,5 +644,54 @@ mod tests {
         )
         .unwrap();
         assert!(results(&gone).is_empty());
+    }
+
+    /// A failed released background command is left to the failed turn's
+    /// recovery, which answers it from its durable task; a foreground one, and
+    /// a goal turn without that recovery, still report an unknown outcome.
+    #[test]
+    fn a_failed_released_background_command_is_left_to_turn_recovery() {
+        let command = |background: bool| crate::chat::ToolCall {
+            id: "call".into(),
+            name: crate::exec_tools::EXEC_TOOL_NAME.into(),
+            arguments_json: serde_json::json!({
+                "shell": "bash",
+                "command": "npm run dev",
+                "run_in_background": background,
+            })
+            .to_string(),
+        };
+        let exposed = tool(crate::exec_tools::EXEC_TOOL_NAME, ToolEffect::Mutating);
+        let mut ids = 0;
+        let mut mint = || {
+            ids += 1;
+            format!("m{ids}")
+        };
+        let mut fail = |session: &mut crate::session::PersistedAgentSession, background| {
+            record_failure(
+                session,
+                &[&exposed],
+                &command(background),
+                context(),
+                &mut mint,
+                &mut NullTurnSink,
+                &error(),
+            )
+            .unwrap();
+        };
+
+        let mut service = session_with_call(crate::exec_tools::EXEC_TOOL_NAME);
+        fail(&mut service, true);
+        assert!(results(&service).is_empty());
+        assert_eq!(service.unclosed_tool_call_ids(), ["call"]);
+
+        let mut short = session_with_call(crate::exec_tools::EXEC_TOOL_NAME);
+        fail(&mut short, false);
+        assert_eq!(results(&short), [crate::session::RECOVER_OUTCOME_UNKNOWN]);
+
+        let mut goal = session_with_call(crate::exec_tools::EXEC_TOOL_NAME);
+        goal.trigger_origin = crate::session::TriggerOrigin::GoalContinuation;
+        fail(&mut goal, true);
+        assert_eq!(results(&goal), [crate::session::RECOVER_OUTCOME_UNKNOWN]);
     }
 }
