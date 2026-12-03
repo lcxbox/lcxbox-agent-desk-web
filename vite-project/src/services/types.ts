@@ -2225,6 +2225,11 @@ export type CommandTaskDto = {
     */
     deviceId: string;
     /**
+     * @description When the command was dispatched to its device. It does not claim the\ndevice has started it.
+     * @type string,null
+    */
+    dispatchedAt?: string | null;
+    /**
      * @type string
     */
     executionGeneration: string;
@@ -2236,6 +2241,11 @@ export type CommandTaskDto = {
      * @type boolean
     */
     resultTruncated: boolean;
+    /**
+     * @description Started with `run_in_background`: a resident service rather than a\ncommand that ends within its time limit.
+     * @type boolean
+    */
+    runInBackground: boolean;
     /**
      * @type string
     */
@@ -3115,6 +3125,11 @@ export type CommandConfirmationDto = {
      * @type boolean
     */
     oneShot: boolean;
+    /**
+     * @description The command runs in the background as a resident service until it is\nstopped or its conversation is deleted, without a time limit;\n`timeout_ms` does not apply to it.
+     * @type boolean
+    */
+    runInBackground: boolean;
     /**
      * @description Owner-visible execution mode of a pending command, from its frozen\nsandbox notice.
      * @type object
@@ -4958,6 +4973,12 @@ export type AiExecutionPolicyPublic = {
     */
     interactive_elevation_supported: boolean;
     /**
+     * @description How many background tasks may run on this device at once.
+     * @minLength 0
+     * @type integer, int32
+    */
+    max_background_executions: number;
+    /**
      * @description Total wall-time ceiling for one AI command, in seconds.
      * @minLength 0
      * @type integer, int32
@@ -5006,6 +5027,12 @@ export type AiExecutionPolicyUpdate = {
      * @type boolean,null
     */
     interactive_elevation_enabled?: boolean | null;
+    /**
+     * @description `None` leaves the stored background task ceiling unchanged.\nOut-of-range values are clamped into\n[`MIN_MAX_BACKGROUND_EXECUTIONS`]..=[`MAX_MAX_BACKGROUND_EXECUTIONS`].
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    max_background_executions?: number | null;
     /**
      * @description `None` leaves the stored wall-time ceiling unchanged. Out-of-range values\nare clamped into the device-supported range.
      * @minLength 0
@@ -6255,6 +6282,64 @@ export type BackgroundCancelBody = {
      * @type string
     */
     taskId: string;
+};
+
+/**
+ * @description One running `run_in_background` command of the owner\'s conversations,\nfor `GET /my/ai-agent-session/background-services`. `task_id` and\n`execution_generation` are the command DTO\'s fields; stopping uses them\nwith `session_id` and an empty connection on the command stop endpoint.
+*/
+export type BackgroundServiceDto = {
+    /**
+     * @description The command line, shortened.
+     * @type string
+    */
+    command: string;
+    /**
+     * @type string
+    */
+    deviceId: string;
+    /**
+     * @description The device\'s name while it is connected.
+     * @type string,null
+    */
+    deviceName?: string | null;
+    /**
+     * @description When the command was dispatched to its device.
+     * @type string
+    */
+    dispatchedAt: string;
+    /**
+     * @type string
+    */
+    executionGeneration: string;
+    /**
+     * @description The client conversation id that opens `navigation_session_id`.
+     * @type string,null
+    */
+    navigationConversationId?: string | null;
+    /**
+     * @description The device whose page holds `navigation_session_id`; absent for a\npersonal conversation.
+     * @type string,null
+    */
+    navigationDeviceId?: string | null;
+    /**
+     * @description The conversation to open for it: a subagent\'s root conversation, or\n`session_id` itself.
+     * @type string
+    */
+    navigationSessionId: string;
+    /**
+     * @description The conversation that runs the command, a subagent\'s own one included.
+     * @type string
+    */
+    sessionId: string;
+    /**
+     * @type string
+    */
+    taskId: string;
+    /**
+     * @description The workbench of a workbench work or of one of its subagents.
+     * @type string,null
+    */
+    workbenchId?: string | null;
 };
 
 /**
@@ -13257,6 +13342,12 @@ export type RestResponseAiExecutionPolicyPublic = {
         */
         interactive_elevation_supported: boolean;
         /**
+         * @description How many background tasks may run on this device at once.
+         * @minLength 0
+         * @type integer, int32
+        */
+        max_background_executions: number;
+        /**
          * @description Total wall-time ceiling for one AI command, in seconds.
          * @minLength 0
          * @type integer, int32
@@ -17912,6 +18003,78 @@ export type RestResponseVecAiAgentWorkbenchView = {
          * @type string
         */
         workbenchId: string;
+    }[];
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseVecBackgroundServiceDto = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type array | undefined
+    */
+    data?: {
+        /**
+         * @description The command line, shortened.
+         * @type string
+        */
+        command: string;
+        /**
+         * @type string
+        */
+        deviceId: string;
+        /**
+         * @description The device\'s name while it is connected.
+         * @type string,null
+        */
+        deviceName?: string | null;
+        /**
+         * @description When the command was dispatched to its device.
+         * @type string
+        */
+        dispatchedAt: string;
+        /**
+         * @type string
+        */
+        executionGeneration: string;
+        /**
+         * @description The client conversation id that opens `navigation_session_id`.
+         * @type string,null
+        */
+        navigationConversationId?: string | null;
+        /**
+         * @description The device whose page holds `navigation_session_id`; absent for a\npersonal conversation.
+         * @type string,null
+        */
+        navigationDeviceId?: string | null;
+        /**
+         * @description The conversation to open for it: a subagent\'s root conversation, or\n`session_id` itself.
+         * @type string
+        */
+        navigationSessionId: string;
+        /**
+         * @description The conversation that runs the command, a subagent\'s own one included.
+         * @type string
+        */
+        sessionId: string;
+        /**
+         * @type string
+        */
+        taskId: string;
+        /**
+         * @description The workbench of a workbench work or of one of its subagents.
+         * @type string,null
+        */
+        workbenchId?: string | null;
     }[];
     /**
      * @type string,null
@@ -23969,6 +24132,15 @@ export type DeleteAgentAttachmentsMutationResponse = DeleteAgentAttachments200;
 export type DeleteAgentAttachmentsMutation = {
     Response: DeleteAgentAttachments200;
     Request: DeleteAgentAttachmentsMutationRequest;
+    Errors: any;
+};
+
+export type ListAiAgentBackgroundServices200 = RestResponseVecBackgroundServiceDto;
+
+export type ListAiAgentBackgroundServicesQueryResponse = ListAiAgentBackgroundServices200;
+
+export type ListAiAgentBackgroundServicesQuery = {
+    Response: ListAiAgentBackgroundServices200;
     Errors: any;
 };
 

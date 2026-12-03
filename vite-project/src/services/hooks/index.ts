@@ -94,6 +94,8 @@ export type { ListAgentImagesQueryKey } from "./aiAgentSessionController/useList
 export type { ListAgentImagesSuspenseQueryKey } from "./aiAgentSessionController/useListAgentImagesSuspense.ts";
 export type { ListAiAgentAttentionQueryKey } from "./aiAgentSessionController/useListAiAgentAttention.ts";
 export type { ListAiAgentAttentionSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentAttentionSuspense.ts";
+export type { ListAiAgentBackgroundServicesQueryKey } from "./aiAgentSessionController/useListAiAgentBackgroundServices.ts";
+export type { ListAiAgentBackgroundServicesSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentBackgroundServicesSuspense.ts";
 export type { ListAiAgentIssueSubscriptionsQueryKey } from "./aiAgentSessionController/useListAiAgentIssueSubscriptions.ts";
 export type { ListAiAgentIssueSubscriptionsSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentIssueSubscriptionsSuspense.ts";
 export type { ListAiAgentMainRequestsQueryKey } from "./aiAgentSessionController/useListAiAgentMainRequests.ts";
@@ -612,6 +614,12 @@ export { useListAiAgentAttention } from "./aiAgentSessionController/useListAiAge
 export { listAiAgentAttentionSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentAttentionSuspense.ts";
 export { listAiAgentAttentionSuspenseQueryOptions } from "./aiAgentSessionController/useListAiAgentAttentionSuspense.ts";
 export { useListAiAgentAttentionSuspense } from "./aiAgentSessionController/useListAiAgentAttentionSuspense.ts";
+export { listAiAgentBackgroundServicesQueryKey } from "./aiAgentSessionController/useListAiAgentBackgroundServices.ts";
+export { listAiAgentBackgroundServicesQueryOptions } from "./aiAgentSessionController/useListAiAgentBackgroundServices.ts";
+export { useListAiAgentBackgroundServices } from "./aiAgentSessionController/useListAiAgentBackgroundServices.ts";
+export { listAiAgentBackgroundServicesSuspenseQueryKey } from "./aiAgentSessionController/useListAiAgentBackgroundServicesSuspense.ts";
+export { listAiAgentBackgroundServicesSuspenseQueryOptions } from "./aiAgentSessionController/useListAiAgentBackgroundServicesSuspense.ts";
+export { useListAiAgentBackgroundServicesSuspense } from "./aiAgentSessionController/useListAiAgentBackgroundServicesSuspense.ts";
 export { listAiAgentIssueSubscriptionsQueryKey } from "./aiAgentSessionController/useListAiAgentIssueSubscriptions.ts";
 export { listAiAgentIssueSubscriptionsQueryOptions } from "./aiAgentSessionController/useListAiAgentIssueSubscriptions.ts";
 export { useListAiAgentIssueSubscriptions } from "./aiAgentSessionController/useListAiAgentIssueSubscriptions.ts";

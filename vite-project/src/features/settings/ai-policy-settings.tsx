@@ -29,6 +29,9 @@ import { ComputerUseSwitchesSettings } from './computer-use-switches';
 import { PageTitle } from '@/features/layout/shell-header';
 const MIN_CONCURRENT_EXECUTIONS = 1
 const MAX_CONCURRENT_EXECUTIONS = 64
+const MIN_BACKGROUND_EXECUTIONS = 1
+const MAX_BACKGROUND_EXECUTIONS = 16
+const DEFAULT_BACKGROUND_EXECUTIONS = 4
 const MIN_COMMAND_RUNTIME_SECONDS = 10
 const MAX_COMMAND_RUNTIME_SECONDS = 7200
 const MIN_LABEL_IDLE_MINUTES = 5
@@ -42,6 +45,11 @@ const policySchema = z.object({
         .int()
         .min(MIN_CONCURRENT_EXECUTIONS)
         .max(MAX_CONCURRENT_EXECUTIONS),
+    max_background_executions: z
+        .number()
+        .int()
+        .min(MIN_BACKGROUND_EXECUTIONS)
+        .max(MAX_BACKGROUND_EXECUTIONS),
     max_command_runtime_seconds: z
         .number()
         .int()
@@ -86,6 +94,7 @@ export function AiPolicySettings() {
         defaultValues: {
             exec_enabled: false,
             max_concurrent_executions: 4,
+            max_background_executions: DEFAULT_BACKGROUND_EXECUTIONS,
             max_command_runtime_seconds: 600,
             exec_pty_enabled: true,
             interactive_elevation_enabled: false,
@@ -104,6 +113,8 @@ export function AiPolicySettings() {
                 exec_enabled: policyResponse.data.exec_enabled ?? false,
                 max_concurrent_executions:
                     policyResponse.data.max_concurrent_executions ?? 4,
+                max_background_executions:
+                    policyResponse.data.max_background_executions ?? DEFAULT_BACKGROUND_EXECUTIONS,
                 max_command_runtime_seconds:
                     policyResponse.data.max_command_runtime_seconds ?? 600,
                 exec_pty_enabled: policyResponse.data.exec_pty_enabled ?? true,
@@ -132,6 +143,7 @@ export function AiPolicySettings() {
         const payload: AiExecutionPolicyUpdate = {
             exec_enabled: values.exec_enabled,
             max_concurrent_executions: values.max_concurrent_executions,
+            max_background_executions: values.max_background_executions,
             max_command_runtime_seconds: values.max_command_runtime_seconds,
             exec_pty_enabled: values.exec_pty_enabled,
             interactive_elevation_enabled: values.interactive_elevation_enabled,
@@ -335,6 +347,37 @@ export function AiPolicySettings() {
                                         </FormControl>
                                         <FormDescription>
                                             {t("pages.aiPolicy.maxConcurrentExecutions.description")}
+                                        </FormDescription>
+                                        <FormMessage />
+                                    </FormItem>
+                                )}
+                            />
+                            <FormField
+                                control={policyForm.control}
+                                name="max_background_executions"
+                                render={({ field }) => (
+                                    <FormItem>
+                                        <FormLabel>{t("pages.aiPolicy.maxBackgroundExecutions")}</FormLabel>
+                                        <FormControl>
+                                            <Input
+                                                type="number"
+                                                min={MIN_BACKGROUND_EXECUTIONS}
+                                                max={MAX_BACKGROUND_EXECUTIONS}
+                                                name={field.name}
+                                                ref={field.ref}
+                                                onBlur={field.onBlur}
+                                                value={field.value}
+                                                onChange={(e) =>
+                                                    field.onChange(
+                                                        e.target.value === ""
+                                                            ? Number.NaN
+                                                            : e.target.valueAsNumber,
+                                                    )
+                                                }
+                                            />
+                                        </FormControl>
+                                        <FormDescription>
+                                            {t("pages.aiPolicy.maxBackgroundExecutions.description")}
                                         </FormDescription>
                                         <FormMessage />
                                     </FormItem>

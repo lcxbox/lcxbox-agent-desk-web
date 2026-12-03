@@ -52,6 +52,7 @@ beforeEach(() => {
     h.policyData = {
         exec_enabled: true,
         max_concurrent_executions: 7,
+        max_background_executions: 3,
         max_command_runtime_seconds: 600,
         exec_pty_enabled: true,
         interactive_elevation_enabled: false,
@@ -118,6 +119,22 @@ describe("AiPolicySettings", () => {
         // Not a Windows host: the label idle time is neither shown nor sent.
         expect(payload.windows_sandbox_label_idle_minutes).toBeUndefined()
         expect(screen.queryByText("Revoke sandbox labels")).toBeNull()
+    })
+
+    it("saves the background task limit within 1-16", async () => {
+        render(<AiPolicySettings />)
+        const limit = await screen.findByRole("spinbutton", { name: "Background task limit" })
+        expect(limit).toHaveValue(3)
+        fireEvent.change(limit, { target: { value: "17" } })
+        fireEvent.click(screen.getAllByText("Save Settings")[0])
+        // Validation rejects the out-of-range value before anything is sent.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(h.policyMutateAsync).not.toHaveBeenCalled()
+
+        fireEvent.change(limit, { target: { value: "16" } })
+        const payload = await savePolicy()
+        expect(payload.max_background_executions).toBe(16)
+        expect(payload.max_concurrent_executions).toBe(7)
     })
 
     it("on Windows, saves the sandbox label idle time and revokes labels", async () => {

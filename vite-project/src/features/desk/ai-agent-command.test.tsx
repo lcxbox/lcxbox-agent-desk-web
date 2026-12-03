@@ -24,6 +24,18 @@ describe('exact command confirmation', () => {
         }
     });
 
+    it('marks a background command and shows no time limit for it', () => {
+        const background = { ...review, timeoutMs: null, runInBackground: true };
+        expect(validCommandReview(background)).toBe(true);
+        expect(validCommandReview({ ...background, runInBackground: false })).toBe(false);
+        const { container } = render(<CommandConfirmationCard value={background} />);
+        expect(container.textContent).toContain('pages.aiAgent.commandRunInBackground');
+        expect(container.textContent).toContain('pages.aiAgent.commandBackgroundLimitsValue');
+        expect(container.textContent).not.toContain('pages.aiAgent.commandLimitsValue');
+        const { container: foreground } = render(<CommandConfirmationCard value={review} />);
+        expect(foreground.textContent).not.toContain('pages.aiAgent.commandRunInBackground');
+    });
+
     it('preserves the complete multiline script and exposes scope and risk', () => {
         const value = { ...review, command: `${review.command}\n${'# full script\n'.repeat(1000)}` };
         const { container } = render(<CommandConfirmationCard value={value} />);

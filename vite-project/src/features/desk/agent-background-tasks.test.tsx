@@ -6,7 +6,7 @@ import type { CommandTaskDto } from '@/services/types';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 const command: CommandTaskDto = { deviceId: 'original-device', taskId: 'command-1', callId: 'call-1', executionGeneration: 'generation-1',
-    state: 'running', updatedAt: '2026-09-08T10:00:00Z', result: null, resultTruncated: false };
+    state: 'running', updatedAt: '2026-09-08T10:00:00Z', result: null, resultTruncated: false, runInBackground: false };
 const base = { open: true, onOpenChange: vi.fn(), commands: [], providers: [], tools: [],
     connected: true, canCancelProvider: true, cancelling: null, onCancel: vi.fn().mockResolvedValue(undefined) };
 
@@ -37,6 +37,23 @@ describe('agent background tasks', () => {
         expect(await screen.findByRole('status')).toBeTruthy();
         expect(screen.getByText('pages.aiAgent.backgroundState.running')).toBeTruthy();
     });
+    it('shows how long a running background service has run and offers to stop it', async () => {
+        const onCancel = vi.fn().mockResolvedValue(undefined);
+        const dispatchedAt = new Date(Date.now() - 3_725_000).toISOString();
+        render(<AgentBackgroundTasks {...base} onCancel={onCancel} commands={[
+            { ...command, taskId: 'service', runInBackground: true, dispatchedAt },
+            { ...command, taskId: 'stopped', runInBackground: true, dispatchedAt, state: 'cancelled' },
+        ]} />);
+        const running = screen.getByText('service').closest('section')!;
+        expect(within(running).getByText('pages.aiAgent.tasks.service')).toBeTruthy();
+        expect(within(running).getByText('pages.aiAgent.backgroundRunningFor')).toBeTruthy();
+        expect(within(running).queryByText('pages.aiAgent.backgroundUpdated')).toBeNull();
+        // A finished service shows when it last changed instead.
+        const stopped = screen.getByText('stopped').closest('section')!;
+        expect(within(stopped).getByText('pages.aiAgent.backgroundUpdated')).toBeTruthy();
+        fireEvent.click(within(running).getByRole('button', { name: 'pages.aiAgent.tasks.cancel' }));
+        await waitFor(() => expect(onCancel).toHaveBeenCalledWith('command', 'service'));
+    });
     it('does not offer command cancellation while the device is offline', () => {
         render(<AgentBackgroundTasks {...base} commands={[command]} connected={false} />);
         expect(screen.queryByRole('button', { name: 'pages.aiAgent.tasks.cancel' })).toBeNull();
@@ -48,7 +65,7 @@ describe('background task devices', () => {
     it('keeps each original device visible and cancels the selected original task', async () => {
         const onCancel = vi.fn().mockResolvedValue(undefined);
         render(<AgentBackgroundTasks open onOpenChange={vi.fn()} commands={[
-            {deviceId:'linux-a', taskId:'command-a',callId:'call-a',executionGeneration:'generation-a',state:'running',updatedAt:'2026-11-06T00:00:00Z',result:null,resultTruncated:false},
+            {deviceId:'linux-a', taskId:'command-a',callId:'call-a',executionGeneration:'generation-a',state:'running',updatedAt:'2026-11-06T00:00:00Z',result:null,resultTruncated:false,runInBackground:false},
         ]} providers={[
             {deviceId:'mac-b',taskId:'task-b',callId:'call-b',providerId:'browser',capabilityId:'browser.wait',toolName:'browser_wait_for',effect:'read_external',state:'running',progressSequence:0,supportsCancel:true,updatedAt:'2026-11-06T00:00:00Z',terminalAt:null},
         ]} tools={[]} connected canCancelProvider cancelling={null} onCancel={onCancel}/>);

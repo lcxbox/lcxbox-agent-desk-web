@@ -1834,6 +1834,11 @@ pub struct BackgroundServiceDto {
     pub navigation_session_id: String,
     /// The workbench of a workbench work or of one of its subagents.
     pub workbench_id: Option<String>,
+    /// The client conversation id that opens `navigation_session_id`.
+    pub navigation_conversation_id: Option<String>,
+    /// The device whose page holds `navigation_session_id`; absent for a
+    /// personal conversation.
+    pub navigation_device_id: Option<String>,
     pub device_id: String,
     /// The device's name while it is connected.
     pub device_name: Option<String>,
@@ -1862,6 +1867,18 @@ impl BackgroundServiceDto {
             end -= 1;
         }
         format!("{}…", &command[..end])
+    }
+
+    /// The client conversation id and device page that open the stored
+    /// conversation `session`, whose row is scoped to `device_id`.
+    pub fn conversation_target(
+        session: &desk_diagnose_core::session::PersistedAgentSession,
+        device_id: &str,
+    ) -> (Option<String>, Option<String>) {
+        (
+            session.client_conversation_id.clone(),
+            (!device_id.is_empty()).then(|| device_id.to_owned()),
+        )
     }
 
     /// The conversation to open for a command of `session`.
