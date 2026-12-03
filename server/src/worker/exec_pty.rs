@@ -137,6 +137,7 @@ fn finalize_combined(text: String, cap: usize, overflowed: bool) -> (String, boo
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) fn finish_stopped_result(
     exit_code: Option<i32>,
+    signal: Option<&str>,
     reason: desk_agent_protocol::exec_pty::PtyCloseReason,
     duration: std::time::Duration,
     retained: &[u8],
@@ -171,13 +172,21 @@ pub(crate) fn finish_stopped_result(
         if exit_code.is_none() && output.failure.is_none() {
             output.failure = Some(agent_error(
                 AgentErrorKind::Internal,
-                "PTY exit status unavailable".into(),
+                match signal {
+                    Some(signal) => format!(
+                        "PTY command terminated by signal ({signal}); inspect retained terminal output"
+                    ),
+                    None => "PTY exit status unavailable".into(),
+                },
             ));
         }
     }
     outcome
 }
 
+/// Plain text of a terminal stream. Escape sequences are parsed on decoded
+/// characters, so a UTF-8 continuation byte is never taken for an 8-bit C1
+/// control; C1 controls count only as their code points U+0080..=U+009F.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn project_terminal_text(bytes: &[u8]) -> String {
     #[derive(Clone, Copy)]
@@ -190,57 +199,54 @@ fn project_terminal_text(bytes: &[u8]) -> String {
     }
 
     let mut state = State::Ground;
-    let mut plain = Vec::with_capacity(bytes.len());
-    for &byte in bytes {
+    let decoded = String::from_utf8_lossy(bytes);
+    let mut plain = String::with_capacity(decoded.len());
+    for ch in decoded.chars() {
         state = match state {
-            State::Ground => match byte {
-                0x1b => State::Escape,
-                0x9b => State::Csi,
-                0x90 | 0x98 | 0x9d | 0x9e | 0x9f => State::String,
-                b'\n' | b'\r' | b'\t' => {
-                    plain.push(byte);
+            State::Ground => match ch {
+                '\u{1b}' => State::Escape,
+                '\u{9b}' => State::Csi,
+                '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => State::String,
+                '\n' | '\r' | '\t' => {
+                    plain.push(ch);
                     State::Ground
                 }
-                0x08 => {
+                '\u{8}' => {
                     plain.pop();
                     State::Ground
                 }
-                0x00..=0x1f | 0x7f => State::Ground,
+                '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' => State::Ground,
                 _ => {
-                    plain.push(byte);
+                    plain.push(ch);
                     State::Ground
                 }
             },
-            State::Escape => match byte {
-                b'[' => State::Csi,
-                b']' | b'P' | b'X' | b'^' | b'_' => State::String,
-                0x20..=0x2f => State::Escape,
+            State::Escape => match ch {
+                '[' => State::Csi,
+                ']' | 'P' | 'X' | '^' | '_' => State::String,
+                '\u{20}'..='\u{2f}' => State::Escape,
                 _ => State::Ground,
             },
             State::Csi => {
-                if (0x40..=0x7e).contains(&byte) {
+                if ('\u{40}'..='\u{7e}').contains(&ch) {
                     State::Ground
                 } else {
                     State::Csi
                 }
             }
-            State::String => match byte {
-                0x07 => State::Ground,
-                0x1b => State::StringEscape,
+            State::String => match ch {
+                '\u{7}' => State::Ground,
+                '\u{1b}' => State::StringEscape,
                 _ => State::String,
             },
-            State::StringEscape => {
-                if byte == b'\\' {
-                    State::Ground
-                } else if byte == 0x1b {
-                    State::StringEscape
-                } else {
-                    State::String
-                }
-            }
+            State::StringEscape => match ch {
+                '\\' => State::Ground,
+                '\u{1b}' => State::StringEscape,
+                _ => State::String,
+            },
         };
     }
-    String::from_utf8_lossy(&plain).into_owned()
+    plain
 }
 
 #[allow(
@@ -351,11 +357,53 @@ pub(crate) fn agent_error(kind: AgentErrorKind, message: String) -> AgentError {
 #[cfg(test)]
 mod gate_tests {
     #[test]
+    fn projector_keeps_characters_whose_utf8_bytes_look_like_c1_controls() {
+        // "是" is e6 98 af, "吐" e5 90 90 and "🙂" f0 9f 99 82.
+        let input = "是\x1b[36m吐\x1b[0m 🙂 after\r\nnext\n".as_bytes();
+        assert_eq!(
+            super::project_terminal_text(input),
+            "是吐 🙂 after\r\nnext\n"
+        );
+    }
+
+    #[test]
+    fn projector_removes_c1_controls_and_backspaces_whole_characters() {
+        let input = "a\u{9b}31mb\u{9d}0;title\u{7}c\u{85}d中\x08e".as_bytes();
+        assert_eq!(super::project_terminal_text(input), "abcde");
+    }
+
+    #[test]
+    fn a_signal_terminated_pty_names_its_signal_instead_of_an_unknown_status() {
+        use desk_agent_protocol::{AgentOutcome, OperationOutput, exec_pty::PtyCloseReason};
+        let failure = |signal| {
+            let outcome = super::finish_stopped_result(
+                None,
+                signal,
+                PtyCloseReason::Exited,
+                std::time::Duration::from_millis(5),
+                b"before_term\r\n",
+                false,
+                4096,
+            );
+            let AgentOutcome::Ok(OperationOutput::Exec(output)) = outcome else {
+                panic!("missing receipt")
+            };
+            assert!(output.exit_code.is_none() && !output.succeeded());
+            output.failure.unwrap().message
+        };
+        let signalled = failure(Some("Terminated: 15"));
+        assert!(signalled.contains("terminated by signal (Terminated: 15)"));
+        assert!(!signalled.contains("unavailable"));
+        assert_eq!(failure(None), "PTY exit status unavailable");
+    }
+
+    #[test]
     fn stopped_pty_keeps_output_and_nullable_exit_without_fabricating_success() {
         use desk_agent_protocol::{
             AgentErrorKind, AgentOutcome, ExecOutputStreams, OperationOutput,
         };
         let outcome = super::finish_stopped_result(
+            None,
             None,
             desk_agent_protocol::exec_pty::PtyCloseReason::TimedOut,
             std::time::Duration::from_secs(1),
@@ -877,6 +925,7 @@ mod platform {
                 .as_ref()
                 .filter(|value| value.signal().is_none())
                 .map(|value| value.exit_code().min(i32::MAX as u32) as i32),
+            status.as_ref().and_then(|value| value.signal()),
             close_reason,
             started.elapsed(),
             &reader_result.retained,
