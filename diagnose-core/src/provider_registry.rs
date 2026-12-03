@@ -304,9 +304,11 @@ impl ProviderRegistry {
                         serde_json::json!(policy.available_shells);
                     capability.tool_spec.parameters_schema["properties"]["timeout_ms"]["maximum"] =
                         serde_json::json!(policy.max_runtime_ms.min(7_200_000));
+                    let stdout = crate::exec_tools::DEFAULT_EXEC_MAX_STDOUT_BYTES;
+                    let stderr = crate::exec_tools::DEFAULT_EXEC_MAX_STDERR_BYTES;
                     capability.tool_spec.description.push_str(&format!(
-                        " Current device shells: {}. Effective runtime ceiling: {} ms; stdout/stderr each bounded to 65536 bytes. Changes require fresh approval.",
-                        policy.available_shells.join(", "), policy.max_runtime_ms));
+                        " Current device shells: {}. Effective runtime ceiling: {} ms; stdout/stderr each bounded to {stdout} bytes; with io_mode pty they share one terminal stream bounded to {} bytes of raw terminal output, counted before control sequences are removed. Truncated output keeps its beginning. Changes require fresh approval.",
+                        policy.available_shells.join(", "), policy.max_runtime_ms, stdout + stderr));
                 }
             }
         }
@@ -652,5 +654,35 @@ mod tests {
         assert!(!json.contains("api_key"));
         assert!(!json.contains("access_token"));
         assert!(!json.contains("\"secret\""));
+    }
+
+    #[test]
+    fn command_policy_states_the_output_bounds_a_command_runs_with() {
+        let registry = crate::ai_agent::ai_agent_provider_registry()
+            .with_command_policy(crate::command_confirmation::test_policy());
+        let description = &registry
+            .capability_for_tool(crate::command_confirmation::COMMAND_TOOL)
+            .unwrap()
+            .tool_spec
+            .description;
+        let call = crate::chat::ToolCall {
+            id: "call".into(),
+            name: crate::exec_tools::EXEC_TOOL_NAME.into(),
+            arguments_json: r#"{"command":"ls","io_mode":{"type":"non_interactive"}}"#.into(),
+        };
+        let (desk_agent_protocol::OperationInput::Exec(input), _) =
+            crate::exec_tools::build_exec_input(&call).unwrap()
+        else {
+            panic!("not an exec input")
+        };
+        assert!(description.contains(&format!(
+            "stdout/stderr each bounded to {} bytes;",
+            input.max_stdout_bytes
+        )));
+        assert_eq!(input.max_stdout_bytes, input.max_stderr_bytes);
+        assert!(description.contains(&format!(
+            "with io_mode pty they share one terminal stream bounded to {} bytes",
+            input.max_stdout_bytes + input.max_stderr_bytes
+        )));
     }
 }

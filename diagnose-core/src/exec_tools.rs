@@ -37,8 +37,8 @@ pub const SUPPORTED_EXEC_SHELLS: &[&str] = &["powershell", "pwsh", "bash", "sh"]
 // tracks the command in the background. The wall-time limit remains finite and
 // defaults to ten minutes unless the target advertises a narrower local ceiling.
 const DEFAULT_EXEC_TIMEOUT_MS: u32 = desk_agent_protocol::exec_policy::DEFAULT_TIMEOUT_MS;
-const DEFAULT_EXEC_MAX_STDOUT_BYTES: u32 = 65_536;
-const DEFAULT_EXEC_MAX_STDERR_BYTES: u32 = 65_536;
+pub(crate) const DEFAULT_EXEC_MAX_STDOUT_BYTES: u32 = 65_536;
+pub(crate) const DEFAULT_EXEC_MAX_STDERR_BYTES: u32 = 65_536;
 /// Requested shell family when the model does not specify one; the server's
 /// classifier resolves the concrete interpreter.
 const DEFAULT_EXEC_SHELL: &str = "auto";

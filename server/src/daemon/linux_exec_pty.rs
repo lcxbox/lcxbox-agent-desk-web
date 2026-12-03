@@ -989,8 +989,13 @@ pub async fn run_root_pty(
     };
     let _ = carrier.route_daemon_closed(closed);
 
+    let signal = status
+        .as_ref()
+        .and_then(|value| value.signal())
+        .map(|signal| signal.to_string());
     let mut outcome = crate::worker::exec_pty::finish_stopped_result(
         status.as_ref().and_then(|value| value.code()),
+        signal.as_deref(),
         close_reason,
         started_at.elapsed(),
         &retained,
