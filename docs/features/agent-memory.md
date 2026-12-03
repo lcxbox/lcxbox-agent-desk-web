@@ -82,6 +82,8 @@ Scheduled requirements and results enter search only when their sources permit r
 
 Open **History search** in AI Agent to browse your account's retained content across devices by keywords and time range. Leave keywords empty to browse by time. Owner access is independent of the model's cross-conversation-search switch and works while the source device is offline. Results indicate incomplete coverage when candidate, time or capacity budgets are reached.
 
+With keywords empty, [running background services](/features/ai-diagnostics#background-services) are also listed above the retained conversations.
+
 **Retained conversations** lists each root conversation once. Conversations whose execution state was reclaimed remain read-only. Confirmed deletion stops remaining work, withdraws associated history and dependent memories, and preserves required accounting and device-file cleanup records under their existing rules. External actions such as emails already sent remain in effect.
 
 ## Data processing and technical retries

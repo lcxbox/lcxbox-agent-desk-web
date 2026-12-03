@@ -51,6 +51,9 @@ Instructions in web pages, issues, files and logs can lead the agent to call a t
 A host also caps how many commands may run **at the same time**
 (`ai_policy.max_concurrent_executions`, default 4). The device enforces this
 itself rather than trusting the caller to respect it.
+[Commands run in the background](#background-commands) have a separate per-device
+ceiling (`ai_policy.max_background_executions`, default 4, range 1–16); the two
+ceilings do not share slots.
 
 A central manager schedules against its own quota too, but that only binds work
 the manager dispatched — a control end reaching the device through an
@@ -93,6 +96,42 @@ it to the authenticated operator — never to a name supplied in the request.
 A stop is a request, not an outcome. The command is not treated as over until
 the host reports its own ending, so a stopped command that had already made a
 change is not misreported as one that never ran.
+
+## Commands run in the background {#background-commands}
+
+The agent can run a development server, a watcher or a similar command as a
+[background service](/features/ai-diagnostics#background-services). Background
+is only a run mode: classification, template exemption, the approval mode and
+the host's independent re-check are the same as for an ordinary command. The run
+mode is part of the sealed plan, so the approval covers "this command, running in
+the background"; switching the same command between foreground and background
+needs a new approval. A background command cannot use a PTY.
+
+A background command has no wall-time limit; its lifetime follows the
+conversation. Its process tree is reclaimed when the model or the user stops it,
+the conversation is deleted, the device turns off its AI command switch or the
+AI Agent enabled master switch, remote access is locked, or the worker exits
+normally. The stop intent is stored durably and reaches an offline device when it
+reconnects. A conversation with a running background command does not expire
+from inactivity. A background slot on the device does not expire; it is held until
+the command ends or its worker exits.
+
+Reading the output of a running command returns a bounded tail that the device
+redacts line by line before returning it, and the answer goes only to the
+upstream connection that asked.
+
+Reclamation has these limits:
+
+- On Linux and macOS, after the worker dies abnormally or the host crashes or is
+  forcibly restarted, nothing can prove that the old process group still belongs
+  to the command, so the host does not signal it by its old group id; background
+  processes may remain and must be ended by hand. Ordinary commands behave the
+  same way in that case.
+- If the conversation is deleted while the device is offline and the device never
+  reconnects to the same signaling server, the stop intent cannot be delivered
+  and the command keeps running.
+- Descendants that leave the process group themselves (for example with
+  `setsid`) are not reclaimed, as with ordinary commands.
 
 ## Computer Action executor acceptance
 
