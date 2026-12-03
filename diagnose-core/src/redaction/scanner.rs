@@ -33,7 +33,7 @@ fn redact_at<'a>(
     let start = text.len() - text.trim_start_matches(is_json_space).len();
     if depth < MAX_STRING_DEPTH
         && matches!(text.as_bytes().get(start), Some(b'{' | b'['))
-        && let Some((end, tokens)) = lex(text, start)
+        && let Ok((end, tokens)) = lex(text, start)
     {
         let value = rewrite(&text[..end], &tokens, group, custom, depth, kinds);
         let rest = rules::plain_text(&text[end..], group, custom, kinds);
@@ -43,6 +43,75 @@ fn redact_at<'a>(
         };
     }
     rules::plain_text(text, group, custom, kinds)
+}
+
+/// Whether a text that opens a JSON record holds the whole record yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonRecord {
+    /// The record ends at this byte offset.
+    Complete(usize),
+    /// Valid so far, but the text ends before the record closes.
+    Incomplete,
+    /// Not a JSON object or array.
+    Invalid,
+}
+
+/// Judge `text` as one JSON object or array starting after leading JSON
+/// whitespace, with the lexer [`redact`] uses.
+pub fn json_record(text: &str) -> JsonRecord {
+    let start = text.len() - text.trim_start_matches(is_json_space).len();
+    if !matches!(text.as_bytes().get(start), Some(b'{' | b'[')) {
+        return JsonRecord::Invalid;
+    }
+    match lex(text, start) {
+        Ok((end, _)) => JsonRecord::Complete(end),
+        Err(Stop::Incomplete) => JsonRecord::Incomplete,
+        Err(Stop::Invalid) => JsonRecord::Invalid,
+    }
+}
+
+/// Finds where a JSON record too long to keep ends, without keeping it: only
+/// the nesting depth and the string state carry over between pieces.
+#[derive(Debug, Clone, Default)]
+pub struct JsonRecordSkip {
+    depth: usize,
+    opened: bool,
+    in_string: bool,
+    escaped: bool,
+}
+
+impl JsonRecordSkip {
+    /// Read the next piece of the record (the first piece starts with it).
+    /// Returns the offset in `piece` just after the record's closing bracket,
+    /// or `None` while the record is still open.
+    pub fn feed(&mut self, piece: &[u8]) -> Option<usize> {
+        for (index, byte) in piece.iter().enumerate() {
+            if self.in_string {
+                match (self.escaped, byte) {
+                    (true, _) => self.escaped = false,
+                    (false, b'\\') => self.escaped = true,
+                    (false, b'"') => self.in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match byte {
+                b'"' => self.in_string = true,
+                b'{' | b'[' => {
+                    self.opened = true;
+                    self.depth += 1;
+                }
+                b'}' | b']' if self.opened => {
+                    self.depth = self.depth.saturating_sub(1);
+                    if self.depth == 0 {
+                        return Some(index + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
 }
 
 fn is_json_space(c: char) -> bool {
@@ -76,9 +145,23 @@ enum Frame {
     Array,
 }
 
+/// Why [`lex`] found no complete value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The text ended while the value was still open and valid so far.
+    Incomplete,
+    /// The text is not JSON.
+    Invalid,
+}
+
+/// The byte at `pos`, or [`Stop::Incomplete`] at the end of the text.
+fn byte_at(bytes: &[u8], pos: usize) -> Result<u8, Stop> {
+    bytes.get(pos).copied().ok_or(Stop::Incomplete)
+}
+
 /// Lex one complete JSON value starting at `start`. Returns its end offset and
-/// its string/scalar tokens, or `None` when the prefix is not valid JSON.
-fn lex(text: &str, start: usize) -> Option<(usize, Vec<Token<'_>>)> {
+/// its string/scalar tokens, or why the prefix is not a complete value.
+fn lex(text: &str, start: usize) -> Result<(usize, Vec<Token<'_>>), Stop> {
     /// `first` allows the closing bracket of an empty container.
     enum Expect {
         Value { first: bool },
@@ -103,7 +186,7 @@ fn lex(text: &str, start: usize) -> Option<(usize, Vec<Token<'_>>)> {
                     Some(Frame::Object(member)) => *member,
                     _ => None,
                 };
-                match *bytes.get(pos)? {
+                match byte_at(bytes, pos)? {
                     b'{' => {
                         pos += 1;
                         stack.push(Frame::Object(None));
@@ -131,7 +214,7 @@ fn lex(text: &str, start: usize) -> Option<(usize, Vec<Token<'_>>)> {
                         expect = Expect::After;
                     }
                     _ => {
-                        let (end, null) = lex_scalar(bytes, pos)?;
+                        let (end, null) = lex_scalar(bytes, pos).ok_or(Stop::Invalid)?;
                         if !null {
                             tokens.push(Token {
                                 start: pos,
@@ -145,7 +228,7 @@ fn lex(text: &str, start: usize) -> Option<(usize, Vec<Token<'_>>)> {
                     }
                 }
             }
-            Expect::Key { first } => match *bytes.get(pos)? {
+            Expect::Key { first } => match byte_at(bytes, pos)? {
                 b'}' if first => {
                     pos += 1;
                     stack.pop();
@@ -169,25 +252,25 @@ fn lex(text: &str, start: usize) -> Option<(usize, Vec<Token<'_>>)> {
                     {
                         pos += 1;
                     }
-                    if bytes.get(pos) != Some(&b':') {
-                        return None;
+                    if byte_at(bytes, pos)? != b':' {
+                        return Err(Stop::Invalid);
                     }
                     pos += 1;
                     expect = Expect::Value { first: false };
                 }
-                _ => return None,
+                _ => return Err(Stop::Invalid),
             },
             Expect::After => {
                 let Some(frame) = stack.last() else {
-                    return Some((pos, tokens));
+                    return Ok((pos, tokens));
                 };
-                match (*bytes.get(pos)?, frame) {
+                match (byte_at(bytes, pos)?, frame) {
                     (b',', Frame::Object(_)) => expect = Expect::Key { first: false },
                     (b',', Frame::Array) => expect = Expect::Value { first: false },
                     (b'}', Frame::Object(_)) | (b']', Frame::Array) => {
                         stack.pop();
                     }
-                    _ => return None,
+                    _ => return Err(Stop::Invalid),
                 }
                 pos += 1;
             }
@@ -197,13 +280,13 @@ fn lex(text: &str, start: usize) -> Option<(usize, Vec<Token<'_>>)> {
 
 /// Lex and decode the string literal opening at `start`; returns the offset
 /// after its closing quote.
-fn lex_string(text: &str, start: usize) -> Option<(usize, Cow<'_, str>)> {
+fn lex_string(text: &str, start: usize) -> Result<(usize, Cow<'_, str>), Stop> {
     let bytes = text.as_bytes();
     let mut index = start + 1;
     let mut run = index;
     let mut owned: Option<String> = None;
     loop {
-        match *bytes.get(index)? {
+        match byte_at(bytes, index)? {
             b'"' => {
                 let decoded = match owned {
                     None => Cow::Borrowed(&text[start + 1..index]),
@@ -212,12 +295,12 @@ fn lex_string(text: &str, start: usize) -> Option<(usize, Cow<'_, str>)> {
                         Cow::Owned(decoded)
                     }
                 };
-                return Some((index + 1, decoded));
+                return Ok((index + 1, decoded));
             }
             b'\\' => {
                 let decoded = owned.get_or_insert_with(String::new);
                 decoded.push_str(&text[run..index]);
-                let escape = *bytes.get(index + 1)?;
+                let escape = byte_at(bytes, index + 1)?;
                 index += 2;
                 decoded.push(match escape {
                     b'"' => '"',
@@ -229,30 +312,40 @@ fn lex_string(text: &str, start: usize) -> Option<(usize, Cow<'_, str>)> {
                     b'r' => '\r',
                     b't' => '\t',
                     b'u' => {
-                        let high = hex4(bytes, index)?;
+                        let high = escape_hex4(bytes, index)?;
                         index += 4;
                         if (0xD800..0xDC00).contains(&high) {
-                            if bytes.get(index..index + 2) != Some(b"\\u") {
-                                return None;
+                            if byte_at(bytes, index)? != b'\\' || byte_at(bytes, index + 1)? != b'u'
+                            {
+                                return Err(Stop::Invalid);
                             }
-                            let low = hex4(bytes, index + 2)?;
+                            let low = escape_hex4(bytes, index + 2)?;
                             if !(0xDC00..0xE000).contains(&low) {
-                                return None;
+                                return Err(Stop::Invalid);
                             }
                             index += 6;
-                            char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))?
+                            char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
+                                .ok_or(Stop::Invalid)?
                         } else {
-                            char::from_u32(high)?
+                            char::from_u32(high).ok_or(Stop::Invalid)?
                         }
                     }
-                    _ => return None,
+                    _ => return Err(Stop::Invalid),
                 });
                 run = index;
             }
-            byte if byte < 0x20 => return None,
+            byte if byte < 0x20 => return Err(Stop::Invalid),
             _ => index += 1,
         }
     }
+}
+
+/// The four hex digits of a `\\u` escape at `start`.
+fn escape_hex4(bytes: &[u8], start: usize) -> Result<u32, Stop> {
+    if bytes.len() < start + 4 {
+        return Err(Stop::Incomplete);
+    }
+    hex4(bytes, start).ok_or(Stop::Invalid)
 }
 
 fn hex4(bytes: &[u8], start: usize) -> Option<u32> {
@@ -374,7 +467,7 @@ fn hits_at(text: &str, custom: &CustomRules, depth: u8, hits: &mut Vec<rules::Hi
     let start = text.len() - text.trim_start_matches(is_json_space).len();
     if depth < MAX_STRING_DEPTH
         && matches!(text.as_bytes().get(start), Some(b'{' | b'['))
-        && let Some((end, tokens)) = lex(text, start)
+        && let Ok((end, tokens)) = lex(text, start)
     {
         json_hits(text, &tokens, custom, depth, hits);
         plain_hits(&text[end..], end, custom, false, hits);

@@ -16,16 +16,26 @@
 //!
 //! # Self-healing
 //!
-//! A slot is held under a deadline derived from the command's own timeout rather
-//! than released only on completion. If a worker dies without reporting, its
-//! slots free themselves once the commands could no longer legitimately still be
-//! running — no crash-recovery plumbing required, and no path by which a lost
-//! execution permanently shrinks the host's capacity.
+//! A foreground slot is held under a deadline derived from the command's own
+//! timeout rather than released only on completion. If a worker dies without
+//! reporting, its slots free themselves once the commands could no longer
+//! legitimately still be running — no crash-recovery plumbing required, and no
+//! path by which a lost execution permanently shrinks the host's capacity.
+//!
+//! # Background slots
+//!
+//! A background execution has no timeout, so its slot has no deadline and is
+//! counted against its own ceiling. It is released by the execution's terminal
+//! result (which a stop also produces), by the retirement of the worker running
+//! it, or — before it reached the worker — by the command switch or the AI
+//! switch turning off. Expiring it instead would first lose the worker binding
+//! that stopping the process needs.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use desk_agent_protocol::exec::ExecRunMode;
 use desk_ipc_protocol::message::WorkerKey;
 
 use super::worker_manager::{ExecWorkerTarget, WorkerIncarnation};
@@ -40,8 +50,19 @@ pub struct ExecBinding {
 }
 
 struct Slot {
-    deadline: Instant,
+    run_mode: ExecRunMode,
+    /// When a foreground slot may be reclaimed without a report. A background
+    /// slot has none.
+    deadline: Option<Instant>,
     binding: Option<ExecBinding>,
+    /// The plan has been handed to the worker's queue.
+    enqueued: bool,
+}
+
+impl Slot {
+    fn live(&self, now: Instant) -> bool {
+        self.deadline.is_none_or(|deadline| deadline > now)
+    }
 }
 
 /// Grace added to a command's own timeout before its slot is reclaimed, covering
@@ -57,17 +78,30 @@ const SLOT_GRACE: Duration =
 pub struct CapacityFull {
     pub running: usize,
     pub limit: usize,
+    pub run_mode: ExecRunMode,
 }
 
 impl std::fmt::Display for CapacityFull {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "this device is already running {} of {} permitted commands",
-            self.running, self.limit
-        )
+        match self.run_mode {
+            ExecRunMode::Foreground => write!(
+                f,
+                "this device is already running {} of {} permitted commands",
+                self.running, self.limit
+            ),
+            ExecRunMode::Background => write!(
+                f,
+                "this device is already running {} background tasks (limit {}); stop tasks \
+                 this conversation no longer needs with stop_task, or ask the device owner \
+                 to raise the limit",
+                self.running, self.limit
+            ),
+        }
     }
 }
+
+/// Why a plan was not handed to its worker.
+pub const RESERVATION_GONE: &str = "execution capacity reservation is no longer current";
 
 /// Live count of executions this host has accepted and not yet accounted for.
 #[derive(Default)]
@@ -81,37 +115,47 @@ impl ExecCapacity {
         Self::default()
     }
 
-    /// Take a slot for `generation`, or refuse if the host is at `limit`.
+    /// Take a slot for `generation`, or refuse if the host already runs
+    /// `limit` executions of the same run mode.
     ///
     /// Re-admitting a generation that already holds a slot is not an error and
     /// does not consume a second one: the ledger has already decided whether that
     /// dispatch may proceed, and capacity must not double-count one execution.
     /// Returns whether this call created a slot, so a duplicate ledger lookup
     /// cannot release the original execution's destination or capacity.
+    /// `timeout` bounds a foreground slot only.
     pub fn try_admit(
         &self,
         generation: &str,
+        run_mode: ExecRunMode,
         limit: usize,
         timeout: Duration,
     ) -> Result<bool, CapacityFull> {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        slots.retain(|_, slot| slot.deadline > now);
+        slots.retain(|_, slot| slot.live(now));
 
         if slots.contains_key(generation) {
             return Ok(false);
         }
-        if slots.len() >= limit {
+        let running = slots
+            .values()
+            .filter(|slot| slot.run_mode == run_mode)
+            .count();
+        if running >= limit {
             return Err(CapacityFull {
-                running: slots.len(),
+                running,
                 limit,
+                run_mode,
             });
         }
         slots.insert(
             generation.to_string(),
             Slot {
-                deadline: now + timeout + SLOT_GRACE,
+                run_mode,
+                deadline: run_mode.is_foreground().then(|| now + timeout + SLOT_GRACE),
                 binding: None,
+                enqueued: false,
             },
         );
         Ok(true)
@@ -123,8 +167,8 @@ impl ExecCapacity {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let slot = slots
             .get_mut(generation)
-            .filter(|slot| slot.deadline > Instant::now())
-            .ok_or_else(|| "execution capacity reservation is no longer current".to_string())?;
+            .filter(|slot| slot.live(Instant::now()))
+            .ok_or_else(|| RESERVATION_GONE.to_string())?;
         match slot.binding.as_ref() {
             Some(current) if current != &binding => {
                 Err("execution destination cannot be rebound".into())
@@ -145,10 +189,45 @@ impl ExecCapacity {
         let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         slots
             .get(generation)
-            .filter(|slot| slot.deadline > Instant::now())
+            .filter(|slot| slot.live(Instant::now()))
             .and_then(|slot| slot.binding.as_ref())
             .filter(|binding| binding.owner_connection_id.as_deref() == owner_connection_id)
             .cloned()
+    }
+
+    /// Hand a bound plan to its worker: `send` runs inside the slot's critical
+    /// section, so it happens only while the slot is still current and still
+    /// bound, and a concurrent switch-off either sees it queued or finds it
+    /// gone. The caller obtained the worker's sender beforehand.
+    pub fn enqueue(
+        &self,
+        generation: &str,
+        send: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = slots
+            .get_mut(generation)
+            .filter(|slot| slot.live(Instant::now()) && slot.binding.is_some())
+            .ok_or_else(|| RESERVATION_GONE.to_string())?;
+        send()?;
+        slot.enqueued = true;
+        Ok(())
+    }
+
+    /// The command switch or the AI switch turned off. Called while the
+    /// settings write lock is held (lock order: settings, then slots), so no
+    /// background admission can interleave. Background slots whose plan has
+    /// not reached the worker are released, which makes their dispatch give
+    /// up; the queued ones are returned with their bindings for the caller to
+    /// cancel, and keep counting until their terminal result.
+    pub fn stop_background(&self) -> Vec<(String, ExecBinding)> {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots.retain(|_, slot| !slot.run_mode.is_background() || slot.enqueued);
+        slots
+            .iter()
+            .filter(|(_, slot)| slot.run_mode.is_background())
+            .filter_map(|(generation, slot)| Some((generation.clone(), slot.binding.clone()?)))
+            .collect()
     }
 
     /// The frozen destination of an execution, whether or not its slot has
@@ -166,19 +245,21 @@ impl ExecCapacity {
     /// Detach the central executions a worker instance was running, now that
     /// the instance is gone, and return their generations.
     ///
-    /// Only the bindings go: each slot stays until its original deadline,
-    /// because the command may outlive the worker that started it and freeing
-    /// the slot early would let one more command run than the ceiling allows.
-    /// Expired slots are included, matching [`Self::binding`]. A daemon-run root
-    /// PTY and a browser-owned execution do not depend on the worker for their
-    /// result, so neither is touched.
+    /// For a foreground execution only the binding goes: its slot stays until
+    /// its original deadline, because the command may outlive the worker that
+    /// started it and freeing the slot early would let one more command run
+    /// than the ceiling allows. A background slot has no deadline and is
+    /// released here; a worker that exits normally has stopped its commands
+    /// first. Expired slots are included, matching [`Self::binding`]. A
+    /// daemon-run root PTY and a browser-owned execution do not depend on the
+    /// worker for their result, so neither is touched.
     pub fn take_bound_to(
         &self,
         worker_key: Option<&WorkerKey>,
         incarnation: WorkerIncarnation,
     ) -> Vec<String> {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        slots
+        let taken: Vec<String> = slots
             .iter_mut()
             .filter(|(_, slot)| {
                 slot.binding.as_ref().is_some_and(|binding| {
@@ -192,7 +273,11 @@ impl ExecCapacity {
                 slot.binding = None;
                 generation.clone()
             })
-            .collect()
+            .collect();
+        slots.retain(|generation, slot| {
+            !slot.run_mode.is_background() || !taken.contains(generation)
+        });
+        taken
     }
 
     /// Give back a slot once the execution is accounted for — it finished, or it
@@ -204,18 +289,25 @@ impl ExecCapacity {
             .remove(generation);
     }
 
-    /// How many slots are held right now, ignoring any whose deadline has passed.
-    pub fn in_flight(&self) -> usize {
+    /// How many slots of `run_mode` are held right now, ignoring any whose
+    /// deadline has passed.
+    pub fn in_flight(&self, run_mode: ExecRunMode) -> usize {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        slots.retain(|_, slot| slot.deadline > now);
-        slots.len()
+        slots.retain(|_, slot| slot.live(now));
+        slots
+            .values()
+            .filter(|slot| slot.run_mode == run_mode)
+            .count()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FG: ExecRunMode = ExecRunMode::Foreground;
+    const BG: ExecRunMode = ExecRunMode::Background;
 
     const T: Duration = Duration::from_secs(10);
 
@@ -231,9 +323,9 @@ mod tests {
                 ))
         );
         let cap = ExecCapacity::new();
-        assert!(cap.try_admit("a", 1, Duration::ZERO).is_ok());
+        assert!(cap.try_admit("a", FG, 1, Duration::ZERO).is_ok());
         assert_eq!(
-            cap.in_flight(),
+            cap.in_flight(FG),
             1,
             "a zero-timeout slot is held for the grace"
         );
@@ -243,19 +335,20 @@ mod tests {
     #[test]
     fn the_ceiling_bounds_concurrent_commands() {
         let cap = ExecCapacity::new();
-        assert!(cap.try_admit("a", 2, T).is_ok());
-        assert!(cap.try_admit("b", 2, T).is_ok());
+        assert!(cap.try_admit("a", FG, 2, T).is_ok());
+        assert!(cap.try_admit("b", FG, 2, T).is_ok());
         assert_eq!(
-            cap.try_admit("c", 2, T),
+            cap.try_admit("c", FG, 2, T),
             Err(CapacityFull {
                 running: 2,
-                limit: 2
+                limit: 2,
+                run_mode: FG,
             })
         );
 
         cap.release("a");
-        assert!(cap.try_admit("c", 2, T).is_ok());
-        assert_eq!(cap.in_flight(), 2);
+        assert!(cap.try_admit("c", FG, 2, T).is_ok());
+        assert_eq!(cap.in_flight(FG), 2);
     }
 
     /// Re-admitting the same dispatch does not consume a second slot; whether a
@@ -263,9 +356,9 @@ mod tests {
     #[test]
     fn one_dispatch_never_holds_two_slots() {
         let cap = ExecCapacity::new();
-        assert!(cap.try_admit("a", 1, T).is_ok());
-        assert!(cap.try_admit("a", 1, T).is_ok());
-        assert_eq!(cap.in_flight(), 1);
+        assert!(cap.try_admit("a", FG, 1, T).is_ok());
+        assert!(cap.try_admit("a", FG, 1, T).is_ok());
+        assert_eq!(cap.in_flight(FG), 1);
     }
 
     /// A slot whose command could no longer be running is reclaimed without any
@@ -278,13 +371,15 @@ mod tests {
         cap.slots.lock().unwrap().insert(
             "lost".to_string(),
             Slot {
-                deadline: Instant::now() - Duration::from_secs(1),
+                run_mode: FG,
+                deadline: Some(Instant::now() - Duration::from_secs(1)),
                 binding: None,
+                enqueued: false,
             },
         );
 
-        assert_eq!(cap.in_flight(), 0, "the stale slot was not reclaimed");
-        assert!(cap.try_admit("fresh", 1, T).is_ok());
+        assert_eq!(cap.in_flight(FG), 0, "the stale slot was not reclaimed");
+        assert!(cap.try_admit("fresh", FG, 1, T).is_ok());
     }
 
     fn central_binding(worker: Option<&str>, incarnation: u64) -> ExecBinding {
@@ -331,7 +426,7 @@ mod tests {
             ("other-session", &other_session),
             ("legacy", &legacy),
         ] {
-            assert!(cap.try_admit(generation, 8, T).unwrap());
+            assert!(cap.try_admit(generation, FG, 8, T).unwrap());
             cap.bind(generation, binding.clone()).unwrap();
         }
         cap.slots
@@ -339,7 +434,7 @@ mod tests {
             .unwrap()
             .get_mut("expired")
             .unwrap()
-            .deadline = Instant::now() - Duration::from_secs(1);
+            .deadline = Some(Instant::now() - Duration::from_secs(1));
 
         let mut taken = cap.take_bound_to(
             lost.target.worker_key.as_ref(),
@@ -362,12 +457,13 @@ mod tests {
                 "{generation}"
             );
         }
-        assert_eq!(cap.in_flight(), 6, "the live detached slot still counts");
+        assert_eq!(cap.in_flight(FG), 6, "the live detached slot still counts");
         assert_eq!(
-            cap.try_admit("next", 6, T),
+            cap.try_admit("next", FG, 6, T),
             Err(CapacityFull {
                 running: 6,
-                limit: 6
+                limit: 6,
+                run_mode: FG,
             })
         );
         assert!(
@@ -384,11 +480,145 @@ mod tests {
         );
     }
 
+    /// Background and foreground slots are counted against their own limits:
+    /// either kind at its ceiling leaves the other one admissible.
+    #[test]
+    fn background_and_foreground_are_counted_apart() {
+        let cap = ExecCapacity::new();
+        assert!(cap.try_admit("bg-1", BG, 2, T).unwrap());
+        assert!(cap.try_admit("bg-2", BG, 2, T).unwrap());
+        let full = cap.try_admit("bg-3", BG, 2, T).unwrap_err();
+        assert_eq!(
+            full,
+            CapacityFull {
+                running: 2,
+                limit: 2,
+                run_mode: BG,
+            }
+        );
+        assert!(full.to_string().contains("stop_task"), "{full}");
+        assert!(cap.try_admit("fg-1", FG, 1, T).unwrap());
+        assert!(cap.try_admit("fg-2", FG, 1, T).is_err());
+        cap.release("bg-1");
+        assert!(cap.try_admit("bg-3", BG, 2, T).unwrap());
+        assert_eq!((cap.in_flight(FG), cap.in_flight(BG)), (1, 2));
+    }
+
+    /// A background slot has no deadline: with no report it stays, whatever
+    /// the plan's timeout said.
+    #[test]
+    fn a_background_slot_never_expires_on_its_own() {
+        let cap = ExecCapacity::new();
+        assert!(cap.try_admit("bg", BG, 4, Duration::ZERO).unwrap());
+        assert_eq!(cap.slots.lock().unwrap()["bg"].deadline, None);
+        cap.slots.lock().unwrap().insert(
+            "old-fg".to_string(),
+            Slot {
+                run_mode: FG,
+                deadline: Some(Instant::now() - Duration::from_secs(1)),
+                binding: None,
+                enqueued: false,
+            },
+        );
+        assert_eq!(cap.in_flight(BG), 1);
+        assert_eq!(cap.in_flight(FG), 0);
+        cap.bind("bg", central_binding(Some("s1"), 1)).unwrap();
+        assert!(cap.binding_for_owner("bg", None).is_some());
+    }
+
+    /// A plan reaches the worker only while its slot is current and bound.
+    #[test]
+    fn enqueue_requires_a_current_bound_slot() {
+        let cap = ExecCapacity::new();
+        let sent = std::cell::Cell::new(0);
+        let send = || {
+            sent.set(sent.get() + 1);
+            Ok(())
+        };
+        assert_eq!(cap.enqueue("missing", send), Err(RESERVATION_GONE.into()));
+        assert!(cap.try_admit("bg", BG, 4, T).unwrap());
+        assert_eq!(cap.enqueue("bg", send), Err(RESERVATION_GONE.into()));
+        cap.bind("bg", central_binding(Some("s1"), 1)).unwrap();
+        assert_eq!(cap.enqueue("bg", send), Ok(()));
+        assert_eq!(sent.get(), 1);
+        assert_eq!(
+            cap.enqueue("bg", || Err("closed".into())),
+            Err("closed".into())
+        );
+    }
+
+    /// Turning commands off releases the background slots whose plan has not
+    /// reached the worker (their dispatch then gives up) and returns the
+    /// queued ones for cancelling, which keep counting until their result.
+    #[test]
+    fn a_switch_off_releases_unqueued_and_returns_queued_background_slots() {
+        let cap = ExecCapacity::new();
+        let binding = central_binding(Some("s1"), 1);
+        assert!(cap.try_admit("queued", BG, 4, T).unwrap());
+        cap.bind("queued", binding.clone()).unwrap();
+        cap.enqueue("queued", || Ok(())).unwrap();
+        assert!(cap.try_admit("bound", BG, 4, T).unwrap());
+        cap.bind("bound", binding.clone()).unwrap();
+        assert!(cap.try_admit("admitted", BG, 4, T).unwrap());
+        assert!(cap.try_admit("fg", FG, 4, T).unwrap());
+        cap.bind("fg", binding.clone()).unwrap();
+        cap.enqueue("fg", || Ok(())).unwrap();
+
+        assert_eq!(
+            cap.stop_background(),
+            vec![("queued".to_string(), binding.clone())]
+        );
+        let sent = std::cell::Cell::new(false);
+        for generation in ["bound", "admitted"] {
+            assert_eq!(
+                cap.enqueue(generation, || {
+                    sent.set(true);
+                    Ok(())
+                }),
+                Err(RESERVATION_GONE.into())
+            );
+            assert!(cap.bind(generation, binding.clone()).is_err());
+        }
+        assert!(!sent.get(), "a stopped dispatch reached the worker");
+        // Reopened at once: the queued command still counts until it ends.
+        assert!(cap.try_admit("next", BG, 1, T).is_err());
+        assert_eq!(cap.in_flight(FG), 1);
+        cap.release("queued");
+        assert!(cap.try_admit("next", BG, 1, T).unwrap());
+    }
+
+    /// A departed worker's background slots are released with their
+    /// bindings; another dispatch's unbound background slot is not.
+    #[test]
+    fn a_departed_worker_releases_its_background_slots() {
+        let cap = ExecCapacity::new();
+        let lost = central_binding(Some("s1"), 7);
+        assert!(cap.try_admit("bg-lost", BG, 2, T).unwrap());
+        cap.bind("bg-lost", lost.clone()).unwrap();
+        assert!(cap.try_admit("bg-starting", BG, 2, T).unwrap());
+        assert!(cap.try_admit("fg-lost", FG, 2, T).unwrap());
+        cap.bind("fg-lost", lost.clone()).unwrap();
+
+        let mut taken = cap.take_bound_to(
+            lost.target.worker_key.as_ref(),
+            WorkerIncarnation::for_test(7),
+        );
+        taken.sort();
+        assert_eq!(taken, ["bg-lost", "fg-lost"]);
+        assert_eq!(cap.in_flight(BG), 1, "only the starting slot remains");
+        assert_eq!(
+            cap.in_flight(FG),
+            1,
+            "a foreground slot waits for its deadline"
+        );
+        assert!(cap.try_admit("bg-next", BG, 2, T).unwrap());
+    }
+
     /// A limit of zero refuses everything rather than admitting one.
     #[test]
     fn a_zero_limit_admits_nothing() {
         let cap = ExecCapacity::new();
-        assert!(cap.try_admit("a", 0, T).is_err());
+        assert!(cap.try_admit("a", FG, 0, T).is_err());
     }
     #[test]
     fn execution_destination_and_owner_are_immutable_and_expire_with_slot() {
@@ -405,9 +635,9 @@ mod tests {
             daemon_pty: false,
         };
         assert!(cap.bind("generation", binding.clone()).is_err());
-        assert!(cap.try_admit("generation", 1, T).unwrap());
+        assert!(cap.try_admit("generation", FG, 1, T).unwrap());
         cap.bind("generation", binding.clone()).unwrap();
-        assert!(!cap.try_admit("generation", 1, T).unwrap());
+        assert!(!cap.try_admit("generation", FG, 1, T).unwrap());
         assert_eq!(
             cap.binding_for_owner("generation", Some("browser")),
             Some(binding.clone())
@@ -422,7 +652,7 @@ mod tests {
             .unwrap()
             .get_mut("generation")
             .unwrap()
-            .deadline = Instant::now() - T;
+            .deadline = Some(Instant::now() - T);
         assert!(
             cap.binding_for_owner("generation", Some("browser"))
                 .is_none()

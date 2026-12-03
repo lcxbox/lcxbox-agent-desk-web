@@ -68,6 +68,8 @@ async fn make_ctx() -> RouterContext {
         .initialize_from_store(crate::daemon::remote_access::RemoteAccessState::unlocked(1));
     RouterContext {
         exec_capacity: Arc::new(crate::daemon::exec_capacity::ExecCapacity::new()),
+        exec_output_reads: Default::default(),
+        connection_tx: None,
         exec_ledger: Arc::new(
             crate::daemon::exec_ledger::ExecLedger::open_in_memory()
                 .await
@@ -144,6 +146,7 @@ async fn seed_test_desktop_pc(ctx: &RouterContext, connection_id: &str) {
 
 mod access_policy;
 mod agent;
+mod exec_background;
 mod exec_confirm;
 mod exec_edge;
 mod exec_lifecycle;

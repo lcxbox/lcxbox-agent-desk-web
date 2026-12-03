@@ -91,6 +91,10 @@ pub(super) async fn handle_confirm_exec_inbound(
         Some("ConfirmExec must not carry snapshot roots")
     } else if exec_input.sandbox_mode != desk_agent_protocol::exec::ExecSandboxMode::Unrestricted {
         Some("ConfirmExec must run unrestricted")
+    } else if !exec_input.run_mode.is_foreground() {
+        // A background task is tracked by an AI conversation's durable task
+        // record, which a browser-confirmed command does not have.
+        Some("ConfirmExec must run in the foreground")
     } else {
         None
     };
@@ -420,6 +424,16 @@ pub(super) async fn handle_exec_control_inbound(
     };
     let generation = payload.execution_generation.clone();
 
+    if let ExecControlAction::ReadOutput { max_bytes } = payload.action {
+        // Waiting for the worker must not hold up this connection's other
+        // frames, so the read answers from a task of its own.
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            read_exec_output(&ctx, &request_id, to, &generation, max_bytes).await;
+        });
+        return Ok(());
+    }
+
     if let ExecControlAction::Cancel { requested_by } = &payload.action {
         log::info!(
             "[router] exec cancel requested: generation={generation} by={requested_by} \
@@ -485,6 +499,85 @@ pub(super) async fn handle_exec_control_inbound(
         "ExecStateReply",
     );
     Ok(())
+}
+
+/// Answer a `ReadOutput`: the ledger's state plus, while the execution still
+/// holds its slot on this host, the redacted tail from the worker running it.
+/// Every answer goes back on the asking connection only, never on the
+/// broadcast to all upstreams, and never carries the stored result.
+async fn read_exec_output(
+    ctx: &RouterContext,
+    request_id: &str,
+    to: Option<String>,
+    generation: &str,
+    max_bytes: u32,
+) {
+    let output_tail = match ctx
+        .exec_capacity
+        .binding_for_owner(generation, to.as_deref())
+        .filter(|binding| !binding.daemon_pty)
+    {
+        Some(binding) => {
+            let (read_id, reply) = ctx.exec_output_reads.register();
+            let sent = ctx
+                .worker_mgr
+                .send_to_exec_target(
+                    &binding.target,
+                    ServiceToWorker::ReadExecOutput(ReadExecOutputRequest {
+                        request_id: read_id.clone(),
+                        execution_generation: generation.to_string(),
+                        max_bytes: max_bytes
+                            .min(desk_agent_protocol::exec_lifecycle::MAX_READ_OUTPUT_BYTES),
+                    }),
+                )
+                .await;
+            let tail = match sent {
+                Ok(()) => {
+                    tokio::time::timeout(crate::daemon::exec_output_reads::READ_TIMEOUT, reply)
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten()
+                }
+                Err(error) => {
+                    log::warn!("[router] could not ask the worker for output: {error}");
+                    None
+                }
+            };
+            ctx.exec_output_reads.forget(&read_id);
+            tail
+        }
+        None => None,
+    };
+    let mut reply = match ctx.exec_ledger.describe(generation).await {
+        Ok(reply) => reply,
+        Err(e) => {
+            log::warn!("[router] could not read the exec ledger: {e} (generation={generation})");
+            return;
+        }
+    };
+    reply.result_json = None;
+    reply.output_tail = output_tail;
+    let frame = SignalingModel::new(
+        request_id,
+        SignalingType::ExecutionStateReported,
+        None,
+        to,
+        serde_json::to_value(&reply).ok(),
+        None,
+    );
+    let Some(connection_tx) = ctx.connection_tx.as_ref() else {
+        log::warn!(
+            "[router] an output read arrived outside a connection (request_id={request_id})"
+        );
+        return;
+    };
+    match serde_json::to_string(&frame) {
+        Ok(text) => {
+            let _ = connection_tx.send(text);
+        }
+        Err(e) => log::warn!("[router] failed to serialise an output read: {e}"),
+    }
 }
 
 pub(super) async fn handle_resolve_exec_inbound(

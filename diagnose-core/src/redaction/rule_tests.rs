@@ -416,3 +416,63 @@ fn ordinary_identifiers_are_not_mistaken_for_credentials() {
         );
     }
 }
+
+/// A record split over lines is told apart from text that is not JSON, so a
+/// streaming reader can hold the first and pass the second on.
+#[test]
+fn a_json_record_is_complete_incomplete_or_invalid() {
+    assert_eq!(json_record("{\"password\":\n"), JsonRecord::Incomplete);
+    assert_eq!(json_record("  [1,\n2"), JsonRecord::Incomplete);
+    assert_eq!(json_record("{\"a\":\"b\\u00"), JsonRecord::Incomplete);
+    let closed = "{\"password\":\n\"x\"}\n";
+    assert_eq!(json_record(closed), JsonRecord::Complete(closed.len()));
+    assert_eq!(json_record("{\"a\" 1}\n"), JsonRecord::Invalid);
+    assert_eq!(json_record("{ build started\n"), JsonRecord::Invalid);
+    assert_eq!(json_record("{\"a\":\"line\nbreak\"}"), JsonRecord::Invalid);
+    assert_eq!(json_record("plain {\"a\":1}"), JsonRecord::Invalid);
+    // The incomplete record is still redacted as plain text, as before.
+    assert!(
+        full("{\"password\":\"x")
+            .text
+            .contains("<redacted:password>")
+    );
+}
+
+/// The skipper finds the closing bracket of a record across pieces, ignoring
+/// brackets inside strings and escaped quotes.
+#[test]
+fn a_skipped_record_ends_at_its_matching_bracket() {
+    let mut skip = JsonRecordSkip::default();
+    assert_eq!(skip.feed(br#"{"a":["}","#), None);
+    assert_eq!(skip.feed(br#"\"]"],"b":{"c":1}"#), None);
+    assert_eq!(skip.feed(b"}\nnext line\n"), Some(1));
+}
+
+#[test]
+fn private_key_lines_are_classified_one_at_a_time() {
+    assert_eq!(
+        private_key_line("key: -----BEGIN RSA PRIVATE KEY-----\n"),
+        PrivateKeyLine::Begin
+    );
+    assert_eq!(
+        private_key_line("MIIEowIBAAKCAQEA+/=\n"),
+        PrivateKeyLine::Body
+    );
+    assert_eq!(
+        private_key_line("Proc-Type: 4,ENCRYPTED"),
+        PrivateKeyLine::Body
+    );
+    assert_eq!(private_key_line("\n"), PrivateKeyLine::Body);
+    assert_eq!(
+        private_key_line("-----END PRIVATE KEY-----\n"),
+        PrivateKeyLine::End
+    );
+    assert_eq!(
+        private_key_line("listening on :5173\n"),
+        PrivateKeyLine::Other
+    );
+    assert_eq!(
+        private_key_line("-----BEGIN PRIVATE KEY----- x -----END PRIVATE KEY-----"),
+        PrivateKeyLine::Other
+    );
+}

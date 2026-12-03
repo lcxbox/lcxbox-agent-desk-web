@@ -5,6 +5,7 @@ use windows::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject,
 };
+use windows::Win32::System::Threading::{CREATE_SUSPENDED, ResumeThread};
 use windows::core::HSTRING;
 
 /// A job object. Every process the child creates joins it automatically, and
@@ -114,6 +115,46 @@ impl Platform {
 
     pub fn job(&self) -> Option<HANDLE> {
         self.job
+    }
+
+    /// Start `cmd` as a member of the job from its first instruction.
+    ///
+    /// The process is created suspended, joins the job and only then runs,
+    /// so nothing it starts can be created outside the job. (Creating it
+    /// inside the job with `PROC_THREAD_ATTRIBUTE_JOB_LIST` needs the
+    /// attribute-list spawn, which std does not offer on stable; the command
+    /// keeps std's own argument quoting, environment and pipes this way.) A
+    /// process that cannot join or resume is killed before it ran anything.
+    pub fn spawn_in_job(
+        &self,
+        cmd: &mut std::process::Command,
+    ) -> std::io::Result<std::process::Child> {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::{ChildExt, CommandExt};
+
+        let job = self
+            .job
+            .ok_or_else(|| std::io::Error::other("the job object is gone"))?;
+        cmd.creation_flags(CREATE_SUSPENDED.0);
+        let mut child = cmd.spawn()?;
+        let joined = unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) }
+            .map_err(|e| {
+                std::io::Error::other(format!("AssignProcessToJobObject: {}", e.message()))
+            })
+            .and_then(|()| {
+                let thread = HANDLE(child.main_thread_handle().as_raw_handle());
+                if unsafe { ResumeThread(thread) } == u32::MAX {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(error) = joined {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok(child)
     }
 
     pub fn identity_after_adopt(&self) -> Option<String> {

@@ -326,7 +326,8 @@ fn receive(control: File) -> Option<Reply> {
     rx.recv_timeout(FRAME_TIMEOUT).ok().flatten()
 }
 
-/// A sandboxed command's launcher process with the read ends of its output.
+/// A process created inside its execution's job, with the read ends of its
+/// output: a sandboxed command's launcher, or a non-sandboxed command itself.
 pub(crate) struct SandboxedChild {
     process: Arc<OwnedHandle>,
     pub(crate) stdout: Option<tokio::fs::File>,
@@ -334,6 +335,22 @@ pub(crate) struct SandboxedChild {
 }
 
 impl SandboxedChild {
+    /// Take over a non-sandboxed command started in its job by std.
+    pub(crate) fn from_std(mut child: std::process::Child) -> Self {
+        use std::os::windows::io::IntoRawHandle;
+        let reader = |handle: std::os::windows::io::OwnedHandle| {
+            tokio::fs::File::from_std(File::from(handle))
+        };
+        let stdout = child.stdout.take().map(|pipe| reader(pipe.into()));
+        let stderr = child.stderr.take().map(|pipe| reader(pipe.into()));
+        let process = std::os::windows::io::OwnedHandle::from(child);
+        Self {
+            process: Arc::new(OwnedHandle(HANDLE(process.into_raw_handle()))),
+            stdout,
+            stderr,
+        }
+    }
+
     pub(crate) fn start_kill(&mut self) -> io::Result<()> {
         unsafe { TerminateProcess(self.process.raw(), 1) }
             .map_err(|e| win(e, "TerminateProcess(launcher)"))

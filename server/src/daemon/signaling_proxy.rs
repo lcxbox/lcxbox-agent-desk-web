@@ -280,6 +280,8 @@ pub async fn run_signaling_proxy(
     let router_ctx = RouterContext {
         exec_ledger: exec_ledger.clone(),
         exec_capacity: Arc::new(crate::daemon::exec_capacity::ExecCapacity::new()),
+        exec_output_reads: Default::default(),
+        connection_tx: None,
         pc_registry: pc_registry.clone(),
         admission_origin: crate::daemon::pc_manager::AdmissionOrigin::Local,
         file_recovery_authority: None,
@@ -328,6 +330,8 @@ pub async fn run_signaling_proxy(
         support_link_state: support_link_state.clone(),
     };
     pc_registry.set_physical_display_supervisor(router_ctx.physical_display.clone());
+    // A commit that turns AI commands off stops background slots in place.
+    settings_coordinator.bind_exec_capacity(Arc::clone(&router_ctx.exec_capacity));
 
     let credential_expiry_handle = {
         let mut expiry_rx = credential_scopes.subscribe_expirations();
@@ -1821,12 +1825,7 @@ pub async fn run_signaling_proxy(
                     .await;
             }
             WorkerToService::ExecOutputRead(reply) => {
-                // The daemon issues no output reads yet, so no read awaits it.
-                log::debug!(
-                    "[proxy] unrequested exec output read: generation={} request_id={}",
-                    reply.execution_generation,
-                    reply.request_id
-                );
+                router_ctx.exec_output_reads.complete(reply);
             }
             WorkerToService::ExecSandboxLabelsRevoked(reply) => {
                 // Only a resident session worker is ever asked to revoke.

@@ -87,6 +87,22 @@ pub(super) async fn handle_edge_exec_request_inbound(
         );
         return Ok(());
     }
+    // A background task outlives every carrier, so it never runs in a PTY.
+    if payload.plan().run_mode.is_background() && payload.plan().io_mode.is_pty() {
+        send_edge_execution_completed(
+            &ctx.outbound_tx,
+            &request_id,
+            EdgeExecDisposition::RejectedBeforeDispatch {
+                error: agent_error(
+                    AgentErrorKind::InvalidInput,
+                    "pep_rejected:background_interactive",
+                    false,
+                    true,
+                ),
+            },
+        );
+        return Ok(());
+    }
 
     // Bind the plan's identifiers to the authz-validated frame. The authz block was
     // validated against `request_id` (the frame id) by the proxy gate, and the worker
@@ -625,9 +641,19 @@ pub(super) async fn dispatch_edge_exec_plan(
             file_recovery,
             secrets,
         };
-        ctx.worker_mgr
-            .send_to_exec_target(&target, ServiceToWorker::ExecPlan(payload))
-            .await
+        // Queued inside the slot's critical section, so a switch-off that
+        // released the slot first stops the command here, and one that comes
+        // after finds it queued and cancels it.
+        match ctx.worker_mgr.exec_target_sender(&target).await {
+            Ok(sender) => ctx.exec_capacity.enqueue(request_id, || {
+                sender
+                    .send(ServiceToWorker::ExecPlan(payload))
+                    .map_err(|error| {
+                        format!("failed to send to original execution worker: {error}")
+                    })
+            }),
+            Err(error) => Err(error),
+        }
     };
     if let Err(e) = dispatch {
         // Only the taker of the correlation answers the central: a worker lost

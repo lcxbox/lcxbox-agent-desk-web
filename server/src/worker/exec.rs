@@ -18,6 +18,7 @@
 //!   straddles the cap is matched whole rather than leaking a truncated prefix.
 
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use desk_agent_protocol::edge_exec::SecretValues;
@@ -38,7 +39,8 @@ use tokio::process::Command;
 use tokio::sync::watch;
 
 use crate::agent_adapter::redaction::{Redactor, RegexRedactor};
-use crate::worker::exec_containment::Containment;
+use crate::worker::exec_containment::{Containment, ContainmentError};
+use crate::worker::exec_output::{ExecOutputBuffer, OutputStream};
 use crate::worker::exec_sandbox::ExecLaunch;
 use desk_ipc_protocol::message::ExecSpawnReport;
 
@@ -167,6 +169,26 @@ pub(crate) async fn execute_plan_cancellable(
     launch: ExecLaunch,
     on_spawn: impl FnOnce(ExecSpawnReport),
     cancel: Option<watch::Receiver<bool>>,
+) -> AgentOutcome {
+    execute_plan_with_output(plan, secrets, launch, on_spawn, cancel, None).await
+}
+
+/// As [`execute_plan_cancellable`]; a background plan's redacted output goes
+/// to `output`, so it can be read while the command runs (a background plan
+/// without one keeps its output to itself).
+///
+/// A background plan has no wall clock: it runs until its main process exits
+/// or it is cancelled, and its output is read meanwhile rather than waited
+/// for, since a descendant may hold the pipes open for ever. Either way the
+/// rest of the process group is reclaimed and the remaining output drained
+/// within a bound. A foreground plan is unaffected.
+pub(crate) async fn execute_plan_with_output(
+    plan: &ExecPlan,
+    secrets: &SecretValues,
+    launch: ExecLaunch,
+    on_spawn: impl FnOnce(ExecSpawnReport),
+    cancel: Option<watch::Receiver<bool>>,
+    output: Option<Arc<ExecOutputBuffer>>,
 ) -> AgentOutcome {
     if !matches!(plan.io_mode, ExecIoMode::NonInteractive) {
         on_spawn(ExecSpawnReport::Failed {
@@ -320,7 +342,7 @@ pub(crate) async fn execute_plan_cancellable(
             {
                 Ok(crate::worker::exec_sandbox::SpawnOutcome::Started { child, problem }) => {
                     start_problem = problem;
-                    SpawnedChild::Sandboxed(*child)
+                    SpawnedChild::InJob(*child)
                 }
                 Ok(crate::worker::exec_sandbox::SpawnOutcome::NotStarted(e)) => {
                     return not_started(e, &mut report);
@@ -361,8 +383,15 @@ pub(crate) async fn execute_plan_cancellable(
             if let Some(cwd) = &plan.cwd {
                 cmd.current_dir(cwd);
             }
-            match cmd.spawn() {
-                Ok(child) => SpawnedChild::Tokio(child),
+            // Windows: created in the job, so it cannot escape before joining.
+            #[cfg(windows)]
+            let spawned = containment.spawn_in_job(cmd.as_std_mut()).map(|child| {
+                SpawnedChild::InJob(crate::worker::exec_sandbox::SandboxedChild::from_std(child))
+            });
+            #[cfg(not(windows))]
+            let spawned = cmd.spawn().map(SpawnedChild::Tokio);
+            match spawned {
+                Ok(child) => child,
                 Err(e) => return not_started(e, &mut report),
             }
         }
@@ -370,12 +399,13 @@ pub(crate) async fn execute_plan_cancellable(
 
     // The child exists but nothing yet ties its descendants to us. Until this
     // succeeds the tree is unreclaimable, so a failure kills the child outright
-    // rather than letting it run loose. A sandboxed Windows command was created
-    // inside the job.
+    // rather than letting it run loose. A Windows command was created inside
+    // the job.
     let adoption_error = match &child {
+        #[cfg(not(windows))]
         SpawnedChild::Tokio(tokio_child) => containment.adopt(tokio_child).err(),
         #[cfg(windows)]
-        SpawnedChild::Sandboxed(_) => None,
+        SpawnedChild::InJob(_) => None,
     };
     if adoption_error.is_some() {
         // Stop immediately, but still drain already captured output below.
@@ -385,6 +415,24 @@ pub(crate) async fn execute_plan_cancellable(
     report(ExecSpawnReport::Started {
         containment_identity: containment.identity().map(str::to_string),
     });
+
+    if plan.run_mode.is_background() {
+        let output = output.unwrap_or_else(|| Arc::new(ExecOutputBuffer::new(secrets.clone())));
+        return run_background(
+            plan,
+            Running {
+                child,
+                containment,
+                adoption_error,
+                start_problem,
+                sandboxed: launch.is_sandboxed(),
+                started,
+            },
+            cancel,
+            &output,
+        )
+        .await;
+    }
 
     let mut stdout_pipe = child.take_stdout();
     let mut stderr_pipe = child.take_stderr();
@@ -611,46 +659,306 @@ pub(crate) async fn execute_plan_cancellable(
     }))
 }
 
+/// A spawned execution and what its start left to settle.
+struct Running {
+    child: SpawnedChild,
+    containment: Containment,
+    adoption_error: Option<ContainmentError>,
+    start_problem: Option<String>,
+    sandboxed: bool,
+    started: Instant,
+}
+
+/// How reading one stream ended.
+#[derive(Default)]
+struct Pumped {
+    eof: bool,
+    error: Option<std::io::Error>,
+}
+
+/// Read a pipe into `output` until EOF or a read error.
+async fn pump<R: AsyncRead + Unpin>(
+    reader: &mut Option<R>,
+    output: &ExecOutputBuffer,
+    stream: OutputStream,
+) -> Pumped {
+    let Some(reader) = reader.as_mut() else {
+        return Pumped {
+            eof: true,
+            error: None,
+        };
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) => {
+                return Pumped {
+                    eof: true,
+                    error: None,
+                };
+            }
+            Ok(n) => output.push(stream, &chunk[..n]),
+            Err(error) => {
+                return Pumped {
+                    eof: false,
+                    error: Some(error),
+                };
+            }
+        }
+    }
+}
+
+/// The background run of a spawned plan (see [`execute_plan_with_output`]).
+async fn run_background(
+    plan: &ExecPlan,
+    running: Running,
+    cancel: Option<watch::Receiver<bool>>,
+    output: &ExecOutputBuffer,
+) -> AgentOutcome {
+    let Running {
+        mut child,
+        mut containment,
+        adoption_error,
+        start_problem,
+        sandboxed,
+        started,
+    } = running;
+    let mut stdout_pipe = child.take_stdout();
+    let mut stderr_pipe = child.take_stderr();
+    let pumping = async {
+        tokio::join!(
+            pump(&mut stdout_pipe, output, OutputStream::Stdout),
+            pump(&mut stderr_pipe, output, OutputStream::Stderr)
+        )
+    };
+    tokio::pin!(pumping);
+    let cancelled = cancellation_requested(cancel);
+    tokio::pin!(cancelled);
+    let mut pumped = None;
+    // The main process's exit and a cancel race while both streams are read.
+    let exit = loop {
+        tokio::select! {
+            status = child.wait() => break Some(status),
+            _ = &mut cancelled => break None,
+            result = &mut pumping, if pumped.is_none() => pumped = Some(result),
+        }
+    };
+    let mut diagnostics = Vec::new();
+    let (mut status, mut failure) = match exit {
+        Some(Ok(status)) => (Some(status), None),
+        Some(Err(e)) => {
+            diagnostics.push(NativeDiagnostic::from_io(
+                DiagnosticStage::ProcessWait,
+                "wait command",
+                &e,
+            ));
+            (
+                None,
+                Some(err(
+                    AgentErrorKind::Internal,
+                    format!("Command started but waiting for exit failed: {e}"),
+                )),
+            )
+        }
+        None => (
+            None,
+            Some(err(
+                AgentErrorKind::Cancelled,
+                "Command started and was cancelled".into(),
+            )),
+        ),
+    };
+    if let Some(error) = adoption_error {
+        failure = Some(err(
+            AgentErrorKind::Internal,
+            format!("Command started but could not be contained: {error}"),
+        ));
+        diagnostics.insert(0, error.0);
+    }
+    if let Some(problem) = start_problem {
+        if failure.is_none() {
+            failure = Some(err(
+                AgentErrorKind::Internal,
+                format!("Command may have started, but its sandbox launcher failed: {problem}"),
+            ));
+        }
+        diagnostics.push(NativeDiagnostic::new(
+            DiagnosticStage::ProcessCreation,
+            "start sandboxed command",
+            "exec_sandbox",
+            None,
+            &problem,
+        ));
+    }
+    // What the main process left behind goes with it.
+    if let Err(diagnostic) = containment.reclaim() {
+        if failure.is_none() {
+            failure = Some(err(
+                AgentErrorKind::Internal,
+                "Command process-tree cleanup failed".into(),
+            ));
+        }
+        diagnostics.push(diagnostic);
+    }
+    if status.is_none() {
+        if let Err(error) = child.start_kill() {
+            diagnostics.push(NativeDiagnostic::from_io(
+                DiagnosticStage::ProcessCleanup,
+                "kill command child",
+                &error,
+            ));
+        }
+        match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
+            Ok(Ok(observed)) => status = Some(observed),
+            Ok(Err(error)) => diagnostics.push(NativeDiagnostic::from_io(
+                DiagnosticStage::ProcessWait,
+                "reap command child",
+                &error,
+            )),
+            Err(_) => diagnostics.push(NativeDiagnostic::new(
+                DiagnosticStage::ProcessCleanup,
+                "reap command child",
+                "application",
+                None,
+                "Child exit could not be confirmed within the cleanup deadline",
+            )),
+        }
+    }
+    // The writers are gone now, so the rest of the output drains promptly.
+    if pumped.is_none() {
+        pumped = tokio::time::timeout(Duration::from_millis(250), &mut pumping)
+            .await
+            .ok();
+    }
+    let (out_end, err_end) = pumped.unwrap_or_default();
+    output.finish(OutputStream::Stdout);
+    output.finish(OutputStream::Stderr);
+    for (name, end) in [("stdout", &out_end), ("stderr", &err_end)] {
+        if let Some(e) = &end.error {
+            diagnostics.push(NativeDiagnostic::from_io(
+                DiagnosticStage::OutputRead,
+                name,
+                e,
+            ));
+        }
+        if !end.eof {
+            if failure.is_none() {
+                failure = Some(err(
+                    AgentErrorKind::Internal,
+                    format!("Command output is incomplete: {name} did not reach EOF"),
+                ));
+            }
+            if end.error.is_none() {
+                diagnostics.push(NativeDiagnostic::new(
+                    DiagnosticStage::OutputRead,
+                    name,
+                    "application",
+                    None,
+                    "Output collection ended before EOF",
+                ));
+            }
+        }
+    }
+    let termination_signal = status.as_ref().and_then(exit_platform::signal);
+    if failure.is_none() && status.as_ref().is_some_and(|s| !s.success()) {
+        failure = Some(err(
+            AgentErrorKind::Internal,
+            match (status.as_ref().and_then(|s| s.code()), termination_signal) {
+                (Some(code), _) => format!(
+                    "Command exited with nonzero status {code}; inspect retained stdout/stderr"
+                ),
+                (_, Some(signal)) => {
+                    format!("Command terminated by signal {signal}; inspect retained stdout/stderr")
+                }
+                _ => "Command terminated without an exit code".into(),
+            },
+        ));
+    }
+    let stdout = output.tail(plan.max_stdout_bytes as usize);
+    let stderr = output.tail(plan.max_stderr_bytes as usize);
+    let exit_code = status.as_ref().and_then(|s| s.code());
+    if sandboxed
+        && failure.is_some()
+        && let Some(hint) =
+            crate::worker::exec_sandbox::unavailable_program_hint(exit_code, &stderr.stderr)
+    {
+        diagnostics.push(hint);
+    }
+    let mut redactions = crate::worker::exec_output::placeholder_kinds(&stdout.stdout);
+    redactions.extend(crate::worker::exec_output::placeholder_kinds(
+        &stderr.stderr,
+    ));
+    log::info!(
+        "background exec {} ended: {} secrets redacted over its run",
+        plan.execution_generation,
+        output.redaction_hits()
+    );
+    AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
+        started: true,
+        termination_signal,
+        failure,
+        diagnostics,
+        exit_code,
+        streams: ExecOutputStreams::Split {
+            stdout: stdout.stdout,
+            stderr: stderr.stderr,
+            stdout_truncated: stdout.stdout_truncated,
+            stderr_truncated: stderr.stderr_truncated,
+            stdout_total_bytes: stdout.stdout_total_bytes,
+            stderr_total_bytes: stderr.stderr_total_bytes,
+        },
+        duration_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+        redactions,
+        file_changes: None,
+    }))
+}
+
 type OutputPipe = Box<dyn AsyncRead + Unpin + Send>;
 
-/// The spawned process: a tokio child, or on Windows a sandboxed command's
-/// launcher (whose exit status is the command's).
+/// The spawned process: a tokio child, or on Windows a process created inside
+/// its job (a sandboxed command's launcher, whose exit status is the
+/// command's, or a non-sandboxed command itself).
 enum SpawnedChild {
+    #[cfg(not(windows))]
     Tokio(tokio::process::Child),
     #[cfg(windows)]
-    Sandboxed(crate::worker::exec_sandbox::SandboxedChild),
+    InJob(crate::worker::exec_sandbox::SandboxedChild),
 }
 
 impl SpawnedChild {
     fn start_kill(&mut self) -> std::io::Result<()> {
         match self {
+            #[cfg(not(windows))]
             Self::Tokio(child) => child.start_kill(),
             #[cfg(windows)]
-            Self::Sandboxed(child) => child.start_kill(),
+            Self::InJob(child) => child.start_kill(),
         }
     }
 
     async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
         match self {
+            #[cfg(not(windows))]
             Self::Tokio(child) => child.wait().await,
             #[cfg(windows)]
-            Self::Sandboxed(child) => child.wait().await,
+            Self::InJob(child) => child.wait().await,
         }
     }
 
     fn take_stdout(&mut self) -> Option<OutputPipe> {
         match self {
+            #[cfg(not(windows))]
             Self::Tokio(child) => child.stdout.take().map(|p| Box::new(p) as OutputPipe),
             #[cfg(windows)]
-            Self::Sandboxed(child) => child.stdout.take().map(|p| Box::new(p) as OutputPipe),
+            Self::InJob(child) => child.stdout.take().map(|p| Box::new(p) as OutputPipe),
         }
     }
 
     fn take_stderr(&mut self) -> Option<OutputPipe> {
         match self {
+            #[cfg(not(windows))]
             Self::Tokio(child) => child.stderr.take().map(|p| Box::new(p) as OutputPipe),
             #[cfg(windows)]
-            Self::Sandboxed(child) => child.stderr.take().map(|p| Box::new(p) as OutputPipe),
+            Self::InJob(child) => child.stderr.take().map(|p| Box::new(p) as OutputPipe),
         }
     }
 }
@@ -921,6 +1229,52 @@ mod tests {
         );
     }
 
+    /// Windows: a command started in its job that immediately starts a
+    /// detached descendant loses it to a cancel, foreground or background.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_cancel_reclaims_an_immediate_descendant_on_windows() {
+        for run_mode in [
+            desk_agent_protocol::exec::ExecRunMode::Foreground,
+            desk_agent_protocol::exec::ExecRunMode::Background,
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("descendant-alive");
+            let mut p = windows_descendant_plan(&marker, 60_000);
+            p.run_mode = run_mode;
+            let cancel = ExecCancel::new();
+            let watcher = cancel.subscribe();
+            let observed = marker.clone();
+            tokio::spawn(async move {
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while !observed.exists() && Instant::now() < deadline {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                cancel.cancel();
+            });
+            let outcome = execute_plan_cancellable(
+                &p,
+                &SecretValues::default(),
+                ExecLaunch::Unrestricted,
+                |_| {},
+                Some(watcher),
+            )
+            .await;
+            assert!(
+                matches!(&outcome, AgentOutcome::Ok(OperationOutput::Exec(o)) if o.failure.as_ref().is_some_and(|e| e.kind == AgentErrorKind::Cancelled)),
+                "{run_mode:?}: expected a cancellation, got {outcome:?}"
+            );
+            assert!(marker.exists(), "{run_mode:?}: the descendant never ran");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let _ = std::fs::remove_file(&marker);
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            assert!(
+                !marker.exists(),
+                "{run_mode:?}: a descendant outlived the cancel"
+            );
+        }
+    }
+
     /// Cancelling a long-running command stops it well before its own deadline
     /// and reclaims its descendants, exactly as a timeout does.
     #[cfg(unix)]
@@ -1077,6 +1431,171 @@ mod tests {
         assert!(matches!(outcome, AgentOutcome::Ok(_)), "{outcome:?}");
 
         assert_no_survivor(&marker, "a background helper outlived the command").await;
+    }
+
+    fn background_plan(snippet: &str) -> ExecPlan {
+        let mut p = plan(snippet, 1_000, 4096);
+        p.run_mode = desk_agent_protocol::exec::ExecRunMode::Background;
+        p
+    }
+
+    /// A background plan is not bound by its timeout: a command outliving
+    /// the one-second foreground limit still finishes normally.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_command_outlives_the_foreground_timeout() {
+        let outcome = execute_plan(&background_plan("sleep 2; echo done")).await;
+        let output = exec_output(outcome);
+        assert!(output.failure.is_none(), "{output:?}");
+        let (stdout, _, _, _) = split_output(&output);
+        assert_eq!(stdout, "done\n");
+    }
+
+    /// The main process exits while an ordinary descendant still holds its
+    /// stdout: the execution settles at the exit, the descendant is reclaimed
+    /// with the group, and the output read so far is kept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_exit_settles_although_a_descendant_holds_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("descendant-alive");
+        let marker_path = marker.to_string_lossy().to_string();
+        let started = Instant::now();
+        let outcome = execute_plan(&background_plan(&format!(
+            "(while true; do touch '{marker_path}'; sleep 0.05; done) & echo started; sleep 0.3"
+        )))
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the execution waited for the descendant's pipe"
+        );
+        let output = exec_output(outcome);
+        assert!(output.failure.is_none(), "{output:?}");
+        let (stdout, _, _, _) = split_output(&output);
+        assert_eq!(stdout, "started\n");
+        assert!(marker.exists(), "the descendant never ran");
+        assert_no_survivor(&marker, "a descendant outlived the background command").await;
+    }
+
+    /// Cancelling a background command reclaims it and its helper, and the
+    /// output read before the cancel is in the result and readable meanwhile.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cancelled_background_command_takes_its_helper_and_keeps_its_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("helper-alive");
+        let marker_path = marker.to_string_lossy().to_string();
+        let cancel = ExecCancel::new();
+        let output = Arc::new(ExecOutputBuffer::new(SecretValues::default()));
+        let reader = Arc::clone(&output);
+        let stopper = cancel.clone();
+        let snapshot = tokio::spawn(async move {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let tail = reader.tail(4096);
+                if tail.stdout.contains("listening") || Instant::now() > deadline {
+                    stopper.cancel();
+                    return tail;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let outcome = execute_plan_with_output(
+            &background_plan(&format!(
+                "(while true; do touch '{marker_path}'; sleep 0.05; done) & echo listening; sleep 30"
+            )),
+            &SecretValues::default(),
+            ExecLaunch::Unrestricted,
+            |_| {},
+            Some(cancel.subscribe()),
+            Some(output),
+        )
+        .await;
+        let running = snapshot.await.unwrap();
+        assert_eq!(running.stdout, "listening\n");
+        assert_eq!(running.stdout_total_bytes, 10);
+        let result = exec_output(outcome);
+        assert!(
+            result
+                .failure
+                .as_ref()
+                .is_some_and(|e| e.kind == AgentErrorKind::Cancelled),
+            "{result:?}"
+        );
+        let (stdout, _, _, _) = split_output(&result);
+        assert_eq!(stdout, "listening\n");
+        assert_no_survivor(&marker, "a background helper outlived the cancel").await;
+    }
+
+    /// A worker that stops (its run loop shut down or aborted, which drops the
+    /// registry's stop guard) cancels its background commands, reclaims their
+    /// process groups and sees them deregister before it goes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopping_worker_reclaims_its_background_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("server-alive");
+        let marker_path = marker.to_string_lossy().to_string();
+        let registry = crate::worker::exec_registry::ExecRegistry::new();
+        let guard = registry.stop_on_drop();
+        let p = background_plan(&format!(
+            "(while true; do touch '{marker_path}'; sleep 0.05; done) & sleep 30"
+        ));
+        let (cancel, registration) = registry.register(&p.execution_generation);
+        let task = tokio::spawn(async move {
+            let _registration = registration;
+            execute_plan_cancellable(
+                &p,
+                &SecretValues::default(),
+                ExecLaunch::Unrestricted,
+                |_| {},
+                Some(cancel.subscribe()),
+            )
+            .await
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(marker.exists(), "the background command never ran");
+
+        drop(guard);
+        assert!(registry.wait_idle(Duration::from_secs(5)).await);
+        let outcome = task.await.unwrap();
+        assert!(
+            matches!(&outcome, AgentOutcome::Ok(OperationOutput::Exec(o)) if o.failure.as_ref().is_some_and(|e| e.kind == AgentErrorKind::Cancelled)),
+            "{outcome:?}"
+        );
+        assert_no_survivor(&marker, "a background command outlived its worker").await;
+    }
+
+    /// The background result is the redacted tail with the raw totals.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_result_is_the_redacted_tail() {
+        let mut p = background_plan(
+            "i=0; while [ $i -lt 300 ]; do echo \"line $i password=hunter$i\"; i=$((i+1)); done",
+        );
+        p.max_stdout_bytes = 512;
+        let output = exec_output(execute_plan(&p).await);
+        let ExecOutputStreams::Split {
+            stdout,
+            stdout_truncated,
+            stdout_total_bytes,
+            ..
+        } = &output.streams
+        else {
+            panic!("non-interactive executor returned PTY output")
+        };
+        assert!(stdout.len() <= 512 && *stdout_truncated);
+        assert!(
+            stdout.ends_with("line 299 password=<redacted:password>\n"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("hunter"));
+        assert!(*stdout_total_bytes > 512);
+        assert!(!output.redactions.is_empty());
+        assert!(output.redactions.iter().all(|kind| kind == "password"));
     }
 
     /// Reclaiming sends SIGKILL to the whole group without waiting for it to

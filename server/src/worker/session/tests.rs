@@ -813,6 +813,72 @@ fn a_locked_host_drops_remote_work() {
     assert!(!crate::worker::session::survives_remote_access_lock(&msg));
 }
 
+/// A command dropped by the lock is answered as not started, with the spawn
+/// report and the completion the daemon needs to release its slot and ledger
+/// entry; anything else dropped by the lock is not answered here.
+#[test]
+fn a_locked_host_answers_a_dropped_command_as_not_started() {
+    let plan = desk_agent_protocol::exec::ExecPlan {
+        exec_request_id: desk_agent_protocol::exec::ExecRequestId("task-1".into()),
+        execution_generation: "gen-1".into(),
+        program: "sh".into(),
+        argv: vec!["-c".into(), "true".into()],
+        cwd: None,
+        io_mode: desk_agent_protocol::exec::ExecIoMode::NonInteractive,
+        shell: desk_agent_protocol::exec::ExecShellKind::Native,
+        risk: desk_agent_protocol::RiskLevel::Low,
+        execution_basis: desk_agent_protocol::exec::ExecExecutionBasis::Template,
+        template_id: "t".into(),
+        approval_id: desk_agent_protocol::exec::ApprovalId("a".into()),
+        authorization: Default::default(),
+        fingerprint: "fp".into(),
+        timeout_ms: 1_000,
+        max_stdout_bytes: 1_024,
+        max_stderr_bytes: 1_024,
+        containment: Default::default(),
+        snapshot_roots: Vec::new(),
+        sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+    };
+    let msg = ServiceToWorker::ExecPlan(desk_ipc_protocol::message::ExecPlanPayload {
+        request_id: "gen-1".into(),
+        connection_id: None,
+        plan,
+        audit_source_request_id: Some("gen-1".into()),
+        file_recovery: None,
+        secrets: Default::default(),
+    });
+    assert!(!crate::worker::session::survives_remote_access_lock(&msg));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    super::runtime::reject_locked_exec(&tx, msg);
+    match rx.try_recv().unwrap() {
+        WorkerToService::ExecSpawnReport(report) => {
+            assert_eq!(report.request_id, "gen-1");
+            assert!(matches!(
+                report.report,
+                desk_ipc_protocol::message::ExecSpawnReport::Failed { .. }
+            ));
+        }
+        other => panic!("expected a spawn report, got {other:?}"),
+    }
+    match rx.try_recv().unwrap() {
+        WorkerToService::ExecutionCompleted(done) => {
+            assert_eq!(done.request_id, "gen-1");
+            assert_eq!(done.audit_source_request_id.as_deref(), Some("gen-1"));
+            assert!(matches!(
+                done.result.outcome,
+                desk_agent_protocol::AgentOutcome::Err(ref error)
+                    if error.kind == desk_agent_protocol::AgentErrorKind::PermissionDenied
+            ));
+        }
+        other => panic!("expected a completion, got {other:?}"),
+    }
+    assert!(rx.try_recv().is_err());
+
+    super::runtime::reject_locked_exec(&tx, ServiceToWorker::Shutdown);
+    assert!(rx.try_recv().is_err());
+}
+
 /// The one task that drains the daemon→worker transport.
 ///
 /// Everything the daemon sends arrives through here, `Shutdown` included, so it

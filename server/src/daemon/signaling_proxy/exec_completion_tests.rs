@@ -4,7 +4,8 @@ use crate::daemon::exec_ledger::State;
 use crate::daemon::worker_manager::{ExecWorkerTarget, RetiredWorkerReceiver, WorkerIncarnation};
 use desk_agent_protocol::edge_exec::EdgeExecResultPayload;
 use desk_agent_protocol::exec::{ExecRequestId, ExecResultPayload};
-use desk_ipc_protocol::message::{DesktopTarget, SessionKey, WorkerKey};
+use desk_ipc_protocol::message::{DesktopTarget, ServiceToWorker, SessionKey, WorkerKey};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 
@@ -46,7 +47,12 @@ async fn running_execution(
 ) {
     assert!(
         ctx.exec_capacity
-            .try_admit(generation, 16, SLOT_TIMEOUT)
+            .try_admit(
+                generation,
+                desk_agent_protocol::exec::ExecRunMode::Foreground,
+                16,
+                SLOT_TIMEOUT
+            )
             .unwrap()
     );
     ctx.exec_capacity.bind(generation, binding).unwrap();
@@ -233,7 +239,8 @@ async fn a_failed_resident_worker_settles_only_its_own_central_executions() {
     }
     assert_eq!(ctx.exec_capacity.binding("lost"), None);
     assert_eq!(
-        ctx.exec_capacity.in_flight(),
+        ctx.exec_capacity
+            .in_flight(desk_agent_protocol::exec::ExecRunMode::Foreground),
         6,
         "the lost command keeps its slot until its deadline"
     );
@@ -307,7 +314,11 @@ async fn a_real_result_first_leaves_nothing_to_settle() {
         } if output.exit_code == Some(0)
     ));
     assert_eq!(ledger_state(&ctx, "gen").await, State::Terminal.as_str());
-    assert_eq!(ctx.exec_capacity.in_flight(), 0);
+    assert_eq!(
+        ctx.exec_capacity
+            .in_flight(desk_agent_protocol::exec::ExecRunMode::Foreground),
+        0
+    );
 }
 
 /// Once the departed-worker settlement has answered, a late connection-less
@@ -342,7 +353,12 @@ async fn a_settled_execution_drops_a_late_central_result() {
         ledger_state(&ctx, "gen").await,
         State::Indeterminate.as_str()
     );
-    assert_eq!(ctx.exec_capacity.in_flight(), 1, "the slot is kept");
+    assert_eq!(
+        ctx.exec_capacity
+            .in_flight(desk_agent_protocol::exec::ExecRunMode::Foreground),
+        1,
+        "the slot is kept"
+    );
 }
 
 /// A browser-owned result has no central correlation and still reaches its
@@ -362,5 +378,142 @@ async fn a_browser_result_still_reaches_its_connection() {
     assert_eq!(sent[0].signaling_type, SignalingType::ExecutionCompleted);
     assert_eq!(sent[0].to_connection_id.as_deref(), Some("browser"));
     assert_eq!(ledger_state(&ctx, "gen").await, State::Terminal.as_str());
-    assert_eq!(ctx.exec_capacity.in_flight(), 0);
+    assert_eq!(
+        ctx.exec_capacity
+            .in_flight(desk_agent_protocol::exec::ExecRunMode::Foreground),
+        0
+    );
+}
+
+const BG: desk_agent_protocol::exec::ExecRunMode =
+    desk_agent_protocol::exec::ExecRunMode::Background;
+
+/// Admit, bind and queue a background execution the way a dispatch does.
+async fn queued_background(ctx: &RouterContext, generation: &str, binding: ExecBinding) {
+    assert!(
+        ctx.exec_capacity
+            .try_admit(generation, BG, 1, SLOT_TIMEOUT)
+            .unwrap()
+    );
+    ctx.exec_capacity.bind(generation, binding).unwrap();
+    ctx.exec_capacity.enqueue(generation, || Ok(())).unwrap();
+    ctx.exec_ledger
+        .reserve(&format!("task-{generation}"), generation, "fp", None)
+        .await
+        .unwrap();
+    ctx.exec_ledger
+        .mark_running(generation, None)
+        .await
+        .unwrap();
+    ctx.edge_exec_pending
+        .lock()
+        .unwrap()
+        .insert(generation.to_string());
+}
+
+/// Turning the command switch off cancels a queued background command on its
+/// worker; reopened at once, its slot still counts; its normal result is
+/// still relayed and only then frees the slot.
+#[tokio::test]
+async fn a_switch_off_cancels_queued_background_commands_and_keeps_their_results() {
+    let (ctx, _) = super::super::tests::make_router_ctx().await;
+    // A commit persists, so the settings need a file of their own.
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut settings = ctx.settings.write().await;
+        *settings = crate::model::settings::Settings::for_test_config(&dir.path().join("config"));
+        settings.ai_agent.enabled = true;
+        settings.ai_policy.exec_enabled = true;
+    }
+    ctx.settings_coordinator
+        .bind_exec_capacity(Arc::clone(&ctx.exec_capacity));
+    ctx.settings_coordinator
+        .bind_worker_manager(ctx.worker_mgr.clone());
+    let (tx, mut worker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let incarnation = ctx.worker_mgr.install_active_for_test(tx).await;
+    queued_background(&ctx, "bg", central_binding(None, incarnation)).await;
+
+    ctx.settings_coordinator
+        .commit(|settings| {
+            settings.ai_policy.exec_enabled = false;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let cancelled = std::iter::from_fn(|| worker_rx.try_recv().ok())
+        .filter_map(|message| match message {
+            ServiceToWorker::ExecCancel(payload) => Some(payload.execution_generation),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(cancelled, ["bg"]);
+
+    ctx.settings_coordinator
+        .commit(|settings| {
+            settings.ai_policy.exec_enabled = true;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        ctx.exec_capacity
+            .try_admit("next", BG, 1, SLOT_TIMEOUT)
+            .is_err(),
+        "the stopping command still counts"
+    );
+
+    let mut outbound = ctx.outbound_tx.subscribe();
+    relay_execution_completed(&ctx, worker_result("bg", None)).await;
+    let sent = frames(&mut outbound);
+    assert_eq!(sent.len(), 1);
+    assert!(matches!(
+        edge_result(&sent[0]).disposition,
+        EdgeExecDisposition::Executed { .. }
+    ));
+    assert!(
+        ctx.exec_capacity
+            .try_admit("next", BG, 1, SLOT_TIMEOUT)
+            .unwrap()
+    );
+}
+
+/// A worker that is shut down settles its background executions and gives
+/// their slots back at once, so a new worker can take them.
+#[tokio::test]
+async fn a_retired_worker_releases_its_background_slots() {
+    let (ctx, _) = super::super::tests::make_router_ctx().await;
+    let carriers = ExecPtyCarrierRegistry::new();
+    let (tx, _worker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let incarnation = ctx.worker_mgr.install_active_for_test(tx).await;
+    queued_background(&ctx, "bg", central_binding(None, incarnation)).await;
+    assert!(
+        ctx.exec_capacity
+            .try_admit("next", BG, 1, SLOT_TIMEOUT)
+            .is_err()
+    );
+
+    settle_retired_worker(
+        &ctx,
+        &carriers,
+        RetiredWorker {
+            worker_key: None,
+            incarnation,
+        },
+    )
+    .await;
+
+    assert_eq!(
+        ledger_state(&ctx, "bg").await,
+        State::Indeterminate.as_str()
+    );
+    let (tx, _replacement_rx) = tokio::sync::mpsc::unbounded_channel();
+    let replacement = ctx.worker_mgr.install_active_for_test(tx).await;
+    assert!(
+        ctx.exec_capacity
+            .try_admit("next", BG, 1, SLOT_TIMEOUT)
+            .unwrap()
+    );
+    ctx.exec_capacity
+        .bind("next", central_binding(None, replacement))
+        .unwrap();
 }

@@ -98,6 +98,44 @@ pub(crate) fn restore_placeholders(
     if values.is_empty() {
         return bytes;
     }
+    let (mut out, covered) = replace_values(&bytes, &values);
+    if incomplete {
+        let residue = residue(&out[covered..], &values);
+        out.truncate(out.len() - residue);
+    }
+    out
+}
+
+/// As [`restore_placeholders`] over a stream read piece by piece: `held`
+/// carries the raw bytes that may begin a value from one piece to the next.
+/// Returns what can be passed on now; at `eof` nothing is held back.
+pub(crate) fn restore_streaming(
+    held: &mut Vec<u8>,
+    piece: &[u8],
+    secrets: &SecretValues,
+    eof: bool,
+) -> Vec<u8> {
+    held.extend_from_slice(piece);
+    let values = values(secrets);
+    if values.is_empty() {
+        return std::mem::take(held);
+    }
+    let (mut out, covered) = replace_values(held, &values);
+    let residue = if eof {
+        0
+    } else {
+        residue(&out[covered..], &values)
+    };
+    // The uncovered tail is copied byte for byte, so the residue is also the
+    // last `residue` raw bytes.
+    *held = held.split_off(held.len() - residue);
+    out.truncate(out.len() - residue);
+    out
+}
+
+/// `bytes` with each complete value replaced, and the output length up to
+/// the end of the last replacement.
+fn replace_values(bytes: &[u8], values: &[(&[u8], String)]) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(bytes.len());
     let mut covered = 0;
     let mut index = 0;
@@ -114,16 +152,16 @@ pub(crate) fn restore_placeholders(
             index += 1;
         }
     }
-    if incomplete {
-        let tail = &out[covered..];
-        let residue = values
-            .iter()
-            .map(|(value, _)| partial_suffix(tail, value))
-            .max()
-            .unwrap_or(0);
-        out.truncate(out.len() - residue);
-    }
-    out
+    (out, covered)
+}
+
+/// How many trailing bytes of `tail` may begin some value.
+fn residue(tail: &[u8], values: &[(&[u8], String)]) -> usize {
+    values
+        .iter()
+        .map(|(value, _)| partial_suffix(tail, value))
+        .max()
+        .unwrap_or(0)
 }
 
 /// The length of the longest suffix of `tail` that is a proper prefix of

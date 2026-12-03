@@ -58,6 +58,8 @@ mod scanner;
 pub mod user_secrets;
 
 pub use custom::{CustomMatcher, CustomRule, CustomRules, RuleError, RuleErrorReason};
+pub use rules::{PrivateKeyLine, private_key_line};
+pub use scanner::{JsonRecord, JsonRecordSkip, json_record};
 pub use user_secrets::{
     ExtractError, KnownSecrets, SecretSlot, UserSecrets, extract_user_secrets, is_secret_ref,
     secret_placeholder, secret_refs,

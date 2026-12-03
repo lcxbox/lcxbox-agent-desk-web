@@ -87,6 +87,12 @@ fn connection_less_reply_admitted(
         WorkerToService::ExecutionCompleted(payload) => {
             central_execution_of(exec_capacity, &payload.request_id, key, incarnation)
         }
+        WorkerToService::ExecOutputRead(payload) => central_execution_of(
+            exec_capacity,
+            &payload.execution_generation,
+            key,
+            incarnation,
+        ),
         WorkerToService::FileRecoveryManaged(payload) => requests.admit_reply(
             &payload.request_id,
             key,
