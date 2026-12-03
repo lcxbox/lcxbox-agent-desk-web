@@ -874,6 +874,8 @@ mod tests {
                 stderr: "private stderr".into(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stdout_total_bytes: 0,
+                stderr_total_bytes: 0,
             },
             duration_ms: 25,
             redactions: vec!["private redaction".into()],

@@ -307,7 +307,7 @@ impl ProviderRegistry {
                     let stdout = crate::exec_tools::DEFAULT_EXEC_MAX_STDOUT_BYTES;
                     let stderr = crate::exec_tools::DEFAULT_EXEC_MAX_STDERR_BYTES;
                     capability.tool_spec.description.push_str(&format!(
-                        " Current device shells: {}. Effective runtime ceiling: {} ms; stdout/stderr each bounded to {stdout} bytes; with io_mode pty they share one terminal stream bounded to {} bytes of raw terminal output, counted before control sequences are removed. Truncated output keeps its beginning. Changes require fresh approval.",
+                        " Current device shells: {}. Effective foreground runtime ceiling: {} ms; stdout/stderr each bounded to {stdout} bytes; with io_mode pty they share one terminal stream bounded to {} bytes of raw terminal output, counted before control sequences are removed. Truncated output keeps its beginning, except that a run_in_background command keeps the end of each stream. Changes require fresh approval.",
                         policy.available_shells.join(", "), policy.max_runtime_ms, stdout + stderr));
                 }
             }

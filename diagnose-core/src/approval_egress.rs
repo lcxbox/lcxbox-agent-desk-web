@@ -1320,6 +1320,7 @@ mod tests {
         assert!(authorize_projected_source(&session, source.clone()).is_ok());
         session.execution_state = crate::session::ExecutionState::Executing {
             action: crate::session::ActionIdentity::agent_exec(1, "completed-work", "execution"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         assert!(
             !authorize_projected_source(&session, source)

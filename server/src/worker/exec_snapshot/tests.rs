@@ -122,6 +122,7 @@ impl Fixture {
             containment: Default::default(),
             snapshot_roots: vec![ExecSnapshotRoot::Cwd { path: cwd }],
             sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         }
     }
 

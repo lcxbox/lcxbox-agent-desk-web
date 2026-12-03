@@ -109,7 +109,8 @@ pub(crate) mod tests {
             shell: shell.into(),
             command: command.into(),
             cwd: cwd.map(Into::into),
-            timeout_ms: 30_000,
+            timeout_ms: Some(30_000),
+            run_in_background: false,
             io_mode,
             sandbox,
         })
@@ -414,6 +415,88 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_background_draft_seals_its_run_mode_without_a_wall_time() {
+        use desk_agent_protocol::exec::ExecRunMode;
+        let canonical = serde_json::to_string(&CommandDraft {
+            schema_version: desk_agent_protocol::exec::COMMAND_DRAFT_SCHEMA_VERSION,
+            shell: "bash".into(),
+            command: "npm run dev".into(),
+            cwd: None,
+            timeout_ms: None,
+            run_in_background: true,
+            io_mode: CommandIoMode::NonInteractive,
+            sandbox: None,
+        })
+        .unwrap();
+        let policy = test_policy();
+        let confirmation = policy.prepare(&canonical, 1).unwrap();
+        assert_eq!(confirmation.plan.run_mode, ExecRunMode::Background);
+        assert_eq!(
+            confirmation.validation_input.run_mode,
+            ExecRunMode::Background
+        );
+        // The device runtime ceiling is not applied: the input keeps the
+        // shared "default limit" value and the plan its default.
+        assert_eq!(confirmation.validation_input.timeout_ms, 0);
+        assert_eq!(
+            confirmation.plan.timeout_ms,
+            desk_agent_protocol::exec_policy::DEFAULT_TIMEOUT_MS
+        );
+        policy.revalidate(&confirmation, &canonical, 1).unwrap();
+        // The device rebuilds the same plan from the validation input alone.
+        let rebuilt = crate::exec_classify::classify_command_with_policy(
+            &confirmation.validation_input,
+            &policy.operator_templates,
+            &policy.effective_blocklist,
+            policy.admission_policy,
+        )
+        .draft
+        .unwrap();
+        assert_eq!(rebuilt, confirmation.plan);
+        // The same command in the foreground is another approval.
+        let foreground = policy.prepare(&input("npm run dev"), 1).unwrap();
+        assert_eq!(foreground.plan.run_mode, ExecRunMode::Foreground);
+        assert_ne!(foreground.plan.fingerprint, confirmation.plan.fingerprint);
+        // A plan whose run mode drifts from the approved draft is refused.
+        // The drifted plan is consistently resealed, so only the approved
+        // draft's run mode can tell.
+        let mut drifted = confirmation.clone();
+        drifted.plan.run_mode = ExecRunMode::Foreground;
+        drifted.validation_input.run_mode = ExecRunMode::Foreground;
+        drifted.plan.fingerprint = desk_agent_protocol::exec_policy::fingerprint_with_io_mode(
+            &drifted.plan.program,
+            &drifted.plan.argv,
+            drifted.plan.cwd.as_deref(),
+            &desk_agent_protocol::exec_policy::ExecLimits {
+                timeout_ms: drifted.plan.timeout_ms,
+                max_stdout_bytes: drifted.plan.max_stdout_bytes,
+                max_stderr_bytes: drifted.plan.max_stderr_bytes,
+            },
+            &drifted.plan.containment,
+            drifted.plan.io_mode,
+            &drifted.plan.snapshot_roots,
+            drifted.plan.sandbox_mode,
+            ExecRunMode::Foreground,
+        );
+        assert!(drifted.validate(&canonical).is_err());
+        // Background with a timeout or a PTY is refused before any plan.
+        for invalid in [
+            r#""run_in_background":true,"timeout_ms":1000"#,
+            r#""run_in_background":true,"io_mode":"pty""#,
+        ] {
+            let canonical = format!(
+                r#"{{"schema_version":2,"shell":"bash","command":"npm run dev",{invalid}}}"#
+            );
+            let error = policy.prepare(&canonical, 1).unwrap_err();
+            assert!(
+                error.message.contains("run_in_background"),
+                "{}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
     fn input_target_policy_limit_and_plan_changes_invalidate_original_confirmation() {
         let canonical = input("df -h");
         let confirmation = test_policy().prepare(&canonical, 1).unwrap();
@@ -653,11 +736,14 @@ impl CommandPolicyContext {
             command: proposal.command.clone(),
             cwd: proposal.cwd.clone(),
             io_mode: proposal.io_mode.exec_io_mode(),
-            timeout_ms: proposal.timeout_ms,
+            // A background command has no wall time; 0 keeps the shared
+            // default-limit semantics for the sealed plan.
+            timeout_ms: proposal.timeout_ms.unwrap_or(0),
             max_stdout_bytes: 65_536,
             max_stderr_bytes: 65_536,
             snapshot_roots: Vec::new(),
             sandbox_mode: ExecSandboxMode::Unrestricted,
+            run_mode: proposal.run_mode(),
         };
         crate::exec_tools::apply_exec_runtime_ceiling(&mut input, self.max_runtime_ms);
         let classified = self.admitted_plan(&input)?;
@@ -991,6 +1077,8 @@ impl CommandConfirmation {
             || self.plan.io_mode != self.proposal.io_mode.exec_io_mode()
             || self.plan.snapshot_roots != self.validation_input.snapshot_roots
             || self.plan.sandbox_mode != self.validation_input.sandbox_mode
+            || self.plan.run_mode != self.proposal.run_mode()
+            || self.validation_input.run_mode != self.plan.run_mode
             || self.sandbox.mode != self.plan.sandbox_mode
             || !self.sandbox.is_consistent()
             || (self.sandbox.mode == ExecSandboxMode::Sandboxed && self.is_elevated())
@@ -1023,6 +1111,7 @@ impl CommandConfirmation {
                 self.plan.io_mode,
                 &self.plan.snapshot_roots,
                 self.plan.sandbox_mode,
+                self.plan.run_mode,
             )
         {
             return Err(denied("command plan fingerprint mismatch"));

@@ -314,6 +314,14 @@ pub enum ExecutionState {
     Executing {
         #[serde(flatten)]
         action: ActionIdentity,
+        /// A background command is a resident service: its result is still
+        /// delivered, but nothing waits for it (see
+        /// [`ExecutionState::awaited_tasks`]).
+        #[serde(
+            default,
+            skip_serializing_if = "desk_agent_protocol::exec::ExecRunMode::is_foreground"
+        )]
+        run_mode: desk_agent_protocol::exec::ExecRunMode,
     },
     /// The execution may have run but its outcome is unknown (cancel / timeout /
     /// crash after dispatch). `placeholder_message_id` anchors the placeholder
@@ -366,7 +374,7 @@ impl ExecutionState {
     /// [`None`]: ExecutionState::None
     pub fn waitable_task(&self) -> Option<&ActionIdentity> {
         match self {
-            ExecutionState::Executing { action }
+            ExecutionState::Executing { action, .. }
             | ExecutionState::OutcomeUnknown { action, .. } => Some(action),
             _ => None,
         }
@@ -2907,7 +2915,7 @@ impl PersistedAgentSession {
         now: impl Into<String>,
     ) -> bool {
         let action = match &self.execution_state {
-            ExecutionState::Executing { action } if action.execution_id == execution_id => {
+            ExecutionState::Executing { action, .. } if action.execution_id == execution_id => {
                 action.clone()
             }
             _ => return false,
@@ -3144,7 +3152,7 @@ impl PersistedAgentSession {
         }
         if matches!(
             &self.execution_state,
-            ExecutionState::Executing { action } if action.execution_id == execution_id
+            ExecutionState::Executing { action, .. } if action.execution_id == execution_id
         ) {
             self.execution_state = ExecutionState::None;
         }
@@ -4966,6 +4974,7 @@ mod tests {
         ));
         s.execution_state = ExecutionState::Executing {
             action: ActionIdentity::agent_exec(8, "task-9", "e9"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         let base = s.conversation.len();
 
@@ -5111,8 +5120,12 @@ mod tests {
         .unwrap();
         for valid in [true, false] {
             let mut s = session();
-            let mut running =
-                crate::chat::ChatMessage::background_task_running("run-1", "call-1", "exec_t9");
+            let mut running = crate::chat::ChatMessage::background_task_running(
+                "run-1",
+                "call-1",
+                "exec_t9",
+                desk_agent_protocol::exec::ExecRunMode::Foreground,
+            );
             let mut label = owner.clone();
             if !valid {
                 label.envelope_id.clear();
@@ -5123,6 +5136,7 @@ mod tests {
             s.conversation.push(running);
             s.execution_state = ExecutionState::Executing {
                 action: ActionIdentity::agent_exec(8, "exec_t9", "e9"),
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
             };
             assert!(s.mark_execution_unknown("e9", "call-1", "2026-06-20T00:00:00Z"));
             let anchor = &s.conversation[1];
@@ -5144,10 +5158,14 @@ mod tests {
         // The dispatch closed the call with a running-task placeholder.
         s.conversation
             .push(crate::chat::ChatMessage::background_task_running(
-                "run-1", "call-1", "exec_t9",
+                "run-1",
+                "call-1",
+                "exec_t9",
+                desk_agent_protocol::exec::ExecRunMode::Foreground,
             ));
         s.execution_state = ExecutionState::Executing {
             action: ActionIdentity::agent_exec(8, "exec_t9", "e9"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         let base = s.conversation.len();
 
@@ -5301,6 +5319,7 @@ mod tests {
         ));
         s.execution_state = ExecutionState::Executing {
             action: ActionIdentity::agent_exec(8, "exec_t9", "e9"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         assert!(!s.mark_execution_unknown("e-other", "call-1", "2026-06-20T00:00:00Z"));
         assert!(
@@ -5331,6 +5350,7 @@ mod tests {
         let mut s = session();
         s.execution_state = ExecutionState::Executing {
             action: ActionIdentity::agent_exec(8, "exec_t9", "e9"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         assert!(!s.mark_execution_unknown("e9", "call-1", "2026-06-20T00:00:00Z"));
         assert!(matches!(
@@ -5714,7 +5734,7 @@ mod tests {
             "exec_request_id": "exec_7"
         });
         let state: ExecutionState = serde_json::from_value(old).unwrap();
-        let ExecutionState::Executing { action } = &state else {
+        let ExecutionState::Executing { action, .. } = &state else {
             panic!("expected executing state");
         };
         assert_eq!(action.kind, WorkKind::AgentExec);
@@ -5735,6 +5755,7 @@ mod tests {
                 "generation-2",
                 WorkKind::ComputerAction,
             ),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         let encoded = serde_json::to_value(state).unwrap();
         assert_eq!(encoded["action_request_id"], "action_windows_1");
@@ -6015,10 +6036,14 @@ mod tests {
         let mut s = session();
         let a = ActionIdentity::agent_exec(1, "task-a", "gen-a");
         let b = ActionIdentity::agent_exec(2, "task-b", "gen-b");
-        s.execution_state
-            .insert(ExecutionState::Executing { action: a.clone() });
-        s.execution_state
-            .insert(ExecutionState::Executing { action: b.clone() });
+        s.execution_state.insert(ExecutionState::Executing {
+            action: a.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        });
+        s.execution_state.insert(ExecutionState::Executing {
+            action: b.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        });
 
         let mut s =
             PersistedAgentSession::decode_json(&s.encode_json_for_storage().unwrap()).unwrap();
@@ -6050,8 +6075,10 @@ mod tests {
             placeholder_message_id: "unknown-a".into(),
             since: "t".into(),
         });
-        s.execution_state
-            .insert(ExecutionState::Executing { action: b.clone() });
+        s.execution_state.insert(ExecutionState::Executing {
+            action: b.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        });
 
         assert!(s.apply_completion("done-b", "gen-b", "call-b", "task-b", "success", "t"));
 
@@ -6074,10 +6101,12 @@ mod tests {
                 BackgroundExecution {
                     action: action.clone(),
                     unknown: None,
+                    run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
                 },
                 BackgroundExecution {
                     action,
                     unknown: None,
+                    run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
                 },
             ],
             interrupted_since: None,

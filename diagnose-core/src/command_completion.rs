@@ -57,7 +57,10 @@ pub fn invalid_interpretation_error() -> AgentError {
 pub struct CommandCompletionContext {
     pub destination: DestinationIdentity,
     pub captured_at_unix_ms: u64,
-    pub expires_at_unix_ms: u64,
+    /// End of the interpretation window. `None` for a background command
+    /// that has not settled yet: its window opens at its first durable
+    /// terminal time ([`Self::open_notification_window`]).
+    pub expires_at_unix_ms: Option<u64>,
     pub context: Box<CommandSessionContext>,
 }
 
@@ -93,31 +96,69 @@ impl CommandCompletionContext {
         if now == 0 || approved_runtime_ms == 0 {
             return Err(denied());
         }
-        let mut expires = now
+        let window_end = now
             .checked_add(u64::from(approved_runtime_ms))
             .and_then(|deadline| deadline.checked_add(COMPLETION_GRACE_MS))
             .ok_or_else(denied)?;
-        if let Some(scope_expiry) = &session.scope_snapshot.expires_at {
-            let expiry = desk_utils::datetime::parse_rfc3339(scope_expiry).map_err(|_| denied())?;
-            expires = expires.min(
-                u64::try_from(desk_utils::datetime::unix_millis(expiry)).map_err(|_| denied())?,
-            );
-        }
+        let mut context = Self::capture_background(session, destination, now)?;
+        context.expires_at_unix_ms = Some(context.bounded_by_scope(window_end)?);
+        context.validate()?;
+        Ok(context)
+    }
+
+    /// Freeze the device, recipient and session context of a background
+    /// command at dispatch. It runs without a time limit, so no window is set
+    /// until it settles.
+    pub fn capture_background(
+        session: &PersistedAgentSession,
+        destination: DestinationIdentity,
+        now: u64,
+    ) -> Result<Self, AgentError> {
         let context = Self {
             destination,
             captured_at_unix_ms: now,
-            expires_at_unix_ms: expires,
+            expires_at_unix_ms: None,
             context: session_context(session),
         };
         context.validate()?;
         Ok(context)
     }
 
+    /// Open the exit-notification window of a background command at its first
+    /// durable terminal time: grace after it, still bounded by the scope
+    /// expiry frozen at dispatch. Opening it again keeps the first window.
+    pub fn open_notification_window(&mut self, terminal_at_unix_ms: u64) -> Result<(), AgentError> {
+        if self.expires_at_unix_ms.is_some() {
+            return Ok(());
+        }
+        let window_end = terminal_at_unix_ms
+            .max(self.captured_at_unix_ms)
+            .checked_add(COMPLETION_GRACE_MS)
+            .ok_or_else(denied)?;
+        let expires = self.bounded_by_scope(window_end)?;
+        if expires <= self.captured_at_unix_ms {
+            return Err(denied());
+        }
+        self.expires_at_unix_ms = Some(expires);
+        Ok(())
+    }
+
+    fn bounded_by_scope(&self, window_end: u64) -> Result<u64, AgentError> {
+        let Some(scope_expiry) = &self.context.scope.expires_at else {
+            return Ok(window_end);
+        };
+        let expiry = desk_utils::datetime::parse_rfc3339(scope_expiry).map_err(|_| denied())?;
+        Ok(window_end
+            .min(u64::try_from(desk_utils::datetime::unix_millis(expiry)).map_err(|_| denied())?))
+    }
+
     pub fn validate(&self) -> Result<(), AgentError> {
         self.destination.validate().map_err(|_| denied())?;
         if !matches!(self.destination, DestinationIdentity::Model { .. })
             || self.captured_at_unix_ms == 0
-            || self.expires_at_unix_ms <= self.captured_at_unix_ms
+            || self
+                .expires_at_unix_ms
+                .is_some_and(|expires| expires <= self.captured_at_unix_ms)
         {
             return Err(denied());
         }
@@ -131,9 +172,13 @@ impl CommandCompletionContext {
         now: u64,
     ) -> Result<(), AgentError> {
         self.validate()?;
+        // An unsettled background command has no window to interpret in.
+        let Some(expires) = self.expires_at_unix_ms else {
+            return Err(denied());
+        };
         if !crate::model_egress::same_recipient(&self.destination, destination)
             || now < self.captured_at_unix_ms
-            || now >= self.expires_at_unix_ms
+            || now >= expires
             || self.context != session_context(session)
         {
             return Err(denied());
@@ -239,7 +284,7 @@ mod tests {
         let now = 1000;
         let frozen =
             CommandCompletionContext::capture(&original, destination(), now, 600_000).unwrap();
-        assert_eq!(frozen.expires_at_unix_ms, 901_000);
+        assert_eq!(frozen.expires_at_unix_ms, Some(901_000));
         frozen
             .check(&original, &destination(), now + 320_000)
             .unwrap();
@@ -302,8 +347,67 @@ mod tests {
         scoped.scope_snapshot.expires_at = Some("1970-01-01T00:07:00Z".into());
         let limited =
             CommandCompletionContext::capture(&scoped, destination(), now, 600_000).unwrap();
-        assert_eq!(limited.expires_at_unix_ms, 420_000);
+        assert_eq!(limited.expires_at_unix_ms, Some(420_000));
         assert!(limited.check(&scoped, &destination(), 420_000).is_err());
+    }
+
+    #[test]
+    fn a_background_command_opens_its_window_at_its_first_terminal_time() {
+        let original = session();
+        let dispatched_at = 1000;
+        let mut frozen =
+            CommandCompletionContext::capture_background(&original, destination(), dispatched_at)
+                .unwrap();
+        assert_eq!(frozen.expires_at_unix_ms, None);
+        // Not interpretable before it settles, however long it runs.
+        assert!(frozen.check(&original, &destination(), 2_000).is_err());
+        let encoded = serde_json::to_string(&frozen).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CommandCompletionContext>(&encoded).unwrap(),
+            frozen
+        );
+        // Hours after dispatch, far past dispatch + default limit + grace.
+        let terminal = dispatched_at + 6 * 3_600_000;
+        frozen.open_notification_window(terminal).unwrap();
+        assert_eq!(
+            frozen.expires_at_unix_ms,
+            Some(terminal + COMPLETION_GRACE_MS)
+        );
+        frozen
+            .check(&original, &destination(), terminal + 1)
+            .unwrap();
+        assert!(
+            frozen
+                .check(&original, &destination(), terminal + COMPLETION_GRACE_MS)
+                .is_err()
+        );
+        // A later terminal observation keeps the first window.
+        frozen.open_notification_window(terminal + 60_000).unwrap();
+        assert_eq!(
+            frozen.expires_at_unix_ms,
+            Some(terminal + COMPLETION_GRACE_MS)
+        );
+        // The session context frozen at dispatch still applies.
+        let mut changed = original.clone();
+        changed.policy_revision += 1;
+        assert!(
+            frozen
+                .check(&changed, &destination(), terminal + 1)
+                .is_err()
+        );
+        // The scope expiry frozen at dispatch bounds the window.
+        let mut scoped = original;
+        scoped.scope_snapshot.expires_at = Some("1970-01-01T00:07:00Z".into());
+        let mut limited =
+            CommandCompletionContext::capture_background(&scoped, destination(), dispatched_at)
+                .unwrap();
+        limited.open_notification_window(400_000).unwrap();
+        assert_eq!(limited.expires_at_unix_ms, Some(420_000));
+        let mut expired =
+            CommandCompletionContext::capture_background(&scoped, destination(), dispatched_at)
+                .unwrap();
+        expired.open_notification_window(500_000).unwrap();
+        assert!(expired.check(&scoped, &destination(), 500_001).is_err());
     }
 
     #[test]

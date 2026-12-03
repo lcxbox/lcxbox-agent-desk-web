@@ -462,7 +462,7 @@ async fn an_exempt_command_stays_exempt_through_dispatch_and_out_of_order_report
     // The dispatched operation counts once it has a native result.
     let native=AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
         started:true,exit_code:Some(0),termination_signal:None,failure:None,diagnostics:vec![],
-        streams:ExecOutputStreams::Split { stdout:"private stdout".into(),stderr:String::new(),stdout_truncated:false,stderr_truncated:false },
+        streams:ExecOutputStreams::Split { stdout:"private stdout".into(),stderr:String::new(),stdout_truncated:false,stderr_truncated:false, stdout_total_bytes: 0, stderr_total_bytes: 0 },
         duration_ms:25,redactions:vec![],file_changes:None,
     }));
     command_executed(work.clone(),NOW+1_700,&native,|event|events.push(event));
@@ -496,7 +496,7 @@ async fn command_attempts_keep_one_input_and_do_not_turn_unsent_work_into_an_ope
     command_completion(sent.clone(),NOW+2_000,&EdgeExecDisposition::ExecutionStateUnknown { reason:"private disconnect".into() },|event|events.push(event));
     let native=AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
         started:true,exit_code:Some(0),termination_signal:None,failure:None,diagnostics:vec![],
-        streams:ExecOutputStreams::Split { stdout:"private stdout".into(),stderr:String::new(),stdout_truncated:false,stderr_truncated:false },
+        streams:ExecOutputStreams::Split { stdout:"private stdout".into(),stderr:String::new(),stdout_truncated:false,stderr_truncated:false, stdout_total_bytes: 0, stderr_total_bytes: 0 },
         duration_ms:25,redactions:vec![],file_changes:None,
     }));
     command_executed(sent.clone(),NOW+3_000,&native,|event|events.push(event));

@@ -82,6 +82,7 @@ fn command_plan(value: &Value) -> Value {
         "max_stdout_bytes",
         "max_stderr_bytes",
         "containment",
+        "run_mode",
     ] {
         if let Some(value) = value.get(key) {
             output[key] = value.clone();
@@ -268,4 +269,17 @@ pub(super) struct ModelDecision {
     pub reason_code: String,
     pub reason: String,
     pub evidence_event_ids: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reviewer_sees_the_command_run_mode() {
+        let plan = json!({"program":"bash","argv":["-lc","npm run dev"],"run_mode":"background","fingerprint":"x"});
+        let view = command_plan(&plan);
+        assert_eq!(view["run_mode"], "background");
+        assert!(view.get("fingerprint").is_none());
+    }
 }

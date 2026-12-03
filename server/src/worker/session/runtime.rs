@@ -3601,6 +3601,18 @@ impl WorkerSession {
                                         "Worker received ExecCancel generation={execution_generation} stopped={stopped}"
                                     );
                                 }
+                                ServiceToWorker::ReadExecOutput(request) => {
+                                    // No execution keeps a readable output
+                                    // snapshot yet; the answer is "nothing
+                                    // running under this generation".
+                                    let _ = writer_tx.send(WorkerToService::ExecOutputRead(
+                                        desk_ipc_protocol::message::ExecOutputReadPayload {
+                                            request_id: request.request_id,
+                                            execution_generation: request.execution_generation,
+                                            tail: None,
+                                        },
+                                    ));
+                                }
                             }
                         }
                         Some(None) => {

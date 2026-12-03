@@ -113,6 +113,8 @@ fn worker_result(generation: &str, connection_id: Option<&str>) -> ExecResultIpc
                         stderr: String::new(),
                         stdout_truncated: false,
                         stderr_truncated: false,
+                        stdout_total_bytes: 0,
+                        stderr_total_bytes: 0,
                     },
                     duration_ms: 1,
                     redactions: Vec::new(),

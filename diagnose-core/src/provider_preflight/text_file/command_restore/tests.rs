@@ -139,6 +139,8 @@ fn record_command(session: &mut PersistedAgentSession, call_id: &str, changes: E
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: 0,
+            stderr_total_bytes: 0,
         },
         duration_ms: 200,
         redactions: vec![],

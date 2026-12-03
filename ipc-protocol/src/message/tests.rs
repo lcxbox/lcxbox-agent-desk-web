@@ -166,6 +166,50 @@ fn exec_sandbox_label_messages_round_trip_and_stay_with_the_user_worker() {
 }
 
 #[test]
+fn exec_output_reads_round_trip_and_stay_with_the_user_worker() {
+    let read = ServiceToWorker::ReadExecOutput(ReadExecOutputRequest {
+        request_id: "read-1".into(),
+        execution_generation: "gen-1".into(),
+        max_bytes: 4096,
+    });
+    assert!(read.allowed_for_profile(WorkerProfile::SessionUser));
+    assert!(!read.allowed_for_profile(WorkerProfile::RestrictedDesktop));
+    let ServiceToWorker::ReadExecOutput(decoded) = wincode_round_trip(&read) else {
+        panic!("wrong variant")
+    };
+    assert_eq!(
+        (
+            decoded.request_id.as_str(),
+            decoded.execution_generation.as_str(),
+            decoded.max_bytes
+        ),
+        ("read-1", "gen-1", 4096)
+    );
+
+    let tail = desk_agent_protocol::exec_lifecycle::ExecOutputTail {
+        stdout: "ready\n".into(),
+        stderr: "warn\n".into(),
+        stdout_total_bytes: 90_000,
+        stderr_total_bytes: 5,
+        stdout_truncated: true,
+        stderr_truncated: false,
+    };
+    for tail in [Some(tail), None] {
+        let reply = WorkerToService::ExecOutputRead(ExecOutputReadPayload {
+            request_id: "read-1".into(),
+            execution_generation: "gen-1".into(),
+            tail: tail.clone(),
+        });
+        assert_eq!(reply.connection_id(), None);
+        let WorkerToService::ExecOutputRead(decoded) = wincode_round_trip(&reply) else {
+            panic!("wrong variant")
+        };
+        assert_eq!(decoded.tail, tail);
+        assert_eq!(decoded.request_id, "read-1");
+    }
+}
+
+#[test]
 fn local_recovery_stays_in_user_worker_ipc_and_redacts_export_debug() {
     use crate::local_file_recovery::*;
     let request = ServiceToWorker::ManageLocalFileRecovery(LocalFileRecoveryRequest {
@@ -2637,6 +2681,7 @@ fn sample_exec_plan() -> desk_agent_protocol::exec::ExecPlan {
         max_stdout_bytes: 65_536,
         max_stderr_bytes: 65_536,
         containment: Default::default(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     }
 }
 
@@ -2691,6 +2736,8 @@ fn exec_plan_and_result_round_trip_wincode() {
                         stderr: String::new(),
                         stdout_truncated: false,
                         stderr_truncated: false,
+                        stdout_total_bytes: 0,
+                        stderr_total_bytes: 0,
                     },
                     duration_ms: 5,
                     redactions: vec![],
@@ -2817,6 +2864,8 @@ fn exec_snapshot_binding_and_file_changes_round_trip_wincode() {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stdout_total_bytes: 0,
+            stderr_total_bytes: 0,
         },
         duration_ms: 1,
         redactions: vec![],
@@ -2959,6 +3008,7 @@ fn invoke_agent_capability_cannot_decode_an_exec_envelope() {
         max_stderr_bytes: 65_536,
         snapshot_roots: Vec::new(),
         sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     });
     // Deliberately decoding bytes as a different schema may turn payload bytes
     // into an arbitrary collection length. Bound this negative test's decoder;

@@ -248,6 +248,7 @@ fn classify_command_core_with_policy(
             input.io_mode,
             &input.snapshot_roots,
             input.sandbox_mode,
+            input.run_mode,
         );
 
         let impact = if m.bound.is_empty() {
@@ -272,6 +273,7 @@ fn classify_command_core_with_policy(
             containment,
             snapshot_roots: input.snapshot_roots.clone(),
             sandbox_mode: input.sandbox_mode,
+            run_mode: input.run_mode,
         };
 
         return ClassifyOutcome {
@@ -381,6 +383,7 @@ fn freeform_draft(input: &ExecInput, shell: &str) -> ClassifyOutcome {
         input.io_mode,
         &input.snapshot_roots,
         input.sandbox_mode,
+        input.run_mode,
     );
     let draft = ExecPlanDraft {
         program,
@@ -398,6 +401,7 @@ fn freeform_draft(input: &ExecInput, shell: &str) -> ClassifyOutcome {
         containment,
         snapshot_roots: input.snapshot_roots.clone(),
         sandbox_mode: input.sandbox_mode,
+        run_mode: input.run_mode,
     };
 
     ClassifyOutcome {
@@ -418,11 +422,15 @@ fn freeform_draft(input: &ExecInput, shell: &str) -> ClassifyOutcome {
 /// draft and refingerprint it. A rootless, unrestricted draft is returned
 /// unchanged.
 fn with_write_scope(mut draft: ExecPlanDraft, input: &ExecInput) -> ExecPlanDraft {
-    if input.snapshot_roots.is_empty() && input.sandbox_mode == ExecSandboxMode::Unrestricted {
+    if input.snapshot_roots.is_empty()
+        && input.sandbox_mode == ExecSandboxMode::Unrestricted
+        && input.run_mode.is_foreground()
+    {
         return draft;
     }
     draft.snapshot_roots = input.snapshot_roots.clone();
     draft.sandbox_mode = input.sandbox_mode;
+    draft.run_mode = input.run_mode;
     draft.fingerprint = fingerprint_with_io_mode(
         &draft.program,
         &draft.argv,
@@ -436,6 +444,7 @@ fn with_write_scope(mut draft: ExecPlanDraft, input: &ExecInput) -> ExecPlanDraf
         draft.io_mode,
         &draft.snapshot_roots,
         draft.sandbox_mode,
+        draft.run_mode,
     );
     draft
 }
@@ -492,6 +501,7 @@ fn classify_interactive_elevation(
         max_stderr_bytes: input.max_stderr_bytes,
         snapshot_roots: Vec::new(),
         sandbox_mode: ExecSandboxMode::Unrestricted,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     };
     let inner = classify_command_core_with_policy(
         &inner_input,
@@ -528,6 +538,7 @@ fn classify_interactive_elevation(
         input.io_mode,
         &input.snapshot_roots,
         input.sandbox_mode,
+        input.run_mode,
     );
     let template_id = format!(
         "{INTERACTIVE_ELEVATION_TEMPLATE_PREFIX}{}",
@@ -549,6 +560,7 @@ fn classify_interactive_elevation(
         containment: inner_draft.containment,
         snapshot_roots: input.snapshot_roots.clone(),
         sandbox_mode: input.sandbox_mode,
+        run_mode: input.run_mode,
     };
     ClassifyOutcome {
         classification: CommandClassification {
@@ -669,6 +681,7 @@ mod tests {
             max_stderr_bytes: 0,
             snapshot_roots: Vec::new(),
             sandbox_mode: ExecSandboxMode::Unrestricted,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         }
     }
 
@@ -1042,6 +1055,7 @@ mod tests {
             max_stderr_bytes: 0,
             snapshot_roots: Vec::new(),
             sandbox_mode: ExecSandboxMode::Unrestricted,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         let out = classify_command(&input);
         assert_eq!(out.classification.decision, ExecDecision::NotExecutable);
@@ -1167,8 +1181,20 @@ mod tests {
             sandboxed.sandbox_mode = ExecSandboxMode::Sandboxed;
             let mut temp_only = plain.clone();
             temp_only.sandbox_mode = ExecSandboxMode::Sandboxed;
+            let mut background = plain.clone();
+            background.run_mode = desk_agent_protocol::exec::ExecRunMode::Background;
             let (sandboxed, temp_only) = (classify(&sandboxed), classify(&temp_only));
+            let background = classify(&background);
             let (plain, rooted) = (classify(&plain), classify(&rooted));
+            assert_eq!(
+                plain.run_mode,
+                desk_agent_protocol::exec::ExecRunMode::Foreground
+            );
+            assert_eq!(
+                background.run_mode,
+                desk_agent_protocol::exec::ExecRunMode::Background,
+                "{command}"
+            );
             assert!(plain.snapshot_roots.is_empty(), "{command}");
             assert_eq!(plain.sandbox_mode, ExecSandboxMode::Unrestricted);
             assert_eq!(rooted.snapshot_roots, roots, "{command}");
@@ -1182,6 +1208,7 @@ mod tests {
                 &rooted.fingerprint,
                 &sandboxed.fingerprint,
                 &temp_only.fingerprint,
+                &background.fingerprint,
             ];
             for (i, a) in prints.iter().enumerate() {
                 for b in &prints[i + 1..] {
@@ -1203,6 +1230,7 @@ mod tests {
                     rooted.io_mode,
                     &roots,
                     ExecSandboxMode::Unrestricted,
+                    desk_agent_protocol::exec::ExecRunMode::Foreground,
                 ),
                 "{command}"
             );

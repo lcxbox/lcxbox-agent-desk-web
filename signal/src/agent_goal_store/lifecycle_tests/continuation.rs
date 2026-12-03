@@ -176,8 +176,14 @@ async fn native_wait_wakes_on_any_member_and_claims_with_other_work_running() {
     let a = add_work(&db, &claimed.session, "a").await;
     let b = add_work(&db, &claimed.session, "b").await;
     claimed.session.execution_state = ExecutionState::from_states(vec![
-        ExecutionState::Executing { action: a.clone() },
-        ExecutionState::Executing { action: b.clone() },
+        ExecutionState::Executing {
+            action: a.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        },
+        ExecutionState::Executing {
+            action: b.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        },
     ]);
     let wait = crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait")
         .await
@@ -275,7 +281,10 @@ async fn completion_between_wait_preparation_and_settlement_is_not_lost() {
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "register-race", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     let wait = crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait")
         .await
         .unwrap()
@@ -319,7 +328,10 @@ async fn normal_work_is_not_recovery_but_mixed_unknown_work_is() {
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "normal-and-unknown", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     claimed
         .session
         .finish_turn(TurnState::Idle, now.to_rfc3339());
@@ -338,6 +350,7 @@ async fn normal_work_is_not_recovery_but_mixed_unknown_work_is() {
         tasks: vec![desk_diagnose_core::session::BackgroundExecution {
             action: a,
             unknown: None,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         }],
         interrupted_since: Some(now.to_rfc3339()),
     };
@@ -349,7 +362,10 @@ async fn normal_work_is_not_recovery_but_mixed_unknown_work_is() {
     assert_eq!(paused.state, GoalState::Paused(GoalPauseReason::Recovery));
     let mut saved = read_session(&db, "normal-and-unknown").await;
     let action = saved.execution_state.tasks()[0].clone();
-    saved.execution_state = ExecutionState::Executing { action };
+    saved.execution_state = ExecutionState::Executing {
+        action,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     store_fixture(&db, &saved).await;
     let resumed = apply_owner_action(
         &db,
@@ -373,7 +389,10 @@ async fn late_result_keeps_original_goal_owner_after_cancellation_and_new_goal()
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "late-owner", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     let wait = crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait")
         .await
         .unwrap()
@@ -524,7 +543,10 @@ async fn a_paused_goal_keeps_receipts_without_waking_planning() {
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "owner-pause", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     let wait = crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait")
         .await
         .unwrap()
@@ -583,7 +605,10 @@ async fn ordinary_task_is_tracked_but_cannot_be_adopted_by_a_goal_wait() {
     let mut origin = claimed.session.clone();
     origin.current_turn_id = Some("ordinary-turn-outside-goal".into());
     let a = add_work(&db, &origin, "ordinary").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     assert!(
         crate::goal_work::all_tracked_on(&db, &claimed.session)
             .await
@@ -609,7 +634,10 @@ async fn ready_wait_and_unreacted_receipt_survive_a_model_outage() {
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "model-outage", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     let wait = crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait")
         .await
         .unwrap()
@@ -711,7 +739,10 @@ async fn an_unknown_native_outcome_does_not_wait_forever_after_metadata_delivery
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "unknown-outcome", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     let wait = crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait")
         .await
         .unwrap()
@@ -776,7 +807,10 @@ async fn provider_publication_precedes_model_reaction_and_is_replayable() {
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "published-not-reacted", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     let wait = crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait")
         .await
         .unwrap()
@@ -825,7 +859,10 @@ async fn background_progress_can_advance_the_clock_without_losing_a_held_goal_tu
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "clock-rebase", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
         .save(&mut claimed.session)
         .await
@@ -870,7 +907,10 @@ async fn retention_preserves_claim_association_for_work_after_goal_cancellation(
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "retained-origin", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     claimed
         .session
         .finish_turn(TurnState::Idle, now.to_rfc3339());
@@ -929,7 +969,10 @@ async fn a_new_wait_can_track_earlier_work_of_the_resumed_goal() {
     let now = desk_agent_data_store::datetime::utc_now();
     let mut claimed = claimed_fixture(&db, "resumed-dependency", now).await;
     let a = add_work(&db, &claimed.session, "a").await;
-    claimed.session.execution_state = ExecutionState::Executing { action: a.clone() };
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: a.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
     let old_wait =
         crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "before-stop")
             .await

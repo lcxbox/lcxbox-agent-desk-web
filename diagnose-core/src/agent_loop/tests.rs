@@ -1025,7 +1025,10 @@ impl ToolSeam for BackgroundReadTools {
             outcome: Ok(crate::seam::ReadOutcome::Completed {
                 output: ToolRunOutput {
                     format: crate::seam::ToolOutputFormat::Text,
-                    content: crate::chat::background_task_running_result("read-task"),
+                    content: crate::chat::background_task_running_result(
+                        "read-task",
+                        desk_agent_protocol::exec::ExecRunMode::Foreground,
+                    ),
                     image_data_url: None,
                     document_preview: None,
                 },
@@ -4408,9 +4411,43 @@ struct ScriptedTools {
     wait_calls: Rc<RefCell<Vec<String>>>,
     mutation_envelope_inputs: Rc<RefCell<Vec<String>>>,
     mutation_envelopes: RefCell<std::collections::VecDeque<Option<DataEnvelope>>>,
+    task_outputs: RefCell<std::collections::VecDeque<crate::seam::TaskOutputRead>>,
+    stops: RefCell<std::collections::VecDeque<crate::seam::StopTaskOutcome>>,
+    /// `read_task_output` / `stop_task` calls as `(tool, task id, max bytes)`.
+    task_calls: Rc<RefCell<Vec<(String, String, u32)>>>,
+    /// How many reads had run when each delivery was acknowledged.
+    ack_reads: Rc<RefCell<Vec<usize>>>,
 }
 #[async_trait(?Send)]
 impl ToolSeam for ScriptedTools {
+    async fn read_task_output(
+        &self,
+        task_id: &str,
+        max_bytes: u32,
+    ) -> Result<crate::seam::TaskOutputRead, AgentError> {
+        self.task_calls.borrow_mut().push((
+            crate::wait_tools::READ_TASK_OUTPUT_TOOL_NAME.into(),
+            task_id.into(),
+            max_bytes,
+        ));
+        Ok(self
+            .task_outputs
+            .borrow_mut()
+            .pop_front()
+            .expect("a scripted task output"))
+    }
+    async fn stop_task(&self, task_id: &str) -> Result<crate::seam::StopTaskOutcome, AgentError> {
+        self.task_calls.borrow_mut().push((
+            crate::wait_tools::STOP_TASK_TOOL_NAME.into(),
+            task_id.into(),
+            0,
+        ));
+        Ok(self
+            .stops
+            .borrow_mut()
+            .pop_front()
+            .expect("a scripted stop outcome"))
+    }
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.reads.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
@@ -4451,6 +4488,7 @@ impl ToolSeam for ScriptedTools {
     }
     async fn ack_delivery(&self, event_id: &str) -> Result<(), AgentError> {
         self.acks.borrow_mut().push(event_id.to_string());
+        self.ack_reads.borrow_mut().push(self.reads.borrow().len());
         Ok(())
     }
     async fn wait_for_task(
@@ -4512,6 +4550,10 @@ fn tools_with_waits(execs: Vec<ExecOutcome>, waits: Vec<WaitOutcome>) -> Scripte
         wait_calls: Rc::new(RefCell::new(vec![])),
         mutation_envelope_inputs: Rc::new(RefCell::new(vec![])),
         mutation_envelopes: RefCell::new(std::collections::VecDeque::new()),
+        task_outputs: RefCell::new(std::collections::VecDeque::new()),
+        stops: RefCell::new(std::collections::VecDeque::new()),
+        task_calls: Rc::new(RefCell::new(vec![])),
+        ack_reads: Rc::new(RefCell::new(vec![])),
     }
 }
 
@@ -5008,7 +5050,7 @@ async fn mutating_dispatched_closes_with_task_id_and_keeps_mutating_available() 
     let s = s.as_ref().unwrap();
     // The dispatch is recorded as an outstanding execution, not an unknown one.
     match &s.execution_state {
-        ExecutionState::Executing { action } => {
+        ExecutionState::Executing { action, .. } => {
             assert_eq!(action.work_id, 8);
             assert_eq!(action.execution_id, "e9");
             assert_eq!(action.action_request_id, "exec_task9");
@@ -5059,6 +5101,7 @@ fn seeded_executing() -> MemSession {
     );
     s.execution_state = ExecutionState::Executing {
         action: crate::session::ActionIdentity::agent_exec(8, "exec_task9", "e9"),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     };
     MemSession {
         inner: RefCell::new(Some(s)),
@@ -5872,7 +5915,7 @@ async fn adaptive_read_closes_with_background_identity_and_keeps_followup_reads_
     let saved = saved.as_ref().unwrap();
     assert!(matches!(
         &saved.execution_state,
-        ExecutionState::Executing { action }
+        ExecutionState::Executing { action, .. }
             if action.work_id == 17
                 && action.action_request_id == "read-task"
                 && action.execution_id == "read-execution"
@@ -8765,6 +8808,7 @@ async fn exercise_scheduled_permission_pause() {
 }
 
 mod background_concurrency;
+mod background_services;
 
 #[tokio::test]
 async fn reasoning_display_is_saved_for_tool_turns_and_final_answers() {

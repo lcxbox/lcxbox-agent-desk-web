@@ -288,6 +288,7 @@ async fn reconcile_inner_on(
     } else {
         ExecutionState::Executing {
             action: action.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         }
     });
     Ok((call.id, action, true))
@@ -409,7 +410,7 @@ async fn validate_command_origin_on(
         if context.context != desk_diagnose_core::command_completion::session_context(session) {
             return Err(invalid());
         }
-        expected.retention.expires_at_unix_ms = Some(context.expires_at_unix_ms);
+        expected.retention.expires_at_unix_ms = context.expires_at_unix_ms;
         expected.command_completion = Some(context.clone());
         if &expected != origin {
             return Err(invalid());

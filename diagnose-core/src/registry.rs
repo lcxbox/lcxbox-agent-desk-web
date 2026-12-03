@@ -38,6 +38,11 @@ pub enum ToolEffect {
     /// its outcome is still recoverable), so the model can actively await a result
     /// instead of ending the turn and being notified passively.
     WaitTask,
+    /// Reads the output of, or stops, one of the session's own command tasks;
+    /// changes no device state beyond taking back an already authorized
+    /// command and needs no capability grant. Exposed while the session has a
+    /// task, whatever the turn's mutation authority.
+    TaskControl,
     /// Updates only the model-maintained, user-visible task projection stored in
     /// the current run. It grants no device authority and dispatches no work.
     RunProjection,
@@ -158,12 +163,19 @@ pub fn exposure_block_reason(
         .then_some("command_completion_has_no_tools");
     }
     // The wait tool operates on the session's own task, not the device: it needs no
-    // capability grant and is offered only while there is a task to wait on.
+    // capability grant and is offered only while there is a task to wait on. A
+    // running background command is a resident service, not something to wait on.
     if tool.effect == ToolEffect::WaitTask {
+        return execution_state
+            .awaited_tasks()
+            .is_empty()
+            .then_some("no_pending_task");
+    }
+    if tool.effect == ToolEffect::TaskControl {
         return execution_state
             .tasks()
             .is_empty()
-            .then_some("no_pending_task");
+            .then_some("no_command_task");
     }
     if matches!(
         tool.effect,
@@ -467,6 +479,7 @@ mod tests {
         // A dispatched background task: exposed despite the empty scope.
         let executing = ExecutionState::Executing {
             action: crate::session::ActionIdentity::agent_exec(1, "exec_x", "e"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         let names: Vec<_> = exposed_tools(&reg, &s, &executing, TriggerOrigin::User)
             .iter()
@@ -477,6 +490,59 @@ mod tests {
         // An interrupted turn with no recoverable identity: nothing to wait on.
         let interrupted = ExecutionState::Interrupted { since: "t".into() };
         assert!(exposed_tools(&reg, &s, &interrupted, TriggerOrigin::User).is_empty());
+    }
+
+    /// A running background command is a service: it offers the task-control
+    /// tools, even to a turn that may not start a mutation, but nothing to wait
+    /// on. A foreground task next to it is still waited for.
+    #[test]
+    fn background_services_offer_task_control_but_no_wait() {
+        use desk_agent_protocol::exec::ExecRunMode;
+        let s = scope(&[]);
+        let reg = vec![
+            tool(
+                "wait_for_task",
+                Capability::SystemInfo,
+                ToolEffect::WaitTask,
+            ),
+            tool("stop_task", Capability::SystemInfo, ToolEffect::TaskControl),
+        ];
+        let names = |state: &ExecutionState, origin| {
+            exposed_tools(&reg, &s, state, origin)
+                .iter()
+                .map(|t| t.name().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(names(&ExecutionState::None, TriggerOrigin::User).is_empty());
+        let service = ExecutionState::Executing {
+            action: crate::session::ActionIdentity::agent_exec(1, "exec_s", "e1"),
+            run_mode: ExecRunMode::Background,
+        };
+        assert_eq!(names(&service, TriggerOrigin::User), vec!["stop_task"]);
+        assert!(
+            !TriggerOrigin::WorkCompletion {
+                kind: crate::session::WorkKind::AgentExec
+            }
+            .allows_new_mutation()
+        );
+        assert_eq!(
+            names(
+                &service,
+                TriggerOrigin::WorkCompletion {
+                    kind: crate::session::WorkKind::AgentExec
+                }
+            ),
+            vec!["stop_task"]
+        );
+        let mut mixed = service.clone();
+        mixed.insert(ExecutionState::Executing {
+            action: crate::session::ActionIdentity::agent_exec(2, "exec_f", "e2"),
+            run_mode: ExecRunMode::Foreground,
+        });
+        assert_eq!(
+            names(&mixed, TriggerOrigin::User),
+            vec!["wait_for_task", "stop_task"]
+        );
     }
 
     /// `lookup_exposed` rejects a tool the model was never shown (unknown name or

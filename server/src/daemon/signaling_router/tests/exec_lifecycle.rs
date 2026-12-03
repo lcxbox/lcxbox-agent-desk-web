@@ -671,6 +671,7 @@ pub(super) async fn invoke_agent_capability_plane_permanently_rejects_exec() {
         max_stderr_bytes: 0,
         snapshot_roots: Vec::new(),
         sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     };
     let req = AgentRequestData {
         operation: AgentOperation {
@@ -753,6 +754,7 @@ pub(super) async fn confirm_exec_device_switch_caps_manager_authorization() {
                 max_stderr_bytes: 0,
                 snapshot_roots: Vec::new(),
                 sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
             }),
         },
         reason: None,

@@ -258,6 +258,8 @@ impl EdgeExecDisposition {
                     stderr: String::new(),
                     stdout_truncated: false,
                     stderr_truncated: false,
+                    stdout_total_bytes: 0,
+                    stderr_total_bytes: 0,
                 },
                 duration_ms: 0,
                 redactions: Vec::new(),
@@ -382,6 +384,8 @@ mod tests {
                     stderr: String::new(),
                     stdout_truncated: false,
                     stderr_truncated: false,
+                    stdout_total_bytes: 0,
+                    stderr_total_bytes: 0,
                 },
                 duration_ms: 1,
                 redactions: vec![],
@@ -426,6 +430,8 @@ mod tests {
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stdout_total_bytes: 0,
+                stderr_total_bytes: 0,
             },
             duration_ms: 5,
             redactions: vec![],
@@ -445,6 +451,7 @@ mod tests {
             running_ms: None,
             detail: None,
             result_json,
+            output_tail: None,
         }
     }
 
@@ -647,6 +654,7 @@ mod tests {
                 containment: crate::exec::ExecContainmentSnapshot::default(),
                 snapshot_roots: vec![],
                 sandbox_mode: crate::exec::ExecSandboxMode::Unrestricted,
+                run_mode: crate::exec::ExecRunMode::Foreground,
             },
         )
     }
@@ -665,6 +673,7 @@ mod tests {
             max_stderr_bytes: 65_536,
             snapshot_roots: vec![],
             sandbox_mode: crate::exec::ExecSandboxMode::Unrestricted,
+            run_mode: crate::exec::ExecRunMode::Foreground,
         }
     }
 

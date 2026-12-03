@@ -27,6 +27,7 @@ fn shell(command: &str) -> ExecInput {
         max_stderr_bytes: 0,
         snapshot_roots: Vec::new(),
         sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     }
 }
 

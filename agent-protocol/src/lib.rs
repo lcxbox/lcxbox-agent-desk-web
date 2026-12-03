@@ -1003,6 +1003,11 @@ pub struct ExecInput {
     /// [`exec::ExecSandboxMode::Unrestricted`] explicitly; there is no
     /// default.
     pub sandbox_mode: exec::ExecSandboxMode,
+    /// Run mode of an AI command, copied into the classified draft and
+    /// fingerprinted. Every non-AI path runs in the foreground, which is also
+    /// what an input without the field means.
+    #[serde(default)]
+    pub run_mode: exec::ExecRunMode,
 }
 
 /// Open-ended exec target. `Shell` carries shell commands; `Domain` reserves
@@ -1104,6 +1109,10 @@ pub enum ExecOutputStreams {
         stderr: String,
         stdout_truncated: bool,
         stderr_truncated: bool,
+        /// Raw bytes the command wrote to each stream over its whole run,
+        /// counted before redaction and truncation.
+        stdout_total_bytes: u64,
+        stderr_total_bytes: u64,
     },
     PtyCombined {
         terminal: String,
@@ -1557,6 +1566,7 @@ mod tests {
             max_stderr_bytes: 65_536,
             snapshot_roots: vec![],
             sandbox_mode: exec::ExecSandboxMode::Unrestricted,
+            run_mode: crate::exec::ExecRunMode::Foreground,
         });
         assert_eq!(input.capability(), None);
     }

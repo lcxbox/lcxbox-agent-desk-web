@@ -731,6 +731,7 @@ mod tests {
                 containment: ExecContainmentSnapshot::default(),
                 snapshot_roots: Vec::new(),
                 sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
             },
             audit_source_request_id: None,
             file_recovery: None,

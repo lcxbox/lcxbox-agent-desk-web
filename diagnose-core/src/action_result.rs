@@ -112,18 +112,41 @@ impl ActionResultOrigin {
         let [destination] = parent.allowed_destinations.as_slice() else {
             return Err(invalid());
         };
-        let completion = crate::command_completion::CommandCompletionContext::capture(
-            session,
-            destination.clone(),
-            now_unix_ms,
-            confirmation.plan.timeout_ms,
-        )?;
+        // A background command runs without a time limit: its window opens
+        // when it settles (`open_command_notification_window`).
+        let completion = if confirmation.plan.run_mode.is_background() {
+            crate::command_completion::CommandCompletionContext::capture_background(
+                session,
+                destination.clone(),
+                now_unix_ms,
+            )?
+        } else {
+            crate::command_completion::CommandCompletionContext::capture(
+                session,
+                destination.clone(),
+                now_unix_ms,
+                confirmation.plan.timeout_ms,
+            )?
+        };
         let mut origin =
             Self::capture_with_parent(registry, session, target_device_id, call, parent)?;
-        origin.retention.expires_at_unix_ms = Some(completion.expires_at_unix_ms);
+        origin.retention.expires_at_unix_ms = completion.expires_at_unix_ms;
         origin.command_completion = Some(completion);
         origin.validate()?;
         Ok(origin)
+    }
+
+    /// Open the exit-notification window of a background command at its first
+    /// durable terminal time, for both its interpretation context and the
+    /// retention of its result. An origin whose window is set is unchanged.
+    pub fn open_command_notification_window(
+        &mut self,
+        terminal_at_unix_ms: u64,
+    ) -> Result<(), AgentError> {
+        let completion = self.command_completion.as_mut().ok_or_else(invalid)?;
+        completion.open_notification_window(terminal_at_unix_ms)?;
+        self.retention.expires_at_unix_ms = completion.expires_at_unix_ms;
+        self.validate()
     }
 
     /// Freeze the registry and server-resolved input lineage before approval or
@@ -291,7 +314,7 @@ impl ActionResultOrigin {
             completion.validate()?;
             if self.tool_name != crate::command_confirmation::COMMAND_TOOL
                 || self.ephemeral
-                || self.retention.expires_at_unix_ms != Some(completion.expires_at_unix_ms)
+                || self.retention.expires_at_unix_ms != completion.expires_at_unix_ms
             {
                 return Err(invalid());
             }
@@ -577,6 +600,68 @@ mod tests {
             "generation",
             crate::session::WorkKind::CapabilityProvider,
         )
+    }
+
+    #[test]
+    fn background_command_freezes_context_and_opens_its_window_when_it_settles() {
+        let (mut session, mut call) = prepared();
+        let mut policy = crate::command_confirmation::test_policy();
+        policy.actor_id = session.actor_id.clone();
+        policy.target_device_id = session.device_id.clone();
+        policy.directory_grants = crate::file_scope::TrustedDirectoryGrants::from_session(
+            &session,
+            &session.device_id,
+            1,
+        );
+        call.name = crate::command_confirmation::COMMAND_TOOL.into();
+        call.arguments_json = crate::permission_tools::canonical_tool_permission_input_json(
+            &call.name,
+            serde_json::json!({"schema_version":2,"shell":"bash","command":"npm run dev","run_in_background":true}),
+        )
+        .unwrap();
+        let confirmation = policy
+            .prepare(&call.arguments_json, session.input_revision)
+            .unwrap();
+        assert!(confirmation.plan.run_mode.is_background());
+        session.conversation.last_mut().unwrap().tool_calls = vec![ToolCallRef {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments_json: call.arguments_json.clone(),
+        }];
+        let registry = crate::ai_agent::ai_agent_provider_registry();
+        let mut origin = ActionResultOrigin::capture_confirmed_command(
+            &registry,
+            &session,
+            &confirmation,
+            &call,
+            1000,
+        )
+        .unwrap();
+        let completion = origin.command_completion.clone().unwrap();
+        assert_eq!(completion.expires_at_unix_ms, None);
+        assert_eq!(origin.retention.expires_at_unix_ms, None);
+        // The service exits a day later; its notification is interpretable
+        // for the grace period after that.
+        let terminal = 1000 + 24 * 3_600_000;
+        origin.open_command_notification_window(terminal).unwrap();
+        let window = Some(terminal + crate::command_completion::COMPLETION_GRACE_MS);
+        assert_eq!(origin.retention.expires_at_unix_ms, window);
+        assert_eq!(
+            origin
+                .command_completion
+                .as_ref()
+                .unwrap()
+                .expires_at_unix_ms,
+            window
+        );
+        // The retention and the interpretation window cannot drift apart.
+        let mut drifted = origin.clone();
+        drifted.retention.expires_at_unix_ms = None;
+        assert!(drifted.validate().is_err());
+        // An origin without a command completion has no window to open.
+        let mut plain = origin;
+        plain.command_completion = None;
+        assert!(plain.open_command_notification_window(terminal).is_err());
     }
 
     #[test]

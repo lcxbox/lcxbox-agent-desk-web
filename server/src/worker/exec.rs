@@ -602,6 +602,8 @@ pub(crate) async fn execute_plan_cancellable(
             stderr: stderr_text,
             stdout_truncated,
             stderr_truncated,
+            stdout_total_bytes: out_capture.total as u64,
+            stderr_total_bytes: err_capture.total as u64,
         },
         duration_ms,
         redactions,
@@ -665,6 +667,8 @@ fn failed_start(started: bool, failure: AgentError, diagnostic: NativeDiagnostic
             stderr: String::new(),
             stdout_truncated: started,
             stderr_truncated: started,
+            stdout_total_bytes: 0,
+            stderr_total_bytes: 0,
         },
         duration_ms: 0,
         redactions: vec![],
@@ -1124,6 +1128,7 @@ mod tests {
             containment: Default::default(),
             snapshot_roots: Vec::new(),
             sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Unrestricted,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         }
     }
 
@@ -1141,6 +1146,7 @@ mod tests {
                 stderr,
                 stdout_truncated,
                 stderr_truncated,
+                ..
             } => (stdout, stderr, *stdout_truncated, *stderr_truncated),
             ExecOutputStreams::PtyCombined { .. } => {
                 panic!("non-interactive executor returned PTY output")
@@ -1256,6 +1262,31 @@ mod tests {
         let (stdout, _, stdout_truncated, _) = split_output(&out);
         assert!(stdout_truncated);
         assert!(stdout.len() <= 8);
+    }
+
+    #[tokio::test]
+    async fn reports_the_raw_bytes_each_stream_wrote_beyond_the_cap() {
+        // 17 bytes on stdout ("abcdefghijklmnop" + newline), 4 on stderr.
+        #[cfg(windows)]
+        let snippet = "echo abcdefghijklmnop& echo err 1>&2";
+        #[cfg(not(windows))]
+        let snippet = "echo abcdefghijklmnop; echo err >&2";
+        let out = exec_output(execute_plan(&plan(snippet, 10_000, 8)).await);
+        let ExecOutputStreams::Split {
+            stdout,
+            stdout_total_bytes,
+            stderr_total_bytes,
+            stdout_truncated,
+            ..
+        } = &out.streams
+        else {
+            panic!("non-interactive executor returned PTY output")
+        };
+        assert!(*stdout_truncated && stdout.len() <= 8);
+        #[cfg(not(windows))]
+        assert_eq!((*stdout_total_bytes, *stderr_total_bytes), (17, 4));
+        #[cfg(windows)]
+        assert!(*stdout_total_bytes >= 17 && *stderr_total_bytes >= 4);
     }
 
     #[tokio::test]

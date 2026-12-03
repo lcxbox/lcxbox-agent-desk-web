@@ -334,7 +334,7 @@ async fn scheduled_native_recovery_keeps_active_slot_until_original_background_r
     let projected = PersistedAgentSession::decode_json(&held.state_json).unwrap();
     assert_eq!(projected.turn_state, TurnState::Running);
     assert!(
-        matches!(&projected.execution_state, ExecutionState::Executing { action }
+        matches!(&projected.execution_state, ExecutionState::Executing { action, .. }
         if action.execution_id == f.plan.execution_generation)
     );
     assert_eq!(

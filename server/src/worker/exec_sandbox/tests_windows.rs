@@ -96,6 +96,7 @@ fn plan(program: &str, argv: &[&str], cwd: Option<&Path>) -> ExecPlan {
         containment: Default::default(),
         snapshot_roots: Vec::new(),
         sandbox_mode: ExecSandboxMode::Sandboxed,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
     }
 }
 

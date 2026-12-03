@@ -117,7 +117,7 @@ async fn scheduled_recovery_preserves_running_then_accepts_original_late_receipt
     let mut session = f.session.clone();
     reconcile(&f, &mut session).await.unwrap();
     assert!(
-        matches!(&session.execution_state, ExecutionState::Executing { action }
+        matches!(&session.execution_state, ExecutionState::Executing { action, .. }
         if action.execution_id == f.plan.execution_generation)
     );
     let first = session.clone();

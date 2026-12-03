@@ -206,10 +206,18 @@ pub(super) async fn run<F: FnMut() -> String>(
         {
             return Err(invalid_original_result());
         }
-        append_background_running(deps, session, call, mint(), &action.action_request_id)?;
-        session
-            .execution_state
-            .insert(ExecutionState::Executing { action });
+        append_background_running(
+            deps,
+            session,
+            call,
+            mint(),
+            &action.action_request_id,
+            desk_agent_protocol::exec::ExecRunMode::Foreground,
+        )?;
+        session.execution_state.insert(ExecutionState::Executing {
+            action,
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        });
         finish_tool(session, &call.id, true, sink);
         deps.session_seam.save(session).await?;
         return Ok(None);

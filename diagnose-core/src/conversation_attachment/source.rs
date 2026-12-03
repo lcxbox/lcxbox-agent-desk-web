@@ -202,6 +202,8 @@ mod tests {
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
+                stdout_total_bytes: 0,
+                stderr_total_bytes: 0,
             },
             file_changes: None,
         });

@@ -276,6 +276,7 @@ impl ExecLedger {
                 running_ms: None,
                 detail: None,
                 result_json: None,
+                output_tail: None,
             });
         };
 
@@ -321,6 +322,7 @@ impl ExecLedger {
             running_ms,
             detail,
             result_json,
+            output_tail: None,
         })
     }
 

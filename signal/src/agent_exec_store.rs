@@ -997,6 +997,7 @@ mod tests {
                 "task-expired",
                 "generation-expired",
             ),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
         };
         session.finish_turn(
             TurnState::Idle,
