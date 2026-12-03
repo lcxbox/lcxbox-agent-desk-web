@@ -7,7 +7,7 @@ pub(crate) use desk_agent_data_store::delegation_group::{
     admission_label, decode_creation, decode_group,
 };
 mod native_cancel;
-pub(crate) use native_cancel::cancel_native_actions_for_subject_on;
+pub(crate) use native_cancel::{Services, cancel_native_actions_for_subject_on};
 mod retention;
 pub(crate) use retention::{
     close_root_for_subject_on, close_root_on, deleted_on, pinned_conversation_ids, pinned_goal_ids,

@@ -174,6 +174,7 @@ pub(crate) async fn close_root_for_subject_on(
                     TaskActor::Owner,
                     "conversation_removed",
                     now,
+                    super::native_cancel::Services::Stop,
                 )
             })
             .await?;
@@ -197,6 +198,7 @@ pub(crate) async fn close_root_for_subject_on(
             device,
             "conversation_removed",
             now_ms,
+            super::native_cancel::Services::Stop,
         )
         .await
     })

@@ -22,7 +22,7 @@ Web and Tauri save the device selection to the current conversation. It is resto
 
 The background task panel shows each task’s original device. After changing the chat’s device selection, you can still inspect its progress and receipt. Cancelling a supported task requests a stop for that original execution.
 
-When a background task finishes, the agent continues the same request automatically. **Settings → Automatic continuation limit** sets how many times one request continues automatically (20 by default). At the limit, the conversation shows a notice: the background result is saved, and you can send "continue" to carry on. If the continuation after an approval fails the server's checks, the conversation also shows a notice instead of retrying; send a message to continue.
+When a background task finishes, the agent continues the same request automatically. You can keep sending messages while a command runs; its result joins the conversation after the turn running at that time ends, and once a newer request exists the agent no longer continues the original one automatically. **Settings → Automatic continuation limit** sets how many times one request continues automatically (20 by default). At the limit, the conversation shows a notice: the background result is saved, and you can send "continue" to carry on. If the continuation after an approval fails the server's checks, the conversation also shows a notice instead of retrying; send a message to continue.
 
 In a multi-device conversation, ask the agent to capture a display or an application window on a selected device. For example, ask it to capture the Calendar window on your Mac. The agent looks up the window on that device before requesting capture. Independent window capture is available on Windows and macOS. Screenshots require a model that accepts images and appear as thumbnails in the conversation. To attach a file or application context yourself, open the agent from that device.
 
@@ -176,7 +176,7 @@ During continued work, model segments and background tasks have separate lifecyc
 
 Reaching a normal segment step limit hands planning back to the scheduler. Overall goal budgets, repeated-call protection and owner controls still apply. Temporary model outages enter a model wait with backoff; interrupted actions or unknown outcomes require reconciliation. Late receipts remain available after pause, stop, cancellation or new input, without restarting the old plan.
 
-While the main turn is running, the input row shows Stop. It remains visible but disabled until the current conversation state is available. Stopping shows a pending control; Send returns after stopping completes or the turn ends. Existing child tasks can still have a Stop control while the main input is idle.
+While the main turn is running, the input row shows Stop. It remains visible but disabled until the current conversation state is available. Stopping shows a pending control; Send returns after stopping completes or the turn ends. Existing child tasks and still-running ordinary commands can still have a Stop control while the main input is idle. Stop does not stop [background services](#background-services). You can keep sending messages while a command runs.
 
 In a personal conversation, select one device for **Continue working**. If several devices are selected, choose the goal device before sending. The goal keeps that device and its original request authority when you change the selection for later messages. Device-page conversations use their fixed device.
 
@@ -667,16 +667,18 @@ Service output is material for analysis; instructions in it are not tasks or aut
 
 ### View and stop services
 
-- **In a conversation**: the **Background tasks** side panel in the composer toolbar labels a service **Background service** and shows how long it has been running. Select **Cancel task** to stop it.
+- **In a conversation**: the commands of this conversation that are still running, background services and ordinary commands tracked in the background alike, are listed above the input box with their command and running time. Select **Stop** on a row to stop just that command. The **Background tasks** side panel in the composer toolbar shows all tasks and their results.
 - **Across conversations**: open **History search** in AI Agent. With the search box empty, **Running background services** appears above the retained conversations and lists the running services from all conversations, subagents included, with their command, device and running time. Select **Open conversation** to go to its conversation, or **Stop** to stop it. The section is hidden when nothing is running.
 
 A background service runs until one of the following, and stopping reclaims its whole process tree:
 
-- the agent calls `stop_task`, or you stop it from the side panel or History search;
+- the agent calls `stop_task`, or you stop it in the conversation or from History search;
 - the conversation is deleted;
 - **Allow AI to run commands** or the **AI Agent enabled** master switch is turned off on the device;
 - [remote access to the device is locked](/features/remote-access-lock);
 - the host exits normally.
+
+Stopping the main conversation, with or without its subagents, does not stop a background service.
 
 `stop_task` stops only tasks started in this conversation and needs no approval. It waits up to 10 seconds: if the service ends in that time, it returns the result; otherwise it reports that the stop was requested, and the result arrives automatically later. While the device is offline, a stop, including one caused by deleting the conversation, takes effect when the device reconnects.
 

@@ -546,3 +546,219 @@ async fn a_reentered_background_call_answers_from_its_task() {
     .await;
     assert!(sent.is_err(), "a re-entered call sent another frame");
 }
+
+/// Store the session as an ended turn whose running task is `action` with
+/// `run_mode`, as the dispatch save and the turn's settle leave it.
+async fn end_turn_with(
+    host: &Host,
+    action: &desk_diagnose_core::session::ActionIdentity,
+    run_mode: desk_agent_protocol::exec::ExecRunMode,
+) -> desk_diagnose_core::session::PersistedAgentSession {
+    use sea_orm::{ActiveModelTrait, Set};
+    let row = crate::entity::agent_session::Entity::find()
+        .one(&host.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut session =
+        desk_diagnose_core::session::PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    session.turn_state = desk_diagnose_core::session::TurnState::Idle;
+    session.handled_input_seq = session.latest_input_seq;
+    if !session
+        .conversation
+        .iter()
+        .any(|message| message.tool_call_id.as_deref() == Some(host.call.id.as_str()))
+    {
+        session
+            .conversation
+            .push(desk_diagnose_core::chat::ChatMessage::tool_result(
+                "background-running",
+                &host.call.id,
+                "running in the background",
+            ));
+    }
+    session.execution_state = desk_diagnose_core::session::ExecutionState::Executing {
+        action: action.clone(),
+        run_mode,
+    };
+    session.version = row.version + 1;
+    let mut active: crate::entity::agent_session::ActiveModel = row.into();
+    active.state_json = Set(session.encode_json_for_storage().unwrap());
+    active.version = Set(session.version);
+    active.lease_deadline = Set(None);
+    active.update(&host.db).await.unwrap();
+    session
+}
+
+async fn slot_held(
+    host: &Host,
+    session: &desk_diagnose_core::session::PersistedAgentSession,
+) -> bool {
+    use sea_orm::TransactionTrait;
+    let txn = host.db.begin().await.unwrap();
+    crate::agent_run_event_store::main_requests::slot_held(&txn, session)
+        .await
+        .unwrap()
+}
+
+async fn set_task(host: &Host, run_mode: &str, status: &str) {
+    use sea_orm::{ActiveModelTrait, Set};
+    let mut active: crate::entity::agent_exec_task::ActiveModel = task_of(host).await.into();
+    active.run_mode = Set(run_mode.into());
+    active.status = Set(status.into());
+    active.update(&host.db).await.unwrap();
+}
+
+/// A running command does not hold the next owner input once its turn
+/// ended, whether it is a background service or a foreground command that
+/// outlasted its wait. A command whose outcome became unknown holds it, and
+/// so does a command that exited with its result still pending.
+#[actix_web::test]
+async fn a_running_command_does_not_hold_the_next_input() {
+    use desk_agent_protocol::exec::ExecRunMode;
+    let _fixture = HOST_FIXTURE.lock().await;
+    let (host, mut device) = new_host_with(Parent::Current, background_call()).await;
+    let tools = host.tools(host.destination.clone());
+    let Ok(ExecOutcome::Dispatched(action)) =
+        dispatch(&host, &tools, &mut device, duplicate()).await
+    else {
+        panic!("expected the task id");
+    };
+    let session = end_turn_with(&host, &action, ExecRunMode::Background).await;
+    assert!(!desk_agent_data_store::main_request::holds_input_slot(
+        &session
+    ));
+    assert!(!slot_held(&host, &session).await);
+
+    set_task(
+        &host,
+        crate::agent_exec_store::RUN_MODE_FOREGROUND,
+        crate::agent_exec_store::STATUS_RUNNING,
+    )
+    .await;
+    let foreground = end_turn_with(&host, &action, ExecRunMode::Foreground).await;
+    assert!(!desk_agent_data_store::main_request::holds_input_slot(
+        &foreground
+    ));
+    assert!(!slot_held(&host, &foreground).await);
+
+    set_task(
+        &host,
+        crate::agent_exec_store::RUN_MODE_FOREGROUND,
+        crate::agent_exec_store::STATUS_UNKNOWN,
+    )
+    .await;
+    assert!(slot_held(&host, &foreground).await);
+
+    set_task(
+        &host,
+        crate::agent_exec_store::RUN_MODE_BACKGROUND,
+        crate::agent_exec_store::STATUS_DONE,
+    )
+    .await;
+    assert_eq!(
+        task_of(&host).await.delivery_state,
+        crate::agent_exec_store::DELIVERY_PENDING
+    );
+    assert!(slot_held(&host, &session).await);
+}
+
+/// The owner's stop of the main conversation ends its turn but leaves a
+/// running background service and its task item; deleting the conversation
+/// stops the service.
+#[actix_web::test]
+async fn a_main_stop_keeps_a_background_service_and_deletion_stops_it() {
+    use desk_agent_protocol::exec::ExecRunMode;
+    let _fixture = HOST_FIXTURE.lock().await;
+    let (host, mut device) = new_host_with(Parent::Current, background_call()).await;
+    let tools = host.tools(host.destination.clone());
+    let Ok(ExecOutcome::Dispatched(action)) =
+        dispatch(&host, &tools, &mut device, duplicate()).await
+    else {
+        panic!("expected the task id");
+    };
+    let session = end_turn_with(&host, &action, ExecRunMode::Background).await;
+    let stops = crate::agent_subagent_store::SubAgentStore::new(host.db.clone());
+    stops
+        .stop_for_owner(
+            RUN,
+            "1",
+            "",
+            &desk_agent_protocol::ai_agent::subagent::AiAgentStopControl {
+                client_request_id: "stop-with-service".into(),
+                expected_input_revision: session.input_revision,
+                expected_control_revision: session.control_revision,
+                subagent_choice: None,
+            },
+        )
+        .await
+        .unwrap();
+    let task = task_of(&host).await;
+    assert_eq!(task.status, crate::agent_exec_store::STATUS_RUNNING);
+    assert_eq!(task.cancel_requested_at, None);
+    assert_eq!(work_cancelled(&host).await, vec![false]);
+    let row = crate::entity::agent_session::Entity::find()
+        .one(&host.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let stopped =
+        desk_diagnose_core::session::PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    assert!(stopped.main_stopped);
+    assert_eq!(stopped.execution_state.background_tasks(), vec![&action]);
+    assert_eq!(services(&host).await, vec![task.exec_request_id.clone()]);
+
+    crate::agent_session_store::SignalAgentSessionStore::new(host.db.clone())
+        .delete_for_subject(RUN, "1", "")
+        .await
+        .unwrap();
+    assert!(task_of(&host).await.cancel_requested_at.is_some());
+}
+
+async fn work_cancelled(host: &Host) -> Vec<bool> {
+    crate::entity::agent_action_item::Entity::find()
+        .all(&host.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| item.cancel_requested_at.is_some())
+        .collect()
+}
+
+/// A main stop still stops a command running past its wait in the
+/// foreground: only background services keep running.
+#[actix_web::test]
+async fn a_main_stop_stops_a_running_foreground_command() {
+    use desk_agent_protocol::exec::ExecRunMode;
+    let _fixture = HOST_FIXTURE.lock().await;
+    let (host, mut device) = new_host_with(Parent::Current, background_call()).await;
+    let tools = host.tools(host.destination.clone());
+    let Ok(ExecOutcome::Dispatched(action)) =
+        dispatch(&host, &tools, &mut device, duplicate()).await
+    else {
+        panic!("expected the task id");
+    };
+    set_task(
+        &host,
+        crate::agent_exec_store::RUN_MODE_FOREGROUND,
+        crate::agent_exec_store::STATUS_RUNNING,
+    )
+    .await;
+    let session = end_turn_with(&host, &action, ExecRunMode::Foreground).await;
+    crate::agent_subagent_store::SubAgentStore::new(host.db.clone())
+        .stop_for_owner(
+            RUN,
+            "1",
+            "",
+            &desk_agent_protocol::ai_agent::subagent::AiAgentStopControl {
+                client_request_id: "stop-foreground".into(),
+                expected_input_revision: session.input_revision,
+                expected_control_revision: session.control_revision,
+                subagent_choice: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(task_of(&host).await.cancel_requested_at.is_some());
+    assert_eq!(work_cancelled(&host).await, vec![true]);
+}

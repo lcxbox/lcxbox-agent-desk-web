@@ -265,7 +265,9 @@ pub fn holds_input_slot(session: &PersistedAgentSession) -> bool {
     session.main_stopped
         || !session.agent_role.is_main()
         || session.turn_state.is_active()
-        || !session.execution_state.tasks().is_empty()
+        // A running command holds nothing back: its result is delivered after
+        // the turn that is running then. An unknown outcome still holds.
+        || session.execution_state.unknown().is_some()
         || session.subagent_wait.is_some()
         // A call waiting for approval, or released to run, is still in flight:
         // new owner input queues behind it, as it does behind a proposal or

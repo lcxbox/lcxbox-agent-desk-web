@@ -34,6 +34,7 @@ pub(super) async fn stop_subagent_on(
     by: TaskActor,
     key: &str,
     now: sea_orm::prelude::DateTimeUtc,
+    services: native_cancel::Services,
 ) -> Result<Vec<String>, DbErr> {
     let now_ms = now.timestamp_millis();
     let stored = session_row::Entity::find()
@@ -45,7 +46,7 @@ pub(super) async fn stop_subagent_on(
         .ok_or_else(invalid)?;
     let child = PersistedAgentSession::decode_json(&stored.state_json).map_err(|_| invalid())?;
     let cancel_request_ids = child.current_request_id.iter().cloned().collect();
-    native_cancel::cancel_native_actions_on(txn, &child, key, now_ms).await?;
+    native_cancel::cancel_native_actions_on(txn, &child, key, now_ms, services).await?;
     if has_current_work(&child) {
         let mut stopped = child.clone();
         desk_diagnose_core::session::stop::stop_subagent_session(&mut stopped, &now.to_rfc3339())
@@ -91,6 +92,7 @@ pub(super) async fn delete_subagent_on(
         TaskActor::Owner,
         &format!("delete:{}", row.subagent_id),
         now,
+        native_cancel::Services::Stop,
     )
     .await?;
     let current = subagent_store::find_on(

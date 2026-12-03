@@ -184,6 +184,13 @@ pub(crate) async fn slot_held(
                         .is_in([DELIVERY_PENDING, DELIVERY_PUBLISHED]),
                 ),
         )
+        // A running command holds nothing back: its result is delivered after
+        // the turn that is running then. Once it ends, its pending result holds.
+        .filter(
+            agent_exec_task::Column::ExecutionGeneration.not_in_subquery(
+                crate::agent_exec_store::running_commands(&session.conversation_id, false),
+            ),
+        )
         .into_query();
     let commands: Vec<String> = dispatch::Entity::find()
         .select_only()
@@ -207,6 +214,9 @@ pub(crate) async fn slot_held(
     let actions = agent_action_item::Entity::find()
         .filter(agent_action_item::Column::ConversationId.eq(&session.conversation_id))
         .filter(agent_action_item::Column::ActorId.eq(&session.actor_id))
+        .filter(agent_action_item::Column::Id.not_in_subquery(
+            crate::agent_exec_store::running_command_work(&session.conversation_id, false),
+        ))
         // A read whose outcome is unknown has no effect to reconcile. It keeps its
         // evidence, but does not hold the next input back; an unknown write does.
         .filter(

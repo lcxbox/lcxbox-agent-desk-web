@@ -1890,8 +1890,10 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
         if retired {
             assert_eq!(session.input_revision, snapshot.input_revision + 1);
             assert_eq!(session.automation_turns_used, 0);
+            // The newer input retires only the original request's follow-up:
+            // the result itself joins the conversation for the next turn.
             assert!(
-                !session
+                session
                     .conversation
                     .iter()
                     .any(|message| message.text.contains("SELECTED_DISK_RECEIPT"))

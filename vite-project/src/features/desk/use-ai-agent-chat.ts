@@ -2548,7 +2548,8 @@ export function useAiAgentChat({
         confirmStop,
         canStop: !hydrating && !!snapshotWatermark.current && (!!decisionPause?.ownerQuestion || remoteActive || !!(activeRequest.current ?? snapshotActiveRequest.current)
             || subagents.subagents.some(subagent => subagent.unfinished_tasks > 0)
-            || commandTasks.some(task => task.state === 'running')
+            // A running background service is stopped on its own; the main stop leaves it running.
+            || commandTasks.some(task => task.state === 'running' && !task.runInBackground)
             || backgroundTasks.some(task => task.state === 'running')
             || (!mainStopped && !!goal && ['queued', 'running', 'waiting_approval', 'waiting_work', 'waiting_device', 'waiting_model'].includes(goal.state))),
         turnRunning: activeRequest.current !== null || remoteActive,

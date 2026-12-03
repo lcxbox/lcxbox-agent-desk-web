@@ -831,3 +831,65 @@ async fn a_subagent_has_no_main_agent_tools_and_reports_only_its_own_tasks() {
     assert_eq!(started["state"], "in_progress");
     assert_eq!(task(&db, assigned.id).await.revision, 2);
 }
+
+/// The owner's stop with the subagents ends their current work but leaves a
+/// running background service; deleting the subagent stops it.
+#[tokio::test]
+async fn a_stop_with_subagents_keeps_their_background_services_and_deletion_stops_them() {
+    use sea_orm::ActiveModelTrait;
+    let AssignedRun {
+        db, root, subagent, ..
+    } = desk_diagnose_core::future::boxed(assigned_run).await;
+    let foreground =
+        seed_native_stop_test(&db, &subagent.child_conversation_id, "child-action").await;
+    let mut service: command::ActiveModel =
+        seed_native_stop_test(&db, &subagent.child_conversation_id, "child-service")
+            .await
+            .into();
+    service.run_mode = Set(crate::agent_exec_store::RUN_MODE_BACKGROUND.into());
+    let service = service.update(&db).await.unwrap();
+    let store = SubAgentStore::new(db.clone());
+    store
+        .stop_for_owner(
+            &root.conversation_id,
+            "1",
+            &root.device_id,
+            &desk_agent_protocol::ai_agent::subagent::AiAgentStopControl {
+                client_request_id: "stop-with-services".into(),
+                expected_input_revision: root.input_revision,
+                expected_control_revision: root.control_revision,
+                subagent_choice: Some(
+                    desk_agent_protocol::ai_agent::subagent::SubAgentStopChoice::IncludeSubAgents,
+                ),
+            },
+        )
+        .await
+        .unwrap();
+    let current = |id: i64| {
+        let db = db.clone();
+        async move {
+            command::Entity::find_by_id(id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    assert_stop_only(&foreground, &current(foreground.id).await);
+    assert_eq!(current(service.id).await, service);
+
+    let subagent = subagent_store::find_on(&db, &root.conversation_id, "1", &subagent.subagent_id)
+        .await
+        .unwrap();
+    store
+        .delete_for_owner(
+            &root.conversation_id,
+            "1",
+            &root.device_id,
+            &subagent.subagent_id,
+            u64::try_from(subagent.version).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_stop_only(&service, &current(service.id).await);
+}

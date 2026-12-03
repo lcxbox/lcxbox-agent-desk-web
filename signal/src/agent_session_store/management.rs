@@ -92,6 +92,7 @@ pub(crate) fn retire_unsupported_for_expiry<'a>(
                 &row.device_id,
                 "conversation_expired",
                 now_ms,
+                crate::agent_subagent_store::Services::Stop,
             )
             .await?;
             Default::default()

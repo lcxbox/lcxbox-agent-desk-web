@@ -91,3 +91,44 @@ fn released_pending_calls_hold_the_input_slot() {
         .push(ChatMessage::tool_result("next-result", "next", "done"));
     assert!(!holds_input_slot(&session));
 }
+
+/// A running command does not hold new owner input back, in the background
+/// or the foreground, alone or beside another; a command whose outcome became
+/// unknown does.
+#[test]
+fn only_unknown_commands_hold_the_input_slot() {
+    use desk_agent_protocol::exec::ExecRunMode;
+    use desk_diagnose_core::session::{ActionIdentity, ExecutionState};
+    let scope = desk_agent_protocol::AgentScope {
+        granted: vec![],
+        expires_at: None,
+        policy_name: None,
+    };
+    let mut session = PersistedAgentSession::new("root", "owner", "", 1, scope, "now");
+    session.input_revision = 1;
+    let service = ActionIdentity::agent_exec(1, "service", "service-generation");
+    let command = ActionIdentity::agent_exec(2, "command", "command-generation");
+    session.execution_state = ExecutionState::Executing {
+        action: service.clone(),
+        run_mode: ExecRunMode::Background,
+    };
+    assert!(!holds_input_slot(&session));
+    session.execution_state.insert(ExecutionState::Executing {
+        action: command.clone(),
+        run_mode: ExecRunMode::Foreground,
+    });
+    assert!(!holds_input_slot(&session));
+    session.execution_state = ExecutionState::Executing {
+        action: command,
+        run_mode: ExecRunMode::Foreground,
+    };
+    assert!(!holds_input_slot(&session));
+    session
+        .execution_state
+        .insert(ExecutionState::OutcomeUnknown {
+            action: service,
+            placeholder_message_id: "placeholder".into(),
+            since: "now".into(),
+        });
+    assert!(holds_input_slot(&session));
+}
