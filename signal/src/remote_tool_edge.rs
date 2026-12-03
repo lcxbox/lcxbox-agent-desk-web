@@ -6,6 +6,7 @@
 
 use crate::config::connection::DatabaseConnection;
 mod application;
+mod background_tasks;
 pub(crate) mod directory;
 pub(crate) mod document_preview;
 mod issue_tools;
@@ -2533,7 +2534,7 @@ impl SignalAiAgentTools {
                     &self.target_connection_id,
                     &ctx.conversation_id,
                     &ctx.tool_call_id,
-                    confirmation.plan.timeout_ms,
+                    (confirmation.plan.timeout_ms, confirmation.plan.run_mode),
                     &confirmation.plan.snapshot_roots,
                     &origin,
                     model_export.as_ref(),
@@ -2565,6 +2566,13 @@ impl SignalAiAgentTools {
                         false,
                     )
                 })?;
+                // A background command answers a re-entered call from its
+                // task: the original task id while it is in flight, its result
+                // once it settled. Only an expired dispatch is unknown.
+                if crate::agent_exec_store::run_mode(&task).is_background() {
+                    return desk_diagnose_core::future::boxed(|| self.background_reentry(task))
+                        .await;
+                }
                 return Ok(ExecOutcome::Unknown(
                     desk_diagnose_core::session::ActionIdentity::new(
                         task.id,
@@ -7452,6 +7460,22 @@ impl ToolSeam for SignalAiAgentTools {
             | WaitOutcome::UnknownWithIdentity { .. } => {}
         }
         Ok(outcome)
+    }
+
+    async fn read_task_output(
+        &self,
+        task_id: &str,
+        max_bytes: u32,
+    ) -> Result<desk_diagnose_core::seam::TaskOutputRead, AgentError> {
+        desk_diagnose_core::future::boxed(|| self.read_command_task_output(task_id, max_bytes))
+            .await
+    }
+
+    async fn stop_task(
+        &self,
+        task_id: &str,
+    ) -> Result<desk_diagnose_core::seam::StopTaskOutcome, AgentError> {
+        desk_diagnose_core::future::boxed(|| self.stop_command_task(task_id)).await
     }
 
     fn read_data_envelope(

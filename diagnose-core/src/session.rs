@@ -3650,6 +3650,33 @@ impl PersistedAgentSession {
                     ));
                 }
             }
+            RecoveryVerdict::BackgroundRunning {
+                tool_call_id,
+                action,
+            } => {
+                if unclosed.iter().any(|call_id| call_id == &tool_call_id) {
+                    self.insert_call_result(crate::chat::ChatMessage::background_task_running(
+                        recovery_message_id(&tool_call_id),
+                        &tool_call_id,
+                        &action.action_request_id,
+                        desk_agent_protocol::exec::ExecRunMode::Background,
+                    ));
+                    self.execution_state.insert(ExecutionState::Executing {
+                        action,
+                        run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+                    });
+                } else {
+                    self.execution_state
+                        .insert(ExecutionState::Interrupted { since: now.clone() });
+                }
+                for call_id in unclosed.iter().filter(|call_id| *call_id != &tool_call_id) {
+                    self.insert_call_result(crate::chat::ChatMessage::tool_result(
+                        recovery_message_id(call_id),
+                        call_id,
+                        RECOVER_NOT_EXECUTED,
+                    ));
+                }
+            }
             RecoveryVerdict::InterruptedUnknown => {
                 for call_id in &unclosed {
                     self.insert_call_result(crate::chat::ChatMessage::tool_result(
@@ -3883,6 +3910,13 @@ pub enum RecoveryVerdict {
     /// No recoverable identity is known; close conservatively and bar further
     /// mutation without fabricating an unreconcilable identity.
     InterruptedUnknown,
+    /// A `run_in_background` command whose durable task is still in flight:
+    /// the call keeps its task id and the task stays a running service. Its
+    /// outcome becomes unknown only from the host's durable state.
+    BackgroundRunning {
+        tool_call_id: String,
+        action: ActionIdentity,
+    },
 }
 
 /// Add a [`TokenUsage`] delta into an accumulator, treating `None` as 0 and
@@ -5699,6 +5733,60 @@ mod tests {
             s.execution_state,
             ExecutionState::OutcomeUnknown { .. }
         ));
+    }
+
+    /// A recovered `run_in_background` call keeps its task id as a running
+    /// service: it does not hold up goal completion and is not unknown.
+    #[test]
+    fn recover_background_running_keeps_the_service_task() {
+        use crate::chat::{ChatMessage, ToolCallRef};
+        let mut s = session();
+        s.begin_turn("t1", None, None, 7, s.scope_snapshot.clone(), "t")
+            .unwrap();
+        s.conversation.push(ChatMessage::agent_tool_calls(
+            "a1",
+            String::new(),
+            vec![
+                ToolCallRef {
+                    id: "call-bg".into(),
+                    name: "exec_command".into(),
+                    arguments_json: "{}".into(),
+                },
+                ToolCallRef {
+                    id: "read-after".into(),
+                    name: "system_info".into(),
+                    arguments_json: "{}".into(),
+                },
+            ],
+        ));
+        let action = ActionIdentity::agent_exec(9, "rq-9", "exec-9");
+        s.recover_session(
+            RecoveryVerdict::BackgroundRunning {
+                tool_call_id: "call-bg".into(),
+                action: action.clone(),
+            },
+            "t2",
+        );
+        assert_eq!(s.turn_state, TurnState::Failed);
+        assert!(s.unclosed_tool_call_ids().is_empty());
+        let receipt = s
+            .conversation
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("call-bg"))
+            .unwrap();
+        assert_eq!(receipt.background_task_id.as_deref(), Some("rq-9"));
+        assert!(
+            receipt.text.contains("read_task_output"),
+            "{}",
+            receipt.text
+        );
+        assert!(s.conversation.iter().any(|message| {
+            message.tool_call_id.as_deref() == Some("read-after")
+                && message.text == RECOVER_NOT_EXECUTED
+        }));
+        assert_eq!(s.execution_state.background_tasks(), vec![&action]);
+        assert!(s.execution_state.awaited_tasks().is_empty());
+        assert!(!s.execution_state.has_unresolved_outcome());
     }
 
     /// The session round-trips through serde (manager persistence).

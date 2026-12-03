@@ -4647,6 +4647,7 @@ async fn production_input_entry_freezes_objects_and_rejects_changed_retry_withou
 
 mod activation_failure;
 mod attachment_baseline;
+mod background_service;
 mod command_exemption;
 mod retention;
 

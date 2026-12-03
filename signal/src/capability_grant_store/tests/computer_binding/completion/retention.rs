@@ -84,7 +84,7 @@ async fn expiry_deletes_original_results_with_run_or_rolls_back_every_related_re
         result_text: Set(Some("synthetic legacy output".into())),
         event_id: Set("legacy-event".into()),
         delivery_state: Set("consumed".into()),
-        deadline: Set(old),
+        deadline: Set(Some(old)),
         created_at: Set(old),
         updated_at: Set(old),
         ..Default::default()

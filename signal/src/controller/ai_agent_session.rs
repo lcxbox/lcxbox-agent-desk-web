@@ -31,7 +31,9 @@ pub const TAG: &str = "AiAgentSession";
 mod approval_mode;
 pub use approval_mode::{get_ai_agent_approval_mode, update_ai_agent_approval_mode};
 mod command_tasks;
-pub use command_tasks::cancel_ai_agent_command;
+#[cfg(test)]
+pub(crate) use command_tasks::background_services;
+pub use command_tasks::{cancel_ai_agent_command, list_ai_agent_background_services};
 mod device_roster;
 mod skill_proposals;
 pub use skill_proposals::{decide_ai_agent_skill_proposal, list_ai_agent_skill_proposals};

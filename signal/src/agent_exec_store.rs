@@ -4,6 +4,7 @@ use crate::config::connection::DatabaseConnection;
 use std::time::Duration;
 
 use desk_agent_protocol::edge_exec::EdgeExecDisposition;
+use desk_agent_protocol::exec::ExecRunMode;
 use desk_agent_protocol::{AgentError, AgentErrorKind, AgentOutcome};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -21,6 +22,35 @@ pub const STATUS_UNKNOWN: &str = "unknown";
 pub const DELIVERY_PENDING: &str = "pending";
 pub const DELIVERY_PUBLISHED: &str = "published";
 pub const DELIVERY_CONSUMED: &str = "consumed";
+pub const RUN_MODE_FOREGROUND: &str = "foreground";
+pub const RUN_MODE_BACKGROUND: &str = "background";
+
+/// The stored value of a run mode.
+pub(crate) fn run_mode_value(run_mode: ExecRunMode) -> &'static str {
+    match run_mode {
+        ExecRunMode::Foreground => RUN_MODE_FOREGROUND,
+        ExecRunMode::Background => RUN_MODE_BACKGROUND,
+    }
+}
+
+/// The run mode a task was dispatched with.
+pub(crate) fn run_mode(task: &agent_exec_task::Model) -> ExecRunMode {
+    if task.run_mode == RUN_MODE_BACKGROUND {
+        ExecRunMode::Background
+    } else {
+        ExecRunMode::Foreground
+    }
+}
+
+/// A background command whose dispatch deadline passed without evidence that
+/// the device runs it: the only way such a command becomes unknown.
+fn unconfirmed_dispatch() -> EdgeExecDisposition {
+    EdgeExecDisposition::ExecutionStateUnknown {
+        reason:
+            "the device did not confirm running the background command before its dispatch deadline"
+                .into(),
+    }
+}
 
 struct CommandResult {
     output: ToolRunOutput,
@@ -195,15 +225,27 @@ impl SignalAgentExecStore {
                     input,
                 }));
             }
-            let receipt = origin.receipt(
-                action,
-                1,
-                task.updated_at
-                    .timestamp_millis()
-                    .try_into()
-                    .map_err(|_| internal("invalid command result clock"))?,
-                &output,
-            )?;
+            let settled_at = task
+                .updated_at
+                .timestamp_millis()
+                .try_into()
+                .map_err(|_| internal("invalid command result clock"))?;
+            // A background command's notification window opens at its first
+            // durable terminal time, the time this first receipt records; its
+            // export window ends with it.
+            let mut origin = origin.clone();
+            if origin
+                .command_completion
+                .as_ref()
+                .is_some_and(|completion| completion.expires_at_unix_ms.is_none())
+            {
+                origin.open_command_notification_window(settled_at)?;
+                if let Some(export) = payload.command_export.as_mut() {
+                    export.open_notification_window(origin.retention.expires_at_unix_ms);
+                }
+                payload.command_origin = Some(origin.clone());
+            }
+            let receipt = origin.receipt(action, 1, settled_at, &output)?;
             payload.command_receipt = Some(receipt.clone());
             let saved = outbox::Entity::update_many()
                 .col_expr(
@@ -260,7 +302,8 @@ impl SignalAgentExecStore {
             delivery_state: Set(DELIVERY_PENDING.to_string()),
             cancel_requested_at: Set(None),
             cancel_requested_by: Set(None),
-            deadline: Set(deadline),
+            run_mode: Set(RUN_MODE_FOREGROUND.to_string()),
+            deadline: Set(Some(deadline)),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
@@ -398,9 +441,14 @@ impl SignalAgentExecStore {
         self.finalize_row(row, disposition).await
     }
 
-    /// Tasks that have not settled yet, oldest first.
-    pub async fn unsettled(&self, limit: u64) -> Result<Vec<agent_exec_task::Model>, AgentError> {
+    /// Tasks that have not settled yet, in id order after `after`.
+    pub async fn unsettled(
+        &self,
+        after: i64,
+        limit: u64,
+    ) -> Result<Vec<agent_exec_task::Model>, AgentError> {
         agent_exec_task::Entity::find()
+            .filter(agent_exec_task::Column::Id.gt(after))
             .filter(agent_exec_task::Column::Status.is_in([
                 STATUS_DISPATCHING,
                 STATUS_RUNNING,
@@ -413,6 +461,69 @@ impl SignalAgentExecStore {
             .map_err(|e| internal(format!("load unsettled agent executions: {e}")))
     }
 
+    /// Record the first `Reserved` or `Running` report of a background
+    /// command's generation: the device runs it, so its dispatch deadline no
+    /// longer applies. An unknown or settled task is not revived.
+    pub async fn confirm_background_running(
+        &self,
+        execution_generation: &str,
+    ) -> Result<bool, AgentError> {
+        agent_exec_task::Entity::update_many()
+            .col_expr(agent_exec_task::Column::Status, Expr::value(STATUS_RUNNING))
+            .col_expr(
+                agent_exec_task::Column::Deadline,
+                Expr::value(Option::<sea_orm::prelude::DateTimeUtc>::None),
+            )
+            .col_expr(
+                agent_exec_task::Column::UpdatedAt,
+                Expr::value(desk_agent_data_store::datetime::utc_now()),
+            )
+            .filter(agent_exec_task::Column::ExecutionGeneration.eq(execution_generation))
+            .filter(agent_exec_task::Column::RunMode.eq(RUN_MODE_BACKGROUND))
+            .filter(agent_exec_task::Column::Status.is_in([STATUS_DISPATCHING, STATUS_RUNNING]))
+            .filter(agent_exec_task::Column::Deadline.is_not_null())
+            .exec(&self.db)
+            .await
+            .map(|changed| changed.rows_affected == 1)
+            .map_err(|e| internal(format!("confirm background execution: {e}")))
+    }
+
+    /// Settle a background command as unknown when its dispatch deadline has
+    /// passed without run evidence. Its result is delivered like any unknown
+    /// outcome; a real terminal result arriving later still settles it.
+    pub async fn expire_unconfirmed_background(
+        &self,
+        execution_generation: &str,
+        now: sea_orm::prelude::DateTimeUtc,
+    ) -> Result<bool, AgentError> {
+        let disposition = unconfirmed_dispatch();
+        let changed = agent_exec_task::Entity::update_many()
+            .col_expr(agent_exec_task::Column::Status, Expr::value(STATUS_UNKNOWN))
+            .col_expr(
+                agent_exec_task::Column::DispositionJson,
+                Expr::value(Some(serde_json::to_string(&disposition).map_err(|e| {
+                    internal(format!("encode agent execution result: {e}"))
+                })?)),
+            )
+            .col_expr(
+                agent_exec_task::Column::ResultText,
+                Expr::value(Option::<String>::None),
+            )
+            .col_expr(
+                agent_exec_task::Column::DeliveryState,
+                Expr::value(DELIVERY_PENDING),
+            )
+            .col_expr(agent_exec_task::Column::UpdatedAt, Expr::value(now))
+            .filter(agent_exec_task::Column::ExecutionGeneration.eq(execution_generation))
+            .filter(agent_exec_task::Column::RunMode.eq(RUN_MODE_BACKGROUND))
+            .filter(agent_exec_task::Column::Status.is_in([STATUS_DISPATCHING, STATUS_RUNNING]))
+            .filter(agent_exec_task::Column::Deadline.lte(now))
+            .exec(&self.db)
+            .await
+            .map_err(|e| internal(format!("expire background execution: {e}")))?;
+        Ok(changed.rows_affected == 1)
+    }
+
     async fn finalize_row(
         &self,
         row: agent_exec_task::Model,
@@ -420,12 +531,15 @@ impl SignalAgentExecStore {
     ) -> Result<Option<agent_exec_task::Model>, AgentError> {
         let execution_generation = row.execution_generation.clone();
         let execution_generation = execution_generation.as_str();
+        let unknown = matches!(
+            disposition,
+            EdgeExecDisposition::ExecutionStateUnknown { .. }
+        );
+        // A background command becomes unknown only when its dispatch deadline
+        // passes without run evidence (`expire_unconfirmed_background`). Any
+        // other unknown answer leaves it as it is for the state reconcile.
         if row.status == STATUS_DONE
-            || (row.status == STATUS_UNKNOWN
-                && matches!(
-                    disposition,
-                    EdgeExecDisposition::ExecutionStateUnknown { .. }
-                ))
+            || (unknown && (row.status == STATUS_UNKNOWN || run_mode(&row).is_background()))
         {
             return Ok(Some(row));
         }
@@ -504,7 +618,10 @@ impl SignalAgentExecStore {
             .map_err(|e| internal(format!("load agent execution generation: {e}")))
     }
 
-    pub async fn consume_event(&self, event_id: &str) -> Result<(), AgentError> {
+    /// Mark a delivery consumed while its task still has `status`. A snapshot
+    /// whose task has since settled differently consumes nothing, so the
+    /// newer result is delivered on its own.
+    pub async fn consume_event(&self, event_id: &str, status: &str) -> Result<(), AgentError> {
         agent_exec_task::Entity::update_many()
             .col_expr(
                 agent_exec_task::Column::DeliveryState,
@@ -515,6 +632,7 @@ impl SignalAgentExecStore {
                 Expr::value(desk_agent_data_store::datetime::utc_now()),
             )
             .filter(agent_exec_task::Column::EventId.eq(event_id))
+            .filter(agent_exec_task::Column::Status.eq(status))
             .filter(
                 agent_exec_task::Column::DeliveryState
                     .is_in([DELIVERY_PENDING, DELIVERY_PUBLISHED]),
@@ -547,7 +665,7 @@ impl SignalAgentExecStore {
                 if task.status == STATUS_UNKNOWN
                     || self.follow_up_completion(&sessions, &task, &now).await?
                 {
-                    self.consume_event(&task.event_id).await?;
+                    self.consume_event(&task.event_id, &task.status).await?;
                 }
                 continue;
             }
@@ -614,6 +732,7 @@ impl SignalAgentExecStore {
                         Expr::value(DELIVERY_PUBLISHED),
                     )
                     .filter(agent_exec_task::Column::Id.eq(task.id))
+                    .filter(agent_exec_task::Column::Status.eq(&task.status))
                     .filter(agent_exec_task::Column::DeliveryState.eq(DELIVERY_PENDING))
                     .exec(&self.db)
                     .await
@@ -621,7 +740,7 @@ impl SignalAgentExecStore {
                 if task.status == STATUS_UNKNOWN
                     || self.follow_up_completion(&sessions, &task, &now).await?
                 {
-                    self.consume_event(&task.event_id).await?;
+                    self.consume_event(&task.event_id, &task.status).await?;
                 }
             }
         }
@@ -891,7 +1010,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(store.unsettled(10).await.unwrap().is_empty());
+        assert!(store.unsettled(0, 10).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -944,6 +1063,183 @@ mod tests {
         );
     }
 
+    async fn dispatched(
+        store: &SignalAgentExecStore,
+        generation: &str,
+        run_mode: ExecRunMode,
+        deadline_minutes: i64,
+    ) -> agent_exec_task::Model {
+        let row = store
+            .create(
+                &format!("task-{generation}"),
+                generation,
+                "conversation",
+                "call",
+                "edge-a",
+                "device-1",
+                desk_agent_data_store::datetime::utc_now()
+                    + desk_agent_data_store::datetime::database_interval(
+                        jiff::SignedDuration::from_mins(deadline_minutes),
+                    ),
+            )
+            .await
+            .unwrap();
+        let mut active: agent_exec_task::ActiveModel = row.into();
+        active.run_mode = Set(run_mode_value(run_mode).into());
+        active.update(&store.db).await.unwrap()
+    }
+
+    fn unknown() -> EdgeExecDisposition {
+        EdgeExecDisposition::ExecutionStateUnknown {
+            reason: "the host connection closed before returning a result".into(),
+        }
+    }
+
+    fn executed(message: &str) -> EdgeExecDisposition {
+        EdgeExecDisposition::Executed {
+            outcome: AgentOutcome::Err(AgentError {
+                kind: AgentErrorKind::Cancelled,
+                message: message.into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: None,
+            }),
+        }
+    }
+
+    /// An unknown answer settles a foreground command, but never a background
+    /// one: it stays as it is until its dispatch deadline passes without run
+    /// evidence. Run evidence ends that deadline; neither unknown nor run
+    /// evidence revives a task once it is unknown, and its real result still
+    /// settles it.
+    #[tokio::test]
+    async fn a_background_task_becomes_unknown_only_through_its_dispatch_deadline() {
+        let store = store().await;
+        let foreground = dispatched(&store, "foreground", ExecRunMode::Foreground, 5).await;
+        let settled = store
+            .finalize("edge-a", &foreground.execution_generation, &unknown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.status, STATUS_UNKNOWN);
+
+        let confirmed = dispatched(&store, "confirmed", ExecRunMode::Background, 5).await;
+        let kept = store
+            .finalize("edge-a", "confirmed", &unknown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.status, STATUS_DISPATCHING);
+        assert_eq!(kept.delivery_state, confirmed.delivery_state);
+        assert!(store.confirm_background_running("confirmed").await.unwrap());
+        assert!(!store.confirm_background_running("confirmed").await.unwrap());
+        let running = store
+            .find_by_generation("confirmed")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(running.status, STATUS_RUNNING);
+        assert_eq!(running.deadline, None);
+        let far = desk_agent_data_store::datetime::utc_now()
+            + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_hours(
+                72,
+            ));
+        assert!(
+            !store
+                .expire_unconfirmed_background("confirmed", far)
+                .await
+                .unwrap()
+        );
+
+        dispatched(&store, "unconfirmed", ExecRunMode::Background, 5).await;
+        let now = desk_agent_data_store::datetime::utc_now();
+        assert!(
+            !store
+                .expire_unconfirmed_background("unconfirmed", now)
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .expire_unconfirmed_background("unconfirmed", far)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !store
+                .expire_unconfirmed_background("unconfirmed", far)
+                .await
+                .unwrap()
+        );
+        let expired = store
+            .find_by_generation("unconfirmed")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(expired.status, STATUS_UNKNOWN);
+        assert_eq!(expired.delivery_state, DELIVERY_PENDING);
+        assert!(
+            !store
+                .confirm_background_running("unconfirmed")
+                .await
+                .unwrap()
+        );
+        let late = store
+            .finalize("edge-a", "unconfirmed", &executed("stopped"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(late.status, STATUS_DONE);
+        // A foreground command never has a deadline cleared or expired here.
+        assert!(
+            !store
+                .confirm_background_running("foreground")
+                .await
+                .unwrap()
+        );
+    }
+
+    /// A delivery taken from an `unknown` snapshot consumes nothing once the
+    /// real result settled the same row, so that result is delivered on its
+    /// own; consuming under the current status still works.
+    #[tokio::test]
+    async fn a_stale_delivery_snapshot_consumes_nothing() {
+        let store = store().await;
+        dispatched(&store, "raced", ExecRunMode::Background, -1).await;
+        assert!(
+            store
+                .expire_unconfirmed_background("raced", desk_agent_data_store::datetime::utc_now())
+                .await
+                .unwrap()
+        );
+        let snapshot = store.find_by_generation("raced").await.unwrap().unwrap();
+        assert_eq!(snapshot.status, STATUS_UNKNOWN);
+        store
+            .finalize("edge-a", "raced", &executed("exited"))
+            .await
+            .unwrap();
+        store
+            .consume_event(&snapshot.event_id, &snapshot.status)
+            .await
+            .unwrap();
+        let current = store.find_by_generation("raced").await.unwrap().unwrap();
+        assert_eq!(current.status, STATUS_DONE);
+        assert_eq!(current.delivery_state, DELIVERY_PENDING);
+        store
+            .consume_event(&current.event_id, &current.status)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .find_by_generation("raced")
+                .await
+                .unwrap()
+                .unwrap()
+                .delivery_state,
+            DELIVERY_CONSUMED
+        );
+    }
+
     #[tokio::test]
     async fn foreground_ack_consumes_the_stable_delivery() {
         let store = store().await;
@@ -963,7 +1259,10 @@ mod tests {
             .await
             .unwrap();
 
-        store.consume_event(&task.event_id).await.unwrap();
+        store
+            .consume_event(&task.event_id, &task.status)
+            .await
+            .unwrap();
         let consumed = store.find("task-2", "generation-2").await.unwrap().unwrap();
         assert_eq!(consumed.delivery_state, DELIVERY_CONSUMED);
     }

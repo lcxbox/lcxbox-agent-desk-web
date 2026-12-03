@@ -686,7 +686,14 @@ pub(crate) fn is_completed_history_receipt(
         && session.conversation.iter().any(|parent| {
             parent.role == ChatRole::Assistant
                 && parent.tool_calls.iter().any(|call| {
-                    &call.id == call_id && call.name == source.provenance.source_tool_name
+                    &call.id == call_id
+                        && (call.name == source.provenance.source_tool_name
+                            // A command that settled within `stop_task` is
+                            // recorded as that call's result under the
+                            // command's own receipt.
+                            || (call.name == crate::wait_tools::STOP_TASK_TOOL_NAME
+                                && source.provenance.source_tool_name
+                                    == crate::exec_tools::EXEC_TOOL_NAME))
                 })
         })
 }
@@ -1328,6 +1335,50 @@ mod tests {
                 .prompt
                 .contains("redactions_applied")
         );
+    }
+
+    /// A command that settled within `stop_task` is recorded under its own
+    /// receipt as the stop call's result; it stays reviewable after its
+    /// window like the command's own completion. Another tool's call does not
+    /// adopt a command receipt.
+    #[test]
+    fn a_command_receipt_settled_by_stop_task_outlives_its_window() {
+        for (tool, kept) in [("stop_task", true), ("read_task_output", false)] {
+            let mut session = source_review_session();
+            let mut parent = ChatMessage::agent_tool_calls(
+                "old-call",
+                "",
+                vec![ToolCallRef {
+                    id: "stop-call".into(),
+                    name: tool.into(),
+                    arguments_json: "{}".into(),
+                }],
+            );
+            parent.data_envelope = Some(envelope_for(&parent, Sensitivity::Sensitive));
+            let mut receipt = ChatMessage::tool_result(
+                "signal-exec:task:done",
+                "stop-call",
+                r#"{"exit_code":143,"stdout":"stopped service"}"#,
+            );
+            receipt.tool_ok = Some(true);
+            receipt.data_envelope = Some(envelope_for(&receipt, Sensitivity::Sensitive));
+            let envelope = receipt.data_envelope.as_mut().unwrap();
+            envelope.provenance.source_tool_name = "exec_command".into();
+            envelope.retention.expires_at_unix_ms = Some(1);
+            session.conversation.extend([parent, receipt]);
+            let source = ApprovalSource::ConcreteCall {
+                call_id: "command-call".into(),
+                grant_id: "grant".into(),
+            };
+            assert_eq!(
+                authorize_projected_source(&session, source)
+                    .unwrap()
+                    .prompt
+                    .contains("stopped service"),
+                kept,
+                "{tool}"
+            );
+        }
     }
 
     #[test]

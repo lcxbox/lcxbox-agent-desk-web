@@ -59,6 +59,7 @@ const WAIT_FOR_TASK_POLL: Duration = Duration::from_millis(250);
 mod cancel;
 mod host_reconcile;
 pub use cancel::SignalCommandCancelDispatcher;
+pub(crate) use host_reconcile::reconcile_background;
 pub use host_reconcile::run_reconnected_host_reconciler;
 
 struct ApprovalPending {
@@ -73,8 +74,12 @@ struct ResultPending {
     tx: oneshot::Sender<EdgeExecDisposition>,
 }
 
+/// One control call waiting for its `ExecutionStateReported`. Every call has
+/// its own request id, so concurrent calls about one generation never take
+/// each other's answer.
 struct StateQueryPending {
     target_connection_id: String,
+    execution_generation: String,
     tx: oneshot::Sender<ExecStateReplyPayload>,
 }
 
@@ -234,55 +239,78 @@ impl SignalAgentExecPending {
             .remove(request_id);
     }
 
+    /// Register a waiter for one control call about `execution_generation`
+    /// on `target_connection_id`, under a fresh request id the call's frame
+    /// carries.
     fn register_state_query(
         &self,
-        execution_generation: String,
-        target_connection_id: String,
-    ) -> Option<oneshot::Receiver<ExecStateReplyPayload>> {
+        execution_generation: &str,
+        target_connection_id: &str,
+    ) -> (String, oneshot::Receiver<ExecStateReplyPayload>) {
+        let request_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();
-        let mut pending = self.state_queries.lock().expect("state query pending lock");
-        if pending.contains_key(&execution_generation) {
-            return None;
-        }
-        pending.insert(
-            execution_generation,
-            StateQueryPending {
-                target_connection_id,
-                tx,
-            },
-        );
-        Some(rx)
+        self.state_queries
+            .lock()
+            .expect("state query pending lock")
+            .insert(
+                request_id.clone(),
+                StateQueryPending {
+                    target_connection_id: target_connection_id.to_string(),
+                    execution_generation: execution_generation.to_string(),
+                    tx,
+                },
+            );
+        (request_id, rx)
     }
 
+    /// Complete the call that sent `request_id`, when the answer comes from
+    /// the connection it was sent to and is about its generation.
     fn deliver_state_reply(
         &self,
         source_connection_id: &str,
+        request_id: &str,
         payload: ExecStateReplyPayload,
     ) -> bool {
         let mut pending = self.state_queries.lock().expect("state query pending lock");
-        let Some(entry) = pending.get(&payload.execution_generation) else {
+        let Some(entry) = pending.get(request_id) else {
             return false;
         };
-        if entry.target_connection_id != source_connection_id {
+        if entry.target_connection_id != source_connection_id
+            || entry.execution_generation != payload.execution_generation
+        {
             return false;
         }
-        let entry = pending
-            .remove(&payload.execution_generation)
-            .expect("entry checked above");
+        let entry = pending.remove(request_id).expect("entry checked above");
         let _ = entry.tx.send(payload);
         true
     }
 
-    fn cancel_state_query(&self, execution_generation: &str) {
-        let mut pending = self.state_queries.lock().expect("state query pending lock");
-        // A timed-out receiver may race with an already delivered reply and a
-        // fresh query. Remove only an abandoned waiter, never its replacement.
-        if pending
-            .get(execution_generation)
-            .is_some_and(|entry| entry.tx.is_closed())
-        {
-            pending.remove(execution_generation);
-        }
+    fn cancel_state_query(&self, request_id: &str) {
+        self.state_queries
+            .lock()
+            .expect("state query pending lock")
+            .remove(request_id);
+    }
+
+    /// Answer the one pending call about `payload`'s generation on
+    /// `connection_id`, whatever its request id.
+    #[cfg(test)]
+    pub(crate) fn answer_pending(
+        &self,
+        connection_id: &str,
+        payload: ExecStateReplyPayload,
+    ) -> bool {
+        let request_id = self
+            .state_queries
+            .lock()
+            .expect("state query pending lock")
+            .iter()
+            .find(|(_, entry)| {
+                entry.target_connection_id == connection_id
+                    && entry.execution_generation == payload.execution_generation
+            })
+            .map(|(id, _)| id.clone());
+        request_id.is_some_and(|id| self.deliver_state_reply(connection_id, &id, payload))
     }
 
     /// Wake every waiter bound to a signaling connection that just closed.
@@ -309,25 +337,55 @@ impl SignalAgentExecPending {
     }
 }
 
-/// Ask one host connection for its view of an execution. `None` when another
-/// query for it is in flight or the host does not answer in time.
+/// Ask one host connection for its view of an execution. `None` when the
+/// host does not answer in time.
 async fn query_state_on(
     pending: &SignalAgentExecPending,
     target: &ConnectionState,
     execution_generation: &str,
 ) -> Result<Option<ExecStateReplyPayload>, AgentError> {
+    control_on(
+        pending,
+        target,
+        execution_generation,
+        ExecControlAction::QueryState,
+    )
+    .await
+}
+
+/// Ask one host connection for the state and redacted recent output of a
+/// running execution. The host answers on this connection only and never
+/// with the stored result. `None` when it does not answer in time.
+pub(crate) async fn read_output_on(
+    pending: &SignalAgentExecPending,
+    target: &ConnectionState,
+    execution_generation: &str,
+    max_bytes: u32,
+) -> Result<Option<ExecStateReplyPayload>, AgentError> {
+    control_on(
+        pending,
+        target,
+        execution_generation,
+        ExecControlAction::ReadOutput { max_bytes },
+    )
+    .await
+}
+
+/// Send one control call under its own request id and wait for its answer.
+async fn control_on(
+    pending: &SignalAgentExecPending,
+    target: &ConnectionState,
+    execution_generation: &str,
+    action: ExecControlAction,
+) -> Result<Option<ExecStateReplyPayload>, AgentError> {
     let connection_id = target.model.connection_id.clone();
-    let Some(rx) =
-        pending.register_state_query(execution_generation.to_string(), connection_id.clone())
-    else {
-        return Ok(None);
-    };
+    let (request_id, rx) = pending.register_state_query(execution_generation, &connection_id);
     let payload = ExecControlPayload {
         execution_generation: execution_generation.to_string(),
-        action: ExecControlAction::QueryState,
+        action,
     };
     let frame = SignalingModel::new(
-        execution_generation,
+        &request_id,
         SignalingType::ControlExecution,
         None,
         Some(connection_id),
@@ -335,14 +393,13 @@ async fn query_state_on(
         None,
     );
     if let Err(error) = send_frame(target, &frame).await {
-        drop(rx);
-        pending.cancel_state_query(execution_generation);
+        pending.cancel_state_query(&request_id);
         return Err(error);
     }
     match tokio::time::timeout(Duration::from_secs(5), rx).await {
         Ok(Ok(reply)) => Ok(Some(reply)),
         _ => {
-            pending.cancel_state_query(execution_generation);
+            pending.cancel_state_query(&request_id);
             Ok(None)
         }
     }
@@ -1020,6 +1077,7 @@ impl SignalAgentTools {
         let mut plan =
             ExecPlan::from_draft(exec_request_id, execution_generation, approval_id, draft);
         plan.authorization = authorization;
+        let background = plan.run_mode.is_background();
         let actor_user_id = ctx.actor_id.parse::<i32>().map_err(|_| {
             safe(
                 AgentErrorKind::PermissionDenied,
@@ -1060,10 +1118,31 @@ impl SignalAgentTools {
                     | EdgeExecDisposition::DispatchFailedBeforeWorker { error }
                     | EdgeExecDisposition::HostAtCapacity { error },
             } => {
+                // The observer settled the task before waking this wait; the
+                // snapshot here predates it.
                 crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone())
-                    .consume_event(&task.event_id)
+                    .consume_event(&task.event_id, crate::agent_exec_store::STATUS_DONE)
                     .await?;
                 Err(error)
+            }
+            // The foreground wait of a background command ends with a
+            // definitive result or with its task id: once the frame was
+            // written, any other end of the wait leaves the task to its
+            // durable state and the state reconcile.
+            SignalDispatch::Settled {
+                task,
+                disposition: EdgeExecDisposition::ExecutionStateUnknown { .. },
+            }
+            | SignalDispatch::Unknown(task)
+                if background =>
+            {
+                Ok(ExecOutcome::Dispatched(
+                    desk_diagnose_core::session::ActionIdentity::agent_exec(
+                        task.id,
+                        task.exec_request_id,
+                        task.execution_generation,
+                    ),
+                ))
             }
             SignalDispatch::Settled {
                 task,
@@ -1353,6 +1432,15 @@ impl ToolSeam for SignalAgentTools {
             });
         }
 
+        // A background command needs the durable task of an approved
+        // command call; this preview path only runs foreground commands.
+        if draft.run_mode.is_background() {
+            return Ok(ExecOutcome::Rejected {
+                reason: Some(desk_diagnose_core::seam::ExecReason::Server(
+                    "a background command runs only through an approved command call",
+                )),
+            });
+        }
         let execution_id = uuid::Uuid::new_v4().to_string();
         let plan = ExecPlan::from_draft(
             exec_request_id.clone(),
@@ -1400,8 +1488,10 @@ impl ToolSeam for SignalAgentTools {
                     | EdgeExecDisposition::DispatchFailedBeforeWorker { error }
                     | EdgeExecDisposition::HostAtCapacity { error },
             } => {
+                // The observer settled the task before waking this wait; the
+                // snapshot here predates it.
                 crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone())
-                    .consume_event(&task.event_id)
+                    .consume_event(&task.event_id, crate::agent_exec_store::STATUS_DONE)
                     .await?;
                 Err(error)
             }
@@ -1428,7 +1518,7 @@ impl ToolSeam for SignalAgentTools {
 
     async fn ack_delivery(&self, event_id: &str) -> Result<(), AgentError> {
         crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone())
-            .consume_event(event_id)
+            .consume_event(event_id, crate::agent_exec_store::STATUS_DONE)
             .await
     }
 
@@ -1537,10 +1627,11 @@ impl ExecStateReplyObserver for SignalExecStateReplyObserver {
                 log::warn!("[agent-exec] malformed ExecStateReply was dropped");
                 return;
             };
-            if !self
-                .pending
-                .deliver_state_reply(&source.model.connection_id, payload)
-            {
+            if !self.pending.deliver_state_reply(
+                &source.model.connection_id,
+                &model.request_id,
+                payload,
+            ) {
                 log::debug!("[agent-exec] uncorrelated ExecStateReply was dropped");
             }
         })
@@ -2054,50 +2145,71 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn state_reply_is_bound_to_the_queried_host_and_one_shot() {
-        let pending = SignalAgentExecPending::new();
-        let rx = pending
-            .register_state_query("g1".into(), "edge-a".into())
-            .unwrap();
-        let reply = ExecStateReplyPayload {
-            execution_generation: "g1".into(),
+    fn running(generation: &str) -> ExecStateReplyPayload {
+        ExecStateReplyPayload {
+            execution_generation: generation.into(),
             state: ExecState::Running,
             containment_identity: None,
             running_ms: Some(9_000),
             detail: None,
             result_json: None,
             output_tail: None,
-        };
-        assert!(!pending.deliver_state_reply("edge-b", reply.clone()));
-        assert!(pending.deliver_state_reply("edge-a", reply));
+        }
+    }
+
+    /// An answer completes only the call that sent its request id, from the
+    /// connection it was sent to and about its generation, once.
+    #[tokio::test]
+    async fn state_reply_is_bound_to_its_call_host_and_generation_and_one_shot() {
+        let pending = SignalAgentExecPending::new();
+        let (request, rx) = pending.register_state_query("g1", "edge-a");
+        assert!(!pending.deliver_state_reply("edge-b", &request, running("g1")));
+        assert!(!pending.deliver_state_reply("edge-a", &request, running("g2")));
+        assert!(!pending.deliver_state_reply("edge-a", "g1", running("g1")));
+        assert!(pending.deliver_state_reply("edge-a", &request, running("g1")));
+        assert!(!pending.deliver_state_reply("edge-a", &request, running("g1")));
         assert_eq!(rx.await.unwrap().state, ExecState::Running);
     }
+
+    /// Concurrent `ReadOutput`, `Cancel` and `QueryState` calls about one
+    /// generation each get their own answer, whatever order the answers
+    /// arrive in, and a late answer to a call that timed out completes none
+    /// of the others.
     #[tokio::test]
-    async fn old_query_cleanup_never_removes_a_live_replacement_waiter() {
+    async fn concurrent_controls_of_one_generation_complete_only_their_own_waiters() {
         let pending = SignalAgentExecPending::new();
-        let old = pending
-            .register_state_query("generation".into(), "edge".into())
-            .unwrap();
-        drop(old);
-        pending.cancel_state_query("generation");
-        let next = pending
-            .register_state_query("generation".into(), "edge".into())
-            .unwrap();
-        pending.cancel_state_query("generation");
-        assert!(pending.deliver_state_reply(
-            "edge",
-            ExecStateReplyPayload {
-                execution_generation: "generation".into(),
-                state: ExecState::Running,
-                containment_identity: None,
-                running_ms: Some(1),
-                detail: None,
-                result_json: None,
-                output_tail: None,
-            }
-        ));
-        assert_eq!(next.await.unwrap().state, ExecState::Running);
+        let (read, read_rx) = pending.register_state_query("generation", "edge");
+        let (cancel, cancel_rx) = pending.register_state_query("generation", "edge");
+        let (query, query_rx) = pending.register_state_query("generation", "edge");
+        let (late, late_rx) = pending.register_state_query("generation", "edge");
+        assert_eq!(
+            [&read, &cancel, &query, &late]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            4
+        );
+        // The late call timed out and was removed before its answer came.
+        drop(late_rx);
+        pending.cancel_state_query(&late);
+        assert!(!pending.deliver_state_reply("edge", &late, running("generation")));
+
+        let answer = |state, running_ms| ExecStateReplyPayload {
+            state,
+            running_ms,
+            ..running("generation")
+        };
+        assert!(pending.deliver_state_reply("edge", &query, answer(ExecState::Running, Some(3))));
+        assert!(pending.deliver_state_reply("edge", &cancel, answer(ExecState::Terminal, None)));
+        let mut tail = answer(ExecState::Running, Some(1));
+        tail.output_tail = Some(desk_agent_protocol::exec_lifecycle::ExecOutputTail {
+            stdout: "ready".into(),
+            ..Default::default()
+        });
+        assert!(pending.deliver_state_reply("edge", &read, tail));
+        assert_eq!(query_rx.await.unwrap().running_ms, Some(3));
+        assert_eq!(cancel_rx.await.unwrap().state, ExecState::Terminal);
+        assert_eq!(read_rx.await.unwrap().output_tail.unwrap().stdout, "ready");
     }
 
     /// A result frame whose envelope id differs from its payload id is dropped at

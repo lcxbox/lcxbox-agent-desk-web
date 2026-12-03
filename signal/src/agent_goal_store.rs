@@ -2205,7 +2205,7 @@ pub async fn heartbeat_goal_if_running(
 fn no_pending_work(session: &PersistedAgentSession) -> bool {
     use desk_diagnose_core::dynamic_run::PermissionRequestState;
     session.unclosed_tool_call_ids().is_empty()
-        && session.execution_state.tasks().is_empty()
+        && session.execution_state.awaited_tasks().is_empty()
         && !session.execution_state.has_unresolved_outcome()
         && !session
             .permission_requests
@@ -2236,7 +2236,7 @@ fn control_has_required_fact(session: &PersistedAgentSession, control: &GoalCont
         } => {
             session
                 .execution_state
-                .tasks()
+                .awaited_tasks()
                 .iter()
                 .any(|task| task.action_request_id == *reference_id)
                 || session
@@ -2877,5 +2877,58 @@ mod lifecycle_tests {
             ended.status_reason.as_deref(),
             Some("device_unavailable_timeout")
         );
+    }
+
+    /// A running background command is a resident service: it does not keep
+    /// a goal from completing and is not work to wait for, while a foreground
+    /// task still is; an unknown outcome still blocks completion.
+    #[test]
+    fn a_resident_service_does_not_hold_up_goal_completion() {
+        use desk_agent_protocol::exec::ExecRunMode;
+        use desk_diagnose_core::session::{ActionIdentity, ExecutionState};
+        let complete = GoalControl::Complete {
+            evidence_ids: vec![],
+            summary: "done".into(),
+        };
+        let wait = |reference: &str| GoalControl::Wait {
+            reason: GoalWaitReason::Work,
+            reference_id: reference.into(),
+        };
+        let mut session = PersistedAgentSession::new(
+            "service-goal",
+            "1",
+            "device-1",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "now",
+        );
+        let service = ActionIdentity::agent_exec(1, "service", "service-generation");
+        let short = ActionIdentity::agent_exec(2, "short", "short-generation");
+        session.execution_state = ExecutionState::Executing {
+            action: service.clone(),
+            run_mode: ExecRunMode::Background,
+        };
+        assert!(control_has_required_fact(&session, &complete));
+        assert!(!control_has_required_fact(&session, &wait("service")));
+        session.execution_state.insert(ExecutionState::Executing {
+            action: short.clone(),
+            run_mode: ExecRunMode::Foreground,
+        });
+        assert!(!control_has_required_fact(&session, &complete));
+        assert!(control_has_required_fact(&session, &wait("short")));
+        assert!(!control_has_required_fact(&session, &wait("service")));
+        session.execution_state.remove(&short);
+        session
+            .execution_state
+            .insert(ExecutionState::OutcomeUnknown {
+                action: short,
+                placeholder_message_id: "placeholder".into(),
+                since: "now".into(),
+            });
+        assert!(!control_has_required_fact(&session, &complete));
     }
 }

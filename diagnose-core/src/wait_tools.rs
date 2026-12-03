@@ -307,6 +307,189 @@ pub fn stop_requested_content(background_task_id: &str) -> String {
     .to_string()
 }
 
+/// The end of each stream of a settled command's stored result, at most
+/// `max_bytes` per stream, so a finished task answers `read_task_output` from
+/// the host's own record. A result without split output (an error, or a PTY
+/// transcript) is returned as stderr or stdout text.
+pub fn stored_output_tail(
+    outcome: Option<&desk_agent_protocol::AgentOutcome>,
+    result_text: &str,
+    max_bytes: u32,
+) -> ExecOutputTail {
+    use desk_agent_protocol::{AgentOutcome, ExecOutputStreams, OperationOutput};
+    let limit = max_bytes.min(MAX_READ_OUTPUT_BYTES) as usize;
+    let tail = |text: &str, truncated: bool| {
+        let (kept, cut) = text_tail(text, limit);
+        (kept.to_string(), truncated || cut)
+    };
+    let mut result = ExecOutputTail::default();
+    match outcome {
+        Some(AgentOutcome::Ok(OperationOutput::Exec(output))) => match &output.streams {
+            ExecOutputStreams::Split {
+                stdout,
+                stderr,
+                stdout_truncated,
+                stderr_truncated,
+                stdout_total_bytes,
+                stderr_total_bytes,
+            } => {
+                (result.stdout, result.stdout_truncated) = tail(stdout, *stdout_truncated);
+                (result.stderr, result.stderr_truncated) = tail(stderr, *stderr_truncated);
+                result.stdout_total_bytes = *stdout_total_bytes;
+                result.stderr_total_bytes = *stderr_total_bytes;
+            }
+            ExecOutputStreams::PtyCombined {
+                terminal,
+                truncated,
+            } => {
+                (result.stdout, result.stdout_truncated) = tail(terminal, *truncated);
+                result.stdout_total_bytes = terminal.len() as u64;
+            }
+        },
+        _ => {
+            (result.stderr, result.stderr_truncated) = tail(result_text, false);
+            result.stderr_total_bytes = result_text.len() as u64;
+        }
+    }
+    result
+}
+
+/// The last at most `limit` bytes of `text`, starting on a character
+/// boundary, and whether anything before them was left out.
+fn text_tail(text: &str, limit: usize) -> (&str, bool) {
+    if text.len() <= limit {
+        return (text, false);
+    }
+    let mut start = text.len() - limit;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    (&text[start..], true)
+}
+
+/// Whether the model of the current turn, `destination`, may read the output
+/// of a command task, both hosts alike. Reading is authorized at the current
+/// turn's model egress, never by the command's completion window: the
+/// recipient frozen at dispatch (`origin`) must be `destination` and the
+/// frozen scope must still be valid. A refusal is a model-safe error carrying
+/// only the task's public `status`, so a host checks this before asking the
+/// device for the output.
+pub fn authorize_task_output_read(
+    origin: &crate::action_result::ActionResultOrigin,
+    background_task_id: &str,
+    status: TaskOutputStatus,
+    destination: &desk_agent_protocol::data_lineage::DestinationIdentity,
+    now_unix_ms: u64,
+) -> Result<(), AgentError> {
+    let status_only = || AgentError {
+        kind: AgentErrorKind::PermissionDenied,
+        message: format!(
+            "the output of task {background_task_id} is not available to the current model; the task is {}",
+            match status {
+                TaskOutputStatus::Running => "running",
+                TaskOutputStatus::Exited => "exited",
+            }
+        ),
+        retryable: false,
+        safe_for_model: true,
+        error_code: None,
+    };
+    let completion = origin.command_completion.as_ref().ok_or_else(status_only)?;
+    let scope_valid = match &completion.context.scope.expires_at {
+        None => true,
+        Some(expiry) => desk_utils::datetime::parse_rfc3339(expiry)
+            .ok()
+            .and_then(|expiry| u64::try_from(desk_utils::datetime::unix_millis(expiry)).ok())
+            .is_some_and(|expiry| expiry > now_unix_ms),
+    };
+    if origin.validate().is_err()
+        || origin.tool_name != crate::exec_tools::EXEC_TOOL_NAME
+        || !crate::model_egress::same_recipient(&completion.destination, destination)
+        || !scope_valid
+    {
+        return Err(status_only());
+    }
+    Ok(())
+}
+
+/// Label one `read_task_output` answer of a command task for the model of
+/// the current turn, both hosts alike, after
+/// [`authorize_task_output_read`]. The output is the command's device data,
+/// so it carries the command result's label frozen at dispatch, exported to
+/// `destination` for this one answer only; the model egress still projects
+/// its bytes.
+pub fn task_output_read(
+    origin: &crate::action_result::ActionResultOrigin,
+    background_task_id: &str,
+    status: TaskOutputStatus,
+    tail: &ExecOutputTail,
+    destination: &desk_agent_protocol::data_lineage::DestinationIdentity,
+    envelope_id: &str,
+    now_unix_ms: u64,
+) -> Result<crate::seam::TaskOutputRead, AgentError> {
+    use desk_agent_protocol::data_lineage::{
+        ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance, RetentionBoundary,
+        Sensitivity,
+    };
+    use sha2::{Digest, Sha256};
+    authorize_task_output_read(origin, background_task_id, status, destination, now_unix_ms)?;
+    let refused = || AgentError {
+        kind: AgentErrorKind::PermissionDenied,
+        message: format!(
+            "the output of task {background_task_id} is not available to the current model"
+        ),
+        retryable: false,
+        safe_for_model: true,
+        error_code: None,
+    };
+    let content = task_output_content(background_task_id, status, tail);
+    let source = DataEnvelope {
+        schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
+        envelope_id: format!("{envelope_id}-source"),
+        content: ContentRef::ImmutableBlob {
+            blob_id: format!("task-output-{envelope_id}"),
+            sha256: format!("{:x}", Sha256::digest(content.as_bytes())),
+            size_bytes: content.len() as u64,
+            media_type: "text/plain;charset=utf-8".into(),
+        },
+        provenance: DataProvenance {
+            source_provider_id: origin.provider_id.clone(),
+            source_tool_name: origin.tool_name.clone(),
+            source_object_id: Some(origin.source_object_id.clone()),
+            source_envelope_ids: origin.source_envelope_ids.clone(),
+        },
+        sensitivity: origin.sensitivity.max(Sensitivity::Sensitive),
+        allowed_destinations: vec![],
+        retention: RetentionBoundary {
+            expires_at_unix_ms: None,
+            delete_with_run: true,
+        },
+    };
+    let (exported, _) = crate::sink_authorizer::authorize_export(
+        &source,
+        envelope_id,
+        &crate::sink_authorizer::ExportDataAuthorization {
+            authorization_id: format!("task-output-read:{background_task_id}"),
+            source_envelope_ids: vec![source.envelope_id.clone()],
+            destination: destination.clone(),
+            max_sensitivity: Sensitivity::Sensitive,
+            expires_at_unix_ms: now_unix_ms.saturating_add(60_000),
+            max_bytes: content.len().max(1) as u64,
+        },
+        now_unix_ms,
+    )
+    .map_err(|_| refused())?;
+    Ok(crate::seam::TaskOutputRead {
+        output: crate::seam::ToolRunOutput {
+            format: crate::seam::ToolOutputFormat::Json,
+            content,
+            image_data_url: None,
+            document_preview: None,
+        },
+        data_envelope: Some(exported),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

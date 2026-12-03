@@ -106,7 +106,8 @@ pub(crate) async fn prepare_on<C: ConnectionTrait + crate::config::ConfigConnect
         return Ok(None);
     }
     let mut members = vec![];
-    for action in session.execution_state.tasks() {
+    // A running background command is a resident service, never a member.
+    for action in session.execution_state.awaited_tasks() {
         let Some(original) = original_on(db, session, action).await? else {
             continue;
         };

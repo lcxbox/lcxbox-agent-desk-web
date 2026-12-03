@@ -14,6 +14,7 @@ struct Candidate {
     audience: String,
     origin: desk_diagnose_core::action_result::ActionResultOrigin,
     requested_at: sea_orm::prelude::DateTimeUtc,
+    background: bool,
 }
 
 fn unavailable() -> AgentError {
@@ -66,6 +67,7 @@ async fn candidate(db: &DatabaseConnection, id: i64) -> Result<Option<Candidate>
     {
         return Err(unavailable());
     }
+    let background = crate::agent_exec_store::run_mode(&row).is_background();
     let selected = Candidate {
         id: row.id,
         generation: row.execution_generation,
@@ -74,6 +76,7 @@ async fn candidate(db: &DatabaseConnection, id: i64) -> Result<Option<Candidate>
         audience: work.target_device_id.clone(),
         origin: origin.clone(),
         requested_at: row.cancel_requested_at.ok_or_else(unavailable)?,
+        background,
     };
     txn.commit().await.map_err(|_| unavailable())?;
     Ok(Some(selected))
@@ -126,40 +129,45 @@ impl SignalCommandCancelDispatcher {
         Ok((next, sent))
     }
 
+    /// The connection a stop goes to: the original dispatch connection, or
+    /// the device's current connection once it reconnected.
+    async fn stop_target(&self, selected: &Candidate) -> Option<ConnectionState> {
+        let connections = self.connections.read().await;
+        connections
+            .get(&selected.target_connection_id)
+            .filter(|target| !target.lifecycle.is_retired())
+            .or_else(|| connections.current_oss_server(&selected.audience))
+            .filter(|target| !target.lifecycle.is_retired())
+            .cloned()
+    }
+
     async fn send_original(&self, id: i64) -> Result<bool, AgentError> {
         let Some(selected) = candidate(&self.db, id).await? else {
             return Ok(false);
         };
-        let target = self
-            .connections
-            .read()
-            .await
-            .get(&selected.target_connection_id)
-            .cloned();
-        let Some(target) = target else {
+        let Some(target) = self.stop_target(&selected).await else {
             return Ok(false);
         };
-        if target.model.connection_id != selected.target_connection_id
-            || target.client_id.as_deref() != Some(selected.audience.as_str())
+        if target.client_id.as_deref() != Some(selected.audience.as_str())
             || target.auth_context.auth_kind != AuthKind::TokenAuth
             || target.auth_context.remote_desk_type != RemoteDeskTypeEnum::Server
         {
             return Err(unavailable());
         }
-        let reply = self.pending.register_state_query(
-            selected.generation.clone(),
-            selected.target_connection_id.clone(),
-        );
+        let connection_id = target.model.connection_id.clone();
+        let (request_id, reply) = self
+            .pending
+            .register_state_query(&selected.generation, &connection_id);
         let sent = tokio::time::timeout(Duration::from_secs(5), async {
             let mut socket = target.session.write().await;
             if candidate(&self.db, id).await?.as_ref() != Some(&selected) {
                 return Ok(false);
             }
             let frame = SignalingModel::new(
-                &selected.generation,
+                &request_id,
                 SignalingType::ControlExecution,
                 None,
-                Some(selected.target_connection_id.clone()),
+                Some(connection_id.clone()),
                 Some(
                     serde_json::to_value(ExecControlPayload {
                         execution_generation: selected.generation.clone(),
@@ -180,34 +188,47 @@ impl SignalCommandCancelDispatcher {
         .await
         .map_err(|_| unavailable())
         .and_then(|sent| sent);
-        match sent {
-            Ok(true) => {}
-            other => {
-                let owned_waiter = reply.is_some();
-                drop(reply);
-                if owned_waiter {
-                    self.pending.cancel_state_query(&selected.generation);
-                }
-                return other;
-            }
+        if !matches!(sent, Ok(true)) {
+            self.pending.cancel_state_query(&request_id);
+            return sent;
         }
-        if let Some(reply) = reply {
-            match tokio::time::timeout(Duration::from_secs(5), reply).await {
-                Ok(Ok(reply))
-                    if reply.execution_generation == selected.generation
-                        && reply.state.is_settled() =>
-                {
-                    let disposition = EdgeExecDisposition::from_reconciled_state(&reply);
-                    crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone())
-                        .finalize(
-                            &selected.target_connection_id,
-                            &selected.generation,
-                            &disposition,
-                        )
-                        .await?;
-                }
-                Ok(Ok(_)) => {}
-                _ => self.pending.cancel_state_query(&selected.generation),
+        let reply = match tokio::time::timeout(Duration::from_secs(5), reply).await {
+            Ok(Ok(reply)) => reply,
+            _ => {
+                self.pending.cancel_state_query(&request_id);
+                return Ok(true);
+            }
+        };
+        let store = crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone());
+        let changed = connection_id != selected.target_connection_id;
+        let disposition = if selected.background {
+            // A background command is settled only by a definitive answer;
+            // an indeterminate one is left to the state reconcile and the
+            // stop stays requested, and a finished one whose result is gone
+            // ended without a retrievable result.
+            match reply.state {
+                ExecState::Indeterminate => None,
+                _ => EdgeExecDisposition::settle_from_host_reply(&reply, false),
+            }
+        } else if reply.state.is_settled() {
+            Some(EdgeExecDisposition::from_reconciled_state(&reply))
+        } else {
+            None
+        };
+        if let Some(disposition) = disposition {
+            if changed {
+                store
+                    .finalize_from_reconnected_host(
+                        &selected.audience,
+                        &connection_id,
+                        &selected.generation,
+                        &disposition,
+                    )
+                    .await?;
+            } else {
+                store
+                    .finalize(&connection_id, &selected.generation, &disposition)
+                    .await?;
             }
         }
         Ok(true)

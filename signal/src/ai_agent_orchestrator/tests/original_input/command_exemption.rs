@@ -9,25 +9,25 @@ use desk_diagnose_core::seam::ToolSeam;
 use desk_diagnose_core::seam::{ExecContext, ExecOutcome};
 use sea_orm::{ActiveModelTrait, ColumnTrait, QueryFilter};
 
-const DEVICE: &str = "exempt-host";
-const RUN: &str = "exempt-host-run";
+pub(super) const DEVICE: &str = "exempt-host";
+pub(super) const RUN: &str = "exempt-host-run";
 const TURN: &str = "exempt-host-turn";
 
 /// How the issuing model message is labelled.
 #[derive(Clone, Copy, PartialEq)]
-enum Parent {
+pub(super) enum Parent {
     Current,
     Expired,
 }
 
-struct Host {
-    db: DatabaseConnection,
-    connections: web::Data<SharedConnectionMap>,
-    session: desk_diagnose_core::session::PersistedAgentSession,
-    call: ToolCall,
+pub(super) struct Host {
+    pub(super) db: DatabaseConnection,
+    pub(super) connections: web::Data<SharedConnectionMap>,
+    pub(super) session: desk_diagnose_core::session::PersistedAgentSession,
+    pub(super) call: ToolCall,
     policy: CommandPolicyContext,
     authority: CommandAuthority,
-    destination: desk_agent_protocol::data_lineage::DestinationIdentity,
+    pub(super) destination: desk_agent_protocol::data_lineage::DestinationIdentity,
 }
 
 async fn set_commands(db: &DatabaseConnection, enabled: bool) {
@@ -38,6 +38,21 @@ async fn set_commands(db: &DatabaseConnection, enabled: bool) {
 
 /// The host fixture and the device's receiving end.
 async fn new_host(parent: Parent) -> (Host, actix_web::body::BoxBody) {
+    new_host_with(
+        parent,
+        serde_json::json!({
+            "target_ref": DEVICE, "shell": "bash", "command": "docker ps", "timeout_ms": 1000
+        }),
+    )
+    .await
+}
+
+/// The host fixture for an exempt template call with `arguments`, and the
+/// device's receiving end.
+pub(super) async fn new_host_with(
+    parent: Parent,
+    arguments: serde_json::Value,
+) -> (Host, actix_web::body::BoxBody) {
     use desk_agent_protocol::{Capability, computer_use::*};
     use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession, TurnState};
     use desk_signal_facade::model::os::OperationSystemEnum;
@@ -126,10 +141,7 @@ async fn new_host(parent: Parent) -> (Host, actix_web::body::BoxBody) {
     let call = ToolCall {
         id: "exempt-host-call".into(),
         name: "exec_command".into(),
-        arguments_json: serde_json::json!({
-            "target_ref": DEVICE, "shell": "bash", "command": "docker ps", "timeout_ms": 1000
-        })
-        .to_string(),
+        arguments_json: arguments.to_string(),
     };
     let mut proposal = ChatMessage::agent_tool_calls(
         "exempt-host-proposal",
@@ -243,7 +255,7 @@ async fn new_host(parent: Parent) -> (Host, actix_web::body::BoxBody) {
 }
 
 impl Host {
-    fn tools(
+    pub(super) fn tools(
         &self,
         destination: desk_agent_protocol::data_lineage::DestinationIdentity,
     ) -> crate::remote_tool_edge::SignalAiAgentTools {
@@ -291,7 +303,7 @@ impl Host {
     }
 
     /// Run the call once through the host's selected-device seam.
-    async fn execute(
+    pub(super) async fn execute(
         &self,
         tools: &crate::remote_tool_edge::SignalAiAgentTools,
     ) -> Result<ExecOutcome, AgentError> {
@@ -443,7 +455,7 @@ async fn answer_command(
     .await;
 }
 
-static HOST_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static HOST_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[actix_web::test]
 async fn a_failed_origin_capture_leaves_no_use_reservation_or_intent() {

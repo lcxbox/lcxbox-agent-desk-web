@@ -722,10 +722,11 @@ async fn exercise_with_restart(
         result_text: Set(None),
         event_id: Set("completion".into()),
         delivery_state: Set("pending".into()),
-        deadline: Set(now
-            + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(
-                1,
-            ))),
+        deadline: Set(Some(
+            now + desk_agent_data_store::datetime::database_interval(
+                jiff::SignedDuration::from_mins(1),
+            ),
+        )),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()

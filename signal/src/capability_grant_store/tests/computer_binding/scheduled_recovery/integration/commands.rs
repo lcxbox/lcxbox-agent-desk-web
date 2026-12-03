@@ -146,7 +146,7 @@ async fn fixture(db: DatabaseConnection) -> (ScheduleStore, String, String) {
             "host",
             "run-1",
             &call.id,
-            60000,
+            (60000, desk_agent_protocol::exec::ExecRunMode::Foreground),
             &[],
             &origin,
             None,
@@ -492,5 +492,121 @@ async fn scheduled_command_recovery_uses_original_exec_identity_and_atomic_recei
             0
         );
         assert_eq!(agent_exec_task::Entity::find().count(&db).await.unwrap(), 2);
+    }
+}
+
+/// A recovered background command keeps its task while its row is in flight,
+/// even after a restart marked its outbox unknown or its dispatch deadline
+/// passed before the reconcile ran; only the reconcile's expiry makes it
+/// unknown.
+#[tokio::test]
+async fn scheduled_background_command_recovery_follows_its_task_row() {
+    use sea_orm::sea_query::Expr;
+    for case in ["restarted", "deadline_passed", "expired"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = file_db(&dir.path().join("background.db")).await;
+        let (store, run_id, generation) = fixture(db.clone()).await;
+        let exec = SignalAgentExecStore::new(db.clone());
+        let past = desk_agent_data_store::datetime::utc_now()
+            - desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(
+                1,
+            ));
+        crate::entity::agent_exec_task::Entity::update_many()
+            .col_expr(
+                crate::entity::agent_exec_task::Column::RunMode,
+                Expr::value(crate::agent_exec_store::RUN_MODE_BACKGROUND),
+            )
+            .exec(&db)
+            .await
+            .unwrap();
+        match case {
+            "restarted" => {
+                SignalCapabilityGrantStore::new(db.clone())
+                    .recover_unfinished_dispatches_after_restart(
+                        jiff::Timestamp::now().as_millisecond() as u64,
+                    )
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                exec.mark_running(&generation).await.unwrap();
+                crate::entity::agent_exec_task::Entity::update_many()
+                    .col_expr(
+                        crate::entity::agent_exec_task::Column::Deadline,
+                        Expr::value(Some(past)),
+                    )
+                    .filter(
+                        crate::entity::agent_exec_task::Column::ExecutionGeneration.eq(&generation),
+                    )
+                    .exec(&db)
+                    .await
+                    .unwrap();
+                if case == "expired" {
+                    assert!(
+                        exec.expire_unconfirmed_background(
+                            &generation,
+                            desk_agent_data_store::datetime::utc_now()
+                        )
+                        .await
+                        .unwrap()
+                    );
+                }
+            }
+        }
+        let original = agent_schedule_run::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut expired: agent_schedule_run::ActiveModel = original.into();
+        expired.lease_deadline = Set(Some(jiff::Timestamp::now().as_millisecond() - 1));
+        expired.update(&db).await.unwrap();
+        let mut expired: agent_session::ActiveModel = agent_session::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into();
+        expired.lease_deadline = Set(None);
+        expired.update(&db).await.unwrap();
+
+        let recovered = store
+            .recover_committed_continuation(1, &run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let projected = PersistedAgentSession::decode_json(
+            &agent_session::Entity::find()
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state_json,
+        )
+        .unwrap();
+        let command = exec.find_by_generation(&generation).await.unwrap().unwrap();
+        assert!(projected.unclosed_tool_call_ids().is_empty(), "{case}");
+        if case == "expired" {
+            assert_eq!(recovered.status, "outcome_unknown", "{case}");
+            assert!(
+                matches!(
+                    projected.execution_state,
+                    ExecutionState::OutcomeUnknown { .. }
+                ),
+                "{case}"
+            );
+        } else {
+            assert_eq!(recovered.status, "running", "{case}");
+            assert!(
+                projected
+                    .execution_state
+                    .is_background_task(&command.exec_request_id),
+                "{case}"
+            );
+            assert!(
+                projected.execution_state.awaited_tasks().is_empty(),
+                "{case}"
+            );
+        }
     }
 }

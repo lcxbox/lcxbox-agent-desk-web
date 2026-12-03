@@ -168,6 +168,40 @@ async fn a_claim_moves_the_goal_to_the_owner_current_model() {
     assert_eq!(claimed.goal.model_binding, current);
 }
 
+/// A goal waits for its foreground work only: a resident background command
+/// is never a wait member, so with only a service running there is nothing to
+/// wait for.
+#[tokio::test]
+async fn a_goal_wait_never_waits_for_a_resident_service() {
+    let db = db().await;
+    let now = desk_agent_data_store::datetime::utc_now();
+    let mut claimed = claimed_fixture(&db, "wait-service", now).await;
+    let service = add_work(&db, &claimed.session, "service").await;
+    let short = add_work(&db, &claimed.session, "short").await;
+    claimed.session.execution_state = ExecutionState::Executing {
+        action: service.clone(),
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+    };
+    assert!(
+        crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    claimed
+        .session
+        .execution_state
+        .insert(ExecutionState::Executing {
+            action: short.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        });
+    let wait = crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wait.members, vec![short]);
+}
+
 #[tokio::test]
 async fn native_wait_wakes_on_any_member_and_claims_with_other_work_running() {
     let db = db().await;

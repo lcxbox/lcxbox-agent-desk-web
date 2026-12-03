@@ -244,7 +244,10 @@ async fn desired_cancel_and_unknown_receipt_do_not_prevent_late_actual_result() 
         .unwrap();
     assert_eq!(uncertain.status, "unknown");
     assert!(candidate(&db, id).await.unwrap().is_some());
-    store.consume_event(&before.event_id).await.unwrap();
+    store
+        .consume_event(&before.event_id, &uncertain.status)
+        .await
+        .unwrap();
     let actual = EdgeExecDisposition::Executed {
         outcome: AgentOutcome::Err(safe(
             AgentErrorKind::Cancelled,
@@ -279,4 +282,74 @@ async fn desired_cancel_and_unknown_receipt_do_not_prevent_late_actual_result() 
             .unwrap(),
         done
     );
+}
+
+/// The original dispatch connection is gone and the device reconnected: the
+/// stop goes to its current connection, and that connection's final answer
+/// settles the task.
+#[actix_web::test]
+async fn a_stop_reaches_the_device_on_its_new_connection() {
+    let (db, id) = fixture().await;
+    let connections = Arc::new(SharedConnectionMap::new_oss());
+    let host = crate::command_policy::tests::owner_host(
+        "replacement-host",
+        "original-device",
+        &["bash"],
+        None,
+    )
+    .await;
+    connections
+        .write()
+        .await
+        .insert("replacement-host".into(), host);
+    let pending = global_agent_exec_pending();
+    let generation = task::Entity::find_by_id(id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap()
+        .execution_generation;
+    let answer = {
+        let generation = generation.clone();
+        actix_web::rt::spawn(async move {
+            let stopped = serde_json::to_string(&AgentOutcome::Err(safe(
+                AgentErrorKind::Cancelled,
+                "stopped on the new connection",
+            )))
+            .unwrap();
+            loop {
+                if pending.answer_pending(
+                    "replacement-host",
+                    ExecStateReplyPayload {
+                        execution_generation: generation.clone(),
+                        state: ExecState::Terminal,
+                        containment_identity: None,
+                        running_ms: None,
+                        detail: None,
+                        result_json: Some(stopped.clone()),
+                        output_tail: None,
+                    },
+                ) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+    };
+    let dispatcher = SignalCommandCancelDispatcher::new(db.clone(), connections);
+    assert_eq!(dispatcher.scan_once(0).await.unwrap(), (None, 1));
+    answer.await.unwrap();
+    let settled = task::Entity::find_by_id(id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.status, "done");
+    assert!(
+        settled
+            .result_text
+            .unwrap()
+            .contains("stopped on the new connection")
+    );
+    assert!(candidate(&db, id).await.unwrap().is_none());
 }
