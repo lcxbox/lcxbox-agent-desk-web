@@ -54,7 +54,8 @@ pub(super) async fn close_untracked_on(
         }
         // A service this scheduled turn refused before any authorization has
         // no preparation (it would be matched) and no command task. Its saved
-        // refusal stays; an unsaved one is written again.
+        // refusal, or the skip note of a step whose earlier call did not run,
+        // stays; an unsaved one is written again.
         if session.refuses_service_call(&call.id) {
             if session
                 .conversation
@@ -84,9 +85,13 @@ pub(super) async fn close_untracked_on(
                     message.tool_call_id.as_deref() == Some(call.id.as_str())
                         && matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
                 });
-                if results.next().map(|message| message.text.as_str())
-                    != Some(desk_diagnose_core::exec_tools::SCHEDULED_SERVICE_REFUSED)
-                    || results.next().is_some()
+                if !results.next().is_some_and(|message| {
+                    matches!(
+                        message.text.as_str(),
+                        desk_diagnose_core::exec_tools::SCHEDULED_SERVICE_REFUSED
+                            | desk_diagnose_core::exec_tools::PRIOR_COMMAND_NOT_RUN
+                    )
+                }) || results.next().is_some()
                 {
                     return Err(invalid());
                 }

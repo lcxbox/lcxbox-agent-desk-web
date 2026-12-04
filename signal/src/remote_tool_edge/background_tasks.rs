@@ -24,15 +24,6 @@ fn not_own_task() -> AgentError {
     )
 }
 
-fn outside_request() -> AgentError {
-    error(
-        AgentErrorKind::PermissionDenied,
-        "this task runs on a device outside the current request's devices",
-        false,
-        true,
-    )
-}
-
 fn now_ms() -> Result<u64, AgentError> {
     u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| {
         error(
@@ -59,26 +50,6 @@ impl SignalAiAgentTools {
             .await
             .map_err(|_| completion::invalid())?
             .ok_or_else(not_own_task)
-    }
-
-    /// The current request still admits the task's device: its held input
-    /// and the device's current membership, which a removal and re-adding of
-    /// the device changes without changing the held input.
-    pub(super) async fn admit_task_device(
-        &self,
-        session: &desk_diagnose_core::session::PersistedAgentSession,
-        device_id: &str,
-    ) -> Result<(), AgentError> {
-        if !session.admits_agent_device(device_id)
-            || !desk_agent_data_store::device_roster::permits_current_target(
-                &self.db, session, device_id,
-            )
-            .await
-            .map_err(|_| completion::invalid())?
-        {
-            return Err(outside_request());
-        }
-        Ok(())
     }
 
     /// The result origin frozen when the command was dispatched.
@@ -283,8 +254,7 @@ impl SignalAiAgentTools {
     ) -> Result<TaskOutputRead, AgentError> {
         let task = self.own_command_task(task_id).await?;
         // Neither a device read nor a stored tail leaves the request's devices.
-        self.admit_task_device(session, &task.target_device_id)
-            .await?;
+        crate::agent_exec::admit_task_device(&self.db, session, &task.target_device_id).await?;
         let policy = self
             .model_egress_policy
             .as_ref()
@@ -325,14 +295,13 @@ impl SignalAiAgentTools {
     ) -> Result<StopTaskOutcome, AgentError> {
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
         let task = self.own_command_task(task_id).await?;
-        self.admit_task_device(session, &task.target_device_id)
-            .await?;
+        crate::agent_exec::admit_task_device(&self.db, session, &task.target_device_id).await?;
         // The stop is written only under this turn's fence for the device.
         let fence = desk_diagnose_core::action_turn_fence::AgentTurnFence::for_device(
             session,
             &task.target_device_id,
         )
-        .map_err(|_| outside_request())?;
+        .map_err(|_| crate::agent_exec::outside_request())?;
         if task.status == STATUS_DONE {
             return Err(error(
                 AgentErrorKind::InvalidInput,

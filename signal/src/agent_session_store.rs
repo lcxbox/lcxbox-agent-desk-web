@@ -1796,20 +1796,30 @@ async fn find(
 /// loop persists each completed read-only result before advancing, so at most one
 /// of these calls can have an in-flight mutating task; the explicit tool-call id
 /// carried into recovery prevents binding its identity to a different call.
+/// The command task of an unclosed call. A model may reuse a call id in a
+/// later turn: a task whose start receipt or result the conversation already
+/// holds belongs to an earlier call.
 async fn find_recovery_task(
     db: &DatabaseConnection,
-    conversation_id: &str,
+    session: &PersistedAgentSession,
     unclosed_tool_call_ids: &[String],
 ) -> Result<Option<agent_exec_task::Model>, sea_orm::DbErr> {
     if unclosed_tool_call_ids.is_empty() {
         return Ok(None);
     }
-    agent_exec_task::Entity::find()
-        .filter(agent_exec_task::Column::ConversationId.eq(conversation_id))
+    Ok(agent_exec_task::Entity::find()
+        .filter(agent_exec_task::Column::ConversationId.eq(&session.conversation_id))
         .filter(agent_exec_task::Column::ToolCallId.is_in(unclosed_tool_call_ids.to_vec()))
         .order_by_desc(agent_exec_task::Column::Id)
-        .one(db)
-        .await
+        .all(db)
+        .await?
+        .into_iter()
+        .find(|task| {
+            !session.conversation.iter().any(|message| {
+                message.message_id == task.event_id
+                    || message.background_task_id.as_deref() == Some(task.exec_request_id.as_str())
+            })
+        }))
 }
 
 /// Close the dangling calls of an interrupted or failed turn from Signal's
@@ -1826,7 +1836,7 @@ async fn recover_dangling_calls(
         .await
         .map_err(|e| internal(format!("close interrupted task tools: {e}")))?;
     let unclosed = session.unclosed_tool_call_ids();
-    let task = find_recovery_task(db, &session.conversation_id, &unclosed)
+    let task = find_recovery_task(db, session, &unclosed)
         .await
         .map_err(|e| internal(format!("load interrupted agent execution: {e}")))?;
     if crate::capability_grant_store::SignalCapabilityGrantStore::new(db.clone())
@@ -5793,6 +5803,73 @@ mod tests {
                 !background
             );
         }
+    }
+
+    /// An earlier turn's command `call-x` finished; this turn reused the call
+    /// id for a command that failed before any task existed. Recovery closes
+    /// this turn's call as not executed and leaves the earlier task alone.
+    #[tokio::test]
+    async fn a_failed_turn_reusing_a_call_id_is_not_answered_by_an_earlier_task() {
+        use desk_diagnose_core::chat::{ChatMessage, ToolCallRef};
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let store = store().await;
+        let mut session = store.claim_turn(claim("turn-1")).await.unwrap();
+        let call = |message: &str| {
+            ChatMessage::agent_tool_calls(
+                message,
+                String::new(),
+                vec![ToolCallRef {
+                    id: "call-x".into(),
+                    name: "exec_command".into(),
+                    arguments_json: "{}".into(),
+                }],
+            )
+        };
+        session.conversation.push(call("earlier-call"));
+        session
+            .conversation
+            .push(ChatMessage::tool_result("event-1", "call-x", "exit_code=0"));
+        session.conversation.push(call("this-call"));
+        let now = desk_agent_data_store::datetime::utc_now();
+        crate::entity::agent_exec_task::ActiveModel {
+            exec_request_id: Set("exec-1".into()),
+            execution_generation: Set("generation-1".into()),
+            conversation_id: Set("conversation-1".into()),
+            tool_call_id: Set("call-x".into()),
+            target_connection_id: Set("host".into()),
+            target_device_id: Set("device-1".into()),
+            status: Set(crate::agent_exec_store::STATUS_DONE.into()),
+            event_id: Set("event-1".into()),
+            delivery_state: Set(crate::agent_exec_store::DELIVERY_CONSUMED.into()),
+            run_mode: Set(crate::agent_exec_store::RUN_MODE_FOREGROUND.into()),
+            deadline: Set(Some(now)),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+
+        store
+            .recover_failed_turn(&mut session, &now.to_rfc3339())
+            .await
+            .unwrap();
+
+        assert!(session.unclosed_tool_call_ids().is_empty());
+        assert_eq!(session.execution_state, ExecutionState::None);
+        let this_call = session
+            .conversation
+            .iter()
+            .skip_while(|message| message.message_id != "this-call")
+            .filter(|message| message.tool_call_id.as_deref() == Some("call-x"))
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>();
+        let [result] = this_call.as_slice() else {
+            panic!("{this_call:?}")
+        };
+        assert!(result.contains("not executed"), "{result}");
     }
 
     #[tokio::test]

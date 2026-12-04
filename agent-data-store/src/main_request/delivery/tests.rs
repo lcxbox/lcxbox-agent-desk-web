@@ -91,6 +91,30 @@ fn an_active_turn_is_busy_while_it_owns_the_session_or_left_a_group_open() {
     );
 }
 
+/// The open group reuses a call id an earlier turn already answered: the
+/// earlier answer does not close it, so the result still waits for recovery.
+#[test]
+fn an_open_group_reusing_an_answered_call_id_holds_the_result_back() {
+    let mut session = personal();
+    let origin = command(&session, "d1");
+    open_call(&mut session);
+    session.conversation.push(ChatMessage::tool_result(
+        "earlier",
+        "open",
+        "earlier result",
+    ));
+    session.turn_state = TurnState::Running;
+    assert_ne!(
+        decide(&session, Some(origin), false),
+        CompletionDelivery::Busy
+    );
+    open_call(&mut session);
+    assert_eq!(
+        decide(&session, Some(origin), false),
+        CompletionDelivery::Busy
+    );
+}
+
 #[test]
 fn a_scheduled_binding_only_writes_command_results_even_while_waiting() {
     let mut session = personal();

@@ -217,6 +217,10 @@ pub fn call_run_mode(call: &ToolCall) -> desk_agent_protocol::exec::ExecRunMode 
 /// ended, so it cannot leave a resident service behind.
 pub const SCHEDULED_SERVICE_REFUSED: &str = "not executed: a scheduled run cannot start a resident background service; run the command in the foreground instead";
 
+/// The result of a later mutating call of a step after an earlier call of
+/// that step did not run.
+pub const PRIOR_COMMAND_NOT_RUN: &str = "not executed: a prior command in this turn was not run";
+
 /// Whether a turn of `origin` must refuse `call` before authorizing it: a
 /// scheduled run (fresh or conversation resume) never starts a background
 /// command.
