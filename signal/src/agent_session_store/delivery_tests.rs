@@ -220,6 +220,99 @@ async fn a_late_result_waits_for_the_newer_request_and_then_continues_it() {
     assert_eq!(stored(&store).await.pending_auto_triggers.len(), 1);
 }
 
+/// B's own call waits for the owner's approval while A's result arrives:
+/// held back while B awaits the decision, and still while the released call
+/// runs; once B's call has its result, approved or refused, A's result is
+/// written once after it and continues B. B's call keeps its single result.
+#[tokio::test]
+async fn a_late_result_waits_through_the_newer_requests_approval() {
+    for approved in [true, false] {
+        let store = store().await;
+        let mut session = personal();
+        let control = session.control_revision;
+        owner_input(&mut session, &["d1"], true);
+        session.conversation.push(
+            ChatMessage::agent_tool_calls(
+                "b-step",
+                "",
+                vec![ToolCallRef {
+                    id: "b-call".into(),
+                    name: "exec_command".into(),
+                    arguments_json: "{}".into(),
+                }],
+            )
+            .with_turn_id("turn-b"),
+        );
+        let waiting = AwaitingPermission {
+            tool_call_id: "b-call".into(),
+            request_id: "approval".into(),
+            ..Default::default()
+        };
+        session.awaiting_permission = Some(Box::new(waiting.clone()));
+        insert(&store, &session, false).await;
+        assert_eq!(
+            deliver(&store, origin(control, false)).await,
+            EventAppend::Busy,
+            "approved: {approved}"
+        );
+        assert_eq!(stored(&store).await.conversation, session.conversation);
+
+        // The owner decided; the released call has not answered yet.
+        session.awaiting_permission = None;
+        session.released_permission_call = Some(Box::new(waiting));
+        insert(&store, &session, false).await;
+        assert_eq!(
+            deliver(&store, origin(control, false)).await,
+            EventAppend::Busy
+        );
+        assert!(!written(&stored(&store).await));
+
+        session.conversation.push(ChatMessage::tool_result(
+            "b-result",
+            "b-call",
+            if approved {
+                "b executed"
+            } else {
+                "not executed: the owner refused this call"
+            },
+        ));
+        insert(&store, &session, false).await;
+        assert_eq!(
+            deliver(&store, origin(control, false)).await,
+            EventAppend::Appended
+        );
+        let saved = stored(&store).await;
+        let position = |id: &str| {
+            saved
+                .conversation
+                .iter()
+                .position(|message| message.message_id == id)
+                .unwrap()
+        };
+        assert!(position("b-result") < position("event-1"));
+        assert_eq!(
+            saved
+                .conversation
+                .iter()
+                .filter(|message| message.tool_call_id.as_deref() == Some("b-call"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            saved
+                .conversation
+                .iter()
+                .filter(|message| message.message_id == "event-1")
+                .count(),
+            1
+        );
+        let [trigger] = saved.pending_auto_triggers.as_slice() else {
+            panic!("one continuation")
+        };
+        assert!(trigger.is_current(&saved));
+    }
+}
+
 /// With automatic follow-up off the same delivery only writes the result.
 #[tokio::test]
 async fn with_automatic_follow_up_off_the_result_is_only_written() {
