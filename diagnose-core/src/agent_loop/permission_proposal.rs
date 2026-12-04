@@ -774,6 +774,23 @@ pub(super) async fn propose_call<F: FnMut() -> String>(
     tool_observation: &crate::model_observability::tool::ToolObservation,
     sink: &mut dyn TurnSink,
 ) -> Result<Option<LoopOutcome>, AgentError> {
+    // A scheduled turn's service is refused at dispatch anyway; the owner is
+    // never asked to approve it.
+    if crate::exec_tools::refuses_scheduled_service(session.trigger_origin, call) {
+        tool_observation.permission(crate::model_observability::PermissionOutcome::PolicyRejected);
+        append_internal_tool_result(
+            session,
+            context.parent_envelope,
+            mint(),
+            &call.id,
+            &crate::model_content::ModelContent::constant(
+                crate::exec_tools::SCHEDULED_SERVICE_REFUSED,
+            ),
+            ServerResultSource::ExecutionPlaceholder,
+        )?;
+        finish_tool(session, &call.id, false, sink);
+        return Ok(None);
+    }
     if crate::permission_tools::owner_denied_tool(
         &session.permission_requests,
         &session.permission_decisions,
