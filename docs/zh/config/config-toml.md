@@ -168,7 +168,7 @@ OSS 的 AI 网关、审批网关、搜索和策略配置与主机设置保存在
 | `[context_management]` | `schema_version`、`strategy`（`window` / `checkpoint_summary`） |
 | `[redaction]` | `revision`、`rules`：追加的凭据识别规则，每条为 `{ kind, pattern }`（正则表达式）或 `{ kind, field }`（字段名），最多 64 条；默认为空。规则无效时拒绝加载。可在 **设置 → 凭据识别规则** 修改，规则与检查见[凭据不发给模型](/zh/security/ai-security-model#credential-redaction) |
 | `[subagent_policy.limits]` | `maxSubagentsPerRoot` 为每个主会话可保留的子智能体数，1 到 32，默认 2。`activationModelCalls` 与 `activationToolCalls` 为子智能体每收到一个任务或一条消息后可用的模型调用与工具调用次数，默认 160 与 200 |
-| `[automation_policy]` | `schemaVersion`、`revision`、`maxAutoTurnsPerChain`（一次请求最多自动继续的次数，`1–50`，默认 20）。可在 **设置 → 自动续跑上限** 修改 |
+| `[automation_policy]` | `schemaVersion`、`revision`、`autoTriggerEnabled`（后台命令或任务的结果返回后是否自动继续，默认 `true`；为 `false` 时结果仍写入对话，不再自动继续）、`maxAutoTurnsPerChain`（一次请求最多自动继续的次数，`1–50`，默认 20）。可在 **设置 → 自动续跑** 修改 |
 | `[web_research_policy]` | `schemaVersion`、`revision`、`maxFetchBytes`（单次读取网页或文档时返回给智能体的文本字节数上限，16 KiB–1 MiB，默认 128 KiB；超过时截断）。可在 **设置 → 网页读取上限** 修改 |
 | `[goal_budget_policy]` | `schemaVersion`、`deviceUnavailableMaxMs`（毫秒，不可禁用）；`[goal_budget_policy.limits]` 包含 `activeTimeMs`、`deadlineMs`（毫秒）、`modelTokens`、`modelCalls`、`toolCalls`、`slices`、`stalledSlices` |
 | `[schedule_budget_policy.maximum]` | `max_runs_per_utc_day`、`max_calls_per_run`、`max_model_tokens_per_run`、`max_runtime_seconds`（秒） |

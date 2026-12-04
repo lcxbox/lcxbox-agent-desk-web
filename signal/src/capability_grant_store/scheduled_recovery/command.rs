@@ -163,9 +163,11 @@ async fn reconcile_inner_on(
             );
         }
         session.execution_state.remove(&action);
+        // With automatic follow-up off the result is only written.
         if newly_delivered
             && session.agent_role.subagent().is_some()
             && origin.turn_fence.input_revision == session.input_revision
+            && crate::automation_policy::auto_trigger_enabled(txn).await
         {
             session.add_pending_auto_trigger(desk_diagnose_core::session::PendingAutoTrigger {
                 work_id: action.work_id,

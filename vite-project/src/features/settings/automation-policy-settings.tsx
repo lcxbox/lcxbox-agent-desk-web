@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import type { AutomationPolicy } from '@/services/types';
 
 const path = '/api/admin/system/automation-policy';
@@ -15,19 +16,22 @@ function validLimit(value: number): boolean {
 
 function validPolicy(value: AutomationPolicy | undefined): value is AutomationPolicy {
     return !!value && value.schemaVersion === 1 && Number.isSafeInteger(value.revision)
-        && value.revision >= 0 && validLimit(value.maxAutoTurnsPerChain);
+        && value.revision >= 0 && validLimit(value.maxAutoTurnsPerChain)
+        && typeof value.autoTriggerEnabled === 'boolean';
 }
 
 export default function AutomationPolicySettings() {
     const { t } = useTranslation();
     const [current, setCurrent] = useState<AutomationPolicy | null>(null);
     const [input, setInput] = useState('');
+    const [enabled, setEnabled] = useState(true);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [saved, setSaved] = useState(false);
     const adopt = (policy: AutomationPolicy) => {
         setCurrent(policy);
         setInput(String(policy.maxAutoTurnsPerChain));
+        setEnabled(policy.autoTriggerEnabled);
     };
     const reload = async () => {
         setBusy(true); setError(''); setSaved(false);
@@ -44,7 +48,8 @@ export default function AutomationPolicySettings() {
     useEffect(() => { void reload(); }, []);
     const next = Number(input);
     const valid = validLimit(next);
-    const dirty = !!current && current.maxAutoTurnsPerChain !== next;
+    const dirty = !!current
+        && (current.maxAutoTurnsPerChain !== next || current.autoTriggerEnabled !== enabled);
     const save = async () => {
         if (!current || !valid || !dirty || busy) return;
         setBusy(true); setError(''); setSaved(false);
@@ -52,7 +57,11 @@ export default function AutomationPolicySettings() {
             const response = await fetch(path, {
                 method: 'PUT', credentials: 'include', cache: 'no-store',
                 headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-                body: JSON.stringify({ expectedRevision: current.revision, maxAutoTurnsPerChain: next }),
+                body: JSON.stringify({
+                    expectedRevision: current.revision,
+                    maxAutoTurnsPerChain: next,
+                    autoTriggerEnabled: enabled,
+                }),
             });
             const body = await response.json();
             if (!response.ok || !body?.success || !validPolicy(body.data)) throw new Error(body?.message ?? t('pages.aiAgent.automationPolicySaveFailed'));
@@ -66,6 +75,11 @@ export default function AutomationPolicySettings() {
         <CardHeader><CardTitle>{t('pages.aiAgent.automationPolicyTitle')}</CardTitle></CardHeader>
         <CardContent className="space-y-4">
             <p className="text-sm text-muted-foreground">{t('pages.aiAgent.automationPolicyDescription')}</p>
+            <div className="flex flex-wrap items-center gap-3">
+                <label htmlFor="auto-trigger-enabled" className="min-w-56">{t('pages.aiAgent.automationPolicyEnabled')}</label>
+                <Switch id="auto-trigger-enabled" checked={enabled} disabled={!current || busy}
+                    onCheckedChange={(value) => { setSaved(false); setEnabled(value); }} />
+            </div>
             <div className="flex flex-wrap items-center gap-3">
                 <label htmlFor="max-auto-turns-per-chain" className="min-w-56">{t('pages.aiAgent.automationPolicyMaxTurns')}</label>
                 <Input id="max-auto-turns-per-chain" className="w-32" type="number" min={minimum} max={maximum} step={1}

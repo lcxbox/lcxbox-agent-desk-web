@@ -656,3 +656,138 @@ async fn expired_background_becomes_reconcilable_unknown_then_accepts_original_l
         "consumed"
     );
 }
+
+/// A promoted background Computer Action with its verified result accepted.
+async fn accepted_background(path: &std::path::Path) -> Fixture {
+    let f = Fixture::new(file_db(path).await).await;
+    f.bind().await;
+    f.accept().await.unwrap();
+    age(&f, 9).await;
+    assert!(promote(&f).await);
+    let schema = Schema::new(f.store.db.get_database_backend());
+    f.store
+        .db
+        .execute(schema.entity_table(agent_exec_task::Entity).if_not_exists())
+        .await
+        .unwrap();
+    f.store
+        .accept_computer_completion(
+            "host-original",
+            "device-1",
+            &f.plan.execution_generation,
+            &completion::verified(&f.plan),
+        )
+        .await
+        .unwrap();
+    // The publisher settles the lapsed dispatching turn before delivering.
+    let row = agent_session::Entity::find()
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    SignalAgentSessionStore::new(f.store.db.clone())
+        .settle_lapsed_session(&row, desk_agent_data_store::datetime::utc_now())
+        .await
+        .unwrap();
+    f
+}
+
+async fn session_state(f: &Fixture) -> PersistedAgentSession {
+    let row = agent_session::Entity::find()
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    PersistedAgentSession::decode_json(&row.state_json).unwrap()
+}
+
+/// With automatic follow-up off, a Computer Action result is written without a
+/// trigger.
+#[tokio::test]
+async fn with_automatic_follow_up_off_a_computer_result_is_only_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = accepted_background(&dir.path().join("off.db")).await;
+    crate::automation_policy::set_auto_trigger_for_test(&f.store.db, false).await;
+    assert_eq!(
+        f.store
+            .deliver_computer_result(&f.plan.execution_generation)
+            .await
+            .unwrap(),
+        crate::agent_session_store::EventAppend::Appended
+    );
+    let state = session_state(&f).await;
+    assert!(state.pending_auto_triggers.is_empty());
+    let original = f
+        .store
+        .read_computer_result(&f.plan.execution_generation, "run-1", "actor-1", "device-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        state
+            .conversation
+            .iter()
+            .any(|message| message.message_id == original.work.completion_event_id)
+    );
+}
+
+/// A trigger written while the switch was on is pruned by the publisher once the
+/// switch is off; the result stays and the delivery is consumed without a model.
+#[tokio::test]
+async fn turning_automatic_follow_up_off_prunes_a_written_computer_trigger() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = accepted_background(&dir.path().join("prune.db")).await;
+    assert_eq!(
+        f.store
+            .deliver_computer_result(&f.plan.execution_generation)
+            .await
+            .unwrap(),
+        crate::agent_session_store::EventAppend::Appended
+    );
+    // The chain spent its budget: with the switch on, the publisher would drop
+    // the trigger with a limit notice; off, it drops it silently.
+    let row = agent_session::Entity::find()
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut spent = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    spent.automation_turns_used = 20;
+    let mut row: agent_session::ActiveModel = row.into();
+    row.state_json = Set(spent.encode_json_for_storage().unwrap());
+    row.update(&f.store.db).await.unwrap();
+    let before = session_state(&f).await;
+    assert_eq!(before.pending_auto_triggers.len(), 1);
+    crate::automation_policy::set_auto_trigger_for_test(&f.store.db, false).await;
+    f.store.publish_computer_results_once().await.unwrap();
+    let state = session_state(&f).await;
+    assert!(state.pending_auto_triggers.is_empty());
+    // No follow-up turn was claimed.
+    assert_eq!(state.trigger_origin, before.trigger_origin);
+    assert_eq!(state.turn_state, before.turn_state);
+    assert_eq!(state.automation_turns_used, before.automation_turns_used);
+    assert_eq!(state.conversation.len(), before.conversation.len());
+    // No limit notice: the trigger was dropped by the switch, not the budget.
+    assert_eq!(state.context_notices, before.context_notices);
+    let original = f
+        .store
+        .read_computer_result(&f.plan.execution_generation, "run-1", "actor-1", "device-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        state
+            .conversation
+            .iter()
+            .any(|message| message.message_id == original.work.completion_event_id)
+    );
+    assert_eq!(
+        agent_action_item::Entity::find()
+            .one(&f.store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .completion_delivery_state,
+        "consumed"
+    );
+}

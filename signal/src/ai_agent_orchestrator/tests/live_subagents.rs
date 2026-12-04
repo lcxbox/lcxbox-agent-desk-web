@@ -630,13 +630,23 @@ fn answer(text: &'static str) -> Reply {
 /// its subagent's report resolves the wait and continues the main turn.
 #[actix_web::test]
 async fn a_main_agent_waits_for_its_subagent_to_report() {
-    desk_diagnose_core::future::boxed(main_wait_round_trip).await;
+    desk_diagnose_core::future::boxed(|| main_wait_round_trip(true)).await;
 }
 
-async fn main_wait_round_trip() {
+/// Automatic follow-up governs background results only: with it off, a main
+/// agent waiting on its subagent still wakes on the report.
+#[actix_web::test]
+async fn with_automatic_follow_up_off_a_waiting_main_agent_still_gets_its_subagent_reply() {
+    desk_diagnose_core::future::boxed(|| main_wait_round_trip(false)).await;
+}
+
+async fn main_wait_round_trip(auto_follow_up: bool) {
     use crate::agent_subagent_store::{SubAgentStore, SubAgentTurn};
     let listener = std::sync::Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
     let db = database(listener.local_addr().unwrap()).await;
+    if !auto_follow_up {
+        crate::automation_policy::set_auto_trigger_for_test(&db, false).await;
+    }
     let connections = web::Data::new(SharedConnectionMap::new());
     let task_id = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let assigned = task_id.clone();

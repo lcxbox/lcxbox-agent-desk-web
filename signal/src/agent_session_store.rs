@@ -1377,7 +1377,10 @@ impl SignalAgentSessionStore {
                     }
                 }
             }
-            if decision == CompletionDelivery::WriteAndContinue {
+            // With automatic follow-up off the result is only written.
+            if decision == CompletionDelivery::WriteAndContinue
+                && crate::automation_policy::auto_trigger_enabled(&self.db).await
+            {
                 // A subagent's continuation follows the turn that dispatched
                 // the command; every other trigger joins the current chain.
                 let chain_id = match &input {

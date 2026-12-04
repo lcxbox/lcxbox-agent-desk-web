@@ -875,7 +875,8 @@ impl SignalAgentExecStore {
         task: &agent_exec_task::Model,
         now: &str,
     ) -> Result<bool, AgentError> {
-        let limit = crate::automation_policy::max_auto_turns_per_chain(&self.db).await;
+        let policy = crate::automation_policy::read(&self.db).await;
+        let limit = policy.max_auto_turns_per_chain;
 
         let Some(session) = sessions
             .pending_auto_trigger(&task.conversation_id, &task.event_id)
@@ -892,6 +893,15 @@ impl SignalAgentExecStore {
         else {
             return Ok(true);
         };
+        // Automatic follow-up is off: drop the trigger; the result stays written.
+        if !policy.auto_trigger_enabled {
+            return Ok(!matches!(
+                sessions
+                    .prune_auto_trigger(&task.conversation_id, &task.event_id, now, None)
+                    .await?,
+                EventAppend::Busy
+            ));
+        }
         let terminal_child = crate::agent_subagent_store::check_child_action_on(&self.db, &session)
             .await
             .map(|current| !current)
@@ -1468,6 +1478,137 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A trigger written while automatic follow-up was on is pruned at the
+    /// publisher's follow-up once it is off: the result stays, the delivery is
+    /// consumed and no follow-up turn is claimed.
+    #[tokio::test]
+    async fn publisher_prunes_a_written_trigger_when_follow_up_is_off() {
+        let store = store().await;
+        let sessions = SignalAgentSessionStore::new(store.db.clone());
+        let mut session = sessions
+            .claim_turn(ClaimTurnParams {
+                conversation_id: "conversation-off".into(),
+                actor_id: "1".into(),
+                device_id: "device-1".into(),
+                policy_revision: 0,
+                current_pdp_scope: AgentScope {
+                    granted: vec![],
+                    expires_at: None,
+                    policy_name: None,
+                },
+                turn_id: "turn-1".into(),
+                request_id: Some("request-1".into()),
+                connection_id: Some("browser-1".into()),
+                trigger_origin: TriggerOrigin::User,
+                now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            })
+            .await
+            .unwrap();
+        session.execution_state = ExecutionState::Executing {
+            action: desk_diagnose_core::session::ActionIdentity::agent_exec(
+                1,
+                "task-off",
+                "generation-off",
+            ),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        };
+        // The chain spent its budget: with the switch on, the publisher would
+        // drop the trigger with a limit notice; off, it drops it silently.
+        session.automation_turns_used = 20;
+        session.finish_turn(
+            TurnState::Idle,
+            desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+        );
+        sessions.save(&mut session).await.unwrap();
+        store
+            .create(
+                "task-off",
+                "generation-off",
+                "conversation-off",
+                "call-off",
+                "edge-a",
+                "device-1",
+                desk_agent_data_store::datetime::utc_now()
+                    + desk_agent_data_store::datetime::database_interval(
+                        jiff::SignedDuration::from_mins(1),
+                    ),
+            )
+            .await
+            .unwrap();
+        store.mark_running("generation-off").await.unwrap();
+        let task = store
+            .finalize("edge-a", "generation-off", &executed("finished"))
+            .await
+            .unwrap()
+            .unwrap();
+        // Written while the switch is on: the result carries a trigger.
+        assert_eq!(
+            sessions
+                .deliver_work_completion_with_envelope(
+                    "conversation-off",
+                    task.id,
+                    desk_diagnose_core::session::WorkKind::AgentExec,
+                    &task.event_id,
+                    &task.execution_generation,
+                    &task.tool_call_id,
+                    &task.exec_request_id,
+                    task.result_text.as_deref().unwrap(),
+                    None,
+                    desk_diagnose_core::seam::ToolOutputFormat::Text,
+                    None,
+                    &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                )
+                .await
+                .unwrap(),
+            EventAppend::Appended
+        );
+        let before = sessions
+            .pending_auto_trigger("conversation-off", &task.event_id)
+            .await
+            .unwrap()
+            .expect("a trigger while the switch is on");
+
+        crate::automation_policy::set_auto_trigger_for_test(&store.db, false).await;
+        store.publish_once().await.unwrap();
+
+        assert_eq!(
+            store
+                .find("task-off", "generation-off")
+                .await
+                .unwrap()
+                .unwrap()
+                .delivery_state,
+            DELIVERY_CONSUMED
+        );
+        assert!(
+            sessions
+                .pending_auto_trigger("conversation-off", &task.event_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let row = crate::entity::agent_session::Entity::find()
+            .filter(crate::entity::agent_session::Column::ConversationId.eq("conversation-off"))
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let after =
+            desk_diagnose_core::session::PersistedAgentSession::decode_json(&row.state_json)
+                .unwrap();
+        assert!(
+            after
+                .conversation
+                .iter()
+                .any(|message| message.message_id == task.event_id)
+        );
+        assert_eq!(after.trigger_origin, before.trigger_origin);
+        assert_eq!(after.automation_turns_used, before.automation_turns_used);
+        assert_eq!(after.conversation.len(), before.conversation.len());
+        // No limit notice: the trigger was dropped by the switch, not the budget.
+        assert_eq!(after.context_notices, before.context_notices);
     }
 
     /// Finish a command of `conversation` with a terminal result.
