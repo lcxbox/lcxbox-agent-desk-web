@@ -196,7 +196,10 @@ impl SignalAiAgentTools {
             ExecState::Reserved | ExecState::Running => {
                 return Ok((
                     TaskOutputStatus::Running,
-                    reply.output_tail.unwrap_or_default(),
+                    desk_diagnose_core::wait_tools::answered_tail(
+                        reply.output_tail,
+                        TaskOutputStatus::Running,
+                    )?,
                 ));
             }
             ExecState::Unknown => {
@@ -240,7 +243,10 @@ impl SignalAiAgentTools {
         }
         Ok((
             TaskOutputStatus::Exited,
-            reply.output_tail.unwrap_or_default(),
+            desk_diagnose_core::wait_tools::answered_tail(
+                reply.output_tail,
+                TaskOutputStatus::Exited,
+            )?,
         ))
     }
 

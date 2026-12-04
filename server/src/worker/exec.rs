@@ -831,8 +831,8 @@ async fn run_background(
             .ok();
     }
     let (out_end, err_end) = pumped.unwrap_or_default();
-    output.finish(OutputStream::Stdout);
-    output.finish(OutputStream::Stderr);
+    output.finish(OutputStream::Stdout, out_end.eof);
+    output.finish(OutputStream::Stderr, err_end.eof);
     for (name, end) in [("stdout", &out_end), ("stderr", &err_end)] {
         if let Some(e) = &end.error {
             diagnostics.push(NativeDiagnostic::from_io(
@@ -1567,6 +1567,42 @@ mod tests {
             "{outcome:?}"
         );
         assert_no_survivor(&marker, "a background command outlived its worker").await;
+    }
+
+    /// The command exits while a process that left its group still holds
+    /// stdout, so the drain ends at its deadline before EOF: the bytes held
+    /// back as a possible start of an owner secret value are not released
+    /// into the result.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_undrained_stream_keeps_a_held_secret_prefix_out_of_the_result() {
+        let value = "owner-secret-value-0123456789";
+        let secrets = SecretValues(
+            [("abcdefghijklmnop".to_owned(), value.to_owned())]
+                .into_iter()
+                .collect(),
+        );
+        let outcome = execute_plan_cancellable(
+            &background_plan(&format!(
+                "printf 'ready\\n{}'; perl -e 'use POSIX; POSIX::setsid(); sleep 2' & sleep 0.3",
+                &value[..12]
+            )),
+            &secrets,
+            ExecLaunch::Unrestricted,
+            |_| {},
+            None,
+        )
+        .await;
+        let output = exec_output(outcome);
+        assert!(
+            output
+                .failure
+                .as_ref()
+                .is_some_and(|e| e.message.contains("did not reach EOF")),
+            "{output:?}"
+        );
+        let (stdout, _, _, _) = split_output(&output);
+        assert_eq!(stdout, "ready\n");
     }
 
     /// The background result is the redacted tail with the raw totals.

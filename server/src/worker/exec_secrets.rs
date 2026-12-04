@@ -87,8 +87,9 @@ fn values(secrets: &SecretValues) -> Vec<(&[u8], String)> {
 /// `incomplete` says the capture is not the whole stream: it dropped bytes
 /// past its retention limit, or the stream never reached EOF. The retained
 /// bytes may then end in the first part of a value whose rest was never
-/// kept, so a trailing run that no complete match covers and that begins
-/// some value is dropped as well. A complete capture is replaced as it is.
+/// kept, so everything from the first point where more bytes could still
+/// complete a value is dropped as well. A complete capture is replaced as it
+/// is.
 pub(crate) fn restore_placeholders(
     bytes: Vec<u8>,
     secrets: &SecretValues,
@@ -98,17 +99,14 @@ pub(crate) fn restore_placeholders(
     if values.is_empty() {
         return bytes;
     }
-    let (mut out, covered) = replace_values(&bytes, &values);
-    if incomplete {
-        let residue = residue(&out[covered..], &values);
-        out.truncate(out.len() - residue);
-    }
-    out
+    replace_values(&bytes, &values, !incomplete).0
 }
 
 /// As [`restore_placeholders`] over a stream read piece by piece: `held`
-/// carries the raw bytes that may begin a value from one piece to the next.
-/// Returns what can be passed on now; at `eof` nothing is held back.
+/// carries the raw bytes from the first point where more bytes could still
+/// complete a value, from one piece to the next. Returns what can be passed
+/// on now, which is what the whole stream would have given for those bytes;
+/// at `eof` nothing is held back.
 pub(crate) fn restore_streaming(
     held: &mut Vec<u8>,
     piece: &[u8],
@@ -120,57 +118,38 @@ pub(crate) fn restore_streaming(
     if values.is_empty() {
         return std::mem::take(held);
     }
-    let (mut out, covered) = replace_values(held, &values);
-    let residue = if eof {
-        0
-    } else {
-        residue(&out[covered..], &values)
-    };
-    // The uncovered tail is copied byte for byte, so the residue is also the
-    // last `residue` raw bytes.
-    *held = held.split_off(held.len() - residue);
-    out.truncate(out.len() - residue);
+    let (out, decided) = replace_values(held, &values, eof);
+    held.drain(..decided);
     out
 }
 
-/// `bytes` with each complete value replaced, and the output length up to
-/// the end of the last replacement.
-fn replace_values(bytes: &[u8], values: &[(&[u8], String)]) -> (Vec<u8>, usize) {
+/// `bytes` with each complete value replaced, longest value first at each
+/// position, and how many raw bytes that covers. Unless `end` says no bytes
+/// follow, the scan stops where the rest of `bytes` begins a longer value:
+/// whether that value, a shorter one inside it, or none matches there is not
+/// decided until more bytes arrive.
+fn replace_values(bytes: &[u8], values: &[(&[u8], String)], end: bool) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(bytes.len());
-    let mut covered = 0;
     let mut index = 0;
     while index < bytes.len() {
-        if let Some((value, placeholder)) = values
-            .iter()
-            .find(|(value, _)| bytes[index..].starts_with(value))
+        let rest = &bytes[index..];
+        if !end
+            && values
+                .iter()
+                .any(|(value, _)| value.len() > rest.len() && value.starts_with(rest))
+        {
+            break;
+        }
+        if let Some((value, placeholder)) = values.iter().find(|(value, _)| rest.starts_with(value))
         {
             out.extend_from_slice(placeholder.as_bytes());
             index += value.len();
-            covered = out.len();
         } else {
             out.push(bytes[index]);
             index += 1;
         }
     }
-    (out, covered)
-}
-
-/// How many trailing bytes of `tail` may begin some value.
-fn residue(tail: &[u8], values: &[(&[u8], String)]) -> usize {
-    values
-        .iter()
-        .map(|(value, _)| partial_suffix(tail, value))
-        .max()
-        .unwrap_or(0)
-}
-
-/// The length of the longest suffix of `tail` that is a proper prefix of
-/// `value`.
-fn partial_suffix(tail: &[u8], value: &[u8]) -> usize {
-    let longest = (value.len() - 1).min(tail.len());
-    (tail.len() - longest..tail.len())
-        .find(|&start| value.starts_with(&tail[start..]))
-        .map_or(0, |start| tail.len() - start)
+    (out, index)
 }
 
 /// Leave out of a command's file change report what would show a secret

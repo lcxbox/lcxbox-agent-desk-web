@@ -1846,6 +1846,9 @@ pub struct BackgroundServiceDto {
     pub command: String,
     /// When the command was dispatched to its device.
     pub dispatched_at: String,
+    /// A stop was requested and the device has not confirmed it yet, such as
+    /// while the device is offline.
+    pub stop_requested: bool,
 }
 
 /// Longest command line a background service row carries, in bytes.

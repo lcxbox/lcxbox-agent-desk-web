@@ -312,7 +312,8 @@ pub fn exposed_for_session<'a>(
                 &session.execution_state,
                 session.trigger_origin,
             ) || (tool.effect == ToolEffect::GoalOpenPlanning
-                && crate::owner_question::planning_reply(session)))
+                && crate::owner_question::planning_reply(session))
+                || crate::wait_tools::reads_finished_task(tool, session))
                 && available_to_session(tool, session)
         })
         .collect()
@@ -340,6 +341,7 @@ pub fn lookup_for_session<'a>(
                             .parameters_schema
                             .pointer("/properties/target_ref")
                             .is_some())
+                    || crate::wait_tools::reads_finished_task(tool, session)
                     || is_exposed(
                         tool,
                         &session.scope_snapshot,

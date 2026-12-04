@@ -30,6 +30,7 @@ use desk_diagnose_core::redaction::{
     JsonRecord, JsonRecordSkip, PrivateKeyLine, Redacted, Redactor, RegexRedactor, json_record,
     private_key_line,
 };
+use desk_diagnose_core::wait_tools::line_tail;
 
 /// Redacted bytes kept per stream.
 pub(crate) const TAIL_BYTES: usize = 64 * 1024;
@@ -70,17 +71,18 @@ impl ExecOutputBuffer {
     /// Take raw bytes the command wrote to `stream`.
     pub(crate) fn push(&self, stream: OutputStream, bytes: &[u8]) {
         let mut streams = self.streams.lock().unwrap_or_else(|e| e.into_inner());
-        streams[stream as usize].push(bytes, &self.secrets, false);
+        streams[stream as usize].push(bytes, &self.secrets);
     }
 
-    /// The stream ended (or reading it stopped): release what was held back.
-    pub(crate) fn finish(&self, stream: OutputStream) {
+    /// Reading `stream` ended: at its EOF (`eof`), or cut short by a read
+    /// error or the drain deadline.
+    pub(crate) fn finish(&self, stream: OutputStream, eof: bool) {
         let mut streams = self.streams.lock().unwrap_or_else(|e| e.into_inner());
-        streams[stream as usize].push(&[], &self.secrets, true);
+        streams[stream as usize].end(&self.secrets, eof);
     }
 
-    /// The last `max_bytes` of each redacted stream, cut at a character
-    /// boundary, with the raw totals.
+    /// At most the last `max_bytes` of each redacted stream, beginning a
+    /// line, with the raw totals.
     pub(crate) fn tail(&self, max_bytes: usize) -> ExecOutputTail {
         let streams = self.streams.lock().unwrap_or_else(|e| e.into_inner());
         let [stdout, stderr] = &*streams;
@@ -113,14 +115,26 @@ struct StreamOutput {
 }
 
 impl StreamOutput {
-    fn push(&mut self, bytes: &[u8], secrets: &SecretValues, eof: bool) {
+    fn push(&mut self, bytes: &[u8], secrets: &SecretValues) {
         self.total = self.total.saturating_add(bytes.len() as u64);
         let restored =
-            crate::worker::exec_secrets::restore_streaming(&mut self.held, bytes, secrets, eof);
+            crate::worker::exec_secrets::restore_streaming(&mut self.held, bytes, secrets, false);
         self.redactor.feed(&restored, &mut self.tail);
+    }
+
+    /// At EOF the held bytes are what the command wrote and are released.
+    /// Reading that stopped before EOF may hold the first part of a value
+    /// whose rest was never read, so they are dropped, as an incomplete
+    /// capture drops them.
+    fn end(&mut self, secrets: &SecretValues, eof: bool) {
         if eof {
-            self.redactor.finish(&mut self.tail);
+            let restored =
+                crate::worker::exec_secrets::restore_streaming(&mut self.held, &[], secrets, true);
+            self.redactor.feed(&restored, &mut self.tail);
+        } else {
+            self.held.clear();
         }
+        self.redactor.finish(&mut self.tail);
     }
 }
 
@@ -132,30 +146,23 @@ struct Tail {
     dropped: bool,
 }
 
+/// Both the kept text and every cut of it begin a line (see
+/// [`line_tail`]).
 impl Tail {
     fn push(&mut self, text: &str) {
         self.text.push_str(text);
-        if self.text.len() > TAIL_BYTES {
-            let cut = char_boundary_at_or_after(&self.text, self.text.len() - TAIL_BYTES);
+        let (kept, dropped) = line_tail(&self.text, TAIL_BYTES);
+        if dropped {
+            let cut = self.text.len() - kept.len();
             self.text.drain(..cut);
             self.dropped = true;
         }
     }
 
     fn last(&self, max_bytes: usize) -> (String, bool) {
-        if self.text.len() <= max_bytes {
-            return (self.text.clone(), self.dropped);
-        }
-        let start = char_boundary_at_or_after(&self.text, self.text.len() - max_bytes);
-        (self.text[start..].to_owned(), true)
+        let (kept, cut) = line_tail(&self.text, max_bytes);
+        (kept.to_owned(), self.dropped || cut)
     }
-}
-
-fn char_boundary_at_or_after(text: &str, mut index: usize) -> usize {
-    while index < text.len() && !text.is_char_boundary(index) {
-        index += 1;
-    }
-    index
 }
 
 /// Line-at-a-time redaction of one stream (see the module documentation).
@@ -203,27 +210,39 @@ impl StreamRedactor {
             }
             match bytes.iter().position(|byte| *byte == b'\n') {
                 Some(at) => {
-                    self.partial.extend_from_slice(&bytes[..=at]);
+                    self.partial.extend_from_slice(&bytes[..at]);
+                    let overlong = self.overlong_partial();
+                    self.partial.push(b'\n');
                     bytes = &bytes[at + 1..];
+                    if overlong {
+                        self.omit_partial(true, out);
+                        continue;
+                    }
                     let line = std::mem::take(&mut self.partial);
                     self.line(&String::from_utf8_lossy(&line), out);
                 }
                 None => {
                     self.partial.extend_from_slice(bytes);
                     bytes = &[];
-                    self.bound_partial(out);
+                    if self.overlong_partial() {
+                        self.omit_partial(false, out);
+                    }
                 }
             }
         }
     }
 
-    /// Omit an unfinished line, or the open record it continues, once either
-    /// grows past [`PENDING_BYTES`].
-    fn bound_partial(&mut self, out: &mut Tail) {
+    /// Whether the current line, without its line break, or the open record
+    /// it continues has grown past [`PENDING_BYTES`]. The same line is judged
+    /// the same way whether its end arrived with it or in a later read.
+    fn overlong_partial(&self) -> bool {
         let pending = self.pending.as_ref().map_or(0, String::len);
-        if pending + self.partial.len() <= PENDING_BYTES {
-            return;
-        }
+        pending + self.partial.len() > PENDING_BYTES
+    }
+
+    /// Omit the current line, or the open record it continues; `ended` says
+    /// the line's break is already in it.
+    fn omit_partial(&mut self, ended: bool, out: &mut Tail) {
         let partial = std::mem::take(&mut self.partial);
         match self.pending.take() {
             Some(record) => {
@@ -233,7 +252,7 @@ impl StreamRedactor {
             }
             None => {
                 out.push(OMITTED_LONG_LINE);
-                self.overlong = true;
+                self.overlong = !ended;
             }
         }
     }

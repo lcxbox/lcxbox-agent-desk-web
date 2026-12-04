@@ -6337,6 +6337,11 @@ export type BackgroundServiceDto = {
     */
     sessionId: string;
     /**
+     * @description A stop was requested and the device has not confirmed it yet, such as\nwhile the device is offline.
+     * @type boolean
+    */
+    stopRequested: boolean;
+    /**
      * @type string
     */
     taskId: string;
@@ -18076,6 +18081,11 @@ export type RestResponseVecBackgroundServiceDto = {
          * @type string
         */
         sessionId: string;
+        /**
+         * @description A stop was requested and the device has not confirmed it yet, such as\nwhile the device is offline.
+         * @type boolean
+        */
+        stopRequested: boolean;
         /**
          * @type string
         */

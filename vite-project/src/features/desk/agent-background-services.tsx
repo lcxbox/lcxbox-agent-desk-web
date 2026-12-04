@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { LoaderCircle } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import type { BackgroundServiceDto } from '@/services/types';
@@ -45,9 +46,10 @@ export function AgentBackgroundServices() {
         setStopping(service.executionGeneration); setStopFailed(false);
         try {
             await stopBackgroundService(service);
-            // A stopped service leaves the running list; drop it now and let the refresh confirm.
+            // The stop is recorded; the service stays listed as stopping until its device confirms.
             epoch.current++;
-            setServices(previous => previous.filter(item => item.executionGeneration !== service.executionGeneration));
+            setServices(previous => previous.map(item =>
+                item.executionGeneration === service.executionGeneration ? { ...item, stopRequested: true } : item));
             await load();
         } catch { setStopFailed(true); }
         finally { setStopping(null); }
@@ -65,10 +67,12 @@ export function AgentBackgroundServices() {
                     {' · '}<AgentRunDuration since={service.dispatchedAt} /></p>
                 <div className="flex gap-2">
                     {path && <Button variant="link" className="px-0" asChild><Link to={path}>{t(`${prefix}openConversation`)}</Link></Button>}
-                    <Button variant="outline" size="sm" disabled={stopping !== null} onClick={() => void stop(service)}>
-                        {stopping === service.executionGeneration && <LoaderCircle className="mr-1 h-4 w-4 animate-spin" aria-hidden="true" />}
-                        {t(`${prefix}stopService`)}
-                    </Button>
+                    {service.stopRequested
+                        ? <Badge variant="outline" className="self-center">{t('pages.aiAgent.backgroundState.cancel_requested')}</Badge>
+                        : <Button variant="outline" size="sm" disabled={stopping !== null} onClick={() => void stop(service)}>
+                            {stopping === service.executionGeneration && <LoaderCircle className="mr-1 h-4 w-4 animate-spin" aria-hidden="true" />}
+                            {t(`${prefix}stopService`)}
+                        </Button>}
                 </div>
             </CardContent></Card>;
         })}
