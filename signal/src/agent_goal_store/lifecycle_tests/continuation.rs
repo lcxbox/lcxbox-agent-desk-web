@@ -144,6 +144,7 @@ async fn deliver_fixture(
             event_id: event_id.clone(),
             chain_id: session.chain_id.clone(),
             since: now.to_rfc3339(),
+            binding: None,
         })
     );
     // Formatting may already have externalized the output before the scheduler wakes.
@@ -1446,6 +1447,8 @@ async fn directed_goal_reply_proposes_a_revision_and_requires_the_owner_decision
         )
         .unwrap();
         claimed.session.decision_pause = Some(pause.clone());
+        // A stop before the goal's question: the owner's reply clears it.
+        claimed.session.stopped_at = Some(claimed.session.control_revision);
         claimed
             .session
             .finish_turn(TurnState::Idle, now.to_rfc3339());
@@ -1507,6 +1510,7 @@ async fn directed_goal_reply_proposes_a_revision_and_requires_the_owner_decision
         let records = pending().await.unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(session.input_revision, original.input_revision);
+        assert!(session.stopped_at.is_some());
         let now = desk_agent_data_store::datetime::utc_now();
         assert!(matches!(
             wake_for_decision(&db, &session, &records[0], now)
@@ -1526,6 +1530,7 @@ async fn directed_goal_reply_proposes_a_revision_and_requires_the_owner_decision
         );
         assert_eq!(waiting.input_revision, original.input_revision + 1);
         assert_eq!(session.input_revision, waiting.input_revision);
+        assert!(session.stopped_at.is_none());
         assert_eq!(session.single_agent_request_target().unwrap(), &target);
         let receipt = agent_run_event::Entity::find()
             .filter(agent_run_event::Column::RunId.eq(cid))

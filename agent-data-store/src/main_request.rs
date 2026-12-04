@@ -24,6 +24,7 @@ use crate::{AgentStoreError, entity::agent_main_request as request, signed};
 
 mod activation;
 pub mod coordination;
+pub mod delivery;
 pub mod dispatch;
 #[cfg(test)]
 mod tests;
@@ -268,24 +269,12 @@ pub fn holds_input_slot(session: &PersistedAgentSession) -> bool {
         // A running command holds nothing back: its result is delivered after
         // the turn that is running then. An unknown outcome still holds.
         || session.execution_state.unknown().is_some()
-        || session.subagent_wait.is_some()
         // A call waiting for approval, or released to run, is still in flight:
         // new owner input queues behind it, as it does behind a proposal or
-        // directory request the turn paused on.
-        || session.awaiting_permission.is_some()
-        || session.decision_pause.is_some()
-        // A release whose call already has a result was closed by recovery or a
-        // superseded settlement; the next turn clears it, and it holds nothing.
-        || session.released_permission_call.as_ref().is_some_and(|released| {
-            let open = session.unclosed_tool_call_ids();
-            open.contains(&released.tool_call_id)
-                || released.pending_call_ids.iter().any(|id| open.contains(id))
-        })
-        || session.permission_requests.iter().any(|permission| {
-            permission.input_revision == session.input_revision
-                && permission.state
-                    == desk_diagnose_core::dynamic_run::PermissionRequestState::Pending
-        })
+        // directory request the turn paused on, or a subagent wait. A release
+        // whose calls all have results was closed by recovery or a superseded
+        // settlement; the next turn clears it, and it holds nothing.
+        || session.has_native_wait()
         || session
             .pending_auto_triggers
             .iter()
@@ -293,7 +282,8 @@ pub fn holds_input_slot(session: &PersistedAgentSession) -> bool {
         || has_unclaimed_input(session)
 }
 
-fn has_unclaimed_input(session: &PersistedAgentSession) -> bool {
+/// An owner message was admitted but its first turn has not been claimed.
+pub fn has_unclaimed_input(session: &PersistedAgentSession) -> bool {
     session.latest_input_seq > session.handled_input_seq
         && session
             .conversation

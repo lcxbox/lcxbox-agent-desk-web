@@ -438,6 +438,8 @@ struct MemSession {
     group_saves: RefCell<Vec<usize>>,
     /// Calls the model guard reported without a result.
     missing_reports: RefCell<Vec<Vec<String>>>,
+    /// Every successfully saved state, in order.
+    saved_states: RefCell<Vec<PersistedAgentSession>>,
 }
 #[async_trait(?Send)]
 impl SessionSeam for MemSession {
@@ -707,6 +709,7 @@ impl SessionSeam for MemSession {
             });
         }
         *slot = Some(session.clone());
+        self.saved_states.borrow_mut().push(session.clone());
         Ok(())
     }
 
@@ -4226,6 +4229,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
                 event_id: "background-event".into(),
                 chain_id: "old-chain".into(),
                 since: "2026-09-03T00:00:02Z".into(),
+                binding: None,
             });
         session
             .permission_requests
@@ -4422,6 +4426,7 @@ struct ScriptedTools {
 impl ToolSeam for ScriptedTools {
     async fn read_task_output(
         &self,
+        _session: &crate::session::PersistedAgentSession,
         task_id: &str,
         max_bytes: u32,
     ) -> Result<crate::seam::TaskOutputRead, AgentError> {
@@ -4436,7 +4441,11 @@ impl ToolSeam for ScriptedTools {
             .pop_front()
             .expect("a scripted task output"))
     }
-    async fn stop_task(&self, task_id: &str) -> Result<crate::seam::StopTaskOutcome, AgentError> {
+    async fn stop_task(
+        &self,
+        _session: &crate::session::PersistedAgentSession,
+        task_id: &str,
+    ) -> Result<crate::seam::StopTaskOutcome, AgentError> {
         self.task_calls.borrow_mut().push((
             crate::wait_tools::STOP_TASK_TOOL_NAME.into(),
             task_id.into(),
@@ -4493,6 +4502,7 @@ impl ToolSeam for ScriptedTools {
     }
     async fn wait_for_task(
         &self,
+        _session: &crate::session::PersistedAgentSession,
         exec_request_id: &str,
         _execution_id: &str,
     ) -> Result<WaitOutcome, AgentError> {
@@ -4847,6 +4857,7 @@ async fn reacting_to_a_completion_clears_its_pending_trigger() {
         event_id: "done-1".into(),
         chain_id: "chain".into(),
         since: "t0".into(),
+        binding: None,
     });
     seeded.add_pending_auto_trigger(PendingAutoTrigger {
         work_id: 2,
@@ -4856,6 +4867,7 @@ async fn reacting_to_a_completion_clears_its_pending_trigger() {
         event_id: "done-absent".into(),
         chain_id: "chain".into(),
         since: "t0".into(),
+        binding: None,
     });
     *sess.inner.borrow_mut() = Some(seeded);
 
@@ -4909,6 +4921,7 @@ async fn generic_work_completion_resume_runs_against_the_existing_tail_without_a
         event_id: "done-1".into(),
         chain_id: "chain".into(),
         since: "t0".into(),
+        binding: None,
     });
     let convo_len = seeded.conversation.len();
     *sess.inner.borrow_mut() = Some(seeded);

@@ -95,7 +95,7 @@ pub(super) async fn run_read<F: FnMut() -> String>(
     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
     match deps
         .tools
-        .read_task_output(&request.task_id, request.max_bytes)
+        .read_task_output(session, &request.task_id, request.max_bytes)
         .await
     {
         Ok(crate::seam::TaskOutputRead {
@@ -175,7 +175,7 @@ pub(super) async fn run_stop<F: FnMut() -> String>(
     };
     passed(observation);
     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
-    match deps.tools.stop_task(&task_id).await {
+    match deps.tools.stop_task(session, &task_id).await {
         Ok(StopTaskOutcome::Stopped {
             output,
             event_id,

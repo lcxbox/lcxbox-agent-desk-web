@@ -1195,13 +1195,16 @@ pub trait ToolSeam {
     /// Blocks up to a runtime-chosen bound, then reports whether the task completed,
     /// is still running, or became unknown. The default is not supported (a
     /// runtime without durable background tasks — Direct — runs exec synchronously,
-    /// so nothing is ever left running to wait on).
+    /// so nothing is ever left running to wait on). `session` is the turn's
+    /// held snapshot: a command on a device the current request no longer
+    /// admits is refused before any device query or stored result.
     async fn wait_for_task(
         &self,
+        session: &crate::session::PersistedAgentSession,
         action_request_id: &str,
         execution_id: &str,
     ) -> Result<WaitOutcome, AgentError> {
-        let _ = (action_request_id, execution_id);
+        let _ = (session, action_request_id, execution_id);
         Err(unsupported_task_control("waiting for background tasks"))
     }
 
@@ -1209,23 +1212,30 @@ pub trait ToolSeam {
     /// session, identified by its `background_task_id`, at most `max_bytes`
     /// per stream. The runtime resolves the task from its own durable records,
     /// so a finished task still answers with its final output, and refuses a
-    /// task of another conversation. The default is not supported.
+    /// task of another conversation or on a device the turn's held `session`
+    /// no longer admits. The default is not supported.
     async fn read_task_output(
         &self,
+        session: &crate::session::PersistedAgentSession,
         task_id: &str,
         max_bytes: u32,
     ) -> Result<TaskOutputRead, AgentError> {
-        let _ = (task_id, max_bytes);
+        let _ = (session, task_id, max_bytes);
         Err(unsupported_task_control("reading background task output"))
     }
 
     /// Durably request that one command task of this session stops, then wait
     /// a bounded time for its terminal result. Stopping only takes back an
     /// action that was already authorized, so it needs no approval. The
-    /// runtime refuses a task of another conversation. The default is not
-    /// supported.
-    async fn stop_task(&self, task_id: &str) -> Result<StopTaskOutcome, AgentError> {
-        let _ = task_id;
+    /// runtime refuses a task of another conversation or on a device the
+    /// turn's held `session` no longer admits, and writes the stop only while
+    /// that turn still holds the conversation. The default is not supported.
+    async fn stop_task(
+        &self,
+        session: &crate::session::PersistedAgentSession,
+        task_id: &str,
+    ) -> Result<StopTaskOutcome, AgentError> {
+        let _ = (session, task_id);
         Err(unsupported_task_control("stopping background tasks"))
     }
 }

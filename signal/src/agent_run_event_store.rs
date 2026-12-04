@@ -367,6 +367,9 @@ impl SignalAgentRunEventStore {
             if goal_start.is_some() {
                 main_request::require_goal_input_slot(&session)?;
             }
+            // Only input the owner sent clears a stop mark; a subscription
+            // activation does not.
+            let mut owner_sourced = true;
             let activation = match admission {
                 OwnerAdmission::Native => None,
                 OwnerAdmission::Enqueue {
@@ -474,6 +477,7 @@ impl SignalAgentRunEventStore {
                         main_request::IssueAuthorization::Owner => {}
                         main_request::IssueAuthorization::Subscribed(source) => {
                             session.bind_issue_work_source(&source).map_err(internal)?;
+                            owner_sourced = false;
                         }
                         main_request::IssueAuthorization::Rejected => {
                             return Ok(OwnerAdmissionResult::SourceRejected);
@@ -523,6 +527,9 @@ impl SignalAgentRunEventStore {
                         .map(|attachment| attachment.attachment_id.clone()),
                 )
                 .map_err(|error| internal(format!("start focus epoch: {error}")))?;
+            if owner_sourced {
+                session.clear_stop_mark();
+            }
             session.last_event_seq = session
                 .last_event_seq
                 .checked_add(1)
@@ -2990,6 +2997,8 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             assert!(!claimed.main_stopped);
+            // The owner's new input clears the stop mark.
+            assert!(claimed.stopped_at.is_none());
             assert_eq!(claimed.input_revision, pending.input_revision + 1);
             assert_eq!(claimed.control_revision, stopped.result.control_revision);
             let active_control = AiAgentStopControl {
@@ -3348,6 +3357,8 @@ pub(crate) mod tests {
         let resumed = PersistedAgentSession::decode_json(&root_row.state_json).unwrap();
         assert_eq!(resumed.control_revision, revision);
         assert!(!resumed.main_stopped);
+        // A queue resume keeps the stop mark.
+        assert!(resumed.stopped_at.is_some());
         assert!(resumed.coordinating_work.is_none());
     }
 

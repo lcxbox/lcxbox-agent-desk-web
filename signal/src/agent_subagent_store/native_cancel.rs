@@ -156,7 +156,10 @@ pub(crate) async fn cancel_native_actions_for_subject_on<
 }
 
 impl SubAgentStore {
-    /// Cleanup preserves execution facts and remains available after task termination.
+    /// Cleanup preserves execution facts and remains available after task
+    /// termination. A model's stop carries its turn's fence: the stop is
+    /// written only while that turn still holds the conversation under a
+    /// live lease and the current request still admits the task's device.
     pub async fn cancel_command_for_owner(
         &self,
         session_id: &str,
@@ -164,6 +167,7 @@ impl SubAgentStore {
         device: &str,
         request_id: &str,
         generation: &str,
+        fence: Option<&desk_diagnose_core::action_turn_fence::AgentTurnFence>,
     ) -> Result<bool, DbErr> {
         if !desk_diagnose_core::subagent::valid_id(request_id)
             || !desk_diagnose_core::subagent::valid_id(generation)
@@ -185,6 +189,7 @@ impl SubAgentStore {
         {
             return Err(invalid());
         }
+        let lease_deadline = row.lease_deadline;
         let row = command::Entity::find()
             .filter(command::Column::ConversationId.eq(session_id))
             .filter(command::Column::ExecRequestId.eq(request_id))
@@ -192,6 +197,27 @@ impl SubAgentStore {
             .one(&txn)
             .await?
             .ok_or_else(|| invalid())?;
+        if let Some(fence) = fence
+            && (lease_deadline
+                .is_none_or(|deadline| deadline <= desk_agent_data_store::datetime::utc_now())
+                || desk_diagnose_core::action_turn_fence::AgentTurnFence::for_device(
+                    &session,
+                    &row.target_device_id,
+                )
+                .ok()
+                .flatten()
+                .as_ref()
+                    != Some(fence)
+                || !desk_agent_data_store::device_roster::permits_current_target(
+                    &txn,
+                    &session,
+                    &row.target_device_id,
+                )
+                .await
+                .map_err(|_| invalid())?)
+        {
+            return Err(invalid());
+        }
         if !matches!(row.status.as_str(), "dispatching" | "running" | "unknown") {
             txn.commit().await?;
             return Ok(false);

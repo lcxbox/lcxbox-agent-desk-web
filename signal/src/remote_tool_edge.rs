@@ -7329,6 +7329,7 @@ impl ToolSeam for SignalAiAgentTools {
 
     async fn wait_for_task(
         &self,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
         action_request_id: &str,
         execution_id: &str,
     ) -> Result<WaitOutcome, AgentError> {
@@ -7358,12 +7359,16 @@ impl ToolSeam for SignalAiAgentTools {
         {
             return Err(completion::invalid());
         }
+        // Before any device query or stored result.
+        self.admit_task_device(session, &original.target_device_id)
+            .await?;
         let original_tools = self
             .exec_tools
             .for_task_target(&original.target_connection_id);
         let outcome = desk_diagnose_core::future::boxed(|| async {
             <crate::agent_exec::SignalAgentTools as ToolSeam>::wait_for_task(
                 &original_tools,
+                session,
                 action_request_id,
                 execution_id,
             )
@@ -7432,7 +7437,8 @@ impl ToolSeam for SignalAiAgentTools {
                     )
                 })?;
             }
-            WaitOutcome::Unknown => {
+            // The command's own unknown outcome keeps its dispatch unknown.
+            WaitOutcome::Unknown | WaitOutcome::UnknownWithIdentity { .. } => {
                 desk_diagnose_core::future::boxed(|| async {
                     store
                         .mark_dispatch_outcome_unknown(
@@ -7455,27 +7461,29 @@ impl ToolSeam for SignalAiAgentTools {
             }
             // A receipt-bearing Provider completion already has its own durable
             // lineage. It must not be recorded as a legacy command completion.
-            WaitOutcome::StillRunning
-            | WaitOutcome::FailedWithReceipt { .. }
-            | WaitOutcome::UnknownWithIdentity { .. } => {}
+            WaitOutcome::StillRunning | WaitOutcome::FailedWithReceipt { .. } => {}
         }
         Ok(outcome)
     }
 
     async fn read_task_output(
         &self,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
         task_id: &str,
         max_bytes: u32,
     ) -> Result<desk_diagnose_core::seam::TaskOutputRead, AgentError> {
-        desk_diagnose_core::future::boxed(|| self.read_command_task_output(task_id, max_bytes))
-            .await
+        desk_diagnose_core::future::boxed(|| {
+            self.read_command_task_output(session, task_id, max_bytes)
+        })
+        .await
     }
 
     async fn stop_task(
         &self,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
         task_id: &str,
     ) -> Result<desk_diagnose_core::seam::StopTaskOutcome, AgentError> {
-        desk_diagnose_core::future::boxed(|| self.stop_command_task(task_id)).await
+        desk_diagnose_core::future::boxed(|| self.stop_command_task(session, task_id)).await
     }
 
     fn read_data_envelope(

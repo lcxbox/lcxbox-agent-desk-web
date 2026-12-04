@@ -24,6 +24,15 @@ fn not_own_task() -> AgentError {
     )
 }
 
+fn outside_request() -> AgentError {
+    error(
+        AgentErrorKind::PermissionDenied,
+        "this task runs on a device outside the current request's devices",
+        false,
+        true,
+    )
+}
+
 fn now_ms() -> Result<u64, AgentError> {
     u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| {
         error(
@@ -50,6 +59,26 @@ impl SignalAiAgentTools {
             .await
             .map_err(|_| completion::invalid())?
             .ok_or_else(not_own_task)
+    }
+
+    /// The current request still admits the task's device: its held input
+    /// and the device's current membership, which a removal and re-adding of
+    /// the device changes without changing the held input.
+    pub(super) async fn admit_task_device(
+        &self,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
+        device_id: &str,
+    ) -> Result<(), AgentError> {
+        if !session.admits_agent_device(device_id)
+            || !desk_agent_data_store::device_roster::permits_current_target(
+                &self.db, session, device_id,
+            )
+            .await
+            .map_err(|_| completion::invalid())?
+        {
+            return Err(outside_request());
+        }
+        Ok(())
     }
 
     /// The result origin frozen when the command was dispatched.
@@ -248,10 +277,14 @@ impl SignalAiAgentTools {
     /// conversation for the model of the current turn.
     pub(super) async fn read_command_task_output(
         &self,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
         task_id: &str,
         max_bytes: u32,
     ) -> Result<TaskOutputRead, AgentError> {
         let task = self.own_command_task(task_id).await?;
+        // Neither a device read nor a stored tail leaves the request's devices.
+        self.admit_task_device(session, &task.target_device_id)
+            .await?;
         let policy = self
             .model_egress_policy
             .as_ref()
@@ -287,10 +320,19 @@ impl SignalAiAgentTools {
     /// wait a bounded time for its terminal result.
     pub(super) async fn stop_command_task(
         &self,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
         task_id: &str,
     ) -> Result<StopTaskOutcome, AgentError> {
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
         let task = self.own_command_task(task_id).await?;
+        self.admit_task_device(session, &task.target_device_id)
+            .await?;
+        // The stop is written only under this turn's fence for the device.
+        let fence = desk_diagnose_core::action_turn_fence::AgentTurnFence::for_device(
+            session,
+            &task.target_device_id,
+        )
+        .map_err(|_| outside_request())?;
         if task.status == STATUS_DONE {
             return Err(error(
                 AgentErrorKind::InvalidInput,
@@ -313,9 +355,17 @@ impl SignalAiAgentTools {
                 &session.device_id,
                 &task.exec_request_id,
                 &task.execution_generation,
+                fence.as_ref(),
             )
             .await
-            .map_err(|_| not_own_task())?;
+            .map_err(|_| {
+                error(
+                    AgentErrorKind::InvalidInput,
+                    "the stop was not requested: this turn no longer holds the conversation or the task is not this conversation's",
+                    false,
+                    true,
+                )
+            })?;
         let deadline = tokio::time::Instant::now() + STOP_WAIT;
         loop {
             let current = self

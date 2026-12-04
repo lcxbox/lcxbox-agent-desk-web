@@ -259,6 +259,49 @@ impl SignalAgentSessionStore {
                 .await
                 .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
             result
+        } else if let Some(event_id) = &self.work_event {
+            // The device roster changes without advancing this session, so a
+            // command continuation checks the device's membership in the same
+            // write transaction as its claim.
+            let txn = crate::db::begin_write(&self.db, agent_session::Entity)
+                .await
+                .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
+            if !self
+                .continuation_device_current(&txn, &session, event_id)
+                .await?
+            {
+                // Only this event is retired; its result stays in the
+                // conversation and the owner's next input may start.
+                let mut stored = PersistedAgentSession::decode_json(&row.state_json)
+                    .map_err(|e| ClaimError::Backend(internal(format!("decode claim: {e}"))))?;
+                if stored.remove_pending_auto_trigger(event_id) {
+                    stored.version = new_version;
+                    let state_json = stored.encode_json_for_storage().map_err(|e| {
+                        ClaimError::Backend(internal(format!("encode claim prune: {e}")))
+                    })?;
+                    agent_session::Entity::update_many()
+                        .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                        .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                        .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+                        .filter(agent_session::Column::Id.eq(row.id))
+                        .filter(agent_session::Column::Version.eq(old_version))
+                        .exec(&txn)
+                        .await
+                        .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
+                    txn.commit()
+                        .await
+                        .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
+                }
+                return Err(ClaimError::Busy);
+            }
+            let result = update
+                .exec(&txn)
+                .await
+                .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
+            txn.commit()
+                .await
+                .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
+            result
         } else {
             update
                 .exec(&self.db)
@@ -269,6 +312,36 @@ impl SignalAgentSessionStore {
             return Ok(Some(session));
         }
         Ok(None)
+    }
+
+    /// Whether the device of a command continuation's event is still a
+    /// current member of the conversation's devices. A storage error stays
+    /// retryable.
+    async fn continuation_device_current(
+        &self,
+        txn: &impl sea_orm::ConnectionTrait,
+        session: &PersistedAgentSession,
+        event_id: &str,
+    ) -> Result<bool, ClaimError> {
+        let pending = session
+            .pending_auto_triggers
+            .iter()
+            .find(|pending| pending.event_id == event_id)
+            .ok_or(ClaimError::Busy)?;
+        let task = agent_exec_task::Entity::find()
+            .filter(agent_exec_task::Column::ExecutionGeneration.eq(&pending.execution_id))
+            .filter(agent_exec_task::Column::ConversationId.eq(&session.conversation_id))
+            .one(txn)
+            .await
+            .map_err(|error| ClaimError::Backend(internal(error.to_string())))?
+            .ok_or(ClaimError::Busy)?;
+        desk_agent_data_store::device_roster::permits_current_target(
+            txn,
+            session,
+            &task.target_device_id,
+        )
+        .await
+        .map_err(|error| ClaimError::Backend(error.into_agent_error()))
     }
 
     pub(super) async fn claim_new(

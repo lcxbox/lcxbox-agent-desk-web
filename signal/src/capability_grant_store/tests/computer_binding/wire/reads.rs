@@ -611,6 +611,7 @@ async fn browser_wire_case_inner() {
             let event = original.work.completion_event_id.clone();
             let outcome = tools
                 .wait_for_task(
+                    &fixture.session,
                     &original.receipt.action.action_request_id,
                     &original.receipt.action.execution_id,
                 )
