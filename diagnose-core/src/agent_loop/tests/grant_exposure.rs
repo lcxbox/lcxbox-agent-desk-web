@@ -1157,6 +1157,185 @@ async fn decided_direct_call(approved: bool) {
     );
 }
 
+/// Settles a background service on `stop_task` and otherwise behaves like
+/// [`GrantTools`]; records delivery acknowledgements.
+struct StopThenGrant {
+    grants: GrantTools,
+    acks: RefCell<Vec<String>>,
+    stops: std::cell::Cell<usize>,
+}
+
+#[async_trait(?Send)]
+impl ToolSeam for StopThenGrant {
+    async fn current_grant_disclosure(
+        &self,
+    ) -> Result<Option<crate::grant_disclosure::GrantDisclosureSnapshot>, AgentError> {
+        self.grants.current_grant_disclosure().await
+    }
+    async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
+        self.grants.run_read(call).await
+    }
+    async fn stop_task(
+        &self,
+        _: &crate::session::PersistedAgentSession,
+        task_id: &str,
+    ) -> Result<crate::seam::StopTaskOutcome, AgentError> {
+        assert_eq!(task_id, "exec_service");
+        self.stops.set(self.stops.get() + 1);
+        Ok(crate::seam::StopTaskOutcome::Stopped {
+            output: ToolRunOutput {
+                format: crate::seam::ToolOutputFormat::Text,
+                content: "service terminated by signal 15".into(),
+                image_data_url: None,
+                document_preview: None,
+            },
+            event_id: "work:8:done".into(),
+            data_envelope: None,
+        })
+    }
+    async fn ack_delivery(&self, event_id: &str) -> Result<(), AgentError> {
+        self.acks.borrow_mut().push(event_id.into());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_stop_beside_an_approved_call_keeps_one_original_result() {
+    stop_beside_a_decided_call(true).await;
+}
+
+#[tokio::test]
+async fn a_stop_beside_a_refused_call_keeps_one_original_result() {
+    stop_beside_a_decided_call(false).await;
+}
+
+/// One model message stops a running service and calls a tool that needs
+/// approval. The stop's settled result, under the original delivery id, is
+/// saved once on the stop call; the paused call runs or is closed by the
+/// owner's decision without the stop running again, and nothing queues a
+/// continuation for the stopped service.
+async fn stop_beside_a_decided_call(approved: bool) {
+    let (session, providers, snapshot, inventory, target, scope) = call_time_case(true);
+    {
+        let mut inner = session.inner.borrow_mut();
+        inner.as_mut().unwrap().execution_state = ExecutionState::Executing {
+            action: crate::session::ActionIdentity::agent_exec(8, "exec_service", "gen-service"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+        };
+    }
+    let mut group = direct_read("read");
+    group.tool_calls.insert(
+        0,
+        ToolCall {
+            id: "stop".into(),
+            name: "stop_task".into(),
+            arguments_json: r#"{"background_task_id":"exec_service"}"#.into(),
+        },
+    );
+    let requests = Rc::new(RefCell::new(vec![]));
+    let model = ScriptModel {
+        turns: RefCell::new([load_read(), group, answer("done")].into()),
+        requests: requests.clone(),
+    };
+    let tools = StopThenGrant {
+        grants: GrantTools {
+            snapshot: RefCell::new(snapshot),
+            reads: std::cell::Cell::new(0),
+        },
+        acks: RefCell::new(vec![]),
+        stops: std::cell::Cell::new(0),
+    };
+    let mut registry = vec![target];
+    registry.extend(crate::capability_disclosure::capability_discovery_tool_registry());
+    registry.extend(crate::wait_tools::wait_tool_registry());
+    let clock = || "1970-01-01T00:00:00.500Z".to_string();
+    let mut deps = deps(&session, &model, &tools, &registry, &clock);
+    deps.provider_registry = Some(&providers);
+    deps.capability_inventory = Some(&inventory);
+    let outcome = run_agent_turn(
+        &deps,
+        ClaimTurnParams {
+            current_pdp_scope: scope,
+            ..claim()
+        },
+        ChatMessage::text("u", ChatRole::User, "stop it and inspect the session"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    let LoopOutcome::PermissionRequested { request_id } = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(tools.stops.get(), 1);
+    assert_eq!(tools.grants.reads.get(), 0, "nothing ran before approval");
+    let original = |stored: &PersistedAgentSession| {
+        stored
+            .conversation
+            .iter()
+            .filter(|message| message.message_id == "work:8:done")
+            .map(|message| message.tool_call_id.clone())
+            .collect::<Vec<_>>()
+    };
+    {
+        let mut stored = session.inner.borrow_mut();
+        let stored = stored.as_mut().unwrap();
+        assert_eq!(original(stored), [Some("stop".to_string())]);
+        assert_eq!(stored.execution_state, ExecutionState::None);
+        assert!(stored.pending_auto_triggers.is_empty());
+        stored
+            .permission_decisions
+            .push(crate::dynamic_run::PermissionDecisionProjection {
+                request_id: request_id.clone(),
+                input_revision: stored.input_revision,
+                actor: crate::dynamic_run::PermissionDecisionActor::Owner,
+                items: vec![crate::dynamic_run::PermissionItemDisposition {
+                    item_id: "read".into(),
+                    approved,
+                    actor: crate::dynamic_run::PermissionDecisionActor::Owner,
+                }],
+            });
+        assert!(stored.release_awaiting_permission(&request_id).unwrap());
+    }
+    tools.grants.snapshot.borrow_mut().grants[0].remaining_uses = 1;
+    resume_agent_turn(
+        &deps,
+        ClaimTurnParams {
+            current_pdp_scope: claim().current_pdp_scope,
+            trigger_origin: crate::session::TriggerOrigin::PermissionDecision,
+            ..claim()
+        },
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(tools.stops.get(), 1, "the stop never runs again");
+    assert_eq!(tools.grants.reads.get(), usize::from(approved));
+    let stored = session.inner.borrow();
+    let stored = stored.as_ref().unwrap();
+    assert_eq!(original(stored), [Some("stop".to_string())]);
+    let expected = if approved {
+        "immutable observation"
+    } else {
+        "not executed: the owner refused this call"
+    };
+    assert!(tool_result(stored, "read").contains(expected));
+    assert!(stored.unclosed_tool_call_ids().is_empty());
+    assert!(stored.pending_auto_triggers.is_empty());
+    // The pause ends the stop's group before it is complete, so the loop
+    // does not acknowledge the delivery; the publisher's replay finds the
+    // result on the stop call and acknowledges it without another write.
+    assert!(tools.acks.borrow().is_empty());
+    // The model reads the stop's original result once, beside the decided call.
+    let last = requests.borrow().last().unwrap().clone();
+    assert_eq!(
+        last.messages
+            .iter()
+            .filter(|message| message.tool_call_id.as_deref() == Some("stop"))
+            .count(),
+        1
+    );
+}
+
 /// Runs the approved read, then fails while recording its result, as a host
 /// recording step can after the device already answered.
 struct RecordingFails(GrantTools);

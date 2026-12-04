@@ -25,36 +25,9 @@ async fn stored(db: &DatabaseConnection, conversation_id: &str) -> PersistedAgen
     PersistedAgentSession::decode_json(&row.state_json).unwrap()
 }
 
-#[actix_web::test]
-async fn finished_command_continues_with_history_and_tools_then_drains_its_trigger() {
-    let directory = tempfile::tempdir().unwrap();
-    let database_url = format!(
-        "sqlite://{}?mode=rwc",
-        directory.path().join("continuation.db").display()
-    );
-    let db = crate::config::test_support::Database::connect(database_url)
-        .await
-        .unwrap();
-    crate::db::initialize_schema(&db).await.unwrap();
-    crate::ai_agent_gate::enable_test_host();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    crate::model_provider::save(
-        &db,
-        crate::model_provider::ModelProviderConfig {
-            wire_protocol: Some(
-                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
-            ),
-            model: Some("continuation-model".into()),
-            base_url: Some(format!("http://{address}")),
-            api_key: Some("test-only".into()),
-            max_context_bytes: Some(131_072),
-            runtime_max_output_tokens: 4096,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+/// A connected device host with current readiness, so turns advertise the
+/// ordinary device tools.
+async fn connected_host() -> (web::Data<SharedConnectionMap>, String) {
     let connections = web::Data::new(SharedConnectionMap::new());
     let (request, mut payload) = actix_web::test::TestRequest::get()
         .insert_header(("connection", "upgrade"))
@@ -147,6 +120,40 @@ async fn finished_command_continues_with_history_and_tools_then_drains_its_trigg
             desk_agent_data_store::datetime::from_database(now).unwrap(),
         )
         .unwrap();
+    (connections, host)
+}
+
+#[actix_web::test]
+async fn finished_command_continues_with_history_and_tools_then_drains_its_trigger() {
+    let directory = tempfile::tempdir().unwrap();
+    let database_url = format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("continuation.db").display()
+    );
+    let db = crate::config::test_support::Database::connect(database_url)
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    crate::ai_agent_gate::enable_test_host();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    crate::model_provider::save(
+        &db,
+        crate::model_provider::ModelProviderConfig {
+            wire_protocol: Some(
+                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+            ),
+            model: Some("continuation-model".into()),
+            base_url: Some(format!("http://{address}")),
+            api_key: Some("test-only".into()),
+            max_context_bytes: Some(131_072),
+            runtime_max_output_tokens: 4096,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (connections, host) = connected_host().await;
     let sse = |text: &str| {
         format!(
             "data: {}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n",
@@ -269,5 +276,272 @@ async fn finished_command_continues_with_history_and_tools_then_drains_its_trigg
             .unwrap()
             .message_id,
         "input-first"
+    );
+}
+
+/// A database with the provider pointing at `address`, whose conversation
+/// ran one owner turn that left a command running, answered by the fake gateway.
+async fn seeded_conversation(
+    path: &std::path::Path,
+    listener: std::sync::Arc<tokio::net::TcpListener>,
+    connections: &web::Data<SharedConnectionMap>,
+    host: &str,
+) -> DatabaseConnection {
+    let db = crate::config::test_support::Database::connect(format!(
+        "sqlite://{}?mode=rwc",
+        path.display()
+    ))
+    .await
+    .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    crate::model_provider::save(
+        &db,
+        crate::model_provider::ModelProviderConfig {
+            wire_protocol: Some(
+                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+            ),
+            model: Some("continuation-model".into()),
+            base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            api_key: Some("test-only".into()),
+            max_context_bytes: Some(131_072),
+            runtime_max_output_tokens: 4096,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let reply = sse("The command is running.");
+    let first = actix_web::rt::spawn(async move {
+        capture_openai_answer_with_title(listener.as_ref(), &reply).await
+    });
+    owner_turn(
+        &db,
+        connections,
+        host,
+        "input-first",
+        "Check the service, then report",
+    )
+    .await;
+    tokio::time::timeout(MODEL_IO_TIMEOUT, first)
+        .await
+        .unwrap()
+        .unwrap();
+    db
+}
+
+fn sse(text: &str) -> String {
+    format!(
+        "data: {}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n",
+        serde_json::json!({"choices":[{"delta":{"content":text}}]})
+    )
+}
+
+async fn owner_turn(
+    db: &DatabaseConnection,
+    connections: &web::Data<SharedConnectionMap>,
+    host: &str,
+    id: &str,
+    question: &str,
+) {
+    tokio::time::timeout(
+        SCENARIO_TIMEOUT,
+        run_turn_inner(
+            connections.clone(),
+            db.clone(),
+            format!("transport-{id}"),
+            "controller".into(),
+            host.into(),
+            crate::control_authorizer::SINGLE_ACCOUNT_USER_ID,
+            "device".into(),
+            AiAgentAsk {
+                client_timezone: "UTC".into(),
+                question: question.into(),
+                client_message_id: id.into(),
+                conversation_id: Some(CONVERSATION.into()),
+                ..Default::default()
+            },
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+}
+
+/// Write A's late command result into the conversation as the publisher does.
+async fn deliver_late_result(db: &DatabaseConnection) -> PersistedAgentSession {
+    let conversation_id = crate::entity::agent_session::Entity::find()
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap()
+        .conversation_id;
+    let session = stored(db, &conversation_id).await;
+    let user =
+        desk_diagnose_core::permission_resume::latest_user_requirement(&session.conversation)
+            .unwrap();
+    let envelope = desk_diagnose_core::model_message_labels::named_envelope(
+        &desk_diagnose_core::model_content::ModelContent::builder()
+            .unverified(&desk_diagnose_core::model_content::Unverified::new(
+                "late-result-marker",
+            ))
+            .build(),
+        user.data_envelope.as_ref(),
+        "signal-exec:task:done",
+        "exec_command",
+        false,
+    )
+    .unwrap();
+    crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
+        .with_client_metadata(
+            session.client_conversation_id.clone(),
+            AgentSessionSurface::AiAgent,
+        )
+        .deliver_work_completion_with_envelope(
+            &conversation_id,
+            1,
+            desk_diagnose_core::session::WorkKind::AgentExec,
+            "signal-exec:task:done",
+            "generation",
+            "call-wait",
+            "task",
+            "late-result-marker",
+            envelope,
+            desk_diagnose_core::seam::ToolOutputFormat::Text,
+            None,
+            &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+        )
+        .await
+        .unwrap();
+    stored(db, &conversation_id).await
+}
+
+/// What a continuation sends about a late command result is what the owner
+/// would send on their own next turn: from the same conversation and
+/// destination, the continuation's final request carries no message the
+/// owner's next request lacks, and both carry the result unchanged.
+#[actix_web::test]
+async fn a_continuation_sends_nothing_beyond_the_owners_next_turn() {
+    let directory = tempfile::tempdir().unwrap();
+    crate::ai_agent_gate::enable_test_host();
+    let listener = std::sync::Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+    let (connections, host) = connected_host().await;
+    let continued_db = seeded_conversation(
+        &directory.path().join("continued.db"),
+        listener.clone(),
+        &connections,
+        &host,
+    )
+    .await;
+    let owner_db = seeded_conversation(
+        &directory.path().join("owner.db"),
+        listener.clone(),
+        &connections,
+        &host,
+    )
+    .await;
+    // The owner's side writes the same result without a continuation.
+    crate::automation_policy::set_auto_trigger_for_test(&owner_db, false).await;
+    let continued = deliver_late_result(&continued_db).await;
+    assert_eq!(continued.pending_auto_triggers.len(), 1);
+    assert!(
+        deliver_late_result(&owner_db)
+            .await
+            .pending_auto_triggers
+            .is_empty()
+    );
+
+    let capture_listener = listener.clone();
+    let capture = actix_web::rt::spawn(async move {
+        capture_one_openai_request_with_sse(capture_listener.as_ref(), &sse("Continued.")).await
+    });
+    tokio::time::timeout(
+        SCENARIO_TIMEOUT,
+        resume_after_work_completion(
+            connections.clone(),
+            continued_db.clone(),
+            host.clone(),
+            continued,
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let continuation: serde_json::Value = serde_json::from_slice(
+        &tokio::time::timeout(MODEL_IO_TIMEOUT, capture)
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let capture_listener = listener.clone();
+    let capture = actix_web::rt::spawn(async move {
+        capture_one_openai_request_with_sse(capture_listener.as_ref(), &sse("Reported.")).await
+    });
+    owner_turn(
+        &owner_db,
+        &connections,
+        &host,
+        "input-next",
+        "What did it print?",
+    )
+    .await;
+    let owner: serde_json::Value = serde_json::from_slice(
+        &tokio::time::timeout(MODEL_IO_TIMEOUT, capture)
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let messages = |request: &serde_json::Value| {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] != "system")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let continuation = messages(&continuation);
+    let owner = messages(&owner);
+    for request in [&continuation, &owner] {
+        assert_eq!(
+            request
+                .iter()
+                .filter(|message| message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("late-result-marker")))
+                .count(),
+            1,
+            "{request:#?}"
+        );
+    }
+    // Beyond the owner's request the continuation adds only the server's
+    // control event, which replays an owner message the owner's request
+    // carries itself.
+    let extra = continuation
+        .iter()
+        .filter(|message| !owner.contains(message))
+        .collect::<Vec<_>>();
+    let [event] = extra.as_slice() else {
+        panic!("{extra:#?}")
+    };
+    let event = event["content"].as_str().unwrap();
+    assert!(
+        event.starts_with("AUTOMATIC SERVER CONTROL EVENT"),
+        "{event}"
+    );
+    let replayed = event
+        .split_once("<original_user_requirement>\n")
+        .and_then(|(_, rest)| rest.split_once("\n</original_user_requirement>"))
+        .unwrap()
+        .0;
+    assert!(
+        owner
+            .iter()
+            .any(|message| message["role"] == "user" && message["content"] == replayed),
+        "{replayed}"
     );
 }
