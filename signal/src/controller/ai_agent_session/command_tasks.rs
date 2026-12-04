@@ -144,6 +144,7 @@ pub(crate) async fn background_services(
             device_name,
             command,
             dispatched_at: row.created_at.to_rfc3339(),
+            stop_requested: row.cancel_requested_at.is_some(),
         });
     }
     Ok(services)
@@ -297,6 +298,11 @@ mod tests {
                 .unwrap();
             let mut active: task::ActiveModel = row.into();
             active.status = Set(status.into());
+            // A stop requested while the device is offline keeps the service
+            // listed, marked.
+            if id == "child-service" {
+                active.cancel_requested_at = Set(Some(now));
+            }
             if background {
                 active.run_mode = Set(crate::agent_exec_store::RUN_MODE_BACKGROUND.into());
             }
@@ -340,6 +346,13 @@ mod tests {
             .created_at
             .to_rfc3339();
         assert_eq!(services[0].dispatched_at, dispatched);
+        assert_eq!(
+            services
+                .iter()
+                .map(|service| service.stop_requested)
+                .collect::<Vec<_>>(),
+            vec![false, true]
+        );
         // The command DTO carries the run mode and dispatch time too.
         let commands = list(&db, "main").await.unwrap();
         let service = commands

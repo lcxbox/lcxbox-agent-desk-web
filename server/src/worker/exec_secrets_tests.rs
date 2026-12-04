@@ -449,3 +449,66 @@ fn a_value_split_across_reads_is_replaced_whole() {
         b"plain"
     );
 }
+
+/// Whatever the stream, every split into two reads gives exactly what the
+/// whole stream gives, and neither value shows: a short value that begins a
+/// longer one, and a value that sits inside a longer one, are decided only
+/// once the bytes that could complete the longer value have arrived.
+#[test]
+fn every_split_point_gives_the_whole_streams_replacement() {
+    let short = "hunter2-short";
+    let long = "hunter2-short-and-longer-secret";
+    let inner = "short-and";
+    let cases = [
+        (
+            secrets(&[(REF, short), (OTHER, long)]),
+            format!("a {long} b {short} c\n"),
+        ),
+        (
+            secrets(&[(REF, inner), (OTHER, long)]),
+            format!("x {long} y {inner}\n"),
+        ),
+        (
+            secrets(&[(REF, short), (OTHER, long)]),
+            format!("end {long}"),
+        ),
+    ];
+    for (values, stream) in cases {
+        let bytes = stream.as_bytes();
+        let whole = restore_placeholders(bytes.to_vec(), &values, false);
+        let whole_text = String::from_utf8(whole.clone()).unwrap();
+        for value in values.0.values() {
+            assert!(!whole_text.contains(value.as_str()), "{whole_text}");
+        }
+        for split in 0..=bytes.len() {
+            let mut held = Vec::new();
+            let mut out = restore_streaming(&mut held, &bytes[..split], &values, false);
+            let first = String::from_utf8_lossy(&out).into_owned();
+            out.extend(restore_streaming(
+                &mut held,
+                &bytes[split..],
+                &values,
+                false,
+            ));
+            out.extend(restore_streaming(&mut held, b"", &values, true));
+            assert_eq!(out, whole, "split at {split} of {stream:?}");
+            // Nothing passed on before the rest arrived names a part of the
+            // long value that the whole stream replaces.
+            assert!(!first.contains("hunter2"), "split at {split}: {first:?}");
+        }
+    }
+}
+
+/// An incomplete capture that ends where a longer value could still go on
+/// drops the undecided run, even when a shorter value completes inside it.
+#[test]
+fn an_incomplete_capture_drops_an_undecided_shorter_value() {
+    let values = secrets(&[(REF, "inner"), (OTHER, "prefix-inner-suffix")]);
+    let restored = String::from_utf8(restore_placeholders(
+        b"ok prefix-inner".to_vec(),
+        &values,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(restored, "ok ");
+}

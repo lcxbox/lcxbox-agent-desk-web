@@ -801,7 +801,7 @@ mod tests {
     }
 
     /// A settled command answers `read_task_output` from its stored result:
-    /// the end of each stream on a character boundary, with its totals.
+    /// the end of each stream from a line start, with its totals.
     #[test]
     fn a_stored_result_answers_with_the_end_of_each_stream() {
         use crate::wait_tools::stored_output_tail;
@@ -820,7 +820,7 @@ mod tests {
             }))
         };
         let split = output(ExecOutputStreams::Split {
-            stdout: "abc→def".into(),
+            stdout: "abc→\ndef".into(),
             stderr: "warn".into(),
             stdout_truncated: false,
             stderr_truncated: true,
@@ -828,7 +828,7 @@ mod tests {
             stderr_total_bytes: 12,
         });
         let tail = stored_output_tail(Some(&split), "", 4);
-        // `→` is three bytes and does not fit before `def`.
+        // The cut lands inside the first line, which is left out whole.
         assert_eq!(tail.stdout, "def");
         assert!(tail.stdout_truncated);
         assert_eq!(tail.stderr, "warn");

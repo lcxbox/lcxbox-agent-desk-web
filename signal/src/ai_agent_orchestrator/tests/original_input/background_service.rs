@@ -330,6 +330,16 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
         read.output.content.len() as u64
     );
 
+    // A running answer without a tail (the worker did not answer in time)
+    // is not an empty output: the model is told to read again.
+    let (read, _) = tokio::join!(
+        tools.read_task_output(&host.session, &task.exec_request_id, 1024),
+        answer_control(&host, &mut device, ExecState::Running, None, None)
+    );
+    let error = read.unwrap_err();
+    assert!(error.retryable && error.safe_for_model, "{error:?}");
+    assert!(error.message.contains("read it again"), "{error:?}");
+
     // Another model cannot read it.
     let other = desk_agent_protocol::data_lineage::DestinationIdentity::Model {
         connection_id: "another-gateway".into(),
@@ -347,7 +357,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
     // The device reports the command finished without its result; the host
     // asks its state, settles the stored result and answers with its tail.
     let (read, ()) = tokio::join!(
-        tools.read_task_output(&host.session, &task.exec_request_id, 6),
+        tools.read_task_output(&host.session, &task.exec_request_id, 8),
         async {
             answer_control(&host, &mut device, ExecState::Terminal, None, None).await;
             assert_eq!(
@@ -355,7 +365,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
                     &host,
                     &mut device,
                     ExecState::Terminal,
-                    Some(exec_output("server stopped")),
+                    Some(exec_output("server\nstopped")),
                     None,
                 )
                 .await,
@@ -365,7 +375,8 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
     );
     let content: serde_json::Value = serde_json::from_str(&read.unwrap().output.content).unwrap();
     assert_eq!(content["status"], "exited");
-    assert_eq!(content["stdout"], "topped");
+    // The stored tail is cut at a line start.
+    assert_eq!(content["stdout"], "stopped");
     assert_eq!(content["stdout_truncated"], true);
     assert_eq!(
         task_of(&host).await.status,

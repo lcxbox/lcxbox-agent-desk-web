@@ -66,14 +66,14 @@ fn chunking_never_changes_what_is_published() {
     let whole = ExecOutputBuffer::new(secrets());
     whole.push(OutputStream::Stdout, &bytes);
     let whole_running = whole.tail(TAIL_BYTES);
-    whole.finish(OutputStream::Stdout);
+    whole.finish(OutputStream::Stdout, true);
     let whole_final = whole.tail(TAIL_BYTES);
 
     for sizes in [&[1usize][..], &[3, 7, 2], &[16, 1, 64], &[5000]] {
         let split = ExecOutputBuffer::new(secrets());
         feed_in(&split, &bytes, sizes);
         assert_eq!(split.tail(TAIL_BYTES), whole_running, "{sizes:?}");
-        split.finish(OutputStream::Stdout);
+        split.finish(OutputStream::Stdout, true);
         assert_eq!(split.tail(TAIL_BYTES), whole_final, "{sizes:?}");
     }
 
@@ -138,7 +138,7 @@ fn an_open_json_record_is_held_until_it_closes() {
     // A record that never closes is omitted at the end of the stream.
     let open = ExecOutputBuffer::new(SecretValues::default());
     open.push(OutputStream::Stderr, b"[\"a\",\n\"b\"");
-    open.finish(OutputStream::Stderr);
+    open.finish(OutputStream::Stderr, true);
     assert_eq!(open.tail(TAIL_BYTES).stderr, OMITTED_OPEN_RECORD);
 }
 
@@ -177,9 +177,9 @@ fn an_overlong_line_is_omitted() {
 }
 
 /// Only the last [`TAIL_BYTES`] stay, the raw total counts everything, and a
-/// cut never splits a multi-byte character.
+/// cut keeps whole lines only, so it never splits a multi-byte character.
 #[test]
-fn the_tail_is_bounded_and_cut_at_character_boundaries() {
+fn the_tail_is_bounded_and_cut_at_line_starts() {
     let buffer = ExecOutputBuffer::new(SecretValues::default());
     let line = "\u{4e2d}\u{6587}\u{65e5}\u{5fd7}0123456789\n";
     let mut written = 0u64;
@@ -188,15 +188,60 @@ fn the_tail_is_bounded_and_cut_at_character_boundaries() {
         written += line.len() as u64;
     }
     let tail = buffer.tail(TAIL_BYTES);
-    assert!(tail.stdout.len() <= TAIL_BYTES);
+    assert!(tail.stdout.len() <= TAIL_BYTES && tail.stdout.len() + line.len() > TAIL_BYTES);
+    assert!(tail.stdout.starts_with(line));
     assert!(tail.stdout_truncated);
     assert_eq!(tail.stdout_total_bytes, written);
     assert_eq!(tail.stderr_total_bytes, 0);
     for max in [1, 2, 3, 4, 5, 100, 1001] {
         let small = buffer.tail(max);
-        assert!(small.stdout.len() <= max && small.stdout.len() + 3 >= max);
+        assert!(small.stdout.len() <= max && small.stdout.len() + line.len() > max);
+        assert_eq!(small.stdout, line.repeat(max / line.len()));
         assert!(small.stdout_truncated);
         assert!(tail.stdout.ends_with(&small.stdout));
+    }
+}
+
+/// A host redacts a field by its name on the same line. A cut that leaves
+/// out a line's start would publish the field's value without its name, so
+/// a cut tail, a snapshot or the final result alike, drops the cut line.
+#[test]
+fn a_cut_tail_never_keeps_a_value_without_its_field_name() {
+    let buffer = ExecOutputBuffer::new(SecretValues::default());
+    let value = "VALUE-0123456789abcdef";
+    buffer.push(
+        OutputStream::Stdout,
+        format!("deploy_field={value}\nnext\n").as_bytes(),
+    );
+    buffer.finish(OutputStream::Stdout, true);
+    let whole = buffer.tail(TAIL_BYTES).stdout;
+    assert!(whole.contains(&format!("deploy_field={value}")), "{whole}");
+    for max in 1..whole.len() {
+        let cut = buffer.tail(max);
+        assert!(cut.stdout_truncated);
+        assert!(
+            cut.stdout.is_empty() || whole.ends_with(&cut.stdout),
+            "{max}: {:?}",
+            cut.stdout
+        );
+        assert!(!cut.stdout.contains("VALUE"), "{max}: {:?}", cut.stdout);
+    }
+}
+
+/// Reading that stops before EOF (a read error, or the drain deadline after
+/// the command exited) drops the held bytes that may begin a known value;
+/// EOF releases them as the command wrote them.
+#[test]
+fn an_interrupted_stream_drops_a_held_value_prefix() {
+    let prefix = &known_value()[..10];
+    for (eof, expected) in [
+        (false, "line\n".to_owned()),
+        (true, format!("line\n{prefix}")),
+    ] {
+        let buffer = ExecOutputBuffer::new(secrets());
+        buffer.push(OutputStream::Stderr, format!("line\n{prefix}").as_bytes());
+        buffer.finish(OutputStream::Stderr, eof);
+        assert_eq!(buffer.tail(TAIL_BYTES).stderr, expected, "eof={eof}");
     }
 }
 
@@ -212,10 +257,42 @@ fn labels_stay_bounded_and_the_hit_count_is_exact() {
             format!("request {index} password=hunter{index}\n").as_bytes(),
         );
     }
-    buffer.finish(OutputStream::Stdout);
+    buffer.finish(OutputStream::Stdout, true);
     assert_eq!(buffer.redaction_hits(), lines);
     let tail = buffer.tail(4096);
     let kinds = placeholder_kinds(&tail.stdout);
     assert!(!kinds.is_empty() && kinds.len() < 200, "{}", kinds.len());
     assert!(kinds.iter().all(|kind| kind == "password"));
+}
+
+/// A line or a JSON record just past the limit is omitted however its last
+/// bytes and its line break are split into reads.
+#[test]
+fn the_length_limit_does_not_depend_on_reads() {
+    let line = format!("{}\nnext\n", "x".repeat(PENDING_BYTES + 1));
+    let mut record = String::from("{\"items\": [\n");
+    while record.len() < PENDING_BYTES - 8 {
+        record.push_str("  \"filler\",\n");
+    }
+    record.push_str(&format!("  \"{}\"]}}\nnext\n", "y".repeat(16)));
+    // An omitted record's own line break still follows its omission.
+    for (bytes, expected) in [
+        (line, format!("{OMITTED_LONG_LINE}next\n")),
+        (record, format!("{OMITTED_LONG_RECORD}\nnext\n")),
+    ] {
+        let bytes = bytes.as_bytes();
+        let end = bytes.len() - "next\n".len();
+        for split in end - 40..end {
+            for tail in [&[1usize][..], &[2], &[64]] {
+                let buffer = ExecOutputBuffer::new(SecretValues::default());
+                buffer.push(OutputStream::Stdout, &bytes[..split]);
+                feed_in(&buffer, &bytes[split..], tail);
+                assert_eq!(
+                    buffer.tail(TAIL_BYTES).stdout,
+                    expected,
+                    "split at {split} then reads of {tail:?}"
+                );
+            }
+        }
+    }
 }

@@ -434,3 +434,181 @@ async fn a_scheduled_turn_refuses_a_background_command_before_dispatch() {
         assert!(saved.unclosed_tool_call_ids().is_empty());
     }
 }
+
+/// A conversation whose only command has finished and been delivered: no
+/// task is tracked any more, the conversation still names it.
+fn settled_session() -> MemSession {
+    let mut s = PersistedAgentSession::new(
+        "conv",
+        "actor",
+        "device",
+        1,
+        exec_scope(),
+        "2026-06-20T00:00:00Z",
+    );
+    s.conversation.push(ChatMessage::agent_tool_calls(
+        "start",
+        "",
+        vec![ToolCallRef {
+            id: "c0".into(),
+            name: "exec_command".into(),
+            arguments_json: r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#
+                .into(),
+        }],
+    ));
+    s.conversation.push(ChatMessage::background_task_running(
+        "started",
+        "c0",
+        "exec_service",
+        ExecRunMode::Background,
+    ));
+    s.conversation
+        .push(ChatMessage::text("done", ChatRole::Assistant, "it exited"));
+    MemSession {
+        inner: RefCell::new(Some(s)),
+        ..Default::default()
+    }
+}
+
+/// After the last command exited, the next turn can still find and call
+/// `read_task_output` for its final output; nothing is left to stop.
+#[tokio::test]
+async fn the_next_turn_reads_the_output_of_a_finished_command() {
+    let sess = settled_session();
+    let tail = desk_agent_protocol::exec_lifecycle::ExecOutputTail {
+        stdout: "Error: port 5173 is in use\n".into(),
+        stdout_total_bytes: 27,
+        ..Default::default()
+    };
+    let content = crate::wait_tools::task_output_content(
+        "exec_service",
+        crate::wait_tools::TaskOutputStatus::Exited,
+        &tail,
+    );
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args(
+                    "r1",
+                    "read_task_output",
+                    r#"{"background_task_id":"exec_service"}"#,
+                ),
+                answer("the port was taken"),
+            ]
+            .into(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools(vec![]);
+    scripted
+        .task_outputs
+        .borrow_mut()
+        .push_back(crate::seam::TaskOutputRead {
+            output: output(&content),
+            data_envelope: None,
+        });
+    let reg = registry();
+    let clock = || "t".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "why did it stop?"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let first = advertised(&model, 0);
+    assert!(first.contains(&"read_task_output".to_string()), "{first:?}");
+    assert!(!first.contains(&"stop_task".to_string()), "{first:?}");
+    assert_eq!(
+        *scripted.task_calls.borrow(),
+        vec![(
+            "read_task_output".into(),
+            "exec_service".into(),
+            crate::wait_tools::DEFAULT_TASK_OUTPUT_BYTES
+        )]
+    );
+    let saved = sess.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    assert_eq!(result(saved, "r1").text, content);
+    assert_eq!(result(saved, "r1").tool_ok, Some(true));
+}
+
+/// The largest read the tool accepts, two full tails full of terminal color
+/// codes, is still delivered as the call's result, with its newest lines.
+#[tokio::test]
+async fn the_largest_read_is_delivered_whole_lines_first() {
+    let sess = seeded(vec![]);
+    let line = "\u{1b}[32mGET /api 200\u{1b}[0m \"ok\"\n";
+    let max = desk_agent_protocol::exec_lifecycle::MAX_READ_OUTPUT_BYTES as usize;
+    let full = |last: &str| {
+        let mut text = line.repeat((max - last.len()) / line.len());
+        text.push_str(last);
+        text
+    };
+    let tail = desk_agent_protocol::exec_lifecycle::ExecOutputTail {
+        stdout: full("stdout end\n"),
+        stderr: full("stderr end\n"),
+        stdout_total_bytes: 1 << 20,
+        stderr_total_bytes: 1 << 20,
+        stdout_truncated: true,
+        stderr_truncated: true,
+    };
+    let content = crate::wait_tools::task_output_content(
+        "exec_service",
+        crate::wait_tools::TaskOutputStatus::Running,
+        &tail,
+    );
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args(
+                    "r1",
+                    "read_task_output",
+                    r#"{"background_task_id":"exec_service","max_bytes":32768}"#,
+                ),
+                answer("serving"),
+            ]
+            .into(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools(vec![]);
+    scripted
+        .task_outputs
+        .borrow_mut()
+        .push_back(crate::seam::TaskOutputRead {
+            output: ToolRunOutput {
+                format: crate::seam::ToolOutputFormat::Json,
+                content: content.clone(),
+                image_data_url: None,
+                document_preview: None,
+            },
+            data_envelope: None,
+        });
+    let reg = registry();
+    let clock = || "t".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "show the logs"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let saved = sess.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    let recorded = result(saved, "r1");
+    assert_eq!(recorded.tool_ok, Some(true), "{}", recorded.text);
+    let value: serde_json::Value = serde_json::from_str(&recorded.text).unwrap();
+    for (stream, end) in [("stdout", "stdout end\n"), ("stderr", "stderr end\n")] {
+        let text = value[stream].as_str().unwrap();
+        assert!(text.ends_with(end), "{stream}");
+        assert!(text.starts_with(line), "{stream} starts mid-line");
+        assert!(text.len() > 4096, "{stream} kept {} bytes", text.len());
+        assert_eq!(value[format!("{stream}_truncated")], true);
+    }
+    assert_eq!(value["stdout_total_bytes"], 1 << 20);
+}

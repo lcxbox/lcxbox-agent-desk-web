@@ -9,7 +9,7 @@ vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(module => m
 const service: BackgroundServiceDto = { taskId: 'exec-1', executionGeneration: 'generation-1', sessionId: 'child-session',
     navigationSessionId: 'main-session', navigationConversationId: 'chat-main', navigationDeviceId: 'device-1',
     workbenchId: null, deviceId: 'device-1', deviceName: 'build box', command: 'npm run dev',
-    dispatchedAt: new Date(Date.now() - 65_000).toISOString() };
+    dispatchedAt: new Date(Date.now() - 65_000).toISOString(), stopRequested: false };
 const ok = (data: unknown) => ({ ok: true, json: async () => ({ success: true, code: 0, data }) });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -51,6 +51,23 @@ describe('running background services', () => {
         expect(JSON.parse((stop[1] as RequestInit).body as string)).toEqual({ connection: '', session: 'child-session',
             exec_request_id: 'exec-1', execution_generation: 'generation-1' });
         expect(screen.getByText('python3 server.py')).toBeInTheDocument();
+    });
+
+    it('keeps a service whose stop its offline device has not confirmed, marked as stopping', async () => {
+        let stopped = false;
+        const fetchMock = vi.fn(async (url: string) => {
+            if (url.endsWith('/command/cancel')) { stopped = true; return ok(true); }
+            return ok([{ ...service, stopRequested: stopped }]);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        render(<MemoryRouter><AgentBackgroundServices /></MemoryRouter>);
+        fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+        expect(await screen.findByText('Cancelling')).toBeInTheDocument();
+        await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/background-services'))).toHaveLength(2));
+        expect(screen.getByText('npm run dev')).toBeInTheDocument();
+        expect(screen.getByText('Cancelling')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/command/cancel'))).toHaveLength(1);
     });
 
     it('keeps the service and reports a refused stop', async () => {

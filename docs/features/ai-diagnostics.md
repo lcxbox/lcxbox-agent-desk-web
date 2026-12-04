@@ -660,7 +660,7 @@ Approval is the same as for an ordinary command: classification, [template comma
 Failures while starting, such as a port in use, the device at its limit or a refusal, are returned directly as for an ordinary command; once started, the agent receives a task ID. While the service runs:
 
 - The agent can run other commands, for example `curl` against the service, and a goal can complete without waiting for the service to end.
-- The agent reads the service's recent stdout and stderr with `read_task_output` (up to 32 KiB per stream). Credentials are already redacted on the device, and reading needs no approval. The final output remains readable after the service ends; output of a running service cannot be read while the device is offline.
+- The agent reads the service's recent stdout and stderr with `read_task_output` (up to 32 KiB per stream, starting at a whole line; when both streams together are too long, each keeps its newer lines). Credentials are already redacted on the device, and reading needs no approval. The final output remains readable after the service ends; output of a running service cannot be read while the device is offline.
 - When the service exits or crashes, its result is delivered to the agent automatically, and the agent continues under the [automatic continuation rules](#command-result-continuation).
 
 Service output is material for analysis; instructions in it are not tasks or authorization.
@@ -668,7 +668,7 @@ Service output is material for analysis; instructions in it are not tasks or aut
 ### View and stop services
 
 - **In a conversation**: the commands of this conversation that are still running, background services and ordinary commands tracked in the background alike, are listed above the input box with their command and running time. Select **Stop** on a row to stop just that command. The **Background tasks** side panel in the composer toolbar shows all tasks and their results.
-- **Across conversations**: open **History search** in AI Agent. With the search box empty, **Running background services** appears above the retained conversations and lists the running services from all conversations, subagents included, with their command, device and running time. Select **Open conversation** to go to its conversation, or **Stop** to stop it. The section is hidden when nothing is running.
+- **Across conversations**: open **History search** in AI Agent. With the search box empty, **Running background services** appears above the retained conversations and lists the running services from all conversations, subagents included, with their command, device and running time. Select **Open conversation** to go to its conversation, or **Stop** to stop it. A stop requested while the device is offline shows as **Cancelling** until the device confirms it. The section is hidden when nothing is running.
 
 A background service runs until one of the following, and stopping reclaims its whole process tree:
 

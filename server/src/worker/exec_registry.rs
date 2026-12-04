@@ -559,7 +559,7 @@ mod tests {
     }
 
     /// Output is readable only while its execution is registered, and the
-    /// read is capped at the protocol maximum.
+    /// read is capped at the protocol maximum, in whole lines.
     #[test]
     fn background_output_is_readable_while_registered() {
         let registry = ExecRegistry::new();
@@ -572,10 +572,9 @@ mod tests {
             let (_cancel, _guard) = registry.register("gen-bg");
             registry.attach_output("gen-bg", output);
             let tail = registry.read_output("gen-bg", u32::MAX).expect("readable");
-            assert_eq!(
-                tail.stdout.len(),
-                desk_agent_protocol::exec_lifecycle::MAX_READ_OUTPUT_BYTES as usize
-            );
+            // As many whole lines as fit in the protocol maximum.
+            let max = desk_agent_protocol::exec_lifecycle::MAX_READ_OUTPUT_BYTES as usize;
+            assert_eq!(tail.stdout, "0123456789\n".repeat(max / 11));
             assert_eq!(tail.stdout_total_bytes, 44_000);
             assert!(registry.read_output("gen-other", 10).is_none());
         }

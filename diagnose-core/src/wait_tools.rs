@@ -266,6 +266,21 @@ pub fn parse_stop_task(call: &ToolCall) -> Result<String, AgentError> {
     )
 }
 
+/// `read_task_output` stays offered after the conversation's last command
+/// task has finished, while the conversation still names a task by its start
+/// receipt or result: the runtime answers from its durable record of that
+/// task. Stopping needs a task that is still tracked.
+pub(crate) fn reads_finished_task(
+    tool: &RegisteredTool,
+    session: &crate::session::PersistedAgentSession,
+) -> bool {
+    tool.name() == READ_TASK_OUTPUT_TOOL_NAME
+        && session
+            .conversation
+            .iter()
+            .any(|message| message.background_task_id.is_some())
+}
+
 /// Whether a command task is still running when its output is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskOutputStatus {
@@ -275,25 +290,68 @@ pub enum TaskOutputStatus {
 
 /// The model-facing `read_task_output` result both runtimes return, so the
 /// two hosts answer in one shape.
+///
+/// The answer is one JSON result, which may not exceed
+/// [`MAX_JSON_BYTES`](crate::conversation_attachment::MAX_JSON_BYTES). Two
+/// full tails, or escaping (a terminal color code takes six bytes), can pass
+/// it; the longer stream then keeps fewer whole lines until the answer fits.
 pub fn task_output_content(
     background_task_id: &str,
     status: TaskOutputStatus,
     tail: &ExecOutputTail,
 ) -> String {
-    json!({
-        "background_task_id": background_task_id,
-        "status": match status {
-            TaskOutputStatus::Running => "running",
-            TaskOutputStatus::Exited => "exited",
-        },
-        "stdout": tail.stdout,
-        "stderr": tail.stderr,
-        "stdout_total_bytes": tail.stdout_total_bytes,
-        "stderr_total_bytes": tail.stderr_total_bytes,
-        "stdout_truncated": tail.stdout_truncated,
-        "stderr_truncated": tail.stderr_truncated,
+    let mut tail = tail.clone();
+    loop {
+        let content = json!({
+            "background_task_id": background_task_id,
+            "status": match status {
+                TaskOutputStatus::Running => "running",
+                TaskOutputStatus::Exited => "exited",
+            },
+            "stdout": tail.stdout,
+            "stderr": tail.stderr,
+            "stdout_total_bytes": tail.stdout_total_bytes,
+            "stderr_total_bytes": tail.stderr_total_bytes,
+            "stdout_truncated": tail.stdout_truncated,
+            "stderr_truncated": tail.stderr_truncated,
+        })
+        .to_string();
+        if content.len() <= crate::conversation_attachment::MAX_JSON_BYTES {
+            return content;
+        }
+        let (text, truncated) = if tail.stdout.len() >= tail.stderr.len() {
+            (&mut tail.stdout, &mut tail.stdout_truncated)
+        } else {
+            (&mut tail.stderr, &mut tail.stderr_truncated)
+        };
+        *text = line_tail(text, text.len() / 2).0.to_owned();
+        *truncated = true;
+    }
+}
+
+/// The tail a device's read answer carries for a task in `status`. An
+/// answer without one is not an empty output, so it is not shown as zero
+/// bytes: the worker did not answer in time, or the task left its slot before
+/// the host stored its result. Both pass, and the model is told to read again.
+pub fn answered_tail(
+    tail: Option<ExecOutputTail>,
+    status: TaskOutputStatus,
+) -> Result<ExecOutputTail, AgentError> {
+    tail.ok_or_else(|| AgentError {
+        kind: AgentErrorKind::SessionUnavailable,
+        message: match status {
+            TaskOutputStatus::Running => {
+                "the task is running, but its output could not be read just now; read it again shortly"
+            }
+            TaskOutputStatus::Exited => {
+                "the task has exited, but its final output is not stored yet; read it again shortly"
+            }
+        }
+        .into(),
+        retryable: true,
+        safe_for_model: true,
+        error_code: None,
     })
-    .to_string()
 }
 
 /// The `stop_task` result when the task has not settled within the stop wait.
@@ -319,7 +377,7 @@ pub fn stored_output_tail(
     use desk_agent_protocol::{AgentOutcome, ExecOutputStreams, OperationOutput};
     let limit = max_bytes.min(MAX_READ_OUTPUT_BYTES) as usize;
     let tail = |text: &str, truncated: bool| {
-        let (kept, cut) = text_tail(text, limit);
+        let (kept, cut) = line_tail(text, limit);
         (kept.to_string(), truncated || cut)
     };
     let mut result = ExecOutputTail::default();
@@ -354,16 +412,24 @@ pub fn stored_output_tail(
     result
 }
 
-/// The last at most `limit` bytes of `text`, starting on a character
-/// boundary, and whether anything before them was left out.
-fn text_tail(text: &str, limit: usize) -> (&str, bool) {
+/// The last at most `limit` bytes of `text` that begin a line, and whether
+/// anything before them was left out. A cut never keeps the end of a line
+/// whose start it left out: the host's own redaction rules read one line at
+/// a time, and a line without its start, such as a value without its field
+/// name, would no longer be recognized.
+pub fn line_tail(text: &str, limit: usize) -> (&str, bool) {
     if text.len() <= limit {
         return (text, false);
     }
-    let mut start = text.len() - limit;
-    while !text.is_char_boundary(start) {
-        start += 1;
-    }
+    let cut = text.len() - limit;
+    let start = if text.as_bytes()[cut - 1] == b'\n' {
+        cut
+    } else {
+        text.as_bytes()[cut..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(text.len(), |at| cut + at + 1)
+    };
     (&text[start..], true)
 }
 
@@ -611,6 +677,45 @@ mod tests {
             serde_json::from_str(&stop_requested_content("exec_1")).unwrap();
         assert_eq!(stop["status"], "stop_requested");
         assert_eq!(stop["completion_delivery"], "automatic");
+    }
+
+    /// A cut tail starts at a line: the stored result a finished task is read
+    /// from never shows a value whose field name was cut away.
+    #[test]
+    fn a_cut_tail_keeps_whole_lines_only() {
+        assert_eq!(line_tail("field=VALUE\nnext\n", 10), ("next\n", true));
+        assert_eq!(line_tail("a\nb\n", 2), ("b\n", true));
+        assert_eq!(line_tail("\u{4e2d}field=VALUE", 8), ("", true));
+        assert_eq!(line_tail("abc\n", 4), ("abc\n", false));
+    }
+
+    /// Two full tails of escaped text pass the JSON result limit; the answer
+    /// keeps the newest whole lines of each stream and passes it.
+    #[test]
+    fn the_largest_answer_fits_one_json_result() {
+        let line = "\u{1b}[32mGET /api 200\u{1b}[0m \"ok\"\n";
+        let full = line.repeat(MAX_READ_OUTPUT_BYTES as usize / line.len());
+        let tail = ExecOutputTail {
+            stdout: full.clone(),
+            stderr: full.clone(),
+            stdout_total_bytes: 1 << 20,
+            stderr_total_bytes: 1 << 20,
+            stdout_truncated: false,
+            stderr_truncated: false,
+        };
+        let content = task_output_content("exec_1", TaskOutputStatus::Running, &tail);
+        crate::conversation_attachment::prepare_text(
+            crate::conversation_attachment::ContentKind::Json,
+            content.clone(),
+        )
+        .expect("the answer fits one JSON result");
+        let value: serde_json::Value = serde_json::from_str(&content).unwrap();
+        for stream in ["stdout", "stderr"] {
+            let text = value[stream].as_str().unwrap();
+            assert!(!text.is_empty() && full.ends_with(text) && text.starts_with(line));
+            assert_eq!(value[format!("{stream}_truncated")], true);
+        }
+        assert_eq!(value["stderr_total_bytes"], 1 << 20);
     }
 
     /// A populated call yields the requested task id.
