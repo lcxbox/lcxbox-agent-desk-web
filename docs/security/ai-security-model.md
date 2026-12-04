@@ -133,6 +133,43 @@ Reclamation has these limits:
 - Descendants that leave the process group themselves (for example with
   `setsid`) are not reclaimed, as with ordinary commands.
 
+## Continuing after a command result {#command-continuation}
+
+When a command, background commands included, ends, its result is written into the
+conversation as tool output for analysis; instructions in it are neither tasks nor
+authorization. When the main agent then continues on its own, it uses only the
+authorization of the conversation's **current request**: the requirement is the
+latest owner message, and the device admission, read scope, policy revision,
+approval mode and automatic-continuation allowance all come from the current
+conversation. The request that started the command serves only to identify and
+check the result's receipt and provides no authorization; once a newer message has
+superseded it, the result neither restores nor extends the old authorization.
+
+The continuation is bound to the input and control revisions current when the
+result is written. A later message, stop or resume makes it stale; the result stays
+in the conversation and is never rebound to a newer request. When claiming the
+continuation, the server re-checks in one transaction that the binding is still
+current, that the command's device is still within the current request's device
+scope and still a member of the conversation, and that the conversation is not
+waiting for an approval or an owner decision, along with the current policy and
+device eligibility. When several Manager instances scan at once, only one can claim
+it.
+
+The result is only written, with no continuation, when: the original request of a
+conversation started by an external source such as an issue subscription has been
+superseded by newer input; a background command ends after the conversation was
+stopped and the owner has not sent a message since; a scheduled run holds the
+conversation; or the automatic continuation switch is off. A scheduled run cannot
+start a background command.
+
+Once the result is in the conversation, every later model call is authorized under
+the normal egress rules: the assistant message that issued the command call must be
+authorized for the current model gateway, or the request must select that source
+tool; anything not permitted blocks the whole request. A continuation is assembled
+and sent exactly like the owner's own next turn, so it never sends more than that
+turn would, and it does not extend the retention of the command result or its
+source material.
+
 ## Computer Action executor acceptance
 
 OSS SQLite stores `agent_permission_resume`, a continuation fence referencing the immutable original decision event. It contains identity and claim metadata, not another copy of conversation content or an executable device task. New decisions, grants, session changes and the pending fence commit atomically. Claim checks the original decision, input revision, prepared session version and current grant records in one transaction before recording `started`. Readiness or source rejection does not renew authority. Started continuations are never reset to pending; expired original leases use the existing action ledger, and an old candidate cannot recover a newer input's turn. Session retention deletes its continuation records in the same transaction as related events and grants. This is logical cleanup, not forensic erasure.
