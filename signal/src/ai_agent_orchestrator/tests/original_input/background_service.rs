@@ -953,3 +953,63 @@ async fn an_active_wait_reports_an_unknown_command_under_its_own_identity() {
     );
     assert_eq!(original_call_id, host.call.id);
 }
+
+/// The command's device is removed and added again while an active wait
+/// polls: the re-added device is a new member, so the wait returns no result
+/// that settles afterwards.
+#[actix_web::test]
+async fn an_active_wait_rechecks_the_device_membership_before_returning_a_result() {
+    use desk_agent_data_store::device_roster::replace;
+    let _fixture = HOST_FIXTURE.lock().await;
+    let (host, mut device) = new_host_with(Parent::Current, foreground_call()).await;
+    let tools = host.tools(host.destination.clone());
+    let _ = dispatch(&host, &tools, &mut device, duplicate()).await;
+    crate::entity::agent_exec_task::Entity::update_many()
+        .col_expr(
+            crate::entity::agent_exec_task::Column::Status,
+            sea_orm::sea_query::Expr::value(crate::agent_exec_store::STATUS_RUNNING),
+        )
+        .exec(&host.db)
+        .await
+        .unwrap();
+    let task = task_of(&host).await;
+    let joined = replace(&host.db, "1", RUN, 0, vec![DEVICE.into()])
+        .await
+        .unwrap();
+    let mut later = host.session.clone();
+    later.input_revision += 1;
+    later.focus_epoch.input_revision = later.input_revision;
+    later.capability_disclosure.focus_input_revision = later.input_revision;
+    later
+        .bind_agent_input_targets(&[desk_diagnose_core::dynamic_run::AgentInputTarget {
+            reference: DEVICE.into(),
+            device_id: DEVICE.into(),
+            member_generation: joined.members.get(DEVICE).copied(),
+        }])
+        .unwrap();
+    let (outcome, ()) = tokio::join!(
+        tools.wait_for_task(&later, &task.exec_request_id, &task.execution_generation),
+        async {
+            // The wait has admitted the device and polls the running command.
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let removed = replace(&host.db, "1", RUN, joined.revision, vec![])
+                .await
+                .unwrap();
+            replace(&host.db, "1", RUN, removed.revision, vec![DEVICE.into()])
+                .await
+                .unwrap();
+            crate::agent_exec_store::SignalAgentExecStore::new(host.db.clone())
+                .finalize(
+                    &task.target_connection_id,
+                    &task.execution_generation,
+                    &EdgeExecDisposition::Executed {
+                        outcome: exec_output("finished"),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    );
+    let error = outcome.unwrap_err();
+    assert!(error.message.contains("outside"), "{}", error.message);
+}

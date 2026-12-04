@@ -2980,6 +2980,69 @@ impl PersistedAgentSession {
     /// under its own CAS.
     ///
     /// [`apply_completion`]: Self::apply_completion
+    /// The index of the result that `action`'s call `call_id` keeps and its
+    /// later results land on. A model may reuse a call id in a later turn,
+    /// so a command is located by its own durable result instead: its start
+    /// receipt naming the task while it runs, its persisted placeholder once
+    /// its outcome became unknown.
+    pub fn action_anchor(&self, action: &ActionIdentity, call_id: &str) -> Option<usize> {
+        if !self.execution_state.contains(action) {
+            return None;
+        }
+        let unknown_placeholder = match self.execution_state.execution(&action.execution_id) {
+            Some(ExecutionState::OutcomeUnknown {
+                placeholder_message_id,
+                ..
+            }) => Some(placeholder_message_id),
+            _ => None,
+        };
+        let located = |message: &ChatMessage| {
+            if action.kind != WorkKind::AgentExec {
+                return message.tool_call_id.as_deref() == Some(call_id);
+            }
+            match &unknown_placeholder {
+                Some(placeholder) => message.message_id == *placeholder,
+                None => {
+                    message.tool_call_id.as_deref() == Some(call_id)
+                        && message.background_task_id.as_deref()
+                            == Some(action.action_request_id.as_str())
+                }
+            }
+        };
+        let mut matches = self
+            .conversation
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| located(message));
+        let (index, message) = matches.next()?;
+        if matches.next().is_some()
+            || message.tool_call_id.as_deref() != Some(call_id)
+            || !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
+            || message
+                .background_task_id
+                .as_ref()
+                .is_some_and(|id| id != &action.action_request_id)
+            || unknown_placeholder.is_some_and(|placeholder| *placeholder != message.message_id)
+        {
+            return None;
+        }
+        Some(index)
+    }
+
+    /// The assistant message that issued `action`'s call `call_id`: the
+    /// nearest one before the call's own result (see [`Self::action_anchor`]).
+    pub fn action_issuing_message(
+        &self,
+        action: &ActionIdentity,
+        call_id: &str,
+    ) -> Option<&ChatMessage> {
+        let index = self.action_anchor(action, call_id)?;
+        self.conversation[..index].iter().rev().find(|message| {
+            message.role == ChatRole::Assistant
+                && message.tool_calls.iter().any(|call| call.id == call_id)
+        })
+    }
+
     pub fn mark_execution_unknown(
         &mut self,
         execution_id: &str,
@@ -3006,11 +3069,9 @@ impl PersistedAgentSession {
         };
         // Anchor on the running-task tool result closing this call. Absent it there
         // is nothing to reconcile a late result against, so leave the state as-is.
-        let Some(index) = self
-            .conversation
-            .iter()
-            .position(|m| m.tool_call_id.as_deref() == Some(tool_call_id))
-        else {
+        // A model may reuse a call id in a later turn, so a command's running
+        // result is the one naming its own task.
+        let Some(index) = self.action_anchor(&action, tool_call_id) else {
             return false;
         };
         if crate::model_message_labels::rewrite_result(
@@ -3956,14 +4017,21 @@ pub fn permission_group_settled(
 }
 
 fn unclosed_tool_call_ids(conversation: &[crate::chat::ChatMessage]) -> Vec<String> {
-    let answered: std::collections::HashSet<&str> = conversation
+    // A model may reuse a call id in a later turn: only a result after the
+    // issuing message answers a call.
+    let last_result: std::collections::HashMap<&str, usize> = conversation
         .iter()
-        .filter_map(|m| m.tool_call_id.as_deref())
+        .enumerate()
+        .filter_map(|(index, m)| Some((m.tool_call_id.as_deref()?, index)))
         .collect();
     let mut out: Vec<String> = Vec::new();
-    for m in conversation {
+    for (index, m) in conversation.iter().enumerate() {
         for c in &m.tool_calls {
-            if !answered.contains(c.id.as_str()) && !out.iter().any(|x| x == &c.id) {
+            if last_result
+                .get(c.id.as_str())
+                .is_none_or(|answered| *answered < index)
+                && !out.iter().any(|x| x == &c.id)
+            {
                 out.push(c.id.clone());
             }
         }
@@ -5310,6 +5378,48 @@ mod tests {
         assert_eq!(anchor.text, RECOVER_OUTCOME_UNKNOWN);
     }
 
+    /// An earlier turn answered the same call id: the unknown outcome and its
+    /// later real result stay on the running result naming this task.
+    #[test]
+    fn mark_execution_unknown_anchors_on_its_own_task_when_a_call_id_is_reused() {
+        let mut s = session();
+        s.conversation.push(crate::chat::ChatMessage::tool_result(
+            "earlier",
+            "call-1",
+            "earlier result",
+        ));
+        s.conversation
+            .push(crate::chat::ChatMessage::background_task_running(
+                "run-1",
+                "call-1",
+                "exec_t9",
+                desk_agent_protocol::exec::ExecRunMode::Foreground,
+            ));
+        s.execution_state = ExecutionState::Executing {
+            action: ActionIdentity::agent_exec(8, "exec_t9", "e9"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        };
+        assert!(s.mark_execution_unknown("e9", "call-1", "2026-06-20T00:00:00Z"));
+        assert_eq!(s.conversation[0].text, "earlier result");
+        assert_eq!(s.conversation[1].text, RECOVER_OUTCOME_UNKNOWN);
+        assert!(matches!(
+            &s.execution_state,
+            ExecutionState::OutcomeUnknown { placeholder_message_id, .. }
+                if placeholder_message_id == "run-1"
+        ));
+        assert!(s.apply_completion(
+            "done",
+            "e9",
+            "call-1",
+            "exec_t9",
+            "real result",
+            "2026-06-20T00:01:00Z"
+        ));
+        assert_eq!(s.conversation[0].text, "earlier result");
+        assert_eq!(s.conversation[1].text, "real result");
+        assert_eq!(s.execution_state, ExecutionState::None);
+    }
+
     #[test]
     fn manually_dispose_unknown_requires_the_exact_action_identity() {
         let mut s = session();
@@ -5518,6 +5628,35 @@ mod tests {
         s.conversation
             .push(ChatMessage::tool_result("r1", "answered", "ok"));
         assert_eq!(s.unclosed_tool_call_ids(), vec!["dangling".to_string()]);
+    }
+
+    /// A later turn reusing an answered call id leaves its own call open
+    /// until a result follows it.
+    #[test]
+    fn a_reused_call_id_is_open_until_its_own_result() {
+        use crate::chat::{ChatMessage, ToolCallRef};
+        let mut s = session();
+        let call = |message: &str| {
+            ChatMessage::agent_tool_calls(
+                message,
+                String::new(),
+                vec![ToolCallRef {
+                    id: "x".into(),
+                    name: "read_task_output".into(),
+                    arguments_json: "{}".into(),
+                }],
+            )
+        };
+        s.conversation.push(call("a1"));
+        s.conversation
+            .push(ChatMessage::tool_result("r1", "x", "ok"));
+        assert!(s.unclosed_tool_call_ids().is_empty());
+        s.conversation.push(call("a2"));
+        assert_eq!(s.unclosed_tool_call_ids(), ["x"]);
+        assert!(!s.open_task_controls().is_empty());
+        s.conversation
+            .push(ChatMessage::tool_result("r2", "x", "ok"));
+        assert!(s.unclosed_tool_call_ids().is_empty());
     }
 
     /// Recovery of an interrupted mutating turn with no recoverable identity closes

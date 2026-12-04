@@ -768,9 +768,9 @@ async fn scheduled_task_tool_recovery_keeps_results_and_follows_the_task_row() {
     }
 }
 
-/// A scheduled turn whose step asked for `call`, claimed and saved with no
+/// A scheduled turn whose step asked for `calls`, claimed and saved with no
 /// preparation, dispatch or command task.
-async fn undispatched_step(db: &DatabaseConnection, call: ToolCallRef) -> String {
+async fn undispatched_step(db: &DatabaseConnection, calls: Vec<ToolCallRef>) -> String {
     let destination = DestinationIdentity::Model {
         connection_id: "model-1".into(),
         connection_revision: 1,
@@ -784,7 +784,8 @@ async fn undispatched_step(db: &DatabaseConnection, call: ToolCallRef) -> String
     )
     .unwrap();
     let mut session = owner_session(db, user.clone()).await;
-    let mut proposal = ChatMessage::agent_tool_calls("step", "Run the command", vec![call.clone()]);
+    let issuing = calls[0].id.clone();
+    let mut proposal = ChatMessage::agent_tool_calls("step", "Run the command", calls);
     proposal.turn_id = Some("turn-1".into());
     proposal.data_envelope = desk_diagnose_core::model_message_labels::named_envelope(
         &desk_diagnose_core::model_content::ModelContent::builder()
@@ -793,7 +794,7 @@ async fn undispatched_step(db: &DatabaseConnection, call: ToolCallRef) -> String
             ))
             .build(),
         user.data_envelope.as_ref(),
-        &call.id,
+        &issuing,
         "test_model_output",
         false,
     )
@@ -833,7 +834,7 @@ async fn scheduled_refused_service_recovers_before_and_after_its_refusal_was_sav
                 service.into()
             },
         };
-        let run_id = undispatched_step(&db, call).await;
+        let run_id = undispatched_step(&db, vec![call]).await;
         if case == "saved" {
             let mut session = stored_session(&db).await;
             assert!(session.close_refused_service("service").unwrap());
@@ -872,6 +873,60 @@ async fn scheduled_refused_service_recovers_before_and_after_its_refusal_was_sav
             assert_eq!(count, 0, "{case}");
         }
     }
+}
+
+/// Two services in one scheduled step: the turn refused the first and gave
+/// the second the step's skip note, then the executor stopped after saving
+/// the step. Recovery keeps both results and settles the occurrence.
+#[tokio::test]
+async fn scheduled_recovery_keeps_the_skip_note_of_a_second_refused_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir.path().join("refused-pair.db")).await;
+    let service = |id: &str| ToolCallRef {
+        id: id.into(),
+        name: desk_diagnose_core::command_confirmation::COMMAND_TOOL.into(),
+        arguments_json: r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#
+            .into(),
+    };
+    let run_id = undispatched_step(&db, vec![service("service"), service("second")]).await;
+    let mut session = stored_session(&db).await;
+    assert!(session.close_refused_service("service").unwrap());
+    session.conversation.push(ChatMessage::tool_result(
+        "second-skipped",
+        "second",
+        desk_diagnose_core::exec_tools::PRIOR_COMMAND_NOT_RUN,
+    ));
+    rewrite_session(&db, &session).await;
+    expire_leases(&db).await;
+    let recovered = ScheduleStore::new(db.clone())
+        .recover_committed_continuation(1, &run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(recovered.status, "running");
+    let projected = stored_session(&db).await;
+    assert!(projected.unclosed_tool_call_ids().is_empty());
+    for (call, text) in [
+        (
+            "service",
+            desk_diagnose_core::exec_tools::SCHEDULED_SERVICE_REFUSED,
+        ),
+        (
+            "second",
+            desk_diagnose_core::exec_tools::PRIOR_COMMAND_NOT_RUN,
+        ),
+    ] {
+        assert_eq!(
+            projected
+                .conversation
+                .iter()
+                .filter(|message| message.tool_call_id.as_deref() == Some(call))
+                .map(|message| message.text.as_str())
+                .collect::<Vec<_>>(),
+            [text]
+        );
+    }
+    assert_eq!(agent_exec_task::Entity::find().count(&db).await.unwrap(), 0);
 }
 
 /// The owner's turn loses its executor after its command settled on a device

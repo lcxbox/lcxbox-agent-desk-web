@@ -422,6 +422,31 @@ fn safe(kind: AgentErrorKind, message: impl Into<String>) -> AgentError {
     }
 }
 
+pub(crate) fn outside_request() -> AgentError {
+    safe(
+        AgentErrorKind::PermissionDenied,
+        "this task runs on a device outside the current request's devices",
+    )
+}
+
+/// The current request still admits the task's device: its held input and
+/// the device's current membership, which a removal and re-adding of the
+/// device changes without changing the held input.
+pub(crate) async fn admit_task_device(
+    db: &DatabaseConnection,
+    session: &desk_diagnose_core::session::PersistedAgentSession,
+    device_id: &str,
+) -> Result<(), AgentError> {
+    if !session.admits_agent_device(device_id)
+        || !desk_agent_data_store::device_roster::permits_current_target(db, session, device_id)
+            .await
+            .map_err(|_| internal("task device membership is unavailable"))?
+    {
+        return Err(outside_request());
+    }
+    Ok(())
+}
+
 fn internal(message: impl Into<String>) -> AgentError {
     AgentError {
         kind: AgentErrorKind::Internal,
@@ -1524,7 +1549,7 @@ impl ToolSeam for SignalAgentTools {
 
     async fn wait_for_task(
         &self,
-        _session: &desk_diagnose_core::session::PersistedAgentSession,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
         exec_request_id: &str,
         execution_id: &str,
     ) -> Result<WaitOutcome, AgentError> {
@@ -1559,6 +1584,9 @@ impl ToolSeam for SignalAgentTools {
                     "that background task is no longer tracked",
                 ));
             };
+            // Before any device query or stored result: the conversation's
+            // devices may change while this wait polls.
+            admit_task_device(&self.db, session, &task.target_device_id).await?;
             match task.status.as_str() {
                 crate::agent_exec_store::STATUS_DONE => return Ok(completed(task)),
                 // The dispatch connection concluded unknown; a host that has

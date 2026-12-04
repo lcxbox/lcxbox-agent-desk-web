@@ -50,6 +50,21 @@ describe('running commands in the conversation', () => {
         await waitFor(() => expect(onCancel).toHaveBeenCalledWith('command', 'service'));
     });
 
+    it('labels a task only with the call whose start receipt names it', () => {
+        // A later turn reused the call id for another running command.
+        const reused = { ...tool('call', 'npm run build'),
+            output: JSON.stringify({ status: 'background_running', background_task_id: 'later' }) };
+        render(<AgentRunningCommands {...base} tools={[reused]} commands={[
+            command({ taskId: 'earlier', executionGeneration: 'earlier-generation' }),
+            command({ taskId: 'later', executionGeneration: 'later-generation' }),
+        ]} />);
+        const stops = within(screen.getByTestId('agent-running-commands')).getAllByRole('button');
+        expect(stops.map(button => button.getAttribute('aria-label'))).toEqual([
+            'pages.aiAgent.tasks.stopCommand:pages.aiAgent.tasks.command',
+            'pages.aiAgent.tasks.stopCommand:npm run build',
+        ]);
+    });
+
     it('reports a failed stop and offers no stop while the device is offline', async () => {
         const onCancel = vi.fn().mockRejectedValue(new Error('rejected'));
         const view = render(<AgentRunningCommands {...base} onCancel={onCancel} commands={[command({})]} />);

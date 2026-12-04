@@ -279,13 +279,13 @@ async fn finished_command_continues_with_history_and_tools_then_drains_its_trigg
     );
 }
 
-/// A database with the provider pointing at `address`, whose conversation
-/// ran one owner turn that left a command running, answered by the fake gateway.
+/// A database with the provider pointing at `address`, whose personal
+/// conversation ran owner turn A that left a command running and then the
+/// owner's newer request B, answered by the fake gateway.
 async fn seeded_conversation(
     path: &std::path::Path,
     listener: std::sync::Arc<tokio::net::TcpListener>,
     connections: &web::Data<SharedConnectionMap>,
-    host: &str,
 ) -> DatabaseConnection {
     let db = crate::config::test_support::Database::connect(format!(
         "sqlite://{}?mode=rwc",
@@ -310,14 +310,18 @@ async fn seeded_conversation(
     )
     .await
     .unwrap();
+    // The owner's personal conversation selects the connected device.
+    crate::device_code_store::get_or_create(&db, "device")
+        .await
+        .unwrap();
     let reply = sse("The command is running.");
+    let first_listener = listener.clone();
     let first = actix_web::rt::spawn(async move {
-        capture_openai_answer_with_title(listener.as_ref(), &reply).await
+        capture_openai_answer_with_title(first_listener.as_ref(), &reply).await
     });
     owner_turn(
         &db,
         connections,
-        host,
         "input-first",
         "Check the service, then report",
     )
@@ -326,8 +330,20 @@ async fn seeded_conversation(
         .await
         .unwrap()
         .unwrap();
+    // The owner's newer request B, with its own requirement.
+    let reply = sse("Checking the logs.");
+    let second = actix_web::rt::spawn(async move {
+        capture_one_openai_request_with_sse(listener.as_ref(), &reply).await
+    });
+    owner_turn(&db, connections, "input-second", SECOND_REQUEST).await;
+    tokio::time::timeout(MODEL_IO_TIMEOUT, second)
+        .await
+        .unwrap()
+        .unwrap();
     db
 }
+
+const SECOND_REQUEST: &str = "Now check the service logs instead";
 
 fn sse(text: &str) -> String {
     format!(
@@ -336,10 +352,10 @@ fn sse(text: &str) -> String {
     )
 }
 
+/// The owner's turn in their personal conversation on the connected device.
 async fn owner_turn(
     db: &DatabaseConnection,
     connections: &web::Data<SharedConnectionMap>,
-    host: &str,
     id: &str,
     question: &str,
 ) {
@@ -350,14 +366,15 @@ async fn owner_turn(
             db.clone(),
             format!("transport-{id}"),
             "controller".into(),
-            host.into(),
+            String::new(),
             crate::control_authorizer::SINGLE_ACCOUNT_USER_ID,
-            "device".into(),
+            String::new(),
             AiAgentAsk {
                 client_timezone: "UTC".into(),
                 question: question.into(),
                 client_message_id: id.into(),
                 conversation_id: Some(CONVERSATION.into()),
+                target_refs: vec!["device".into()],
                 ..Default::default()
             },
             None,
@@ -367,7 +384,9 @@ async fn owner_turn(
     .unwrap();
 }
 
-/// Write A's late command result into the conversation as the publisher does.
+/// Write A's late command result into the conversation as the publisher does,
+/// with the origin of A's dispatch: its input, control revision, device and
+/// turn.
 async fn deliver_late_result(db: &DatabaseConnection) -> PersistedAgentSession {
     let conversation_id = crate::entity::agent_session::Entity::find()
         .one(db)
@@ -379,6 +398,25 @@ async fn deliver_late_result(db: &DatabaseConnection) -> PersistedAgentSession {
     let user =
         desk_diagnose_core::permission_resume::latest_user_requirement(&session.conversation)
             .unwrap();
+    assert_eq!(user.message_id, "input-second");
+    // A's command task on the device.
+    crate::agent_exec_store::SignalAgentExecStore::new(db.clone())
+        .create(
+            "task",
+            "generation",
+            &conversation_id,
+            "call-wait",
+            "device-connection",
+            "device",
+            desk_agent_data_store::datetime::utc_now(),
+        )
+        .await
+        .unwrap();
+    let first = session
+        .conversation
+        .iter()
+        .find(|message| message.message_id == "input-first")
+        .unwrap();
     let envelope = desk_diagnose_core::model_message_labels::named_envelope(
         &desk_diagnose_core::model_content::ModelContent::builder()
             .unverified(&desk_diagnose_core::model_content::Unverified::new(
@@ -407,7 +445,13 @@ async fn deliver_late_result(db: &DatabaseConnection) -> PersistedAgentSession {
             "late-result-marker",
             envelope,
             desk_diagnose_core::seam::ToolOutputFormat::Text,
-            None,
+            Some(crate::agent_session_store::CompletionInput::Command {
+                input_revision: 1,
+                control_revision: session.control_revision,
+                service: false,
+                device_id: "device".into(),
+                turn_id: first.turn_id.clone().unwrap(),
+            }),
             &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
         )
         .await
@@ -418,25 +462,25 @@ async fn deliver_late_result(db: &DatabaseConnection) -> PersistedAgentSession {
 /// What a continuation sends about a late command result is what the owner
 /// would send on their own next turn: from the same conversation and
 /// destination, the continuation's final request carries no message the
-/// owner's next request lacks, and both carry the result unchanged.
+/// owner's next request lacks, and both carry the result unchanged. A's
+/// result arrives after the owner's newer request B: the continuation runs
+/// B's requirement from its own trigger.
 #[actix_web::test]
 async fn a_continuation_sends_nothing_beyond_the_owners_next_turn() {
     let directory = tempfile::tempdir().unwrap();
     crate::ai_agent_gate::enable_test_host();
     let listener = std::sync::Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
-    let (connections, host) = connected_host().await;
+    let (connections, _host) = connected_host().await;
     let continued_db = seeded_conversation(
         &directory.path().join("continued.db"),
         listener.clone(),
         &connections,
-        &host,
     )
     .await;
     let owner_db = seeded_conversation(
         &directory.path().join("owner.db"),
         listener.clone(),
         &connections,
-        &host,
     )
     .await;
     // The owner's side writes the same result without a continuation.
@@ -454,19 +498,21 @@ async fn a_continuation_sends_nothing_beyond_the_owners_next_turn() {
     let capture = actix_web::rt::spawn(async move {
         capture_one_openai_request_with_sse(capture_listener.as_ref(), &sse("Continued.")).await
     });
-    tokio::time::timeout(
+    let event = continued.pending_auto_triggers[0].event_id.clone();
+    let outcome = tokio::time::timeout(
         SCENARIO_TIMEOUT,
         resume_after_work_completion(
             connections.clone(),
             continued_db.clone(),
-            host.clone(),
+            String::new(),
             continued,
-            None,
+            Some(event),
         ),
     )
     .await
     .unwrap()
     .unwrap();
+    assert_eq!(outcome, LoopOutcome::Answered("Continued.".into()));
     let continuation: serde_json::Value = serde_json::from_slice(
         &tokio::time::timeout(MODEL_IO_TIMEOUT, capture)
             .await
@@ -479,14 +525,7 @@ async fn a_continuation_sends_nothing_beyond_the_owners_next_turn() {
     let capture = actix_web::rt::spawn(async move {
         capture_one_openai_request_with_sse(capture_listener.as_ref(), &sse("Reported.")).await
     });
-    owner_turn(
-        &owner_db,
-        &connections,
-        &host,
-        "input-next",
-        "What did it print?",
-    )
-    .await;
+    owner_turn(&owner_db, &connections, "input-next", "What did it print?").await;
     let owner: serde_json::Value = serde_json::from_slice(
         &tokio::time::timeout(MODEL_IO_TIMEOUT, capture)
             .await
@@ -544,4 +583,5 @@ async fn a_continuation_sends_nothing_beyond_the_owners_next_turn() {
             .any(|message| message["role"] == "user" && message["content"] == replayed),
         "{replayed}"
     );
+    assert!(replayed.contains(SECOND_REQUEST), "{replayed}");
 }

@@ -19,8 +19,9 @@ pub struct CompletionOrigin<'a> {
     /// projection, which no longer shows a task once it became unknown.
     pub service: bool,
     pub input_revision: u64,
-    /// The control revision a command was dispatched under; other work
-    /// carries none.
+    /// The control revision the work was dispatched under, when its origin
+    /// records one. A different one retires a command and keeps any other
+    /// result from continuing.
     pub control_revision: Option<u64>,
     /// The device a command was dispatched to.
     pub device_id: Option<&'a str>,

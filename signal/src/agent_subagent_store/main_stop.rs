@@ -397,8 +397,10 @@ async fn stop_workbench_work_on(
     {
         return Err(invalid());
     }
+    // A running command holds no input slot, but the stop still cancels it.
     let stop_planning = !work.main_stopped
         && (has_child
+            || !work.execution_state.tasks().is_empty()
             || crate::agent_run_event_store::main_requests::slot_held(txn, &work)
                 .await
                 .map_err(|_| invalid())?);

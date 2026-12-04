@@ -7359,9 +7359,6 @@ impl ToolSeam for SignalAiAgentTools {
         {
             return Err(completion::invalid());
         }
-        // Before any device query or stored result.
-        self.admit_task_device(session, &original.target_device_id)
-            .await?;
         let original_tools = self
             .exec_tools
             .for_task_target(&original.target_connection_id);

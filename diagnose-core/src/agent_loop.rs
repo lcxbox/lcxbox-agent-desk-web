@@ -3264,50 +3264,9 @@ fn original_action_anchor(
     action: &crate::session::ActionIdentity,
     call_id: &str,
 ) -> Result<usize, AgentError> {
-    if !session.execution_state.contains(action) {
-        return Err(invalid_original_result());
-    }
-    let unknown_placeholder = match session.execution_state.execution(&action.execution_id) {
-        Some(ExecutionState::OutcomeUnknown {
-            placeholder_message_id,
-            ..
-        }) => Some(placeholder_message_id),
-        _ => None,
-    };
-    // A model may reuse a call id in a later turn. A command is located by
-    // its own durable result instead: its start receipt naming the task while
-    // it runs, its persisted placeholder once its outcome became unknown.
-    let located = |message: &ChatMessage| {
-        if action.kind != crate::session::WorkKind::AgentExec {
-            return message.tool_call_id.as_deref() == Some(call_id);
-        }
-        match &unknown_placeholder {
-            Some(placeholder) => message.message_id == *placeholder,
-            None => {
-                message.tool_call_id.as_deref() == Some(call_id)
-                    && message.background_task_id.as_deref()
-                        == Some(action.action_request_id.as_str())
-            }
-        }
-    };
-    let mut matches = session
-        .conversation
-        .iter()
-        .enumerate()
-        .filter(|(_, message)| located(message));
-    let (index, message) = matches.next().ok_or_else(invalid_original_result)?;
-    if matches.next().is_some()
-        || message.tool_call_id.as_deref() != Some(call_id)
-        || !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
-        || message
-            .background_task_id
-            .as_ref()
-            .is_some_and(|id| id != &action.action_request_id)
-        || unknown_placeholder.is_some_and(|placeholder| *placeholder != message.message_id)
-    {
-        return Err(invalid_original_result());
-    }
-    Ok(index)
+    session
+        .action_anchor(action, call_id)
+        .ok_or_else(invalid_original_result)
 }
 
 /// The label of the model output that issued `call`.
@@ -3806,7 +3765,7 @@ async fn run_mutating<F: FnMut() -> String>(
         )?;
         finish_tool(session, &call.id, false, sink);
         *halted = Some(crate::model_content::ModelContent::constant(
-            "not executed: a prior command in this turn was not run",
+            crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
         ));
         return Ok(None);
     }
@@ -3848,7 +3807,7 @@ async fn run_mutating<F: FnMut() -> String>(
         )?;
         finish_tool(session, &call.id, false, sink);
         *halted = Some(crate::model_content::ModelContent::constant(
-            "not executed: a prior command in this turn was not run",
+            crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
         ));
         return Ok(None);
     }
@@ -4095,7 +4054,7 @@ async fn run_mutating<F: FnMut() -> String>(
             )?;
             finish_tool(session, &call.id, false, sink);
             *halted = Some(crate::model_content::ModelContent::constant(
-                "not executed: a prior command in this turn was not run",
+                crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
             ));
         }
         Ok(ExecOutcome::Rejected { reason }) => {
@@ -4120,7 +4079,7 @@ async fn run_mutating<F: FnMut() -> String>(
             )?;
             finish_tool(session, &call.id, false, sink);
             *halted = Some(crate::model_content::ModelContent::constant(
-                "not executed: a prior command in this turn was not run",
+                crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
             ));
         }
         Ok(ExecOutcome::NotExecuted { reason }) => {
@@ -4170,7 +4129,7 @@ async fn run_mutating<F: FnMut() -> String>(
             )?;
             finish_tool(session, &call.id, false, sink);
             *halted = Some(crate::model_content::ModelContent::constant(
-                "not executed: a prior command in this turn was not run",
+                crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
             ));
         }
         Ok(ExecOutcome::Unknown(id)) => {

@@ -3085,6 +3085,53 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn workbench_activation_preserves_the_previous_work_session() {
+        verify_workbench_stop(false).await;
+    }
+
+    /// The earlier work's turn ended while its ordinary command and a service
+    /// still run: the workbench stop cancels the command, keeps the service
+    /// and records the stop on that work.
+    #[tokio::test]
+    async fn a_workbench_stop_cancels_an_idle_work_session_s_running_command() {
+        verify_workbench_stop(true).await;
+    }
+
+    /// An ordinary command and a service of `session` still running.
+    async fn seed_running_works(
+        db: &DatabaseConnection,
+        session: &mut PersistedAgentSession,
+    ) -> (
+        crate::entity::agent_exec_task::Model,
+        crate::entity::agent_exec_task::Model,
+    ) {
+        use crate::agent_subagent_store::seed_native_stop_test;
+        use desk_diagnose_core::session::{ActionIdentity, ExecutionState};
+        use sea_orm::ActiveModelTrait;
+        let conversation = session.conversation_id.clone();
+        let command = seed_native_stop_test(db, &conversation, "work-a-command").await;
+        let mut service: crate::entity::agent_exec_task::ActiveModel =
+            seed_native_stop_test(db, &conversation, "work-a-service")
+                .await
+                .into();
+        service.run_mode = Set(crate::agent_exec_store::RUN_MODE_BACKGROUND.into());
+        let service = service.update(db).await.unwrap();
+        for (row, run_mode) in [
+            (&command, desk_agent_protocol::exec::ExecRunMode::Foreground),
+            (&service, desk_agent_protocol::exec::ExecRunMode::Background),
+        ] {
+            session.execution_state.insert(ExecutionState::Executing {
+                action: ActionIdentity::agent_exec(
+                    row.id,
+                    &row.exec_request_id,
+                    &row.execution_generation,
+                ),
+                run_mode,
+            });
+        }
+        (command, service)
+    }
+
+    async fn verify_workbench_stop(running_a: bool) {
         use crate::entity::agent_delegation_group as group;
         use desk_diagnose_core::{native_ids::workbench_work_conversation, session::TurnState};
         use desk_diagnose_core::{
@@ -3201,6 +3248,7 @@ pub(crate) mod tests {
         );
 
         let mut saved_a = None;
+        let mut running_a_works = None;
         for (input, activation, request_id) in [
             (&a, activation_a, &request_ids[0]),
             (&b, activation_b, &request_ids[1]),
@@ -3274,6 +3322,9 @@ pub(crate) mod tests {
                 session.automation_turns_used = 3;
                 session.review_denials.insert("approval-a".into(), 2);
                 session.finish_turn(TurnState::Idle, input.created_at.clone());
+                if running_a {
+                    running_a_works = Some(seed_running_works(&db, &mut session).await);
+                }
                 sessions.save(&mut session).await.unwrap();
                 saved_a = agent_session::Entity::find()
                     .filter(agent_session::Column::ConversationId.eq(&input.run_id))
@@ -3315,7 +3366,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(stopped.result.input_revision, 0);
-        assert_eq!(stopped.cancel_request_ids, vec![request_ids[1].clone()]);
+        assert!(stopped.cancel_request_ids.contains(&request_ids[1]));
         let work = agent_session::Entity::find()
             .filter(agent_session::Column::ConversationId.eq(&b.run_id))
             .one(&db)
@@ -3325,14 +3376,31 @@ pub(crate) mod tests {
         let work = PersistedAgentSession::decode_json(&work.state_json).unwrap();
         assert!(work.main_stopped);
         assert_eq!(work.turn_state, TurnState::Cancelled);
-        assert_eq!(
-            agent_session::Entity::find()
-                .filter(agent_session::Column::ConversationId.eq(&a.run_id))
-                .one(&db)
-                .await
-                .unwrap(),
-            saved_a
-        );
+        let work_a = agent_session::Entity::find()
+            .filter(agent_session::Column::ConversationId.eq(&a.run_id))
+            .one(&db)
+            .await
+            .unwrap();
+        if let Some((command, service)) = running_a_works {
+            let work_a = PersistedAgentSession::decode_json(&work_a.unwrap().state_json).unwrap();
+            assert!(work_a.main_stopped);
+            assert!(work_a.stopped_at.is_some());
+            let current = |id: i64| {
+                let db = db.clone();
+                async move {
+                    crate::entity::agent_exec_task::Entity::find_by_id(id)
+                        .one(&db)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                }
+            };
+            crate::agent_subagent_store::assert_stop_only(&command, &current(command.id).await);
+            assert_eq!(current(service.id).await, service);
+        } else {
+            assert_eq!(stopped.cancel_request_ids, vec![request_ids[1].clone()]);
+            assert_eq!(work_a, saved_a);
+        }
         let group = group::Entity::find()
             .filter(group::Column::RootConversationId.eq(&a.run_id))
             .one(&db)
