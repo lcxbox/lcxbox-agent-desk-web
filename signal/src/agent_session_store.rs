@@ -1819,6 +1819,9 @@ async fn recover_dangling_calls(
     session: &mut PersistedAgentSession,
     now: &str,
 ) -> Result<(), AgentError> {
+    crate::agent_exec_store::close_task_controls_on(db, session)
+        .await
+        .map_err(|e| internal(format!("close interrupted task tools: {e}")))?;
     let unclosed = session.unclosed_tool_call_ids();
     let task = find_recovery_task(db, &session.conversation_id, &unclosed)
         .await
@@ -1865,15 +1868,19 @@ async fn recover_dangling_calls(
                 },
                 now,
             );
-            if task.status == crate::agent_exec_store::STATUS_DONE
-                && let Some(result_text) = task.result_text
+            // The terminal keeps its original receipt, so the publisher later
+            // recognizes it as delivered.
+            if let Some((output, receipt)) =
+                crate::agent_exec_store::SignalAgentExecStore::command_result_on(db, &task).await?
             {
-                session.apply_completion(
+                session.apply_completion_with_envelope(
                     &task.event_id,
                     &task.execution_generation,
                     &task.tool_call_id,
                     &task.exec_request_id,
-                    result_text,
+                    &output.content,
+                    Some(receipt.envelope),
+                    output.format,
                     now,
                 );
             }
@@ -5718,8 +5725,10 @@ mod tests {
     }
 
     /// A failed turn closes its dangling calls from the same durable records as
-    /// lapsed recovery: a dispatched command keeps its stored result, any other
-    /// call never ran, and a call still waiting for approval stays open.
+    /// lapsed recovery: a dispatched command stays reconcilable as an unknown
+    /// outcome until its original receipt is delivered (a stored result
+    /// without its original dispatch record is never written), any other call
+    /// never ran, and a call still waiting for approval stays open.
     #[tokio::test]
     async fn a_failed_turn_closes_dangling_calls_from_durable_records() {
         use desk_diagnose_core::chat::{ChatMessage, ToolCallRef};
@@ -5777,11 +5786,19 @@ mod tests {
                 .map(|message| message.text.clone())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(result("dispatched"), ["command output"]);
+        let [dispatched] = result("dispatched").try_into().unwrap();
+        assert!(desk_diagnose_core::session::is_recovery_placeholder(
+            &dispatched
+        ));
+        assert!(!dispatched.contains("command output"));
         assert!(result("never-ran")[0].contains("not executed"));
         assert!(result("waiting").is_empty());
         assert!(session.awaiting_permission.is_some());
-        assert!(session.execution_state.tasks().is_empty());
+        assert!(matches!(
+            session.execution_state.unknown(),
+            Some(ExecutionState::OutcomeUnknown { action, .. })
+                if action.action_request_id == "exec-1"
+        ));
     }
 
     /// A failed turn whose background command is still in flight keeps its

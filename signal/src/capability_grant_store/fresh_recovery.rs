@@ -46,6 +46,31 @@ pub(crate) async fn restore_completed_calls(
         return Ok(false);
     }
     let mut next = session.clone_boxed();
+    // Calls no action record answers: task tools never run again, and a
+    // service this run refused before any authorization gets its refusal.
+    crate::agent_exec_store::close_task_controls_on(txn, &mut next).await?;
+    for call_id in next.unclosed_tool_call_ids() {
+        if next.refuses_service_call(&call_id)
+            && !rows.iter().any(|row| {
+                row.tool_call_id == call_id
+                    && session.current_turn_id.as_deref() == Some(row.turn_id.as_str())
+            })
+            && crate::entity::agent_exec_task::Entity::find()
+                .filter(
+                    crate::entity::agent_exec_task::Column::ConversationId
+                        .eq(&session.conversation_id),
+                )
+                .filter(crate::entity::agent_exec_task::Column::ToolCallId.eq(&call_id))
+                .one(txn)
+                .await?
+                .is_none()
+            && !next
+                .close_refused_service(&call_id)
+                .map_err(|_| invalid())?
+        {
+            return Err(invalid());
+        }
+    }
     let now_ms = desk_utils::datetime::parse_rfc3339(now)
         .map(desk_utils::datetime::unix_millis)
         .ok()

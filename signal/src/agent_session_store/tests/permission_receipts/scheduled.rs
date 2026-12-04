@@ -24,6 +24,9 @@ async fn scheduled_approval_claim_consumes_original_receipt_and_preserves_occurr
         .unwrap();
     let mut settled = PersistedAgentSession::decode_json(&row.state_json).unwrap();
     settled.handled_input_seq = settled.latest_input_seq;
+    // The fixture's request becomes the run's own: a first claim yields to a
+    // request still waiting on the owner, so it is set aside until then.
+    let requests = std::mem::take(&mut settled.permission_requests);
     store.save(&mut settled).await.unwrap();
     let scheduler = ScheduleStore::new(store.db.clone());
     let now = jiff::Timestamp::now().as_second() * 1000;
@@ -76,6 +79,7 @@ async fn scheduled_approval_claim_consumes_original_receipt_and_preserves_occurr
     };
     let held = scheduler.claim_conversation_resume(claim()).await.unwrap();
     let mut session = held.session;
+    session.permission_requests = requests;
     // The continuation paused on the call the request covers.
     session
         .conversation

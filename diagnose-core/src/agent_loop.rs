@@ -3832,6 +3832,26 @@ async fn run_mutating<F: FnMut() -> String>(
         ));
         return Ok(None);
     }
+    // A scheduled run settles only after every action of its turn ended, so
+    // it never starts a resident service; refused before any authorization.
+    if crate::exec_tools::refuses_scheduled_service(session.trigger_origin, call) {
+        observation.permission(crate::model_observability::PermissionOutcome::PolicyRejected);
+        append_mutating_result(
+            deps,
+            session,
+            call,
+            mint(),
+            &crate::model_content::ModelContent::constant(
+                crate::exec_tools::SCHEDULED_SERVICE_REFUSED,
+            ),
+            ServerResultSource::ExecutionPlaceholder,
+        )?;
+        finish_tool(session, &call.id, false, sink);
+        *halted = Some(crate::model_content::ModelContent::constant(
+            "not executed: a prior command in this turn was not run",
+        ));
+        return Ok(None);
+    }
 
     let selected = if call.name == crate::command_confirmation::COMMAND_TOOL
         && crate::request_devices::selected_command_turn(session)

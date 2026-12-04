@@ -70,6 +70,27 @@ pub(super) async fn wait_for_permission(
         .await
         .unwrap()
         .unwrap();
+    // The fixture reuses the owner turn's request as the run's own: a first
+    // claim yields to an owner still waiting on a decision, so the request
+    // and the owner turn's pause are set aside until the run holds the
+    // conversation.
+    let row = crate::entity::agent_session::Entity::find()
+        .filter(crate::entity::agent_session::Column::ConversationId.eq(conversation))
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut waiting = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    let requests = std::mem::take(&mut waiting.permission_requests);
+    waiting.terminal_permission_request_id = None;
+    waiting
+        .close_awaiting_permission(desk_diagnose_core::session::AWAITING_PERMISSION_INTERRUPTED)
+        .unwrap();
+    let mut set_aside: crate::entity::agent_session::ActiveModel = row.into();
+    set_aside.state_json = sea_orm::Set(waiting.encode_json_for_storage().unwrap());
+    sea_orm::ActiveModelTrait::update(set_aside, db)
+        .await
+        .unwrap();
     let mut claimed = store
         .claim_conversation_resume(ContinuationClaim {
             owner: 1,
@@ -81,6 +102,7 @@ pub(super) async fn wait_for_permission(
         })
         .await
         .unwrap();
+    claimed.session.permission_requests = requests;
     claimed.session.finish_turn(
         TurnState::Idle,
         desk_utils::datetime::rfc3339(jiff::Timestamp::now()),

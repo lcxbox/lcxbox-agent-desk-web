@@ -461,6 +461,14 @@ async fn bind_continuation_session_on<C: ConnectionTrait, H: ScheduleHostStores<
     {
         return Err(ScheduleStoreError::Conflict);
     }
+    // A first claim yields to the owner's pending continuation and to any
+    // wait on the owner's decision; it retries on a later scan. The
+    // occurrence's own approval resume is matched exactly below.
+    if permission.is_none()
+        && (!session.pending_auto_triggers.is_empty() || session.has_native_wait())
+    {
+        return Err(ScheduleStoreError::Conflict);
+    }
     if let Some(PermissionReceiptClaim {
         request_id,
         version,

@@ -72,6 +72,35 @@ pub(crate) fn running_command_work(
 }
 
 /// The run mode a task was dispatched with.
+/// Close the task tool calls an interrupted turn left without a result. A
+/// stop reports the stop intent of the original command task it names; no
+/// task tool runs again.
+pub(crate) async fn close_task_controls_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    session: &mut desk_diagnose_core::session::PersistedAgentSession,
+) -> Result<(), sea_orm::DbErr> {
+    let mut stopped = std::collections::BTreeSet::new();
+    for open in session.open_task_controls() {
+        let Some(task) = open.stop_task_id else {
+            continue;
+        };
+        if agent_exec_task::Entity::find()
+            .filter(agent_exec_task::Column::ConversationId.eq(&session.conversation_id))
+            .filter(agent_exec_task::Column::ExecRequestId.eq(&task))
+            .filter(agent_exec_task::Column::CancelRequestedAt.is_not_null())
+            .one(db)
+            .await?
+            .is_some()
+        {
+            stopped.insert(task);
+        }
+    }
+    session
+        .close_task_controls(&stopped)
+        .map_err(|_| sea_orm::DbErr::Custom("task tool recovery failed".into()))?;
+    Ok(())
+}
+
 pub(crate) fn run_mode(task: &agent_exec_task::Model) -> ExecRunMode {
     if task.run_mode == RUN_MODE_BACKGROUND {
         ExecRunMode::Background

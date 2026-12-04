@@ -70,10 +70,7 @@ pub(in crate::capability_grant_store::tests) async fn owner_session(
         .unwrap()
 }
 
-pub(in crate::capability_grant_store::tests) async fn claim_original(
-    db: &DatabaseConnection,
-    session: &mut PersistedAgentSession,
-) {
+pub(in crate::capability_grant_store::tests) async fn lifecycle_tables(db: &DatabaseConnection) {
     let schema = Schema::new(db.get_database_backend());
     for mut statement in [
         schema.entity_table(agent_schedule::Entity),
@@ -83,6 +80,13 @@ pub(in crate::capability_grant_store::tests) async fn claim_original(
         db.execute(statement.if_not_exists()).await.unwrap();
     }
     crate::db::ensure_lifecycle_tables(db).await;
+}
+
+pub(in crate::capability_grant_store::tests) async fn claim_original(
+    db: &DatabaseConnection,
+    session: &mut PersistedAgentSession,
+) {
+    lifecycle_tables(db).await;
     assert_eq!(session.actor_id, "1");
     // Create the occurrence before preparing or signing any original action.
     let mut proposal = session.conversation.pop().unwrap();

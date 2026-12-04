@@ -434,7 +434,9 @@ pub async fn recover_unpublished_on<C: ConnectionTrait, H: ScheduleHostStores<C>
         || session.input_revision != pause.input_revision
         || session.trigger_origin != desk_diagnose_core::session::TriggerOrigin::ProposalDecision
         || !session.turn_state.is_active()
-        || !session.execution_state.states().is_empty()
+        // A running background service outlives turns; any other execution
+        // still continues through its own recovery.
+        || session.execution_state.awaits_work()
         || session.conversation.iter().any(|m| {
             m.turn_id == session.current_turn_id
                 && m.role == desk_diagnose_core::chat::ChatRole::Assistant

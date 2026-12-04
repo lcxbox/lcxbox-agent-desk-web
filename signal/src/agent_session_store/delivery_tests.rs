@@ -616,3 +616,128 @@ async fn a_subagent_continuation_follows_the_dispatching_turn() {
     assert_eq!(trigger.chain_id, "turn-a");
     assert!(trigger.binding.is_none());
 }
+
+/// Turn B loses its executor with `read_task_output` and `stop_task` calls
+/// on A's still running command open: before the stop intent was written,
+/// after it, and after both results were saved. The ordinary recovery keeps
+/// saved results, closes an open read as unavailable and an open stop by the
+/// stop intent of A's own task row, never runs a tool again and leaves A's
+/// command running.
+#[tokio::test]
+async fn an_orphaned_turn_closes_its_task_tools_from_the_original_task_row() {
+    use desk_diagnose_core::session::task_control_recovery::{
+        RECOVERED_READ_UNAVAILABLE, RECOVERED_STOP_NOT_RECORDED,
+    };
+    for case in ["before_intent", "after_intent", "after_result"] {
+        let store = store().await;
+        let exec = crate::agent_exec_store::SignalAgentExecStore::new(store.db.clone());
+        let task = exec
+            .create(
+                "task-1",
+                "generation-1",
+                RUN,
+                "call-1",
+                "host",
+                "d1",
+                desk_agent_data_store::datetime::utc_now(),
+            )
+            .await
+            .unwrap();
+        if case != "before_intent" {
+            let mut stopped: agent_exec_task::ActiveModel = task.into();
+            stopped.cancel_requested_at = Set(Some(desk_agent_data_store::datetime::utc_now()));
+            stopped.cancel_requested_by = Set(Some("1".into()));
+            stopped.update(&store.db).await.unwrap();
+        }
+        let row = agent_exec_task::Entity::find()
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut session = personal();
+        owner_input(&mut session, &["d1"], true);
+        session
+            .begin_turn(
+                "turn-b",
+                None,
+                None,
+                session.policy_revision,
+                session.scope_snapshot.clone(),
+                "2026-12-01T00:00:10Z",
+            )
+            .unwrap();
+        session.conversation.push(
+            ChatMessage::agent_tool_calls(
+                "task-tools",
+                "",
+                ["read_task_output", "stop_task"]
+                    .into_iter()
+                    .map(|name| ToolCallRef {
+                        id: name.into(),
+                        name: name.into(),
+                        arguments_json: r#"{"background_task_id":"task-1"}"#.into(),
+                    })
+                    .collect(),
+            )
+            .with_turn_id("turn-b"),
+        );
+        if case == "after_result" {
+            for call in ["read_task_output", "stop_task"] {
+                session.conversation.push(ChatMessage::tool_result(
+                    format!("{call}-saved"),
+                    call,
+                    "saved",
+                ));
+            }
+        }
+        insert(&store, &session, false).await;
+        let lapsed = find(&store.db, RUN).await.unwrap().unwrap();
+        assert!(
+            store
+                .settle_lapsed_session(&lapsed, desk_agent_data_store::datetime::utc_now())
+                .await
+                .unwrap(),
+            "{case}"
+        );
+        let recovered = stored(&store).await;
+        let result = |call: &str| -> Vec<String> {
+            recovered
+                .conversation
+                .iter()
+                .filter(|message| message.tool_call_id.as_deref() == Some(call))
+                .map(|message| message.text.clone())
+                .collect()
+        };
+        let (read, stop) = match case {
+            "before_intent" => (
+                RECOVERED_READ_UNAVAILABLE.to_owned(),
+                RECOVERED_STOP_NOT_RECORDED.to_owned(),
+            ),
+            "after_intent" => (
+                RECOVERED_READ_UNAVAILABLE.to_owned(),
+                desk_diagnose_core::wait_tools::stop_requested_content("task-1"),
+            ),
+            _ => ("saved".to_owned(), "saved".to_owned()),
+        };
+        assert_eq!(result("read_task_output"), [read], "{case}");
+        assert_eq!(result("stop_task"), [stop], "{case}");
+        assert!(recovered.unclosed_tool_call_ids().is_empty());
+        assert!(!recovered.turn_state.is_active());
+        assert_eq!(
+            recovered.execution_state,
+            ExecutionState::Executing {
+                action: action(),
+                run_mode: ExecRunMode::Foreground,
+            }
+        );
+        // The task row, including its stop intent, is untouched.
+        assert_eq!(
+            agent_exec_task::Entity::find()
+                .one(&store.db)
+                .await
+                .unwrap()
+                .unwrap(),
+            row
+        );
+    }
+}

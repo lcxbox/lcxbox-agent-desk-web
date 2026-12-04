@@ -585,3 +585,86 @@ async fn scheduled_retrieval_consent_cannot_change_between_task_and_occurrence()
         );
     }
 }
+
+/// A first claim yields to the owner's pending continuation and to a wait
+/// on the owner's decision, leaving the occurrence queued for the next scan;
+/// a running background service keeps holding it as before. Once all clear,
+/// the same occurrence is claimed.
+#[tokio::test]
+async fn a_first_claim_yields_to_owner_triggers_native_waits_and_running_services() {
+    use desk_diagnose_core::session::{ActionIdentity, ExecutionState, PendingWorkTrigger};
+    for blocker in ["trigger", "permission", "service"] {
+        let (store, queued, original, mut session) = fixture().await;
+        let held = session.clone();
+        match blocker {
+            "trigger" => session.pending_auto_triggers.push(PendingWorkTrigger {
+                work_id: 7,
+                kind: desk_diagnose_core::session::WorkKind::AgentExec,
+                execution_id: "gen".into(),
+                tool_call_id: "call".into(),
+                event_id: "work:7:done".into(),
+                chain_id: "owner-chain".into(),
+                since: "2026-09-06T00:00:00Z".into(),
+                binding: None,
+            }),
+            "permission" => session.permission_requests.push(
+                serde_json::from_value(serde_json::json!({
+                    "schema_version": desk_diagnose_core::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION,
+                    "request_id": "owner-request", "input_revision": 1, "state": "pending",
+                    "created_at": "2026-09-06T00:00:00Z", "items": [{
+                        "item_id": "read", "provider_id": "desktop.session",
+                        "tool_name": "inspect_desktop_session", "expected_effect": "read_device",
+                        "resource_scope": ["target:current_device"], "operation_scope": ["observe"],
+                        "suggested_ttl_seconds": 120, "suggested_max_uses": 1,
+                        "reason": "Inspect current device"
+                    }]
+                }))
+                .unwrap(),
+            ),
+            _ => {
+                session.execution_state = ExecutionState::Executing {
+                    action: ActionIdentity::agent_exec(8, "ex_service", "gen-service"),
+                    run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+                }
+            }
+        }
+        assert!(session.has_native_wait() == (blocker == "permission"));
+        let write = |state: &PersistedAgentSession, row: session_row::Model| {
+            let mut changed: session_row::ActiveModel = row.into();
+            changed.state_json = Set(state.encode_json_for_storage().unwrap());
+            changed
+        };
+        let blocked = write(&session, original.clone())
+            .update(&store.db)
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                store.claim_conversation_resume(claim(&queued)).await,
+                Err(ScheduleStoreError::Conflict)
+            ),
+            "{blocker}"
+        );
+        // Deferred: neither the occurrence nor the session changed.
+        assert_eq!(
+            run::Entity::find_by_id(queued.id)
+                .one(&store.db)
+                .await
+                .unwrap()
+                .unwrap(),
+            queued
+        );
+        let unchanged = session_row::Entity::find_by_id(original.id)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unchanged, blocked);
+        write(&held, unchanged).update(&store.db).await.unwrap();
+        let claimed = store
+            .claim_conversation_resume(claim(&queued))
+            .await
+            .unwrap();
+        assert_eq!(claimed.run.status, "running", "{blocker}");
+    }
+}

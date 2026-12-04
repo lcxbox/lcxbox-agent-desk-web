@@ -374,3 +374,129 @@ async fn an_answer_stores_placeholders_and_binds_its_secrets_only_when_settled()
         assert!(!row.state_json.contains("pa ss-word-77"));
     }
 }
+
+/// A resume claim lost before its first reply is requeued even while a
+/// background service of the conversation keeps running; any other
+/// execution still leaves the claim to its own recovery.
+#[tokio::test]
+async fn a_lost_question_resume_is_requeued_beside_a_running_service() {
+    use desk_agent_protocol::exec::ExecRunMode;
+    use desk_diagnose_core::session::{ActionIdentity, ExecutionState};
+    for (run_mode, requeued) in [
+        (ExecRunMode::Background, true),
+        (ExecRunMode::Foreground, false),
+    ] {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        paused_question(&db, "service-conversation", "service-wait").await;
+        let answer = OwnerQuestionAction::Answer {
+            answers: vec![
+                OwnerAnswer::Text {
+                    value: "key".into(),
+                },
+                OwnerAnswer::Choice {
+                    value: "staging".into(),
+                },
+                OwnerAnswer::Text {
+                    value: "none".into(),
+                },
+            ],
+            secret_inputs: vec![],
+        };
+        assert_eq!(
+            settle_question(
+                &db,
+                "1",
+                "service-conversation",
+                "service-wait",
+                Some(("submit", &answer))
+            )
+            .await
+            .unwrap(),
+            "answered"
+        );
+        let record = agent_decision_resume::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            decision_resume::transition_on(
+                &db,
+                record.id,
+                decision_resume::PENDING,
+                decision_resume::STARTED,
+                0
+            )
+            .await
+            .unwrap()
+        );
+        // The resumed turn claimed the conversation, a service started earlier
+        // runs beside it, and its executor stopped before any reply.
+        let row = agent_session::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+        owner_question::claim_resume(&mut session);
+        session
+            .begin_turn(
+                "resume-turn",
+                None,
+                None,
+                1,
+                session.scope_snapshot.clone(),
+                "2026-12-01T00:00:01Z",
+            )
+            .unwrap();
+        session.trigger_origin = TriggerOrigin::ProposalDecision;
+        session.execution_state = ExecutionState::Executing {
+            action: ActionIdentity::agent_exec(7, "ex_service", "gen-service"),
+            run_mode,
+        };
+        session.version += 1;
+        let mut active: agent_session::ActiveModel = row.into();
+        active.state_json = Set(session.encode_json_for_storage().unwrap());
+        active.version = Set(session.version);
+        active.lease_deadline = Set(Some(
+            desk_agent_data_store::datetime::utc_now() - std::time::Duration::from_secs(1),
+        ));
+        active.update(&db).await.unwrap();
+
+        let record = agent_decision_resume::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let txn = crate::db::begin_write(&db, agent_session::Entity)
+            .await
+            .unwrap();
+        let handled = desk_agent_data_store::owner_question::recover_unpublished_on(
+            &crate::schedule_store::SignalScheduleHost,
+            &txn,
+            &record,
+            jiff::Timestamp::now().as_millisecond(),
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        assert_eq!(handled, requeued, "{run_mode:?}");
+        let saved = PersistedAgentSession::decode_json(
+            &agent_session::Entity::find()
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state_json,
+        )
+        .unwrap();
+        // A requeued claim waits for its decision again, so the reply is
+        // claimed once more; the service keeps running.
+        assert_eq!(saved.decision_pause.is_some(), requeued);
+        assert_eq!(saved.turn_state.is_active(), !requeued);
+        assert_eq!(saved.execution_state, session.execution_state);
+    }
+}
