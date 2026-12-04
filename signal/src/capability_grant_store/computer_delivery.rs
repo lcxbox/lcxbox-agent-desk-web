@@ -250,6 +250,7 @@ impl SignalCapabilityGrantStore {
                     event_id: original.work.completion_event_id,
                     chain_id: session.chain_id.clone(),
                     since: now.to_rfc3339(),
+                    binding: None,
                 });
             }
             session.version = row.version.checked_add(1).ok_or_else(invalid)?;

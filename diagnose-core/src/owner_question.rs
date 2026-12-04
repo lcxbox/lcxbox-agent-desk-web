@@ -457,6 +457,7 @@ pub fn begin_goal_reply(
     session.latest_input_seq = next(session.latest_input_seq)?;
     session.last_event_seq = next(session.last_event_seq)?;
     session.begin_focus_epoch(revision, []).map_err(invalid)?;
+    session.clear_stop_mark();
     let pause = session
         .decision_pause
         .as_mut()

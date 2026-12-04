@@ -8,6 +8,8 @@ mod agent_search;
 mod agent_snapshot;
 mod claim;
 mod deletion;
+#[cfg(test)]
+mod delivery_tests;
 mod management;
 mod title;
 pub(crate) use management::retire_unsupported_sessions;
@@ -1279,21 +1281,33 @@ impl SignalAgentSessionStore {
             let mut session = PersistedAgentSession::decode_json(&row.state_json)
                 .map_err(|e| internal(format!("decode completion session: {e}")))?;
             session.version = row.version;
+            // A result already at its call, or at a stop of its task, with its
+            // original bytes and receipt label is delivered: acknowledge it
+            // without a turn, even for a scheduled task.
+            match desk_agent_data_store::main_request::delivery::delivered(
+                &session,
+                event_id,
+                tool_call_id,
+                background_task_id,
+                result_text,
+                result_envelope.as_ref(),
+            ) {
+                desk_agent_data_store::main_request::delivery::Delivered::Yes => {
+                    return Ok(EventAppend::AlreadyPresent);
+                }
+                // The event is already in the conversation under other bytes:
+                // a stale snapshot of a task that settled differently.
+                desk_agent_data_store::main_request::delivery::Delivered::Conflict => {
+                    log::warn!(
+                        "[agent-session] completion {event_id} is present with other bytes or position"
+                    );
+                    return Ok(EventAppend::AlreadyPresent);
+                }
+                desk_agent_data_store::main_request::delivery::Delivered::No => {}
+            }
             // Task reconciliation owns both the session and occurrence, even
             // after settlement; a late result cannot create an ordinary AI turn.
             if session.trigger_origin == desk_diagnose_core::session::TriggerOrigin::ScheduledTask {
-                return Ok(EventAppend::Busy);
-            }
-
-            if session.turn_state.is_active()
-                && (matches!(
-                    session.trigger_origin,
-                    desk_diagnose_core::session::TriggerOrigin::ScheduledContinuation
-                        | desk_diagnose_core::session::TriggerOrigin::ScheduledTask
-                ) || row
-                    .lease_deadline
-                    .is_some_and(|deadline| deadline >= now_dt))
-            {
                 return Ok(EventAppend::Busy);
             }
             if session.trigger_origin
@@ -1317,59 +1331,74 @@ impl SignalAgentSessionStore {
                     return Ok(EventAppend::AlreadyPresent);
                 }
             }
-            let (input_revision, control_revision) = match input {
-                Some(CompletionInput::Command {
-                    input_revision,
-                    control_revision,
-                }) => (Some(input_revision), Some(control_revision)),
-                Some(CompletionInput::Provider { input_revision }) => (Some(input_revision), None),
-                None => (None, None),
-            };
-            // The owner stopped the request: a command's result is only archived.
-            let stopped = session.agent_role.is_main()
-                && input.is_some()
-                && (session.main_stopped
-                    || control_revision
-                        .is_some_and(|revision| revision != session.control_revision));
-            // A newer owner input does not drop a command's result: the owner
-            // may talk while it runs, and its result joins the conversation
-            // after the turn running then. Only the original request's own
-            // follow-up is retired with it.
-            let retired = stopped
-                || (session.agent_role.is_main()
-                    && input_revision.is_some_and(|revision| revision != session.input_revision));
-            if stopped && matches!(input, Some(CompletionInput::Command { .. })) {
-                let action = desk_diagnose_core::session::ActionIdentity::new(
-                    work_id,
-                    background_task_id,
-                    execution_id,
-                    work_kind,
-                );
-                if !session.execution_state.contains(&action) {
-                    return Ok(EventAppend::AlreadyPresent);
+            use desk_agent_data_store::main_request::delivery::{self, CompletionDelivery};
+            let lease_live = row
+                .lease_deadline
+                .is_some_and(|deadline| deadline >= now_dt);
+            let scheduled_turn = matches!(
+                session.trigger_origin,
+                desk_diagnose_core::session::TriggerOrigin::ScheduledContinuation
+                    | desk_diagnose_core::session::TriggerOrigin::ScheduledTask
+            );
+            let decision = delivery::decide(
+                &session,
+                input.as_ref().map(|input| input.origin(work_kind)),
+                lease_live || scheduled_turn,
+            );
+            match decision {
+                CompletionDelivery::Busy => return Ok(EventAppend::Busy),
+                CompletionDelivery::Archive => {
+                    let action = desk_diagnose_core::session::ActionIdentity::new(
+                        work_id,
+                        background_task_id,
+                        execution_id,
+                        work_kind,
+                    );
+                    if !session.execution_state.contains(&action) {
+                        return Ok(EventAppend::AlreadyPresent);
+                    }
+                    session.execution_state.remove(&action);
                 }
-                session.execution_state.remove(&action);
-            } else if !session.apply_completion_with_envelope(
-                event_id,
-                execution_id,
-                tool_call_id,
-                background_task_id,
-                result_text,
-                result_envelope.clone(),
-                result_format,
-                now,
-            ) {
-                return Ok(EventAppend::AlreadyPresent);
+                CompletionDelivery::Write | CompletionDelivery::WriteAndContinue => {
+                    // The delivered check ran first, so a refusal here is an
+                    // identity conflict or a missing unknown placeholder: the
+                    // result stays pending for reconciliation.
+                    if !session.apply_completion_with_envelope(
+                        event_id,
+                        execution_id,
+                        tool_call_id,
+                        background_task_id,
+                        result_text,
+                        result_envelope.clone(),
+                        result_format,
+                        now,
+                    ) {
+                        return Err(internal("completion has no valid conversation destination"));
+                    }
+                }
             }
-            if !retired {
+            if decision == CompletionDelivery::WriteAndContinue {
+                // A subagent's continuation follows the turn that dispatched
+                // the command; every other trigger joins the current chain.
+                let chain_id = match &input {
+                    Some(CompletionInput::Command { turn_id, .. })
+                        if !session.agent_role.is_main() =>
+                    {
+                        turn_id.clone()
+                    }
+                    _ => session.chain_id.clone(),
+                };
                 session.add_pending_auto_trigger(PendingAutoTrigger {
                     work_id,
                     kind: work_kind,
                     execution_id: execution_id.to_string(),
                     tool_call_id: tool_call_id.to_string(),
                     event_id: event_id.to_string(),
-                    chain_id: session.chain_id.clone(),
+                    chain_id,
                     since: now.to_string(),
+                    binding: desk_diagnose_core::session::TriggerBinding::for_session(
+                        &session, work_kind,
+                    ),
                 });
             }
             let new_version = row.version + 1;
@@ -1515,14 +1544,16 @@ impl SignalAgentSessionStore {
             let mut session = PersistedAgentSession::decode_json(&row.state_json)
                 .map_err(|e| internal(format!("decode unknown execution session: {e}")))?;
             session.version = row.version;
-            if session.turn_state.is_active()
-                && (matches!(
-                    session.trigger_origin,
-                    desk_diagnose_core::session::TriggerOrigin::ScheduledContinuation
-                        | desk_diagnose_core::session::TriggerOrigin::ScheduledTask
-                ) || row
-                    .lease_deadline
-                    .is_some_and(|deadline| deadline >= now_dt))
+            let turn_owned = matches!(
+                session.trigger_origin,
+                desk_diagnose_core::session::TriggerOrigin::ScheduledContinuation
+                    | desk_diagnose_core::session::TriggerOrigin::ScheduledTask
+            ) || row
+                .lease_deadline
+                .is_some_and(|deadline| deadline >= now_dt);
+            // An unknown outcome waits like a result: it would split an open
+            // group or a waiting call group the same way.
+            if desk_agent_data_store::main_request::delivery::holds_back(&session, turn_owned, true)
             {
                 return Ok(EventAppend::Busy);
             }
@@ -1558,15 +1589,53 @@ pub enum EventAppend {
     Busy,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompletionInput {
     Command {
         input_revision: u64,
         control_revision: u64,
+        /// The task row ran as a background service.
+        service: bool,
+        /// The device the command was dispatched to.
+        device_id: String,
+        /// The turn that dispatched the command; a subagent's continuation
+        /// follows it.
+        turn_id: String,
     },
     Provider {
         input_revision: u64,
     },
+}
+
+impl CompletionInput {
+    fn origin(
+        &self,
+        kind: WorkKind,
+    ) -> desk_agent_data_store::main_request::delivery::CompletionOrigin<'_> {
+        use desk_agent_data_store::main_request::delivery::CompletionOrigin;
+        match self {
+            Self::Command {
+                input_revision,
+                control_revision,
+                service,
+                device_id,
+                ..
+            } => CompletionOrigin {
+                kind,
+                service: *service,
+                input_revision: *input_revision,
+                control_revision: Some(*control_revision),
+                device_id: Some(device_id),
+            },
+            Self::Provider { input_revision } => CompletionOrigin {
+                kind,
+                service: false,
+                input_revision: *input_revision,
+                control_revision: None,
+                device_id: None,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -4054,6 +4123,7 @@ mod tests {
             event_id: "matrix-background-event".into(),
             chain_id: "matrix-old-chain".into(),
             since: "2026-09-03T00:00:01Z".into(),
+            binding: None,
         }];
         session.execution_state = ExecutionState::OutcomeUnknown {
             action: ActionIdentity::agent_exec(41, "matrix-request", "matrix-execution"),
@@ -5843,6 +5913,9 @@ mod tests {
                     Some(CompletionInput::Command {
                         input_revision: original.0,
                         control_revision: original.1,
+                        service: false,
+                        device_id: "device-1".into(),
+                        turn_id: "turn-1".into(),
                     }),
                     "2026-01-01T00:00:00Z",
                 )
@@ -5969,6 +6042,7 @@ mod tests {
             event_id: event.into(),
             chain_id: chain.into(),
             since: "2026-09-03T00:00:01Z".into(),
+            binding: None,
         };
         session.pending_auto_triggers = vec![
             pending("event-1", &chain),

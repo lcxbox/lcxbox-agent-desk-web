@@ -3264,21 +3264,46 @@ fn original_action_anchor(
     action: &crate::session::ActionIdentity,
     call_id: &str,
 ) -> Result<usize, AgentError> {
+    if !session.execution_state.contains(action) {
+        return Err(invalid_original_result());
+    }
+    let unknown_placeholder = match session.execution_state.execution(&action.execution_id) {
+        Some(ExecutionState::OutcomeUnknown {
+            placeholder_message_id,
+            ..
+        }) => Some(placeholder_message_id),
+        _ => None,
+    };
+    // A model may reuse a call id in a later turn. A command is located by
+    // its own durable result instead: its start receipt naming the task while
+    // it runs, its persisted placeholder once its outcome became unknown.
+    let located = |message: &ChatMessage| {
+        if action.kind != crate::session::WorkKind::AgentExec {
+            return message.tool_call_id.as_deref() == Some(call_id);
+        }
+        match &unknown_placeholder {
+            Some(placeholder) => message.message_id == *placeholder,
+            None => {
+                message.tool_call_id.as_deref() == Some(call_id)
+                    && message.background_task_id.as_deref()
+                        == Some(action.action_request_id.as_str())
+            }
+        }
+    };
     let mut matches = session
         .conversation
         .iter()
         .enumerate()
-        .filter(|(_, message)| message.tool_call_id.as_deref() == Some(call_id));
+        .filter(|(_, message)| located(message));
     let (index, message) = matches.next().ok_or_else(invalid_original_result)?;
     if matches.next().is_some()
+        || message.tool_call_id.as_deref() != Some(call_id)
         || !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
         || message
             .background_task_id
             .as_ref()
             .is_some_and(|id| id != &action.action_request_id)
-        || !session.execution_state.contains(action)
-        || matches!(session.execution_state.execution(&action.execution_id).as_ref(), Some(ExecutionState::OutcomeUnknown { placeholder_message_id, .. })
-            if *placeholder_message_id != message.message_id)
+        || unknown_placeholder.is_some_and(|placeholder| *placeholder != message.message_id)
     {
         return Err(invalid_original_result());
     }
@@ -4340,7 +4365,7 @@ async fn run_wait<F: FnMut() -> String>(
     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
     let outcome = deps
         .tools
-        .wait_for_task(&action.action_request_id, &action.execution_id)
+        .wait_for_task(session, &action.action_request_id, &action.execution_id)
         .await;
     let mut ack_event_id: Option<String> = None;
     let mut terminal_outcome: Option<LoopOutcome> = None;
@@ -4409,7 +4434,6 @@ async fn run_wait<F: FnMut() -> String>(
             ) {
                 return Err(invalid_original_result());
             }
-            deliver_pending_results(deps, session).await?;
             let text = if failed {
                 "background task failed; its original result is recorded in the conversation"
             } else {
@@ -4426,8 +4450,11 @@ async fn run_wait<F: FnMut() -> String>(
                 &call.name,
             )?;
             // Close the wait call before any appended untrusted completion so
-            // the model's agent/tool-result group remains contiguous.
+            // the model's agent/tool-result group remains contiguous, and
+            // before the first save of the completion, so a restart after it
+            // never finds the wait call open behind that completion.
             session.conversation.insert(completion_position, message);
+            deliver_pending_results(deps, session).await?;
             ack_event_id = Some(event_id);
             finish_tool(session, &call.id, !failed, sink);
             if failed {

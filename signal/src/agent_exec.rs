@@ -1524,6 +1524,7 @@ impl ToolSeam for SignalAgentTools {
 
     async fn wait_for_task(
         &self,
+        _session: &desk_diagnose_core::session::PersistedAgentSession,
         exec_request_id: &str,
         execution_id: &str,
     ) -> Result<WaitOutcome, AgentError> {
@@ -1539,6 +1540,17 @@ impl ToolSeam for SignalAgentTools {
             },
             event_id: Some(task.event_id),
         };
+        // An unknown outcome keeps the original call's identity, so its
+        // placeholder stays on that call and a later result replaces it.
+        let unknown =
+            |task: &crate::entity::agent_exec_task::Model| WaitOutcome::UnknownWithIdentity {
+                action: desk_diagnose_core::session::ActionIdentity::agent_exec(
+                    task.id,
+                    &task.exec_request_id,
+                    &task.execution_generation,
+                ),
+                original_call_id: task.tool_call_id.clone(),
+            };
         let deadline = tokio::time::Instant::now() + WAIT_FOR_TASK_TIMEOUT;
         loop {
             let Some(task) = store.find(exec_request_id, execution_id).await? else {
@@ -1552,6 +1564,7 @@ impl ToolSeam for SignalAgentTools {
                 // The dispatch connection concluded unknown; a host that has
                 // since reconnected may still settle it.
                 crate::agent_exec_store::STATUS_UNKNOWN => {
+                    let unknown = unknown(&task);
                     return Ok(host_reconcile::settle_on_reconnected_host(
                         &self.db,
                         &self.connections,
@@ -1559,7 +1572,7 @@ impl ToolSeam for SignalAgentTools {
                         &task,
                     )
                     .await?
-                    .map_or(WaitOutcome::Unknown, completed));
+                    .map_or(unknown, completed));
                 }
                 _ => {}
             }
@@ -1597,7 +1610,7 @@ impl ToolSeam for SignalAgentTools {
                         )
                     })?;
                 if settled.status == crate::agent_exec_store::STATUS_UNKNOWN {
-                    return Ok(WaitOutcome::Unknown);
+                    return Ok(unknown(&settled));
                 }
                 return Ok(completed(settled));
             }

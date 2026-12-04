@@ -94,6 +94,14 @@ impl ExecutionState {
             .collect()
     }
 
+    /// Whether any execution state other than a running background service
+    /// remains: an awaited command, an unknown outcome or an interruption.
+    pub fn awaits_work(&self) -> bool {
+        self.states().iter().any(
+            |state| !matches!(state, Self::Executing { run_mode, .. } if run_mode.is_background()),
+        )
+    }
+
     /// The running background commands of this conversation.
     pub fn background_tasks(&self) -> Vec<&ActionIdentity> {
         match self {

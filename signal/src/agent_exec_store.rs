@@ -24,6 +24,7 @@ pub const DELIVERY_PUBLISHED: &str = "published";
 pub const DELIVERY_CONSUMED: &str = "consumed";
 pub const RUN_MODE_FOREGROUND: &str = "foreground";
 pub const RUN_MODE_BACKGROUND: &str = "background";
+const PUBLISH_PAGE: u64 = 32;
 
 /// The stored value of a run mode.
 pub(crate) fn run_mode_value(run_mode: ExecRunMode) -> &'static str {
@@ -253,6 +254,9 @@ impl SignalAgentExecStore {
             let input = CompletionInput::Command {
                 input_revision: origin.turn_fence.input_revision,
                 control_revision: origin.turn_fence.control_revision,
+                service: run_mode(task).is_background(),
+                device_id: task.target_device_id.clone(),
+                turn_id: origin.turn_fence.turn_id.clone(),
             };
             if let Some(receipt) = payload.command_receipt {
                 receipt.validate_for(origin, action, 1, &output)?;
@@ -680,31 +684,68 @@ impl SignalAgentExecStore {
             .map_err(|e| internal(format!("consume agent execution delivery: {e}")))
     }
 
-    async fn pending_deliveries(&self) -> Result<Vec<agent_exec_task::Model>, AgentError> {
+    fn pending_deliveries() -> sea_orm::Select<agent_exec_task::Entity> {
         agent_exec_task::Entity::find()
             .filter(
                 agent_exec_task::Column::DeliveryState
                     .is_in([DELIVERY_PENDING, DELIVERY_PUBLISHED]),
             )
             .filter(agent_exec_task::Column::Status.is_in([STATUS_DONE, STATUS_UNKNOWN]))
-            .order_by_asc(agent_exec_task::Column::Id)
-            .limit(32)
-            .all(&self.db)
-            .await
-            .map_err(|e| internal(format!("load pending agent execution deliveries: {e}")))
     }
 
+    /// One round over every pending delivery up to the highest id present when
+    /// the round starts, a page at a time. A result held back by a long wait
+    /// does not hide later rows, rows added during the round wait for the
+    /// next one, and one row's error does not end the round.
     pub(crate) async fn publish_once(&self) -> Result<(), AgentError> {
         let sessions = SignalAgentSessionStore::new(self.db.clone());
-        for task in self.pending_deliveries().await? {
+        let Some(ceiling) = Self::pending_deliveries()
+            .order_by_desc(agent_exec_task::Column::Id)
+            .one(&self.db)
+            .await
+            .map_err(|e| internal(format!("load pending agent execution deliveries: {e}")))?
+            .map(|task| task.id)
+        else {
+            return Ok(());
+        };
+        let mut after = 0;
+        loop {
+            let page = Self::pending_deliveries()
+                .filter(agent_exec_task::Column::Id.gt(after))
+                .filter(agent_exec_task::Column::Id.lte(ceiling))
+                .order_by_asc(agent_exec_task::Column::Id)
+                .limit(PUBLISH_PAGE)
+                .all(&self.db)
+                .await
+                .map_err(|e| internal(format!("load pending agent execution deliveries: {e}")))?;
+            let Some(last) = page.last().map(|task| task.id) else {
+                return Ok(());
+            };
+            for task in page {
+                let published =
+                    desk_diagnose_core::future::boxed(|| self.publish_task(&sessions, task)).await;
+                if let Err(error) = published {
+                    log::warn!("[agent-exec] completion delivery failed: {}", error.message);
+                }
+            }
+            after = last;
+        }
+    }
+
+    async fn publish_task(
+        &self,
+        sessions: &SignalAgentSessionStore,
+        task: agent_exec_task::Model,
+    ) -> Result<(), AgentError> {
+        {
             let now = desk_utils::datetime::rfc3339(jiff::Timestamp::now());
             if task.delivery_state == DELIVERY_PUBLISHED {
                 if task.status == STATUS_UNKNOWN
-                    || self.follow_up_completion(&sessions, &task, &now).await?
+                    || self.follow_up_completion(sessions, &task, &now).await?
                 {
                     self.consume_event(&task.event_id, &task.status).await?;
                 }
-                continue;
+                return Ok(());
             }
             let outcome = if task.status == STATUS_UNKNOWN {
                 sessions
@@ -775,7 +816,7 @@ impl SignalAgentExecStore {
                     .await
                     .map_err(|error| internal(format!("publish execution receipt: {error}")))?;
                 if task.status == STATUS_UNKNOWN
-                    || self.follow_up_completion(&sessions, &task, &now).await?
+                    || self.follow_up_completion(sessions, &task, &now).await?
                 {
                     self.consume_event(&task.event_id, &task.status).await?;
                 }
@@ -885,8 +926,7 @@ impl SignalAgentExecStore {
                     .map(|deadline| deadline < desk_agent_data_store::datetime::utc_now())
                     .unwrap_or(true)
             });
-        if pending.chain_id != session.chain_id || session.automation_turns_used >= limit || expired
-        {
+        if !pending.is_current(&session) || session.automation_turns_used >= limit || expired {
             return Ok(!matches!(
                 sessions
                     .prune_auto_trigger(
@@ -1399,5 +1439,117 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// Finish a command of `conversation` with a terminal result.
+    async fn finished(store: &SignalAgentExecStore, conversation: &str) -> agent_exec_task::Model {
+        let generation = format!("generation-{conversation}");
+        store
+            .create(
+                &format!("task-{conversation}"),
+                &generation,
+                conversation,
+                "call",
+                "edge-a",
+                "device-1",
+                desk_agent_data_store::datetime::utc_now()
+                    + desk_agent_data_store::datetime::database_interval(
+                        jiff::SignedDuration::from_mins(1),
+                    ),
+            )
+            .await
+            .unwrap();
+        store.mark_running(&generation).await.unwrap();
+        store
+            .finalize(
+                "edge-a",
+                &generation,
+                &EdgeExecDisposition::RejectedBeforeDispatch {
+                    error: EdgeExecDisposition::safe_error(
+                        AgentErrorKind::Timeout,
+                        "timed out",
+                        true,
+                    ),
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn running_session(sessions: &SignalAgentSessionStore, conversation: &str) {
+        sessions
+            .claim_turn(ClaimTurnParams {
+                conversation_id: conversation.into(),
+                actor_id: "1".into(),
+                device_id: "device-1".into(),
+                policy_revision: 0,
+                current_pdp_scope: AgentScope {
+                    granted: vec![],
+                    expires_at: None,
+                    policy_name: None,
+                },
+                turn_id: format!("turn-{conversation}"),
+                request_id: None,
+                connection_id: None,
+                trigger_origin: TriggerOrigin::User,
+                now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            })
+            .await
+            .unwrap();
+    }
+
+    /// Results held back by long-running turns, more than a page of them, and
+    /// a row that fails do not keep a later conversation's result waiting.
+    #[tokio::test]
+    async fn held_back_and_failing_rows_do_not_starve_later_results() {
+        let store = store().await;
+        let sessions = SignalAgentSessionStore::new(store.db.clone());
+        // A broken conversation fails its delivery.
+        let broken = finished(&store, "broken").await;
+        crate::entity::agent_session::ActiveModel {
+            conversation_id: sea_orm::Set("broken".into()),
+            actor_id: sea_orm::Set("1".into()),
+            device_id: sea_orm::Set("device-1".into()),
+            state_json: sea_orm::Set("{".into()),
+            version: sea_orm::Set(0),
+            lease_token: sea_orm::Set(0),
+            created_at: sea_orm::Set(desk_agent_data_store::datetime::utc_now()),
+            updated_at: sea_orm::Set(desk_agent_data_store::datetime::utc_now()),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        let mut held = Vec::new();
+        for index in 0..(PUBLISH_PAGE + 1) {
+            let conversation = format!("busy-{index}");
+            running_session(&sessions, &conversation).await;
+            held.push(finished(&store, &conversation).await);
+        }
+        let later = finished(&store, "later").await;
+
+        store.publish_once().await.unwrap();
+
+        let state = |task: &agent_exec_task::Model| {
+            let (id, generation) = (
+                task.exec_request_id.clone(),
+                task.execution_generation.clone(),
+            );
+            let store = store.clone();
+            async move {
+                store
+                    .find(&id, &generation)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .delivery_state
+            }
+        };
+        assert_ne!(state(&later).await, DELIVERY_PENDING);
+        assert_eq!(state(&broken).await, DELIVERY_PENDING);
+        for task in &held {
+            assert_eq!(state(task).await, DELIVERY_PENDING);
+        }
     }
 }

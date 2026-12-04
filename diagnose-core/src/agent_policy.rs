@@ -493,7 +493,8 @@ pub fn validate_child_work_claim(
 }
 
 /// The host has matched the completion to its durable dispatch. Recheck the
-/// original input and pending event against the session being claimed.
+/// claimed input and the pending event's binding against the session being
+/// claimed.
 pub fn validate_personal_work_claim(
     session: &PersistedAgentSession,
     params: &ClaimTurnParams,
@@ -508,10 +509,14 @@ pub fn validate_personal_work_claim(
         && session.agent_role.is_main()
         && session.input_revision == input_revision
         && is_targetless_scope(&params.current_pdp_scope)
+        // A continuation neither overtakes a decision or subagent wait nor
+        // replaces a scheduled binding that holds the conversation.
+        && !session.has_native_wait()
+        && session.scheduled_request.is_none()
         && session.pending_auto_triggers.iter().any(|pending| {
             pending.event_id == event_id
-                && pending.chain_id == session.chain_id
                 && pending.kind == crate::session::WorkKind::AgentExec
+                && pending.is_current(session)
         })
     {
         return Ok(());
@@ -745,6 +750,92 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// A personal main conversation with its admitted input on device `d1`
+    /// and a bound command continuation `event` of its current request.
+    fn bound_personal_session() -> PersistedAgentSession {
+        let mut session = PersistedAgentSession::new(
+            "conversation",
+            "owner",
+            "",
+            PERSONAL_AGENT_POLICY_REVISION,
+            targetless_scope(),
+            "2026-11-14T00:00:00Z",
+        );
+        session.surface = crate::session::AgentSessionSurface::AiAgent;
+        session.input_revision = 2;
+        session
+            .bind_agent_request_targets(vec!["d1".into()])
+            .unwrap();
+        session.chain_id = "chain".into();
+        let binding = crate::session::TriggerBinding::for_session(
+            &session,
+            crate::session::WorkKind::AgentExec,
+        );
+        assert!(binding.is_some());
+        session.add_pending_auto_trigger(crate::session::PendingWorkTrigger {
+            work_id: 1,
+            kind: crate::session::WorkKind::AgentExec,
+            execution_id: "generation".into(),
+            tool_call_id: "call".into(),
+            event_id: "event".into(),
+            chain_id: "chain".into(),
+            since: "2026-11-14T00:00:00Z".into(),
+            binding,
+        });
+        session
+    }
+
+    #[test]
+    fn a_command_continuation_claims_only_its_current_binding_without_a_wait() {
+        let session = bound_personal_session();
+        let params = ClaimTurnParams {
+            conversation_id: "conversation".into(),
+            actor_id: "owner".into(),
+            device_id: String::new(),
+            turn_id: "continuation".into(),
+            request_id: None,
+            connection_id: None,
+            policy_revision: PERSONAL_AGENT_POLICY_REVISION,
+            current_pdp_scope: targetless_scope(),
+            now: "2026-11-14T00:00:01Z".into(),
+            trigger_origin: TriggerOrigin::WorkContinuation,
+        };
+        validate_personal_work_claim(&session, &params, 2, "event").unwrap();
+        assert!(validate_personal_work_claim(&session, &params, 2, "other").is_err());
+
+        // A newer input, a stop or a resume after the binding retires it.
+        let mut newer = session.clone();
+        newer.input_revision = 3;
+        newer.bind_agent_request_targets(vec!["d1".into()]).unwrap();
+        assert!(validate_personal_work_claim(&newer, &params, 3, "event").is_err());
+        let mut resumed = session.clone();
+        resumed.control_revision += 1;
+        assert!(validate_personal_work_claim(&resumed, &params, 2, "event").is_err());
+        let mut stopped = session.clone();
+        stopped.stopped_at = Some(stopped.control_revision);
+        assert!(validate_personal_work_claim(&stopped, &params, 2, "event").is_err());
+
+        // A trigger written before the wait began yields to it.
+        let mut waiting = session.clone();
+        waiting.decision_pause = Some(crate::proposal_review::DecisionPause {
+            kind: crate::proposal_review::DecisionKind::Directory,
+            id: "dir".into(),
+            turn_id: "turn".into(),
+            call_id: "call".into(),
+            input_revision: 2,
+            requested_at_unix_ms: 1,
+        });
+        assert!(validate_personal_work_claim(&waiting, &params, 2, "event").is_err());
+        let mut awaiting = session.clone();
+        awaiting.awaiting_permission = Some(Box::default());
+        assert!(validate_personal_work_claim(&awaiting, &params, 2, "event").is_err());
+
+        // A trigger without its binding is stale in this branch.
+        let mut unbound = session.clone();
+        unbound.pending_auto_triggers[0].binding = None;
+        assert!(validate_personal_work_claim(&unbound, &params, 2, "event").is_err());
     }
 
     #[test]

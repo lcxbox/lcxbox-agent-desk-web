@@ -2861,6 +2861,7 @@ mod tests {
                 event_id: finished.event_id.clone(),
                 chain_id: session.chain_id.clone(),
                 since: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                binding: None,
             });
         assert_eq!(
             store

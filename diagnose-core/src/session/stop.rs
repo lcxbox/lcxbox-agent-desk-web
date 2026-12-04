@@ -17,6 +17,7 @@ pub fn stop_main_session(
     let mut next = session.clone();
     stop_current_work(&mut next, now)?;
     next.main_stopped = true;
+    next.stopped_at = Some(next.control_revision);
     next.main_coordination = None;
     next.coordinating_work = None;
     *session = next;

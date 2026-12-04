@@ -394,6 +394,7 @@ pub async fn cancel_ai_agent_command(
             &device,
             &body.exec_request_id,
             &body.execution_generation,
+            None,
         )
         .await
         .map_err(|_| {

@@ -434,7 +434,7 @@ async fn resume_completion_turn_inner(
                 .find(|pending| {
                     pending.event_id == event_id
                         && pending.kind == WorkKind::AgentExec
-                        && pending.chain_id == session.chain_id
+                        && pending.is_current(&session)
                 })
                 .ok_or_else(export_denied)?;
             let original = crate::capability_grant_store::computer_binding::original_on(
@@ -448,8 +448,8 @@ async fn resume_completion_turn_inner(
             if work.conversation_id != session.conversation_id
                 || work.actor_id != session.actor_id
                 || origin.tool_call_id != pending.tool_call_id
-                || origin.turn_fence.input_revision != session.input_revision
-                || origin.turn_fence.control_revision != session.control_revision
+                // The trigger's binding, not the original input, names the
+                // request this continuation runs for.
                 || !session.admits_agent_device(&work.target_device_id)
                 || crate::agent_run_event_store::eligible_request_device_ids(
                     &db,

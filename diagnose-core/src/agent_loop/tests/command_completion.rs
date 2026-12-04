@@ -122,6 +122,7 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
                 event_id: event,
                 chain_id: session.chain_id.clone(),
                 since: "now".into(),
+                binding: None,
             });
     }
     let original_context = session.model_context_state.clone();
@@ -309,6 +310,7 @@ async fn work_continuation_keeps_history_and_tools_and_drains_seen_results() {
             event_id: "completed-1".into(),
             chain_id: session.chain_id.clone(),
             since: "now".into(),
+            binding: None,
         });
     *sess.inner.borrow_mut() = Some(session);
     let requests = Rc::new(RefCell::new(vec![]));

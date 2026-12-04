@@ -704,3 +704,139 @@ fn background_status_inherits_proposal_boundary_without_requesting_a_native_rece
     }
     assert!(scripted.mutation_envelope_inputs.borrow().is_empty());
 }
+
+fn completed_receipt() -> WaitOutcome {
+    let output = ToolRunOutput {
+        format: crate::seam::ToolOutputFormat::Text,
+        content: "original native result".into(),
+        image_data_url: None,
+        document_preview: None,
+    };
+    WaitOutcome::CompletedWithReceipt {
+        action: crate::session::ActionIdentity::agent_exec(8, "exec_task9", "e9"),
+        original_call_id: "c1".into(),
+        data_envelope: original_results::original(&output, false),
+        output,
+        event_id: "work:8:done".into(),
+    }
+}
+
+/// The wait call is closed in the same save that first records the original
+/// result, so a restart after that save finds no open call behind it.
+#[tokio::test]
+async fn the_wait_is_closed_before_the_original_result_is_first_saved() {
+    let sess = original_task_session();
+    {
+        // An agent session externalizes the delivered result in its own save.
+        let mut inner = sess.inner.borrow_mut();
+        let session = inner.as_mut().unwrap();
+        session.surface = AgentSessionSurface::AiAgent;
+        session.input_revision = 1;
+        session.latest_input_seq = 1;
+        session.focus_epoch.input_revision = 1;
+        session
+            .bind_agent_request_targets(vec!["device".into()])
+            .unwrap();
+        session.conversation[0].replay_disposition =
+            Some(crate::replay::ReplayDisposition::NotRequired {
+                source_context_key: SourceContextKey::derive(
+                    WireProtocol::OpenAiChatCompletions,
+                    "test",
+                    "test",
+                    "test",
+                ),
+            });
+    }
+    let model = waiter();
+    let scripted = tools_with_waits(vec![], vec![completed_receipt()]);
+    let reg = wait_reg();
+    let clock = || "2026-06-20T00:01:00Z".to_string();
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "is it done?"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    let saved = sess.saved_states.borrow();
+    let first = saved
+        .iter()
+        .find(|state| {
+            state
+                .conversation
+                .iter()
+                .any(|message| message.message_id == "work:8:done")
+        })
+        .expect("the original result was saved");
+    assert!(first.unclosed_tool_call_ids().is_empty());
+    let position =
+        |found: &dyn Fn(&ChatMessage) -> bool| first.conversation.iter().position(found).unwrap();
+    assert!(
+        position(&|m: &ChatMessage| m.tool_call_id.as_deref() == Some("c2"))
+            < position(&|m: &ChatMessage| m.message_id == "work:8:done")
+    );
+}
+
+/// A later turn reused the original command's call id. The original result
+/// is still located by the command's own start receipt, before and after
+/// its outcome became unknown.
+#[tokio::test]
+async fn a_reused_call_id_does_not_hide_the_original_command() {
+    for unknown_first in [false, true] {
+        let sess = original_task_session();
+        {
+            let mut inner = sess.inner.borrow_mut();
+            let session = inner.as_mut().unwrap();
+            if unknown_first {
+                assert!(session.mark_execution_unknown("e9", "c1", "2026-06-20T00:00:30Z"));
+            }
+            session.conversation.push(ChatMessage::agent_tool_calls(
+                "reused-proposal",
+                "",
+                vec![ToolCallRef {
+                    id: "c1".into(),
+                    name: "read_system_info".into(),
+                    arguments_json: "{}".into(),
+                }],
+            ));
+            session
+                .conversation
+                .push(ChatMessage::tool_result("reused-result", "c1", "observed"));
+        }
+        let model = waiter();
+        let scripted = tools_with_waits(vec![], vec![completed_receipt()]);
+        let reg = wait_reg();
+        let clock = || "2026-06-20T00:01:00Z".to_string();
+        run_agent_turn(
+            &exec_deps(&sess, &model, &scripted, &reg, &clock),
+            exec_claim(),
+            ChatMessage::text("u", ChatRole::User, "is it done?"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        let saved = sess.inner.borrow();
+        let session = saved.as_ref().unwrap();
+        assert_eq!(
+            session.execution_state,
+            ExecutionState::None,
+            "{unknown_first}"
+        );
+        let result = session
+            .conversation
+            .iter()
+            .find(|m| m.message_id == "work:8:done")
+            .unwrap();
+        assert_eq!(result.text, "original native result");
+        assert_eq!(result.background_task_id.as_deref(), Some("exec_task9"));
+        // The later read keeps its own result.
+        let reused = session
+            .conversation
+            .iter()
+            .find(|m| m.message_id == "reused-result")
+            .unwrap();
+        assert_eq!(reused.text, "observed");
+        assert_eq!(scripted.acks.borrow().as_slice(), ["work:8:done"]);
+    }
+}

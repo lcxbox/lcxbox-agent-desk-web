@@ -175,6 +175,7 @@ async fn reconcile_inner_on(
                 event_id: task.event_id.clone(),
                 chain_id: session.chain_id.clone(),
                 since: timestamp(now_ms)?.to_rfc3339(),
+                binding: None,
             });
         }
         // A child still needs the original tool-free interpreter. Keep its

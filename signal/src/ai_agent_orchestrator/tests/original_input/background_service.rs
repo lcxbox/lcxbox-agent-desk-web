@@ -310,7 +310,7 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
         ..Default::default()
     };
     let (read, action) = tokio::join!(
-        tools.read_task_output(&task.exec_request_id, 1024),
+        tools.read_task_output(&host.session, &task.exec_request_id, 1024),
         answer_control(&host, &mut device, ExecState::Running, None, Some(tail))
     );
     assert_eq!(action, ExecControlAction::ReadOutput { max_bytes: 1024 });
@@ -339,27 +339,30 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
     };
     let error = host
         .tools(other)
-        .read_task_output(&task.exec_request_id, 1024)
+        .read_task_output(&host.session, &task.exec_request_id, 1024)
         .await
         .unwrap_err();
     assert!(error.safe_for_model && error.message.contains("not available"));
 
     // The device reports the command finished without its result; the host
     // asks its state, settles the stored result and answers with its tail.
-    let (read, ()) = tokio::join!(tools.read_task_output(&task.exec_request_id, 6), async {
-        answer_control(&host, &mut device, ExecState::Terminal, None, None).await;
-        assert_eq!(
-            answer_control(
-                &host,
-                &mut device,
-                ExecState::Terminal,
-                Some(exec_output("server stopped")),
-                None,
-            )
-            .await,
-            ExecControlAction::QueryState
-        );
-    });
+    let (read, ()) = tokio::join!(
+        tools.read_task_output(&host.session, &task.exec_request_id, 6),
+        async {
+            answer_control(&host, &mut device, ExecState::Terminal, None, None).await;
+            assert_eq!(
+                answer_control(
+                    &host,
+                    &mut device,
+                    ExecState::Terminal,
+                    Some(exec_output("server stopped")),
+                    None,
+                )
+                .await,
+                ExecControlAction::QueryState
+            );
+        }
+    );
     let content: serde_json::Value = serde_json::from_str(&read.unwrap().output.content).unwrap();
     assert_eq!(content["status"], "exited");
     assert_eq!(content["stdout"], "topped");
@@ -385,13 +388,16 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
         .await
         .unwrap();
     for id in ["other-task", "missing-task"] {
-        let error = tools.read_task_output(id, 1024).await.unwrap_err();
+        let error = tools
+            .read_task_output(&host.session, id, 1024)
+            .await
+            .unwrap_err();
         assert!(
             error
                 .message
                 .contains("not name a command of this conversation")
         );
-        let error = tools.stop_task(id).await.unwrap_err();
+        let error = tools.stop_task(&host.session, id).await.unwrap_err();
         assert!(
             error
                 .message
@@ -418,24 +424,27 @@ async fn stop_task_returns_the_settled_result_under_its_delivery_id() {
         host.db.clone(),
         host.connections.clone().into_inner(),
     );
-    let (stopped, ()) = tokio::join!(tools.stop_task(&task.exec_request_id), async {
-        // The stop is durable before the scan picks it up.
-        while task_of(&host).await.cancel_requested_at.is_none() {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let (stopped, ()) = tokio::join!(
+        tools.stop_task(&host.session, &task.exec_request_id),
+        async {
+            // The stop is durable before the scan picks it up.
+            while task_of(&host).await.cancel_requested_at.is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let (sent, action) = tokio::join!(
+                dispatcher.scan_once(0),
+                answer_control(
+                    &host,
+                    &mut device,
+                    ExecState::Terminal,
+                    Some(exec_output("stopped by the owner")),
+                    None,
+                )
+            );
+            assert_eq!(sent.unwrap().1, 1);
+            assert!(matches!(action, ExecControlAction::Cancel { .. }));
         }
-        let (sent, action) = tokio::join!(
-            dispatcher.scan_once(0),
-            answer_control(
-                &host,
-                &mut device,
-                ExecState::Terminal,
-                Some(exec_output("stopped by the owner")),
-                None,
-            )
-        );
-        assert_eq!(sent.unwrap().1, 1);
-        assert!(matches!(action, ExecControlAction::Cancel { .. }));
-    });
+    );
     let Ok(StopTaskOutcome::Stopped {
         output,
         event_id,
@@ -474,7 +483,10 @@ async fn stop_task_returns_the_settled_result_under_its_delivery_id() {
         serde_json::json!(window)
     );
     // An ended task cannot be stopped again.
-    let error = tools.stop_task(&task.exec_request_id).await.unwrap_err();
+    let error = tools
+        .stop_task(&host.session, &task.exec_request_id)
+        .await
+        .unwrap_err();
     assert!(error.message.contains("already ended"), "{}", error.message);
     assert!(services(&host).await.is_empty());
 }
@@ -493,7 +505,7 @@ async fn stop_task_reports_a_requested_stop_when_the_device_is_offline() {
     host.connections.write().await.remove(CONNECTION);
     let task = task_of(&host).await;
     assert!(matches!(
-        tools.stop_task(&task.exec_request_id).await,
+        tools.stop_task(&host.session, &task.exec_request_id).await,
         Ok(StopTaskOutcome::StopRequested)
     ));
     let task = task_of(&host).await;
@@ -761,4 +773,183 @@ async fn a_main_stop_stops_a_running_foreground_command() {
         .unwrap();
     assert!(task_of(&host).await.cancel_requested_at.is_some());
     assert_eq!(work_cancelled(&host).await, vec![true]);
+}
+
+/// A later request that no longer admits the task's device can neither read
+/// nor stop it: no device query, no stored tail, no stop written.
+#[actix_web::test]
+async fn task_tools_refuse_a_device_outside_the_current_request() {
+    let _fixture = HOST_FIXTURE.lock().await;
+    let (host, mut device) = new_host_with(Parent::Current, background_call()).await;
+    let tools = host.tools(host.destination.clone());
+    assert!(matches!(
+        dispatch(&host, &tools, &mut device, duplicate()).await,
+        Ok(ExecOutcome::Dispatched(_))
+    ));
+    let task = task_of(&host).await;
+    let mut later = host.session.clone();
+    later.input_revision += 1;
+    later.focus_epoch.input_revision = later.input_revision;
+    later.capability_disclosure.focus_input_revision = later.input_revision;
+    later
+        .bind_agent_request_targets(vec!["another-device".into()])
+        .unwrap();
+    let error = tools
+        .read_task_output(&later, &task.exec_request_id, 1024)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("outside"), "{}", error.message);
+    let error = tools
+        .stop_task(&later, &task.exec_request_id)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("outside"), "{}", error.message);
+    assert!(task_of(&host).await.cancel_requested_at.is_none());
+}
+
+/// A main stop committed meanwhile (new control revision and lease token)
+/// fences an older model's stop: the service the main stop kept still runs.
+#[actix_web::test]
+async fn a_stale_turn_cannot_stop_a_service() {
+    let _fixture = HOST_FIXTURE.lock().await;
+    let (host, mut device) = new_host_with(Parent::Current, background_call()).await;
+    let tools = host.tools(host.destination.clone());
+    assert!(matches!(
+        dispatch(&host, &tools, &mut device, duplicate()).await,
+        Ok(ExecOutcome::Dispatched(_))
+    ));
+    let task = task_of(&host).await;
+    let row = crate::entity::agent_session::Entity::find()
+        .one(&host.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut stopped =
+        desk_diagnose_core::session::PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    stopped.control_revision += 1;
+    stopped.lease_token += 1;
+    let mut active: crate::entity::agent_session::ActiveModel = row.into();
+    active.state_json = sea_orm::Set(stopped.encode_json_for_storage().unwrap());
+    active.lease_token = sea_orm::Set(stopped.lease_token as i64);
+    sea_orm::ActiveModelTrait::update(active, &host.db)
+        .await
+        .unwrap();
+
+    let error = tools
+        .stop_task(&host.session, &task.exec_request_id)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("not requested"), "{}", error.message);
+    assert!(task_of(&host).await.cancel_requested_at.is_none());
+}
+
+/// The lease of the turn that holds the fence expired without a takeover:
+/// its stop is not written either.
+#[actix_web::test]
+async fn a_turn_whose_lease_expired_cannot_stop_a_service() {
+    let _fixture = HOST_FIXTURE.lock().await;
+    let (host, mut device) = new_host_with(Parent::Current, background_call()).await;
+    let tools = host.tools(host.destination.clone());
+    assert!(matches!(
+        dispatch(&host, &tools, &mut device, duplicate()).await,
+        Ok(ExecOutcome::Dispatched(_))
+    ));
+    let task = task_of(&host).await;
+    crate::entity::agent_session::Entity::update_many()
+        .col_expr(
+            crate::entity::agent_session::Column::LeaseDeadline,
+            sea_orm::sea_query::Expr::value(Some(
+                desk_agent_data_store::datetime::utc_now()
+                    - desk_agent_data_store::datetime::database_interval(
+                        jiff::SignedDuration::from_mins(1),
+                    ),
+            )),
+        )
+        .exec(&host.db)
+        .await
+        .unwrap();
+    let error = tools
+        .stop_task(&host.session, &task.exec_request_id)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("not requested"), "{}", error.message);
+    assert!(task_of(&host).await.cancel_requested_at.is_none());
+    // The same stop under a live lease is written.
+    crate::entity::agent_session::Entity::update_many()
+        .col_expr(
+            crate::entity::agent_session::Column::LeaseDeadline,
+            sea_orm::sea_query::Expr::value(Some(
+                desk_agent_data_store::datetime::utc_now()
+                    + desk_agent_data_store::datetime::database_interval(
+                        jiff::SignedDuration::from_mins(1),
+                    ),
+            )),
+        )
+        .exec(&host.db)
+        .await
+        .unwrap();
+    host.connections.write().await.remove(CONNECTION);
+    assert!(matches!(
+        tools.stop_task(&host.session, &task.exec_request_id).await,
+        Ok(StopTaskOutcome::StopRequested)
+    ));
+    assert!(task_of(&host).await.cancel_requested_at.is_some());
+}
+
+/// An active wait that finds the command's outcome unknown answers with the
+/// command's own identity and original call, and keeps its dispatch
+/// unknown; a request outside the device gets no answer at all.
+#[actix_web::test]
+async fn an_active_wait_reports_an_unknown_command_under_its_own_identity() {
+    let _fixture = HOST_FIXTURE.lock().await;
+    let (host, mut device) = new_host_with(Parent::Current, foreground_call()).await;
+    let tools = host.tools(host.destination.clone());
+    let _ = dispatch(&host, &tools, &mut device, duplicate()).await;
+    let task = task_of(&host).await;
+    crate::entity::agent_exec_task::Entity::update_many()
+        .col_expr(
+            crate::entity::agent_exec_task::Column::Status,
+            sea_orm::sea_query::Expr::value(crate::agent_exec_store::STATUS_UNKNOWN),
+        )
+        .exec(&host.db)
+        .await
+        .unwrap();
+
+    let mut later = host.session.clone();
+    later.input_revision += 1;
+    later.focus_epoch.input_revision = later.input_revision;
+    later.capability_disclosure.focus_input_revision = later.input_revision;
+    later
+        .bind_agent_request_targets(vec!["another-device".into()])
+        .unwrap();
+    let error = tools
+        .wait_for_task(&later, &task.exec_request_id, &task.execution_generation)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("outside"), "{}", error.message);
+
+    let outcome = tools
+        .wait_for_task(
+            &host.session,
+            &task.exec_request_id,
+            &task.execution_generation,
+        )
+        .await
+        .unwrap();
+    let desk_diagnose_core::seam::WaitOutcome::UnknownWithIdentity {
+        action,
+        original_call_id,
+    } = outcome
+    else {
+        panic!("expected the command's identity, got {outcome:?}")
+    };
+    assert_eq!(
+        action,
+        desk_diagnose_core::session::ActionIdentity::agent_exec(
+            task.id,
+            &task.exec_request_id,
+            &task.execution_generation,
+        )
+    );
+    assert_eq!(original_call_id, host.call.id);
 }

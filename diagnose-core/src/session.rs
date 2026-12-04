@@ -18,6 +18,8 @@
 
 #[cfg(test)]
 mod command_exemption_tests;
+#[cfg(test)]
+mod continuation_tests;
 mod envelope_probe;
 mod executions;
 pub mod management;
@@ -546,6 +548,51 @@ pub struct PendingWorkTrigger {
     /// set is denormalized into an indexed column so the executor can find sessions
     /// with pending work without scanning every session's JSON.
     pub since: String,
+    /// The request a personal main conversation's command continuation runs
+    /// for, bound once when the result is written. Other triggers carry none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<TriggerBinding>,
+}
+
+/// The input and control revisions a command continuation was bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerBinding {
+    pub input_revision: u64,
+    pub control_revision: u64,
+}
+
+impl TriggerBinding {
+    /// Only a personal main conversation's command continuation is bound: it
+    /// continues the current request, whose revisions are taken here once.
+    pub fn for_session(session: &PersistedAgentSession, kind: WorkKind) -> Option<Self> {
+        bound_continuation(session, kind).then_some(Self {
+            input_revision: session.input_revision,
+            control_revision: session.control_revision,
+        })
+    }
+}
+
+fn bound_continuation(session: &PersistedAgentSession, kind: WorkKind) -> bool {
+    kind == WorkKind::AgentExec
+        && session.agent_role.is_main()
+        && session.has_admitted_personal_input()
+}
+
+impl PendingWorkTrigger {
+    /// Whether this trigger still continues the session's current request. A
+    /// personal main conversation's command continuation needs its binding to
+    /// match the current input and control revisions with no owner stop since;
+    /// every other trigger follows its chain only.
+    pub fn is_current(&self, session: &PersistedAgentSession) -> bool {
+        self.chain_id == session.chain_id
+            && ((self.binding.is_none() && !bound_continuation(session, self.kind))
+                || (session.stopped_at.is_none()
+                    && self.binding
+                        == Some(TriggerBinding {
+                            input_revision: session.input_revision,
+                            control_revision: session.control_revision,
+                        })))
+    }
 }
 
 /// Source compatibility for callers while the persisted concept migrates from an
@@ -572,6 +619,12 @@ pub struct PersistedAgentSession {
     /// Explicit owner stop blocks automatic claims until a new owner input or
     /// an explicit goal resume.
     pub main_stopped: bool,
+    /// The control revision of the last owner stop of the main conversation,
+    /// kept until an owner input, goal start or goal reply is admitted. A
+    /// queue or goal resume keeps it, so a service exiting after the stop
+    /// continues only a request the owner made after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_coordination: Option<MainCoordinationLease>,
     /// The work occupying a workbench's coordination slot. The work's native
@@ -1566,6 +1619,7 @@ impl PersistedAgentSession {
             agent_role: crate::subagent::AgentRole::Main,
             control_revision: 1,
             main_stopped: false,
+            stopped_at: None,
             main_coordination: None,
             coordinating_work: None,
             delegation_group_id: None,
@@ -1903,6 +1957,35 @@ impl PersistedAgentSession {
     /// notification while an owner or AI decision is pending use this.
     pub fn paused_for_decision(&self) -> bool {
         self.terminal_permission_request_id.is_some() || self.decision_pause.is_some()
+    }
+
+    /// Whether the conversation waits natively for a decision or for its
+    /// subagents: a decision pause, a call waiting for approval or released
+    /// to run, a pending permission request of the current input, or a main
+    /// conversation waiting for subagent updates. A late result written now
+    /// would split the waiting call group or overtake the awaited wake.
+    pub fn has_native_wait(&self) -> bool {
+        self.paused_for_decision()
+            || self.awaiting_permission.is_some()
+            || self
+                .released_permission_call
+                .as_ref()
+                .is_some_and(|released| {
+                    let open = self.unclosed_tool_call_ids();
+                    open.contains(&released.tool_call_id)
+                        || released.pending_call_ids.iter().any(|id| open.contains(id))
+                })
+            || self.permission_requests.iter().any(|permission| {
+                permission.input_revision == self.input_revision
+                    && permission.state == crate::dynamic_run::PermissionRequestState::Pending
+            })
+            || (self.agent_role.is_main() && self.subagent_wait.is_some())
+    }
+
+    /// An owner-sourced input was admitted: a later service result may
+    /// continue it again.
+    pub fn clear_stop_mark(&mut self) {
+        self.stopped_at = None;
     }
 
     /// A turn acting on the owner's work: the owner's own input, or the
@@ -6046,6 +6129,7 @@ mod tests {
             event_id: event_id.into(),
             chain_id: "chain-1".into(),
             since: since.into(),
+            binding: None,
         }
     }
 
