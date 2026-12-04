@@ -1077,3 +1077,73 @@ async fn a_scheduled_turns_late_command_result_is_only_written() {
         );
     }
 }
+
+/// A failed turn closes its dangling calls from the same durable records as
+/// lapsed recovery: a dispatched command keeps its stored result under its
+/// original receipt, any other call never ran, and a call still waiting for
+/// approval stays open.
+#[tokio::test]
+async fn a_failed_turn_closes_dangling_calls_from_durable_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = file_db(&dir.path().join("failed.db")).await;
+    let (_, _, generation) = fixture_for(db.clone(), false).await;
+    let exec = SignalAgentExecStore::new(db.clone());
+    exec.finalize(
+        "host",
+        &generation,
+        &desk_agent_protocol::edge_exec::EdgeExecDisposition::Executed {
+            outcome: desk_agent_protocol::AgentOutcome::Err(desk_agent_protocol::AgentError {
+                kind: desk_agent_protocol::AgentErrorKind::Internal,
+                message: "command output".into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: None,
+            }),
+        },
+    )
+    .await
+    .unwrap();
+    let command = exec.find_by_generation(&generation).await.unwrap().unwrap();
+    let (output, receipt) = exec.command_result(&command).await.unwrap().unwrap();
+    let mut session = stored_session(&db).await;
+    let proposal = session
+        .conversation
+        .iter_mut()
+        .find(|message| !message.tool_calls.is_empty())
+        .unwrap();
+    for id in ["never-ran", "waiting"] {
+        proposal.tool_calls.push(ToolCallRef {
+            id: id.into(),
+            name: desk_diagnose_core::command_confirmation::COMMAND_TOOL.into(),
+            arguments_json: "{}".into(),
+        });
+    }
+    session.pause_for_permission(desk_diagnose_core::session::AwaitingPermission {
+        tool_call_id: "waiting".into(),
+        request_id: "request-1".into(),
+        ..Default::default()
+    });
+    let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone());
+    sessions
+        .recover_failed_turn(
+            &mut session,
+            &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+        )
+        .await
+        .unwrap();
+    let result = |id: &str| {
+        session
+            .conversation
+            .iter()
+            .filter(|message| message.tool_call_id.as_deref() == Some(id))
+            .collect::<Vec<_>>()
+    };
+    let [dispatched] = result(&command.tool_call_id).try_into().unwrap();
+    assert_eq!(dispatched.text, output.content);
+    assert!(dispatched.text.contains("command output"));
+    assert_eq!(dispatched.data_envelope.as_ref(), Some(&receipt.envelope));
+    assert!(result("never-ran")[0].text.contains("not executed"));
+    assert!(result("waiting").is_empty());
+    assert!(session.awaiting_permission.is_some());
+    assert!(session.execution_state.tasks().is_empty());
+}

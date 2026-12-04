@@ -2912,3 +2912,135 @@ async fn a_scheduled_continuation_refuses_an_approved_background_command() {
     );
     assert_eq!(stored.execution_state, ExecutionState::None);
 }
+
+/// A scheduled continuation that loaded `exec_command` and has no grant for
+/// it: a direct background command gets no call-time proposal, and one
+/// held behind a paused read (scheduled turns form no group cards) gets
+/// none when the step continues. Both are refused, so the owner is never
+/// asked to approve them.
+#[tokio::test]
+async fn a_scheduled_service_is_never_put_on_an_approval_card() {
+    for grouped in [true, false] {
+        let (session, providers, mut snapshot, mut inventory, mut registry, mut scope) =
+            group_case(None);
+        // The device's command policy is known, so the command could be
+        // put on a card.
+        let providers = {
+            let stored = session.inner.borrow();
+            let stored = stored.as_ref().unwrap();
+            let mut policy = crate::command_confirmation::test_policy();
+            policy.actor_id = stored.actor_id.clone();
+            policy.target_device_id = stored.device_id.clone();
+            policy.policy_revision = stored.policy_revision;
+            providers.with_command_policy(policy)
+        };
+        let exec = providers.capability_for_tool("exec_command").unwrap();
+        registry.push(exec.registered_tool());
+        snapshot.ready_capabilities.push(exec.required_capability);
+        inventory.push(crate::capability_availability::CapabilityAvailability {
+            provider_id: providers
+                .provider_for_capability(&exec.wire.capability_id)
+                .unwrap()
+                .wire
+                .provider_id
+                .clone(),
+            capability_id: exec.wire.capability_id.clone(),
+            tool_name: "exec_command".into(),
+            compiled: true,
+            enabled: true,
+            connected: true,
+            ready: true,
+            reason: None,
+        });
+        scope.granted.push(Capability::ShellExecConfirmed);
+        {
+            let mut stored = session.inner.borrow_mut();
+            let stored = stored.as_mut().unwrap();
+            for scope in [&mut stored.scope_snapshot, &mut stored.turn_start_scope] {
+                scope.granted.push(Capability::ShellExecConfirmed);
+            }
+        }
+        const SERVICE: (&str, &str, &str) = (
+            "b",
+            "exec_command",
+            r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
+        );
+        let step = if grouped {
+            step_of(&[("a", "read_current_screen", "{}"), SERVICE])
+        } else {
+            step_of(&[SERVICE])
+        };
+        let model = ScriptModel {
+            turns: RefCell::new(
+                [
+                    step_of(&[(
+                        "load",
+                        crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
+                        r#"{"tool_names":["read_current_screen","exec_command"]}"#,
+                    )]),
+                    step,
+                    answer("done"),
+                ]
+                .into(),
+            ),
+            requests: Rc::new(RefCell::new(vec![])),
+        };
+        let tools = GrantTools {
+            snapshot: RefCell::new(snapshot),
+            reads: std::cell::Cell::new(0),
+        };
+        let clock = || "1970-01-01T00:00:00.500Z".to_string();
+        let mut deps = deps(&session, &model, &tools, &registry, &clock);
+        deps.provider_registry = Some(&providers);
+        deps.capability_inventory = Some(&inventory);
+        let continuation = |scope: &AgentScope| ClaimTurnParams {
+            current_pdp_scope: scope.clone(),
+            trigger_origin: crate::session::TriggerOrigin::ScheduledContinuation,
+            ..claim()
+        };
+        let mut outcome = run_agent_turn(
+            &deps,
+            continuation(&scope),
+            ChatMessage::text("u", ChatRole::User, "start the server"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        if grouped {
+            let LoopOutcome::PermissionRequested { request_id } = outcome else {
+                panic!("{outcome:?}")
+            };
+            {
+                let mut stored = session.inner.borrow_mut();
+                let stored = stored.as_mut().unwrap();
+                // The step's card covers only the read.
+                assert_eq!(stored.permission_requests.len(), 1);
+                assert!(
+                    stored.permission_requests[0]
+                        .items
+                        .iter()
+                        .all(|item| item.tool_name == "read_current_screen")
+                );
+                decide(stored, &request_id, "a", true);
+                assert!(stored.release_awaiting_permission(&request_id).unwrap());
+            }
+            outcome = resume_agent_turn(&deps, continuation(&scope), &mut NullTurnSink)
+                .await
+                .unwrap();
+        }
+        assert_eq!(outcome, LoopOutcome::Answered("done".into()), "{grouped}");
+        assert_eq!(tools.reads.get(), usize::from(grouped));
+        let stored = session.inner.borrow();
+        let stored = stored.as_ref().unwrap();
+        assert_eq!(
+            stored.permission_requests.len(),
+            usize::from(grouped),
+            "{grouped}"
+        );
+        assert_eq!(
+            tool_result(stored, "b"),
+            crate::exec_tools::SCHEDULED_SERVICE_REFUSED
+        );
+        assert_eq!(stored.execution_state, ExecutionState::None);
+    }
+}
