@@ -318,13 +318,48 @@ impl SignalCapabilityGrantStore {
                 if !matches_open && !matches_current {
                     continue;
                 }
-                if row.actor_id != session.actor_id || row.target_device_id != session.device_id {
+                if row.actor_id != session.actor_id {
                     return Err(invalid());
                 }
                 let outbox = agent_capability_dispatch_outbox::Entity::find()
                     .filter(agent_capability_dispatch_outbox::Column::WorkId.eq(row.id))
                     .one(&txn)
                     .await?;
+                // A command of this conversation's open call, dispatched to the
+                // device its task row records, is recovered from that task:
+                // a personal conversation has no fixed device to compare.
+                if let Some(outbox) = &outbox
+                    && outbox.computer_binding_json.is_none()
+                    && crate::entity::agent_exec_task::Entity::find()
+                        .filter(
+                            crate::entity::agent_exec_task::Column::ExecutionGeneration
+                                .eq(&outbox.dispatch_id),
+                        )
+                        .filter(
+                            crate::entity::agent_exec_task::Column::ConversationId
+                                .eq(&session.conversation_id),
+                        )
+                        .filter(
+                            crate::entity::agent_exec_task::Column::ExecRequestId
+                                .eq(&row.action_request_id),
+                        )
+                        .filter(
+                            crate::entity::agent_exec_task::Column::ToolCallId
+                                .is_in(unclosed.clone()),
+                        )
+                        .filter(
+                            crate::entity::agent_exec_task::Column::TargetDeviceId
+                                .eq(&row.target_device_id),
+                        )
+                        .one(&txn)
+                        .await?
+                        .is_some()
+                {
+                    return Ok(false);
+                }
+                if row.target_device_id != session.device_id {
+                    return Err(invalid());
+                }
                 let Some(outbox) = outbox else {
                     continue;
                 };
@@ -337,21 +372,6 @@ impl SignalCapabilityGrantStore {
                     continue;
                 }
                 if outbox.computer_binding_json.is_none() {
-                    // A background command keeps its task: the command
-                    // recovery rebuilds it from its own task row.
-                    if crate::entity::agent_exec_task::Entity::find()
-                        .filter(
-                            crate::entity::agent_exec_task::Column::ExecutionGeneration
-                                .eq(&outbox.dispatch_id),
-                        )
-                        .one(&txn)
-                        .await?
-                        .is_some_and(|task| {
-                            crate::agent_exec_store::run_mode(&task).is_background()
-                        })
-                    {
-                        return Ok(false);
-                    }
                     session.recover_session(RecoveryVerdict::InterruptedUnknown, now);
                     return Ok(true);
                 }

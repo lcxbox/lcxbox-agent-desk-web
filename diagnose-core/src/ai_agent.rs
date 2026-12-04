@@ -2247,7 +2247,7 @@ fn exec_command_tool() -> RegisteredTool {
                         "type": "boolean",
                         "default": false,
                         "x-canonical-omit-default": true,
-                        "description": "true starts a command that must keep running after this call, such as a development server or a watcher, or a long command you need not wait on, and returns its background_task_id. It runs without a time limit until stop_task, the owner stops it or the conversation is deleted. Do not use &, nohup or disown in the command: such processes are reclaimed when the command ends. Not allowed with io_mode pty or with timeout_ms. Approval is the same as for a foreground command. When it exits you receive its result automatically; do not wait for it with wait_for_task. Read its recent output with read_task_output."
+                        "description": "true starts a command that must keep running after this call, such as a development server or a watcher, or a long command you need not wait on, and returns its background_task_id. It runs without a time limit until stop_task, the owner stops it or the conversation is deleted. Do not use &, nohup or disown in the command: such processes are reclaimed when the command ends. Not allowed with io_mode pty or with timeout_ms. Approval is the same as for a foreground command. A scheduled run cannot start one; use a foreground command there. When it exits you receive its result automatically; do not wait for it with wait_for_task. Read its recent output with read_task_output."
                     },
                     "io_mode": {
                         "type": "string",

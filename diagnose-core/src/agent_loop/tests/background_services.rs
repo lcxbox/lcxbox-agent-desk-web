@@ -373,3 +373,64 @@ async fn a_turn_that_cannot_start_mutations_can_still_stop_a_service() {
     assert!(saved.execution_state.is_background_task("exec_service"));
     assert!(scripted.acks.borrow().is_empty());
 }
+
+/// A scheduled run's turn (fresh or conversation resume) never starts a
+/// resident service: the call is refused before any authorization or
+/// dispatch, the turn holds no execution and its occurrence can settle. A
+/// foreground command of the same turn still runs.
+#[tokio::test]
+async fn a_scheduled_turn_refuses_a_background_command_before_dispatch() {
+    for origin in [
+        crate::session::TriggerOrigin::ScheduledTask,
+        crate::session::TriggerOrigin::ScheduledContinuation,
+    ] {
+        let sess = MemSession::default();
+        let model = ScriptModel {
+            turns: RefCell::new(
+                [
+                    tool_use_args(
+                        "c1",
+                        "exec_command",
+                        r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
+                    ),
+                    tool_use_args(
+                        "c2",
+                        "exec_command",
+                        r#"{"shell":"bash","command":"npm test","timeout_ms":1000}"#,
+                    ),
+                    answer("done"),
+                ]
+                .into(),
+            ),
+            requests: Rc::new(RefCell::new(vec![])),
+        };
+        let scripted = tools(vec![ExecOutcome::Executed {
+            output: output("ok"),
+            event_id: None,
+            data_envelope: None,
+        }]);
+        let reg = registry();
+        let clock = || "t".to_string();
+        let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+        let mut claim = exec_claim();
+        claim.trigger_origin = origin;
+        run_agent_turn(
+            &exec_deps(&sess, &model, &scripted, &reg, &clock),
+            claim,
+            ChatMessage::text("u", ChatRole::User, "run the report"),
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        // Only the foreground command reached the device.
+        assert_eq!(*scripted.exec_calls.borrow(), vec!["c2"], "{origin:?}");
+        let saved = sess.inner.borrow();
+        let saved = saved.as_ref().unwrap();
+        assert_eq!(
+            result(saved, "c1").text,
+            crate::exec_tools::SCHEDULED_SERVICE_REFUSED
+        );
+        assert_eq!(saved.execution_state, ExecutionState::None);
+        assert!(saved.unclosed_tool_call_ids().is_empty());
+    }
+}

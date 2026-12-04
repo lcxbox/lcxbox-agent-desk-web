@@ -2805,3 +2805,110 @@ async fn a_later_template_command_gets_no_group_card() {
     let (_, _, members) = plan_screen_then_command("echo fixture", vec![echo]).await;
     assert!(members.is_empty(), "a platform template is exempt");
 }
+
+/// An approved held call of a scheduled step is replayed through the same
+/// mutation gate: a `run_in_background` command is refused there, before the
+/// seam, even with its approval recorded.
+#[tokio::test]
+async fn a_scheduled_continuation_refuses_an_approved_background_command() {
+    let (session, providers, mut snapshot, mut inventory, mut registry, mut scope) =
+        group_case(None);
+    let exec = providers.capability_for_tool("exec_command").unwrap();
+    registry.push(exec.registered_tool());
+    snapshot.ready_capabilities.push(exec.required_capability);
+    inventory.push(crate::capability_availability::CapabilityAvailability {
+        provider_id: providers
+            .provider_for_capability(&exec.wire.capability_id)
+            .unwrap()
+            .wire
+            .provider_id
+            .clone(),
+        capability_id: exec.wire.capability_id.clone(),
+        tool_name: "exec_command".into(),
+        compiled: true,
+        enabled: true,
+        connected: true,
+        ready: true,
+        reason: None,
+    });
+    scope.granted.push(Capability::ShellExecConfirmed);
+    {
+        let mut stored = session.inner.borrow_mut();
+        let stored = stored.as_mut().unwrap();
+        for scope in [&mut stored.scope_snapshot, &mut stored.turn_start_scope] {
+            scope.granted.push(Capability::ShellExecConfirmed);
+        }
+    }
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                step_of(&[(
+                    "load",
+                    crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
+                    r#"{"tool_names":["read_current_screen","exec_command"]}"#,
+                )]),
+                step_of(&[("a", "read_current_screen", "{}")]),
+                answer("done"),
+            ]
+            .into(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let tools = GrantTools {
+        snapshot: RefCell::new(snapshot),
+        reads: std::cell::Cell::new(0),
+    };
+    let clock = || "1970-01-01T00:00:00.500Z".to_string();
+    let mut deps = deps(&session, &model, &tools, &registry, &clock);
+    deps.provider_registry = Some(&providers);
+    deps.capability_inventory = Some(&inventory);
+    let continuation = |scope: &AgentScope| ClaimTurnParams {
+        current_pdp_scope: scope.clone(),
+        trigger_origin: crate::session::TriggerOrigin::ScheduledContinuation,
+        ..claim()
+    };
+    let outcome = run_agent_turn(
+        &deps,
+        continuation(&scope),
+        ChatMessage::text("u", ChatRole::User, "start the server"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    let LoopOutcome::PermissionRequested { request_id } = outcome else {
+        panic!("{outcome:?}")
+    };
+    {
+        let mut stored = session.inner.borrow_mut();
+        let stored = stored.as_mut().unwrap();
+        assert_eq!(
+            stored.awaiting_permission.as_ref().unwrap().tool_call_id,
+            "a"
+        );
+        // The held call is a background command whose approval is recorded.
+        let held = stored
+            .conversation
+            .iter_mut()
+            .flat_map(|message| message.tool_calls.iter_mut())
+            .find(|call| call.id == "a")
+            .unwrap();
+        held.name = "exec_command".into();
+        held.arguments_json =
+            r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#.into();
+        decide(stored, &request_id, "a", true);
+        assert!(stored.release_awaiting_permission(&request_id).unwrap());
+    }
+    let outcome = resume_agent_turn(&deps, continuation(&scope), &mut NullTurnSink)
+        .await
+        .unwrap();
+    assert_eq!(outcome, LoopOutcome::Answered("done".into()));
+    // Nothing reached the seam.
+    assert_eq!(tools.reads.get(), 0);
+    let stored = session.inner.borrow();
+    let stored = stored.as_ref().unwrap();
+    assert_eq!(
+        tool_result(stored, "a"),
+        crate::exec_tools::SCHEDULED_SERVICE_REFUSED
+    );
+    assert_eq!(stored.execution_state, ExecutionState::None);
+}

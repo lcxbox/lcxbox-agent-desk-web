@@ -148,6 +148,7 @@ mod tests {
     mod approval;
     mod executor;
     mod model_gateway;
+    mod recovery;
 
     async fn peer(id: &str, device: &str) -> ConnectionState {
         let request = actix_web::test::TestRequest::get()

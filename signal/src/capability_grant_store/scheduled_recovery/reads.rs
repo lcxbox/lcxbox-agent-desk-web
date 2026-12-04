@@ -41,8 +41,61 @@ pub(super) async fn close_untracked_on(
         })
         .filter(|(_, call, _)| !matched.contains(&call.id))
         .collect();
+    crate::agent_exec_store::close_task_controls_on(txn, session).await?;
     let open: BTreeSet<_> = session.unclosed_tool_call_ids().into_iter().collect();
     for (parent, call, step_call) in calls {
+        // Task tools never run again: an open one was closed above from the
+        // original task rows, and a saved result stays.
+        if desk_diagnose_core::session::task_control_recovery::is_task_control(&call.name) {
+            if !matched.insert(call.id) {
+                return Err(invalid());
+            }
+            continue;
+        }
+        // A service this scheduled turn refused before any authorization has
+        // no preparation (it would be matched) and no command task. Its saved
+        // refusal stays; an unsaved one is written again.
+        if session.refuses_service_call(&call.id) {
+            if session
+                .conversation
+                .iter()
+                .flat_map(|message| &message.tool_calls)
+                .filter(|other| other.id == call.id)
+                .count()
+                != 1
+                || agent_exec_task::Entity::find()
+                    .filter(agent_exec_task::Column::ConversationId.eq(&session.conversation_id))
+                    .filter(agent_exec_task::Column::ToolCallId.eq(&call.id))
+                    .one(txn)
+                    .await?
+                    .is_some()
+            {
+                return Err(invalid());
+            }
+            if open.contains(&call.id) {
+                if !session
+                    .close_refused_service(&call.id)
+                    .map_err(|_| invalid())?
+                {
+                    return Err(invalid());
+                }
+            } else {
+                let mut results = session.conversation.iter().filter(|message| {
+                    message.tool_call_id.as_deref() == Some(call.id.as_str())
+                        && matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
+                });
+                if results.next().map(|message| message.text.as_str())
+                    != Some(desk_diagnose_core::exec_tools::SCHEDULED_SERVICE_REFUSED)
+                    || results.next().is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            if !matched.insert(call.id) {
+                return Err(invalid());
+            }
+            continue;
+        }
         // A step call that already has its result was written by the core.
         if step_call && !open.contains(&call.id) {
             if !matched.insert(call.id) {

@@ -212,6 +212,22 @@ pub fn call_run_mode(call: &ToolCall) -> desk_agent_protocol::exec::ExecRunMode 
     }
 }
 
+/// The result a scheduled run's turn receives for a `run_in_background`
+/// command. Its occurrence settles only once every action of the turn has
+/// ended, so it cannot leave a resident service behind.
+pub const SCHEDULED_SERVICE_REFUSED: &str = "not executed: a scheduled run cannot start a resident background service; run the command in the foreground instead";
+
+/// Whether a turn of `origin` must refuse `call` before authorizing it: a
+/// scheduled run (fresh or conversation resume) never starts a background
+/// command.
+pub fn refuses_scheduled_service(origin: crate::session::TriggerOrigin, call: &ToolCall) -> bool {
+    matches!(
+        origin,
+        crate::session::TriggerOrigin::ScheduledTask
+            | crate::session::TriggerOrigin::ScheduledContinuation
+    ) && call_run_mode(call).is_background()
+}
+
 /// Normalize a model-provided interpreter name to the canonical executor name.
 pub fn canonical_exec_shell(shell: &str) -> Option<&'static str> {
     match shell.trim().to_ascii_lowercase().as_str() {
