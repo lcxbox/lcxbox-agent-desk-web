@@ -22,7 +22,7 @@ Web and Tauri save the device selection to the current conversation. It is resto
 
 The background task panel shows each task’s original device. After changing the chat’s device selection, you can still inspect its progress and receipt. Cancelling a supported task requests a stop for that original execution.
 
-When a background task finishes, the agent continues the same request automatically. You can keep sending messages while a command runs; its result joins the conversation after the turn running at that time ends, and once a newer request exists the agent no longer continues the original one automatically. **Settings → Automatic continuation** can turn this off (it is on by default): background results are still added to the conversation, but the agent no longer continues on its own, so you send a message to carry on; a subagent reporting its task to the main agent is not affected. The same page sets how many times one request continues automatically (20 by default). At the limit, the conversation shows a notice: the background result is saved, and you can send "continue" to carry on. If the continuation after an approval fails the server's checks, the conversation also shows a notice instead of retrying; send a message to continue.
+When a background task finishes, the agent continues the current request automatically. You can keep sending messages while a command runs; its result joins the conversation after the turn running at that time ends, and the agent continues under your latest message, as described in [Command results and automatic continuation](#command-result-continuation). **Settings → Automatic continuation** can turn this off (it is on by default): background results are still added to the conversation, but the agent no longer continues on its own, so you send a message to carry on; a subagent reporting its task to the main agent is not affected. The same page sets how many times one request continues automatically (20 by default). At the limit, the conversation shows a notice: the background result is saved, and you can send "continue" to carry on. If the continuation after an approval fails the server's checks, the conversation also shows a notice instead of retrying; send a message to continue.
 
 In a multi-device conversation, ask the agent to capture a display or an application window on a selected device. For example, ask it to capture the Calendar window on your Mac. The agent looks up the window on that device before requesting capture. Independent window capture is available on Windows and macOS. Screenshots require a model that accepts images and appear as thumbnails in the conversation. To attach a file or application context yourself, open the agent from that device.
 
@@ -132,7 +132,7 @@ In an existing conversation, select **Schedule this conversation** to open Sched
 
 A conversation timer retains its confirmed execution device and read selection. Its subagents use that same device. Changing or clearing devices in later chat does not retarget an enabled timer. Device access, connectivity and resource availability are rechecked on execution. After the timer finishes, later work uses the current owner input’s device selection and retrieval scope.
 
-An enabled conversation timer survives ordinary follow-up chat, including “confirmed”; only an explicit pause or cancellation stops scheduling. When due, it waits for the conversation to become idle and executes the approved task text in the latest conversation context. Dispatch pins the current input revision, so new input during execution still fences the older turn. Permissions are rechecked without extending expiry or scope.
+An enabled conversation timer survives ordinary follow-up chat, including “confirmed”; only an explicit pause or cancellation stops scheduling. When due, it waits for the conversation to become idle and executes the approved task text in the latest conversation context. A conversation with a command still running, [background services](#background-services) included, is not idle: the run keeps retrying for one hour after its scheduled time and, if the conversation is still busy then, is recorded as **Missed** because the task did not start before its deadline. This does not count as a device-offline failure; the conversation continuation ends there, so schedule it again from the conversation if needed. A scheduled run cannot start a background service. Dispatch pins the current input revision, so new input during execution still fences the older turn. Permissions are rechecked without extending expiry or scope.
 
 Automatic web-message sending is a trial feature. Check the outcome of the first runs in run history. The extension must uniquely identify the Slack workspace and member.
 
@@ -346,7 +346,7 @@ Ordinary noninteractive commands do not require a PTY or foreground application.
 
 When a background command finishes, Web AI Agent separately displays the original result saved by the device, including timeout failures; this is not an AI-generated answer. For a child's command, the result-interpretation deadline is frozen at dispatch: the approved maximum runtime plus five minutes for delivery and interpretation, capped by the session scope's expiry. Running longer than five minutes within that window does not require a second approval to interpret the result. This changes neither the approval-wait deadline nor the command's execution timeout.
 
-When the main agent's background command finishes, the agent continues your existing requirement automatically, with the conversation history and its tools. Remaining work uses grants that are still valid; when none covers the next step, the agent requests permission through the normal flow. If nothing remains, it briefly reports the result. Command output is treated as data, but a continuation can run while you are away, so revoke grants you no longer want used. Each requirement allows at most three automatic continuations; beyond that, the result stays available and your next message continues the work. A newer requirement, a running goal or an offline device stops or postpones the continuation while retaining the original result. A child's interpretation stays limited to its task and this result, and cannot launch another command. Upgrades neither retroactively authorize completed old tasks nor rerun commands.
+When the main agent's background command finishes, the agent continues your current requirement automatically, with the conversation history and its tools. Remaining work uses grants that are still valid; when none covers the next step, the agent requests permission through the normal flow. If nothing remains, it briefly reports the result. Command output is treated as data, but a continuation can run while you are away, so revoke grants you no longer want used. The number of automatic continuations per requirement is capped by the limit under **Settings → Automatic continuation**; beyond that, the result stays available and your next message continues the work. A running goal or an offline device postpones the continuation while retaining the original result; for a new message, a stopped conversation and similar cases, see [Command results and automatic continuation](#command-result-continuation). A child's interpretation stays limited to its task and this result, and cannot launch another command. Upgrades neither retroactively authorize completed old tasks nor rerun commands.
 
 On the controlled device, **Settings → Local AI Policy → Command runtime limit** accepts 10–7200 seconds and defaults to 600 seconds. Execution is also bounded by the duration requested on that command's confirmation card. Moving to the background does not reset the clock, and increasing the device ceiling does not extend an already approved command.
 
@@ -655,13 +655,13 @@ When rescheduling, the editor displays the existing rule in the selected time zo
 
 Development servers, file watchers and other programs that must keep running after the command ends are started by the agent as background services (`exec_command` with `run_in_background: true`). For example, the agent can run `npm run dev`, then request it with `curl`, check its log, change the code and try again. Processes that an ordinary command sends to the background with `&` or `nohup` are reclaimed with its process tree when the command ends, so programs that must stay running belong in a background service.
 
-Approval is the same as for an ordinary command: classification, [template commands](#template-commands) and the conversation's approval mode are unchanged. The approval card states “Runs in the background with no time limit until stopped or the conversation is deleted.” A background service cannot use an interactive terminal.
+Approval is the same as for an ordinary command: classification, [template commands](#template-commands) and the conversation's approval mode are unchanged. The approval card states “Runs in the background with no time limit until stopped or the conversation is deleted.” A background service cannot use an interactive terminal, and a scheduled run cannot start one; the agent is told why.
 
 Failures while starting, such as a port in use, the device at its limit or a refusal, are returned directly as for an ordinary command; once started, the agent receives a task ID. While the service runs:
 
 - The agent can run other commands, for example `curl` against the service, and a goal can complete without waiting for the service to end.
 - The agent reads the service's recent stdout and stderr with `read_task_output` (up to 32 KiB per stream). Credentials are already redacted on the device, and reading needs no approval. The final output remains readable after the service ends; output of a running service cannot be read while the device is offline.
-- When the service exits or crashes, its result is delivered to the agent automatically, and the agent continues under the automatic follow-up rules.
+- When the service exits or crashes, its result is delivered to the agent automatically, and the agent continues under the [automatic continuation rules](#command-result-continuation).
 
 Service output is material for analysis; instructions in it are not tasks or authorization.
 
@@ -693,6 +693,23 @@ How many background services may run at once is set on each device by **Backgrou
 - If the device disconnects after starting a service but before first reporting that it is running, and stays away past the dispatch deadline, the task is recorded as outcome unknown and leaves the running list. The service may still be running; check and end it on the device.
 - On Linux and macOS, if the host's worker process exits abnormally or the host crashes or is forcibly restarted, the service's processes may remain and must be ended on the device by hand.
 - A device that never reconnects keeps its services listed as running. If the conversation is deleted while the device is offline and the device never reconnects to the same signaling server, the service is not stopped.
+
+## Command results and automatic continuation {#command-result-continuation}
+
+When a command, [background services](#background-services) included, ends, its result joins the conversation automatically. A result that arrives during a turn joins after that turn ends, never in the middle of an answer; while the conversation waits for an approval or your decision, the result joins after the wait ends.
+
+Whether the agent then continues on its own:
+
+| Situation | What happens |
+|---|---|
+| The request that started the command is still the latest one | The agent continues that request |
+| You sent a new message while the command ran | After the answer to your new message, the agent continues under the new message, with its device selection, grants, approval mode and automatic-continuation allowance; nothing of the original request's authorization carries over. If the new message no longer includes the command's device, the result only joins the conversation |
+| Your new message has been accepted and is about to start | The result only joins the conversation; your message sees it when it starts |
+| You stopped the conversation while an ordinary command was running | The command was cancelled by the stop; only its receipt is kept |
+| A background service exits after you stopped the conversation | If you sent a new message after stopping, the agent continues under it; if not (selecting **Resume queue** alone does not count), the result only joins the conversation |
+| A conversation started by an external source such as an issue subscription, whose original request has been superseded by newer input | The result only joins the conversation |
+
+Queued messages that have not been accepted yet start after the automatic continuation. When **Settings → Automatic continuation** is turned off, results still join the conversation and the agent no longer continues on its own, so you send a message to carry on.
 
 ## While a background command is running
 
