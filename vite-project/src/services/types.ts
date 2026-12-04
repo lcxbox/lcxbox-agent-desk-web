@@ -6132,6 +6132,11 @@ export type AuthorizeWaylandRequest = {
 
 export type AutomationPolicy = {
     /**
+     * @description Whether a finished background result may start an automatic follow-up turn;\noff, results are still written to the conversation. A stored policy without\nthe field reads as on.
+     * @type boolean
+    */
+    autoTriggerEnabled: boolean;
+    /**
      * @minLength 0
      * @type integer, int32
     */
@@ -13969,6 +13974,11 @@ export type RestResponseAutomationPolicy = {
     */
     data?: {
         /**
+         * @description Whether a finished background result may start an automatic follow-up turn;\noff, results are still written to the conversation. A stored policy without\nthe field reads as on.
+         * @type boolean
+        */
+        autoTriggerEnabled: boolean;
+        /**
          * @minLength 0
          * @type integer, int32
         */
@@ -20855,6 +20865,11 @@ export type UpdateAgentApprovalMode = {
 };
 
 export type UpdateAutomationPolicy = {
+    /**
+     * @description Omitted keeps the stored switch.
+     * @type boolean,null
+    */
+    autoTriggerEnabled?: boolean | null;
     /**
      * @minLength 0
      * @type integer, int64

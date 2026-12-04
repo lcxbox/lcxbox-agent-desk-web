@@ -1,5 +1,6 @@
-//! Bound on automatic follow-up turns in one chain; not a permission grant.
-//! Each dispatched action is still checked and approved on its own.
+//! Automatic follow-up after a background result: the on/off switch and the bound
+//! on automatic turns in one chain; not a permission grant. Each dispatched action
+//! is still checked and approved on its own.
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -15,12 +16,22 @@ pub fn valid_max_auto_turns_per_chain(value: u32) -> bool {
     (MIN_MAX_AUTO_TURNS_PER_CHAIN..=MAX_MAX_AUTO_TURNS_PER_CHAIN).contains(&value)
 }
 
+fn default_auto_trigger_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AutomationPolicy {
     pub schema_version: u16,
     pub revision: u64,
     pub max_auto_turns_per_chain: u32,
+    /// Whether a finished background result may start an automatic follow-up turn;
+    /// off, results are still written to the conversation. A stored policy without
+    /// the field reads as on.
+    #[serde(default = "default_auto_trigger_enabled")]
+    #[schema(required = true)]
+    pub auto_trigger_enabled: bool,
 }
 
 impl Default for AutomationPolicy {
@@ -29,6 +40,7 @@ impl Default for AutomationPolicy {
             schema_version: SCHEMA_VERSION,
             revision: 0,
             max_auto_turns_per_chain: DEFAULT_MAX_AUTO_TURNS_PER_CHAIN,
+            auto_trigger_enabled: true,
         }
     }
 }
@@ -44,8 +56,9 @@ impl AutomationPolicy {
         Ok(())
     }
 
-    /// The next revision with a new limit.
-    pub fn candidate(&self, max_auto_turns_per_chain: u32) -> Result<Self, &'static str> {
+    /// The next revision with the requested values; an omitted switch keeps the
+    /// stored one.
+    pub fn candidate(&self, request: &UpdateAutomationPolicy) -> Result<Self, &'static str> {
         self.validate()?;
         let next = Self {
             schema_version: SCHEMA_VERSION,
@@ -53,7 +66,10 @@ impl AutomationPolicy {
                 .revision
                 .checked_add(1)
                 .ok_or("automation policy revision exhausted")?,
-            max_auto_turns_per_chain,
+            max_auto_turns_per_chain: request.max_auto_turns_per_chain,
+            auto_trigger_enabled: request
+                .auto_trigger_enabled
+                .unwrap_or(self.auto_trigger_enabled),
         };
         next.validate()?;
         Ok(next)
@@ -65,24 +81,77 @@ impl AutomationPolicy {
 pub struct UpdateAutomationPolicy {
     pub expected_revision: u64,
     pub max_auto_turns_per_chain: u32,
+    /// Omitted keeps the stored switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_trigger_enabled: Option<bool>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn limit(max_auto_turns_per_chain: u32) -> UpdateAutomationPolicy {
+        UpdateAutomationPolicy {
+            expected_revision: 0,
+            max_auto_turns_per_chain,
+            auto_trigger_enabled: None,
+        }
+    }
+
     #[test]
     fn limit_is_bounded_and_each_update_advances_the_revision() {
         let current = AutomationPolicy::default();
         assert_eq!(current.max_auto_turns_per_chain, 20);
+        assert!(current.auto_trigger_enabled);
         assert_eq!(
             serde_json::to_value(&current).unwrap(),
-            serde_json::json!({"schemaVersion": 1, "revision": 0, "maxAutoTurnsPerChain": 20})
+            serde_json::json!({
+                "schemaVersion": 1,
+                "revision": 0,
+                "maxAutoTurnsPerChain": 20,
+                "autoTriggerEnabled": true
+            })
         );
-        let next = current.candidate(5).unwrap();
+        let next = current.candidate(&limit(5)).unwrap();
         assert_eq!((next.revision, next.max_auto_turns_per_chain), (1, 5));
-        assert!(current.candidate(0).is_err());
-        assert!(current.candidate(51).is_err());
-        assert!(current.candidate(50).is_ok());
+        assert!(current.candidate(&limit(0)).is_err());
+        assert!(current.candidate(&limit(51)).is_err());
+        assert!(current.candidate(&limit(50)).is_ok());
+    }
+
+    /// The switch defaults on when absent; an update that omits it keeps the stored
+    /// value, and an explicit value replaces it.
+    #[test]
+    fn auto_trigger_switch_defaults_on_and_an_omitted_update_keeps_it() {
+        let stored: AutomationPolicy = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1, "revision": 3, "maxAutoTurnsPerChain": 20
+        }))
+        .unwrap();
+        assert!(stored.auto_trigger_enabled);
+
+        let off = stored
+            .candidate(&UpdateAutomationPolicy {
+                auto_trigger_enabled: Some(false),
+                ..limit(20)
+            })
+            .unwrap();
+        assert!(!off.auto_trigger_enabled);
+
+        let old_client: UpdateAutomationPolicy = serde_json::from_value(serde_json::json!({
+            "expectedRevision": 4, "maxAutoTurnsPerChain": 9
+        }))
+        .unwrap();
+        assert_eq!(old_client.auto_trigger_enabled, None);
+        let kept = off.candidate(&old_client).unwrap();
+        assert!(!kept.auto_trigger_enabled);
+        assert_eq!(kept.max_auto_turns_per_chain, 9);
+
+        let on = kept
+            .candidate(&UpdateAutomationPolicy {
+                auto_trigger_enabled: Some(true),
+                ..limit(9)
+            })
+            .unwrap();
+        assert!(on.auto_trigger_enabled);
     }
 }

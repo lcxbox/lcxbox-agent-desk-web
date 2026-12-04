@@ -1147,3 +1147,63 @@ async fn a_failed_turn_closes_dangling_calls_from_durable_records() {
     assert!(session.awaiting_permission.is_some());
     assert!(session.execution_state.tasks().is_empty());
 }
+
+/// A child's recovered command result keeps a trigger for its interpreter only
+/// while automatic follow-up is on; off, the result is only written.
+#[tokio::test]
+async fn a_recovered_child_command_result_follows_the_automatic_follow_up_switch() {
+    for enabled in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = file_db(&dir.path().join("child.db")).await;
+        let (_store, _run_id, generation) = fixture(db.clone()).await;
+        if !enabled {
+            crate::automation_policy::set_auto_trigger_for_test(&db, false).await;
+        }
+        let exec = SignalAgentExecStore::new(db.clone());
+        exec.finalize(
+            "host",
+            &generation,
+            &desk_agent_protocol::edge_exec::EdgeExecDisposition::Executed {
+                outcome: desk_agent_protocol::AgentOutcome::Err(desk_agent_protocol::AgentError {
+                    kind: desk_agent_protocol::AgentErrorKind::Internal,
+                    message: "child command failed".into(),
+                    retryable: false,
+                    safe_for_model: true,
+                    error_code: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+        // The transaction-local projection a child's recovery runs.
+        let mut recovered = stored_session(&db).await;
+        recovered.agent_role = desk_diagnose_core::subagent::AgentRole::subagent_for_test("root");
+        let txn = sea_orm::TransactionTrait::begin(&db).await.unwrap();
+        crate::capability_grant_store::scheduled_recovery::reconcile_on(
+            &txn,
+            &mut recovered,
+            jiff::Timestamp::now().as_millisecond() as u64,
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        let command = exec.find_by_generation(&generation).await.unwrap().unwrap();
+        assert!(
+            recovered
+                .conversation
+                .iter()
+                .any(|message| message.message_id == command.event_id),
+            "enabled: {enabled}"
+        );
+        let triggers: Vec<_> = recovered
+            .pending_auto_triggers
+            .iter()
+            .map(|pending| pending.event_id.as_str())
+            .collect();
+        if enabled {
+            assert_eq!(triggers, [command.event_id.as_str()]);
+        } else {
+            assert!(triggers.is_empty(), "{triggers:?}");
+        }
+    }
+}

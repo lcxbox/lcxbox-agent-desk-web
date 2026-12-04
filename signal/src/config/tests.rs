@@ -397,6 +397,7 @@ async fn automation_limit_is_file_owned_bounded_and_revisioned() {
     let update = |expected_revision, max_auto_turns_per_chain| UpdateAutomationPolicy {
         expected_revision,
         max_auto_turns_per_chain,
+        auto_trigger_enabled: None,
     };
     for invalid in [0, 51] {
         assert!(matches!(
@@ -420,6 +421,67 @@ async fn automation_limit_is_file_owned_bounded_and_revisioned() {
     let encoded = toml::to_string(&config).unwrap();
     assert!(encoded.contains("[automation_policy]"));
     assert!(encoded.contains("maxAutoTurnsPerChain = 8"));
+}
+
+#[tokio::test]
+async fn auto_trigger_switch_is_file_owned_and_survives_restarts() {
+    use crate::automation_policy::{auto_trigger_enabled, read, update};
+    use desk_agent_protocol::ai_agent::automation_policy::UpdateAutomationPolicy;
+    // A file without the key reads as on.
+    let empty: GlobalConfig =
+        toml::from_str("[automation_policy]\nmaxAutoTurnsPerChain = 20").unwrap();
+    assert!(empty.automation_policy.auto_trigger_enabled);
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("signal.sqlite");
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let file = path.with_extension("config.toml");
+    let db = test_support::Database::connect(&url).await.unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    assert!(auto_trigger_enabled(&db).await);
+
+    let off = update(
+        &db,
+        &UpdateAutomationPolicy {
+            expected_revision: 0,
+            max_auto_turns_per_chain: 20,
+            auto_trigger_enabled: Some(false),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!off.auto_trigger_enabled);
+    let document = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        document.contains("autoTriggerEnabled = false"),
+        "{document}"
+    );
+
+    // A restart and a rebuilt runtime database keep the switch.
+    db.close().await.unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let db = test_support::Database::connect(&url).await.unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    assert_eq!(read(&db).await, off);
+    assert!(!auto_trigger_enabled(&db).await);
+
+    // An older client that omits the switch keeps the stored value.
+    let older: UpdateAutomationPolicy = serde_json::from_value(serde_json::json!({
+        "expectedRevision": off.revision,
+        "maxAutoTurnsPerChain": 7
+    }))
+    .unwrap();
+    let kept = update(&db, &older).await.unwrap();
+    assert_eq!(kept.max_auto_turns_per_chain, 7);
+    assert!(!kept.auto_trigger_enabled);
+    db.close().await.unwrap();
+    let db = test_support::Database::connect(&url).await.unwrap();
+    assert!(!auto_trigger_enabled(&db).await);
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("autoTriggerEnabled = false")
+    );
 }
 
 #[tokio::test]

@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import AutomationPolicySettings from './automation-policy-settings';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-const policy = (revision: number, maxAutoTurnsPerChain = 20) => ({ schemaVersion: 1, revision, maxAutoTurnsPerChain });
+const policy = (revision: number, maxAutoTurnsPerChain = 20, autoTriggerEnabled = true) => (
+    { schemaVersion: 1, revision, maxAutoTurnsPerChain, autoTriggerEnabled });
 const response = (data: unknown) => ({ ok: true, json: async () => ({ success: true, data }) });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -19,8 +20,36 @@ describe('automation policy settings', () => {
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.goalBudgetSave' }));
         await screen.findByText('pages.aiAgent.automationPolicySaved');
         expect(fetchMock.mock.calls[1][0]).toBe('/api/admin/system/automation-policy');
-        expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ expectedRevision: 3, maxAutoTurnsPerChain: 8 });
+        expect(JSON.parse(fetchMock.mock.calls[1][1].body))
+            .toEqual({ expectedRevision: 3, maxAutoTurnsPerChain: 8, autoTriggerEnabled: true });
         expect(limit).toHaveValue(8);
+    });
+
+    it('saves the automatic continuation switch with the current limit', async () => {
+        const fetchMock = vi.fn().mockResolvedValueOnce(response(policy(5, 12)))
+            .mockResolvedValueOnce(response(policy(6, 12, false)));
+        vi.stubGlobal('fetch', fetchMock);
+        render(<AutomationPolicySettings />);
+        const toggle = await screen.findByRole('switch', { name: 'pages.aiAgent.automationPolicyEnabled' });
+        await waitFor(() => expect(toggle).toBeEnabled());
+        expect(toggle).toBeChecked();
+        const save = screen.getByRole('button', { name: 'pages.aiAgent.goalBudgetSave' });
+        expect(save).toBeDisabled();
+        fireEvent.click(toggle);
+        expect(save).toBeEnabled();
+        fireEvent.click(save);
+        await screen.findByText('pages.aiAgent.automationPolicySaved');
+        expect(JSON.parse(fetchMock.mock.calls[1][1].body))
+            .toEqual({ expectedRevision: 5, maxAutoTurnsPerChain: 12, autoTriggerEnabled: false });
+        expect(toggle).not.toBeChecked();
+    });
+
+    it('shows a stored off switch as off', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(policy(2, 20, false))));
+        render(<AutomationPolicySettings />);
+        const toggle = await screen.findByRole('switch', { name: 'pages.aiAgent.automationPolicyEnabled' });
+        await waitFor(() => expect(toggle).toBeEnabled());
+        expect(toggle).not.toBeChecked();
     });
 
     it('rejects values outside one to fifty without submitting', async () => {

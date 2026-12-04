@@ -806,7 +806,8 @@ impl SignalBackgroundTaskStore {
         now: &str,
         work_kind: WorkKind,
     ) -> Result<bool, DbErr> {
-        let limit = crate::automation_policy::max_auto_turns_per_chain(&self.db).await;
+        let policy = crate::automation_policy::read(&self.db).await;
+        let limit = policy.max_auto_turns_per_chain;
         let Some(session) = sessions
             .pending_auto_trigger(&row.conversation_id, &row.completion_event_id)
             .await
@@ -821,6 +822,16 @@ impl SignalBackgroundTaskStore {
         else {
             return Ok(true);
         };
+        // Automatic follow-up is off: drop the trigger; the result stays written.
+        if !policy.auto_trigger_enabled {
+            return Ok(!matches!(
+                sessions
+                    .prune_auto_trigger(&row.conversation_id, &row.completion_event_id, now, None)
+                    .await
+                    .map_err(agent_error)?,
+                EventAppend::Busy
+            ));
+        }
         let action = desk_diagnose_core::session::ActionIdentity::new(
             row.id,
             &row.action_request_id,

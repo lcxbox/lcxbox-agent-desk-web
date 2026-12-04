@@ -220,6 +220,25 @@ async fn a_late_result_waits_for_the_newer_request_and_then_continues_it() {
     assert_eq!(stored(&store).await.pending_auto_triggers.len(), 1);
 }
 
+/// With automatic follow-up off the same delivery only writes the result.
+#[tokio::test]
+async fn with_automatic_follow_up_off_the_result_is_only_written() {
+    let store = store().await;
+    crate::automation_policy::set_auto_trigger_for_test(&store.db, false).await;
+    let mut session = personal();
+    let control = session.control_revision;
+    owner_input(&mut session, &["d1"], true);
+    insert(&store, &session, false).await;
+    assert_eq!(
+        deliver(&store, origin(control, false)).await,
+        EventAppend::Appended
+    );
+    let saved = stored(&store).await;
+    assert!(written(&saved));
+    assert!(saved.pending_auto_triggers.is_empty());
+    assert!(!saved.execution_state.contains(&action()));
+}
+
 /// B is admitted but its first turn has not started: the result is written
 /// for that turn to see, without a continuation on the old chain.
 #[tokio::test]
