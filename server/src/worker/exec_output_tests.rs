@@ -296,3 +296,35 @@ fn the_length_limit_does_not_depend_on_reads() {
         }
     }
 }
+
+/// An omitted line still opens what a published line would: a PEM block
+/// whose BEGIN ends a long log line, or a JSON record opened by one. The
+/// key body and the record's field never show, however the reads split.
+#[test]
+fn an_omitted_line_still_opens_a_private_key_or_a_record() {
+    let begin = "-----BEGIN RSA PRIVATE KEY-----";
+    let key_line = format!("{}{begin}\n", "p".repeat(PENDING_BYTES + 1 - begin.len()));
+    let key = format!("{key_line}{}", &private_key(3)[begin.len() + 1..]);
+    let record = format!(
+        "{{\"note\": \"{}\",\n\"password\":\n\"{}\"}}\n",
+        "r".repeat(PENDING_BYTES),
+        token()
+    );
+    for (opening, expected) in [
+        (key, format!("{OMITTED_LONG_LINE}\nnext\n")),
+        (record, format!("{OMITTED_LONG_RECORD}\nnext\n")),
+    ] {
+        let bytes = format!("{opening}next\n").into_bytes();
+        let line_end = opening.find('\n').unwrap();
+        for split in [line_end - 40, line_end - 1, line_end, line_end + 1] {
+            for tail in [&[1usize][..], &[7], &[4096]] {
+                let buffer = ExecOutputBuffer::new(SecretValues::default());
+                buffer.push(OutputStream::Stdout, &bytes[..split]);
+                feed_in(&buffer, &bytes[split..], tail);
+                let text = buffer.tail(TAIL_BYTES).stdout;
+                assert_clean(&text);
+                assert_eq!(text, expected, "split at {split} then reads of {tail:?}");
+            }
+        }
+    }
+}

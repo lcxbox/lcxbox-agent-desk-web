@@ -20,7 +20,9 @@
 //! - a JSON record split over lines is held until it closes and redacted
 //!   whole, because the plain-text rules do not look for a field's value on
 //!   the next line; a record longer than [`PENDING_BYTES`] is omitted;
-//! - a line longer than [`PENDING_BYTES`] without a line break is omitted.
+//! - a line longer than [`PENDING_BYTES`] without a line break is omitted;
+//!   it still opens a private key block or a JSON record the way a
+//!   published line would, so what follows is hidden as above.
 
 use std::sync::Mutex;
 
@@ -41,6 +43,8 @@ pub(crate) const CONTEXT_BYTES: usize = 16 * 1024;
 const CONTEXT_SLACK: usize = 4 * 1024;
 /// Longest unfinished line or open JSON record held before it is omitted.
 pub(crate) const PENDING_BYTES: usize = 16 * 1024;
+/// Last bytes of an omitted line kept to classify it against the PEM rule.
+const OMITTED_LINE_WINDOW: usize = 1024;
 
 pub(crate) const OMITTED_LONG_LINE: &str = "[output omitted: line longer than 16 KiB]\n";
 pub(crate) const OMITTED_LONG_RECORD: &str = "[output omitted: JSON record longer than 16 KiB]\n";
@@ -170,8 +174,9 @@ impl Tail {
 pub(crate) struct StreamRedactor {
     /// The current line, not yet ended.
     partial: Vec<u8>,
-    /// Inside a line already omitted for its length, until its line break.
-    overlong: bool,
+    /// Inside a line already omitted for its length, until its line break,
+    /// with its last [`OMITTED_LINE_WINDOW`] bytes.
+    overlong: Option<Vec<u8>>,
     /// An open JSON record, waiting for its closing line.
     pending: Option<String>,
     /// Inside an omitted JSON record, until it closes.
@@ -198,15 +203,14 @@ impl StreamRedactor {
                     None => return,
                 }
             }
-            if self.overlong {
-                match bytes.iter().position(|byte| *byte == b'\n') {
-                    Some(at) => {
-                        self.overlong = false;
-                        bytes = &bytes[at + 1..];
-                        continue;
-                    }
-                    None => return,
-                }
+            if let Some(window) = self.overlong.as_mut() {
+                let end = bytes.iter().position(|byte| *byte == b'\n');
+                push_window(window, &bytes[..end.unwrap_or(bytes.len())]);
+                let Some(at) = end else { return };
+                let window = self.overlong.take().unwrap_or_default();
+                self.omitted_line(&window);
+                bytes = &bytes[at + 1..];
+                continue;
             }
             match bytes.iter().position(|byte| *byte == b'\n') {
                 Some(at) => {
@@ -250,11 +254,33 @@ impl StreamRedactor {
                 record.extend_from_slice(&partial);
                 self.skip_record(&record, out);
             }
+            // A line that opens a record is omitted to the record's end, as
+            // a record that outgrows the limit later is.
+            None if json_record(&String::from_utf8_lossy(&partial)) == JsonRecord::Incomplete => {
+                self.private_key = false;
+                self.skip_record(&partial, out);
+            }
             None => {
                 out.push(OMITTED_LONG_LINE);
-                self.overlong = !ended;
+                if ended {
+                    self.omitted_line(&partial);
+                } else {
+                    let mut window = Vec::new();
+                    push_window(&mut window, &partial);
+                    self.overlong = Some(window);
+                }
             }
         }
+    }
+
+    /// An omitted line still opens or closes a private key block the way a
+    /// published line would, so the key's body after it stays hidden.
+    fn omitted_line(&mut self, line: &[u8]) {
+        self.private_key = match private_key_line(&String::from_utf8_lossy(line)) {
+            PrivateKeyLine::Begin => true,
+            PrivateKeyLine::Body => self.private_key,
+            PrivateKeyLine::End | PrivateKeyLine::Other => false,
+        };
     }
 
     /// Omit a record from its first byte on, and read on after its end.
@@ -374,7 +400,7 @@ impl StreamRedactor {
     /// End of the stream: the last line counts without its line break, and a
     /// record that never closed is omitted.
     fn finish(&mut self, out: &mut Tail) {
-        if self.skip.take().is_none() && !std::mem::take(&mut self.overlong) {
+        if self.skip.take().is_none() && self.overlong.take().is_none() {
             let partial = std::mem::take(&mut self.partial);
             if !partial.is_empty() {
                 self.line(&String::from_utf8_lossy(&partial), out);
@@ -385,6 +411,13 @@ impl StreamRedactor {
             out.push(OMITTED_OPEN_RECORD);
         }
     }
+}
+
+/// Append `bytes` to `window`, keeping its last [`OMITTED_LINE_WINDOW`] bytes.
+fn push_window(window: &mut Vec<u8>, bytes: &[u8]) {
+    window.extend_from_slice(&bytes[bytes.len().saturating_sub(OMITTED_LINE_WINDOW)..]);
+    let excess = window.len().saturating_sub(OMITTED_LINE_WINDOW);
+    window.drain(..excess);
 }
 
 /// The longest common prefix of `a` and `b`, at a character boundary.

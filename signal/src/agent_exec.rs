@@ -1577,7 +1577,7 @@ impl ToolSeam for SignalAgentTools {
                 original_call_id: task.tool_call_id.clone(),
             };
         let deadline = tokio::time::Instant::now() + WAIT_FOR_TASK_TIMEOUT;
-        loop {
+        'poll: loop {
             let Some(task) = store.find(exec_request_id, execution_id).await? else {
                 return Err(safe(
                     AgentErrorKind::InvalidInput,
@@ -1587,36 +1587,40 @@ impl ToolSeam for SignalAgentTools {
             // Before any device query or stored result: the conversation's
             // devices may change while this wait polls.
             admit_task_device(&self.db, session, &task.target_device_id).await?;
-            match task.status.as_str() {
-                crate::agent_exec_store::STATUS_DONE => return Ok(completed(task)),
-                // The dispatch connection concluded unknown; a host that has
-                // since reconnected may still settle it.
-                crate::agent_exec_store::STATUS_UNKNOWN => {
-                    let unknown = unknown(&task);
-                    return Ok(host_reconcile::settle_on_reconnected_host(
-                        &self.db,
-                        &self.connections,
-                        &self.pending,
-                        &task,
-                    )
-                    .await?
-                    .map_or(unknown, completed));
+            let answered = 'device: {
+                match task.status.as_str() {
+                    crate::agent_exec_store::STATUS_DONE => return Ok(completed(task)),
+                    // The dispatch connection concluded unknown; a host that
+                    // has since reconnected may still settle it.
+                    crate::agent_exec_store::STATUS_UNKNOWN => {
+                        let unknown = unknown(&task);
+                        break 'device host_reconcile::settle_on_reconnected_host(
+                            &self.db,
+                            &self.connections,
+                            &self.pending,
+                            &task,
+                        )
+                        .await?
+                        .map_or(unknown, completed);
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            if tokio::time::Instant::now() >= deadline {
+                if tokio::time::Instant::now() < deadline {
+                    tokio::time::sleep(WAIT_FOR_TASK_POLL).await;
+                    continue 'poll;
+                }
                 // The dispatch connection is gone: its device's current host
                 // answers, or the command is still running as far as anyone
                 // can tell.
                 if self.connection(&task.target_connection_id).await.is_err() {
-                    return Ok(host_reconcile::settle_on_reconnected_host(
+                    break 'device host_reconcile::settle_on_reconnected_host(
                         &self.db,
                         &self.connections,
                         &self.pending,
                         &task,
                     )
                     .await?
-                    .map_or(WaitOutcome::StillRunning, completed));
+                    .map_or(WaitOutcome::StillRunning, completed);
                 }
                 let Some(reply) = self.query_state(execution_id).await? else {
                     return Ok(WaitOutcome::StillRunning);
@@ -1638,11 +1642,14 @@ impl ToolSeam for SignalAgentTools {
                         )
                     })?;
                 if settled.status == crate::agent_exec_store::STATUS_UNKNOWN {
-                    return Ok(unknown(&settled));
+                    unknown(&settled)
+                } else {
+                    completed(settled)
                 }
-                return Ok(completed(settled));
-            }
-            tokio::time::sleep(WAIT_FOR_TASK_POLL).await;
+            };
+            // The devices may also change while the device answers.
+            admit_task_device(&self.db, session, &task.target_device_id).await?;
+            return Ok(answered);
         }
     }
 }
