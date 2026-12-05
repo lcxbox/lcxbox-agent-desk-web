@@ -769,3 +769,56 @@ async fn fresh_task_turn_rejects_extra_state_and_drives_without_reclaiming() {
     );
     assert!(tools.calls.borrow().is_empty());
 }
+
+/// A scheduled turn that runs out of steps without an answer fails with that
+/// reason, so its run settles instead of waiting for an answer.
+#[tokio::test]
+async fn a_scheduled_turn_that_runs_out_of_steps_fails_with_its_reason() {
+    let mem = MemSession::default();
+    let store = PreclaimedStore(&mem);
+    let names = ["sysinfo", "logs"];
+    let model = ScriptModel {
+        turns: RefCell::new(
+            (0..6)
+                .map(|step| tool_use(&format!("call-{step}"), names[step % names.len()]))
+                .collect(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: "observed".into(),
+    };
+    let registry = vec![
+        read_tool("sysinfo", Capability::SystemInfo),
+        read_tool("logs", Capability::LogRecent),
+    ];
+    let clock = || "2026-09-06T00:00:01Z".to_string();
+    let heartbeat = ScheduledHeartbeat {
+        healthy: Cell::new(true),
+        current: Cell::new(true),
+        starts: RefCell::new(vec![]),
+        drops: Rc::new(Cell::new(0)),
+    };
+    let scheduled_model = ScheduledModel(&model);
+    let mut deps = deps(&mem, &scheduled_model, &tools, &registry, &clock);
+    deps.session_seam = &store;
+    deps.heartbeat = Some(&heartbeat);
+    deps.max_steps_per_turn = 2;
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    let outcome = resume_claimed_scheduled_turn(&deps, claimed(), "scheduled-run", &mut sink)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome,
+        LoopOutcome::CircuitBreak(CircuitBreakReason::StepBudget)
+    );
+    let saved = mem.inner.borrow().as_ref().unwrap().clone();
+    assert_eq!(saved.turn_state, TurnState::Failed);
+    let error = saved.terminal_error.unwrap();
+    assert_eq!(
+        error.error_code,
+        Some(desk_utils::error::DeskErrorCode::AI_AGENT_STEP_LIMIT_EXCEEDED.code())
+    );
+    assert_eq!(Some(error), crate::stream::terminal_error_for(&outcome));
+}

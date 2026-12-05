@@ -712,8 +712,11 @@ async fn interruption_preserves_live_lease_and_records_untracked_read_as_unavail
     );
 }
 
+/// The main turn prepares a capability before it dispatches anything, so a
+/// mutation without any preparation record was never sent: recovery closes
+/// it as not executed. A tool outside the registry still blocks recovery.
 #[tokio::test]
-async fn untracked_mutations_and_unknown_tools_cannot_be_closed_as_reads() {
+async fn untracked_mutations_close_as_not_executed_and_unknown_tools_block_recovery() {
     for tool in [
         desk_diagnose_core::exec_tools::EXEC_TOOL_NAME,
         "browser_open_page",
@@ -741,29 +744,357 @@ async fn untracked_mutations_and_unknown_tools_cannot_be_closed_as_reads() {
             .await
             .unwrap()
             .unwrap();
-        assert!(
-            store
-                .recover_committed_continuation(1, &work.run_id)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            agent_session::Entity::find()
+        let recovered = store.recover_committed_continuation(1, &work.run_id).await;
+        if tool == "unregistered_tool" {
+            assert!(recovered.is_err());
+            assert_eq!(
+                agent_session::Entity::find()
+                    .one(&store.db)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                before
+            );
+            assert_eq!(
+                store
+                    .read(1, &work.schedule_id)
+                    .await
+                    .unwrap()
+                    .active_run_id
+                    .as_deref(),
+                Some(work.run_id.as_str())
+            );
+            continue;
+        }
+        assert_eq!(recovered.unwrap().unwrap().status, "failed", "{tool}");
+        let saved = PersistedAgentSession::decode_json(
+            &agent_session::Entity::find()
                 .one(&store.db)
                 .await
                 .unwrap()
-                .unwrap(),
-            before
-        );
-        assert_eq!(
+                .unwrap()
+                .state_json,
+        )
+        .unwrap();
+        assert!(saved.unclosed_tool_call_ids().is_empty());
+        let result = saved
+            .conversation
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some("untracked"))
+            .unwrap();
+        assert!(result.text.starts_with("Not executed"), "{tool}");
+    }
+}
+
+/// Server tools the loop answers itself keep a saved result and close an
+/// unsaved one as unavailable, on the main conversation too.
+#[tokio::test]
+async fn internal_tools_of_a_scheduled_main_turn_keep_saved_results() {
+    use desk_diagnose_core::{
+        capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
+        schedule::management_tools::{CANCEL, LIST},
+    };
+    let (store, work, mut session) = interrupted_fixture(false).await;
+    let mut proposal =
+        ChatMessage::text("proposal", ChatRole::Assistant, "").with_turn_id(work.turn_id.clone());
+    proposal.replay_disposition =
+        Some(desk_diagnose_core::replay::ReplayDisposition::Unavailable {
+            source_context_key: None,
+            reason: desk_diagnose_core::replay::ReplayUnavailableReason::UnsupportedCodec,
+        });
+    for (id, name) in [
+        ("saved-describe", LOAD_CAPABILITY_DETAILS_TOOL_NAME),
+        ("open-list", LIST),
+        ("open-cancel", CANCEL),
+    ] {
+        proposal
+            .tool_calls
+            .push(desk_diagnose_core::chat::ToolCallRef {
+                id: id.into(),
+                name: name.into(),
+                arguments_json: "{}".into(),
+            });
+    }
+    let mut saved = ChatMessage::tool_result("describe-result", "saved-describe", "tool details");
+    saved.turn_id = Some(work.turn_id.clone());
+    session.conversation.extend([proposal, saved]);
+    save_session(&store, &session).await;
+    let recovered = store
+        .recover_committed_continuation(1, &work.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.status, "failed");
+    let after = PersistedAgentSession::decode_json(
+        &agent_session::Entity::find()
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .state_json,
+    )
+    .unwrap();
+    assert!(after.unclosed_tool_call_ids().is_empty());
+    let result = |id: &str| {
+        after
+            .conversation
+            .iter()
+            .filter(|message| message.tool_call_id.as_deref() == Some(id))
+            .map(|message| message.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(result("saved-describe"), vec!["tool details".to_owned()]);
+    for id in ["open-list", "open-cancel"] {
+        let texts = result(id);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].contains("result is unavailable"), "{id}");
+    }
+}
+
+/// Recovery reads only this turn's actions; a long conversation's earlier
+/// actions do not count against its limit.
+#[tokio::test]
+async fn recovery_reads_only_the_turns_actions_of_a_long_conversation() {
+    let (store, work, _) = interrupted_fixture(false).await;
+    let now = desk_agent_data_store::datetime::utc_now();
+    for index in 0..=desk_diagnose_core::action_facts::MAX_ACTION_FACTS {
+        agent_action_item::ActiveModel {
+            kind: Set("capability_work".into()),
+            action_request_id: Set(format!("earlier-{index}")),
+            conversation_id: Set(work.conversation_id.clone()),
+            turn_id: Set("earlier-owner-turn".into()),
+            tool_call_id: Set(format!("earlier-call-{index}")),
+            actor_id: Set("1".into()),
+            target_device_id: Set("device-1".into()),
+            status: Set("done".into()),
+            attempt: Set(1),
+            draft_hash: Set("hash".into()),
+            policy_revision: Set(1),
+            is_side_effecting: Set(false),
+            payload_json: Set("{}".into()),
+            payload_schema_version: Set(1),
+            completion_event_id: Set(format!("earlier-{index}:done")),
+            completion_delivery_state: Set("delivered".into()),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+    }
+    assert_eq!(
+        store
+            .recover_committed_continuation(1, &work.run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "failed"
+    );
+}
+
+/// An executor that stopped while its turn was saved at the approval
+/// checkpoint is recovered like any interruption.
+#[tokio::test]
+async fn an_interrupted_approval_checkpoint_settles_once() {
+    let (store, work, mut session) = interrupted_fixture(false).await;
+    session.turn_state = TurnState::AwaitingApproval;
+    save_session(&store, &session).await;
+    let recovered = store
+        .recover_committed_continuation(1, &work.run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.status, "failed");
+    assert_eq!(
+        recovered.error_kind.as_deref(),
+        Some("executor_interrupted")
+    );
+    let after = PersistedAgentSession::decode_json(
+        &agent_session::Entity::find()
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .state_json,
+    )
+    .unwrap();
+    assert_eq!(after.turn_state, TurnState::Failed);
+    assert!(after.scheduled_request.is_none());
+}
+
+/// A permission event committed before the loop saved its idle turn is the
+/// turn's wait: recovery completes that save and parks the run.
+#[tokio::test]
+async fn an_unfinished_permission_pause_is_recovered_as_the_wait() {
+    let (store, work, mut session) = permission_fixture().await;
+    session.terminal_permission_request_id = None;
+    session.turn_state = TurnState::Running;
+    let mut proposal = ChatMessage::text("held-proposal", ChatRole::Assistant, "")
+        .with_turn_id(work.turn_id.clone());
+    proposal.replay_disposition =
+        Some(desk_diagnose_core::replay::ReplayDisposition::Unavailable {
+            source_context_key: None,
+            reason: desk_diagnose_core::replay::ReplayUnavailableReason::UnsupportedCodec,
+        });
+    proposal
+        .tool_calls
+        .push(desk_diagnose_core::chat::ToolCallRef {
+            id: "read".into(),
+            name: desk_diagnose_core::tool_names::INSPECT_DESKTOP_SESSION.into(),
+            arguments_json: "{}".into(),
+        });
+    session.conversation.push(proposal);
+    session.awaiting_permission = Some(Box::new(desk_diagnose_core::session::AwaitingPermission {
+        tool_call_id: "read".into(),
+        request_id: "crash-permission".into(),
+        issuing_message_id: "held-proposal".into(),
+        ..Default::default()
+    }));
+    assert_eq!(
+        desk_diagnose_core::schedule::permission_wait::unfinished_pause(&session).as_deref(),
+        Some("crash-permission")
+    );
+    save_session(&store, &session).await;
+    assert_eq!(
+        desk_agent_data_store::schedule::scan_committed_recovery_once(&store, 0)
+            .await
+            .unwrap()
+            .recovered,
+        1
+    );
+    let recovered = run::Entity::find_by_id(work.id)
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.status, "awaiting_permission");
+    assert_eq!(
+        recovered.result_ref.as_deref(),
+        Some("permission:crash-permission")
+    );
+    assert_eq!(recovered.attempt, work.attempt);
+    assert!(!recovered.failure_accounted);
+    let after = PersistedAgentSession::decode_json(
+        &agent_session::Entity::find()
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .state_json,
+    )
+    .unwrap();
+    assert_eq!(after.turn_state, TurnState::Idle);
+    assert_eq!(
+        after.terminal_permission_request_id.as_deref(),
+        Some("crash-permission")
+    );
+    assert_eq!(after.handled_input_seq, after.latest_input_seq);
+    assert!(after.scheduled_request.is_some());
+}
+
+/// A committed answer or failure settles as committed although the owner
+/// cancelled the run after the turn saved it.
+#[tokio::test]
+async fn a_committed_result_settles_although_a_cancellation_came_later() {
+    for failed in [false, true] {
+        let (store, work, session) = fixture(failed).await;
+        let cancelled = store.cancel_run(1, &work.run_id).await.unwrap();
+        assert!(cancelled.cancel_requested_at.is_some());
+        assert!(!cancelled.failure_accounted);
+        let settled = if failed {
+            // The executor finishes with its live lease.
+            store
+                .finish_failed_continuation(
+                    ContinuationLease {
+                        owner: 1,
+                        run_id: &work.run_id,
+                        node_id: "original-node",
+                        run_epoch: work.lease_epoch,
+                        session_token: session.lease_token,
+                    },
+                    session.terminal_error.as_ref().unwrap(),
+                )
+                .await
+                .unwrap()
+        } else {
+            // Another instance recovers it after the lease expired.
+            expire(&store, &work).await;
+            store
+                .recover_committed_continuation(1, &work.run_id)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(settled.status, if failed { "failed" } else { "succeeded" });
+        assert!(settled.failure_accounted);
+        assert!(
             store
                 .read(1, &work.schedule_id)
                 .await
                 .unwrap()
                 .active_run_id
-                .as_deref(),
-            Some(work.run_id.as_str())
+                .is_none()
         );
+    }
+}
+
+/// A turn that ended while its own action's outcome stayed unknown settles
+/// as outcome unknown and releases the conversation.
+#[tokio::test]
+async fn a_turn_ending_with_only_unknown_outcomes_settles_as_outcome_unknown() {
+    use desk_diagnose_core::session::ActionIdentity;
+    for failed in [false, true] {
+        let (store, work, mut session) = fixture(failed).await;
+        let now = desk_agent_data_store::datetime::utc_now();
+        let task = agent_exec_task::ActiveModel {
+            exec_request_id: Set("unknown-action".into()),
+            execution_generation: Set("generation".into()),
+            conversation_id: Set(work.conversation_id.clone()),
+            tool_call_id: Set("call".into()),
+            target_connection_id: Set("edge".into()),
+            target_device_id: Set("device-1".into()),
+            status: Set("unknown".into()),
+            disposition_json: Set(None),
+            result_text: Set(None),
+            event_id: Set("completion".into()),
+            delivery_state: Set("pending".into()),
+            deadline: Set(Some(now)),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        session.execution_state = ExecutionState::OutcomeUnknown {
+            action: ActionIdentity::agent_exec(task.id, "unknown-action", "generation"),
+            placeholder_message_id: "unknown-placeholder".into(),
+            since: "2026-09-06T00:00:00Z".into(),
+        };
+        save_session(&store, &session).await;
+        expire(&store, &work).await;
+        let settled = store
+            .recover_committed_continuation(1, &work.run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.status, "outcome_unknown", "failed: {failed}");
+        assert_eq!(settled.error_kind.as_deref(), Some("outcome_unknown"));
+        let after = PersistedAgentSession::decode_json(
+            &agent_session::Entity::find()
+                .one(&store.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state_json,
+        )
+        .unwrap();
+        assert!(after.scheduled_request.is_none());
+        assert_eq!(after.execution_state, session.execution_state);
+        let task = store.read(1, &work.schedule_id).await.unwrap();
+        assert!(task.active_run_id.is_none());
     }
 }
 

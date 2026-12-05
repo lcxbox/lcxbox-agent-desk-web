@@ -10,7 +10,7 @@ use super::{
         ActionClass, ActionFilter, Finish, OrgMode, ScheduleHostStores, SessionGuard, SessionKey,
         SessionPatch, SessionRow,
     },
-    settlement::{Settlement, settle_on},
+    settlement::{Settlement, open_settlement_scope, settle_on},
 };
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
 use desk_diagnose_core::session::{
@@ -33,6 +33,7 @@ pub async fn recover_action_free_fresh_task_on<C: ConnectionTrait, H: ScheduleHo
     txn: &C,
     run_id: &str,
 ) -> Result<Finish<bool>, ScheduleStoreError> {
+    let history = open_settlement_scope(host, txn, run_id).await?;
     let initial = run::Entity::find()
         .filter(run::Column::RunId.eq(run_id))
         .one(txn)
@@ -161,6 +162,7 @@ pub async fn recover_action_free_fresh_task_on<C: ConnectionTrait, H: ScheduleHo
         reconcile_expired_fresh_task(
             host,
             txn,
+            history.as_deref(),
             Box::new(ExpiredFreshTask {
                 work,
                 row,
@@ -176,6 +178,7 @@ pub async fn recover_action_free_fresh_task_on<C: ConnectionTrait, H: ScheduleHo
 async fn reconcile_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
+    history: Option<&H::NativeScope>,
     original: Box<ExpiredFreshTask<H::Row>>,
     run_id: &str,
 ) -> Result<Finish<bool>, ScheduleStoreError> {
@@ -261,6 +264,7 @@ async fn reconcile_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<
         settle_expired_fresh_task(
             host,
             txn,
+            history,
             Box::new(ExpiredFreshTask {
                 work,
                 row,
@@ -278,6 +282,7 @@ async fn reconcile_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<
 async fn settle_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
+    history: Option<&H::NativeScope>,
     original: Box<ExpiredFreshTask<H::Row>>,
     committed: bool,
     action_failure: bool,
@@ -459,6 +464,7 @@ async fn settle_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<C>>
     settle_on(
         host,
         txn,
+        history,
         Settlement {
             work,
             now,

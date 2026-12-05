@@ -266,7 +266,7 @@ pub fn normalize(spec: &ScheduleSpec) -> Result<ScheduleSpec, ScheduleError> {
 }
 
 /// The exclusive end of a bounded rule, in milliseconds.
-fn end_ms(spec: &ScheduleSpec) -> Result<Option<i64>, ScheduleError> {
+pub fn end_ms(spec: &ScheduleSpec) -> Result<Option<i64>, ScheduleError> {
     spec.until
         .as_ref()
         .and_then(|until| until.end_at.as_deref())

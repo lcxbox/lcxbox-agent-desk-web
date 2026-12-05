@@ -77,4 +77,6 @@ impl ScheduleStore {
 }
 
 #[cfg(test)]
+mod periodic;
+#[cfg(test)]
 pub(super) mod tests;

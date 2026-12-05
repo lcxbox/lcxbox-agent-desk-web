@@ -9,7 +9,7 @@ use super::{
     session::{
         Finish, OrgMode, ScheduleHostStores, SessionGuard, SessionKey, SessionPatch, SessionRow,
     },
-    settlement::{Settlement, settle_on},
+    settlement::{Settlement, open_settlement_scope, settle_on},
 };
 use crate::entity::{
     agent_delegation_group as group_row, agent_schedule as entity, agent_schedule_run as run,
@@ -53,6 +53,7 @@ pub async fn settle_fresh_children_wait_on<C: ConnectionTrait, H: ScheduleHostSt
     subject_withdrawn: bool,
     run_id: &str,
 ) -> Result<Finish<Option<ChildrenWaitClosed>>, ScheduleStoreError> {
+    let history = open_settlement_scope(host, txn, run_id).await?;
     let Some(wait) = desk_diagnose_core::future::send_phase(|| {
         load_fresh_children_wait(host, txn, peek, snapshot, subject_withdrawn, run_id)
     })
@@ -71,8 +72,10 @@ pub async fn settle_fresh_children_wait_on<C: ConnectionTrait, H: ScheduleHostSt
     let permission_ends =
         desk_diagnose_core::future::send_phase(|| close_fresh_children_source(txn, &closing))
             .await?;
-    desk_diagnose_core::future::send_phase(|| persist_fresh_children_close(host, txn, closing))
-        .await?;
+    desk_diagnose_core::future::send_phase(|| {
+        persist_fresh_children_close(host, txn, history.as_deref(), closing)
+    })
+    .await?;
     Ok(Finish::Commit(Some(ChildrenWaitClosed {
         now,
         permission_ends,
@@ -331,6 +334,7 @@ async fn close_fresh_children_source<C: ConnectionTrait, R>(
 async fn persist_fresh_children_close<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
+    history: Option<&H::NativeScope>,
     closing: Box<ClosingFreshWait<H::Row>>,
 ) -> Result<(), ScheduleStoreError> {
     let ClosingFreshWait {
@@ -427,6 +431,7 @@ async fn persist_fresh_children_close<C: ConnectionTrait, H: ScheduleHostStores<
         settle_on(
             host,
             txn,
+            history,
             Settlement {
                 work: *work,
                 now,

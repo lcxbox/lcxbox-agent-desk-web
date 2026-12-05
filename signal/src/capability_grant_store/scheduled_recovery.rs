@@ -36,14 +36,20 @@ async fn reconcile_inner_on(
     now_ms: u64,
 ) -> Result<(), DbErr> {
     if session.trigger_origin != TriggerOrigin::ScheduledContinuation
-        || session.turn_state != TurnState::Running
+        || !matches!(
+            session.turn_state,
+            TurnState::Running | TurnState::AwaitingApproval
+        )
         || session.execution_state.interrupted()
     {
         return Err(invalid());
     }
     let turn = session.current_turn_id.clone().ok_or_else(invalid)?;
+    // Only this turn's actions are recovered: the claim required every
+    // earlier awaited action to have settled.
     let rows = agent_action_item::Entity::find()
         .filter(agent_action_item::Column::ConversationId.eq(&session.conversation_id))
+        .filter(agent_action_item::Column::TurnId.eq(&turn))
         .order_by_asc(agent_action_item::Column::Id)
         .limit(desk_diagnose_core::action_facts::MAX_ACTION_FACTS as u64 + 1)
         .all(txn)
@@ -51,27 +57,22 @@ async fn reconcile_inner_on(
     if rows.len() > desk_diagnose_core::action_facts::MAX_ACTION_FACTS {
         return Err(invalid());
     }
+    // A running background service stays in the projection; it is not part
+    // of this turn's recovery.
     let carried: Vec<_> = session
         .execution_state
-        .tasks()
+        .awaited_tasks()
         .into_iter()
         .cloned()
         .collect();
     let mut matched = BTreeSet::new();
     let mut matched_actions = Vec::new();
     for row in rows {
-        if row.turn_id != turn {
-            if carried
-                .iter()
-                .any(|action| action.kind == WorkKind::ComputerAction && action.work_id == row.id)
-            {
-                return Err(invalid());
-            }
-            continue;
-        }
+        // The turn acts on its bound execution target, which an unbound
+        // personal conversation does not name as its own device.
         if row.kind != CAPABILITY_WORK_KIND
             || row.actor_id != session.actor_id
-            || !session.owns_action_device(&row.target_device_id)
+            || !session.admits_agent_device(&row.target_device_id)
             || row.manual_resolved_at.is_some()
         {
             return Err(invalid());
@@ -116,7 +117,7 @@ async fn reconcile_inner_on(
             continue;
         }
         let binding = super::computer_background::bound(outbox, work, payload)?;
-        if AgentTurnFence::from_session(session)
+        if AgentTurnFence::for_device(session, &row.target_device_id)
             .map_err(|_| invalid())?
             .as_ref()
             != Some(&binding.origin.turn_fence)
@@ -139,9 +140,10 @@ async fn reconcile_inner_on(
             name: proposal.name.clone(),
             arguments_json: proposal.arguments_json.clone(),
         };
-        let origin = ActionResultOrigin::capture(
+        let origin = ActionResultOrigin::capture_for_device(
             &desk_diagnose_core::ai_agent::ai_agent_provider_registry(),
             session,
+            &row.target_device_id,
             &call,
         )
         .map_err(|_| invalid())?;

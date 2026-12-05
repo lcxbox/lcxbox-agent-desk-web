@@ -2,6 +2,9 @@
 use super::*;
 use crate::entity::agent_exec_task;
 use desk_agent_protocol::capability_provider::CapabilityEffect;
+use desk_diagnose_core::{model_message_labels::ServerResultSource, registry::ToolEffect};
+
+const READ_UNAVAILABLE: &str = "The executor stopped before a durable read result was available. The result is unavailable; this does not establish whether the read completed. Do not automatically retry this interrupted turn.";
 
 pub(super) async fn close_untracked_on(
     txn: &DatabaseTransaction,
@@ -9,6 +12,11 @@ pub(super) async fn close_untracked_on(
     matched: &mut BTreeSet<String>,
 ) -> Result<(), DbErr> {
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
+    let internal_tools: Vec<_> =
+        desk_diagnose_core::capability_disclosure::capability_discovery_tool_registry()
+            .into_iter()
+            .chain(desk_diagnose_core::schedule::proposal::registry())
+            .collect();
     let turn = session.current_turn_id.clone().ok_or_else(invalid)?;
     // A continued step's calls keep the message of the turn that issued them.
     // Exactly the released step's own calls of that message are collected.
@@ -115,11 +123,19 @@ pub(super) async fn close_untracked_on(
             continue;
         }
         let capability = registry.capability_for_tool(&call.name);
-        let internal = session.agent_role.subagent().is_some()
-            && matches!(
-                call.name.as_str(),
-                "list_capabilities" | "describe_tools" | "list_scheduled_tasks"
-            );
+        // Server tools the shared loop answers itself, without an action
+        // row: capability discovery and the schedule tools a scheduled turn
+        // may call. A saved result stays; an unsaved one is unavailable.
+        let internal = internal_tools.iter().any(|tool| {
+            tool.name() == call.name
+                && match tool.effect {
+                    ToolEffect::CapabilityDiscovery | ToolEffect::ScheduleQuery => true,
+                    ToolEffect::SchedulePlanning => {
+                        call.name == desk_diagnose_core::schedule::management_tools::CANCEL
+                    }
+                    _ => false,
+                }
+        });
         let readable = capability.is_some_and(|capability| {
             matches!(
                 capability.wire.effect,
@@ -129,11 +145,15 @@ pub(super) async fn close_untracked_on(
                     | CapabilityEffect::CaptureScreen
             )
         });
-        // Children may close an unavailable mutation result only as unknown
-        // evidence. Completion facts retain it as incomplete; no replay occurs.
-        let unavailable_mutation = session.agent_role.subagent().is_some()
-            && capability.is_some_and(|capability| capability.wire.effect.is_side_effecting());
-        if (!internal && !readable && !unavailable_mutation)
+        let mutation =
+            capability.is_some_and(|capability| capability.wire.effect.is_side_effecting());
+        // A mutation without a preparation record was never dispatched: the
+        // main turn prepares a capability before it sends anything. Children
+        // close it only as unknown evidence; completion facts retain it as
+        // incomplete. Neither replays.
+        let unavailable_mutation = mutation && session.agent_role.subagent().is_some();
+        let unissued_mutation = mutation && session.agent_role.is_main();
+        if (!internal && !readable && !unavailable_mutation && !unissued_mutation)
             || session
                 .conversation
                 .iter()
@@ -171,7 +191,27 @@ pub(super) async fn close_untracked_on(
         {
             return Err(invalid());
         }
-        let text: &'static str = "The executor stopped before a durable read result was available. The result is unavailable; this does not establish whether the read completed. Do not automatically retry this interrupted turn.";
+        let (text, source): (&'static str, _) = if unissued_mutation {
+            (
+                "Not executed: the original scheduled executor lost its lease before dispatch; do not retry automatically.",
+                ServerResultSource::RecoveredUnissuedAction,
+            )
+        } else if internal {
+            (
+                "The executor stopped before this tool's result was saved. The result is unavailable; do not automatically retry this interrupted turn.",
+                ServerResultSource::RecoverToolCall,
+            )
+        } else if unavailable_mutation {
+            (
+                READ_UNAVAILABLE,
+                ServerResultSource::ChildMutationResultUnavailable,
+            )
+        } else {
+            (
+                READ_UNAVAILABLE,
+                ServerResultSource::ScheduledReadUnavailable,
+            )
+        };
         let mut result = ChatMessage::tool_result(id, &call.id, text);
         result.turn_id = Some(turn.clone());
         result = result
@@ -180,14 +220,11 @@ pub(super) async fn close_untracked_on(
                 desk_diagnose_core::model_content::Labelling {
                     issuing: parent.as_ref(),
                     call_id: &call.id,
-                    source: if unavailable_mutation {
-                    desk_diagnose_core::model_message_labels::ServerResultSource::ChildMutationResultUnavailable
-                } else {
-                    desk_diagnose_core::model_message_labels::ServerResultSource::ScheduledReadUnavailable
-                },
+                    source,
                     request_only: false,
                 },
-            ).map_err(|_| invalid())?;
+            )
+            .map_err(|_| invalid())?;
         session.conversation.push(result);
     }
     Ok(())

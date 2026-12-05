@@ -47,9 +47,16 @@ impl ScheduleStore {
         if work.status != "running" || work.lease_deadline.is_none_or(|at| at <= now) {
             return Err(ScheduleStoreError::Conflict);
         }
+        let history = desk_agent_data_store::schedule::open_settlement_scope(
+            &super::SignalScheduleHost,
+            &txn,
+            run_id,
+        )
+        .await?;
         let settled = desk_agent_data_store::schedule::settle_on(
             &super::SignalScheduleHost,
             &txn,
+            history.as_deref(),
             desk_agent_data_store::schedule::Settlement {
                 work,
                 now,

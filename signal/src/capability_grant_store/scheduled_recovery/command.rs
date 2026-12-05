@@ -325,7 +325,7 @@ async fn validate_command_origin_on(
         || origin.provider_id != payload.provider_id
         || (history.is_none()
             && session.agent_role.is_main()
-            && AgentTurnFence::from_session(session)
+            && AgentTurnFence::for_device(session, &work.target_device_id)
                 .map_err(|_| invalid())?
                 .as_ref()
                 != Some(&origin.turn_fence))
@@ -415,9 +415,10 @@ async fn validate_command_origin_on(
         desk_diagnose_core::action_facts::validate_origin(session, origin)
             .map_err(|_| invalid())?;
     } else if history.is_none() {
-        let mut expected = ActionResultOrigin::capture(
+        let mut expected = ActionResultOrigin::capture_for_device(
             &desk_diagnose_core::ai_agent::ai_agent_provider_registry(),
             session,
+            &work.target_device_id,
             &call,
         )
         .map_err(|_| invalid())?;

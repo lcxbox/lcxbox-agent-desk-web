@@ -303,7 +303,8 @@ impl ScheduleHostStores<DatabaseConnection> for Recorder {
         _: &str,
         _: &str,
     ) -> Result<Option<Box<()>>, DbErr> {
-        unreachable!()
+        // The recorder keeps no native history.
+        Ok(None)
     }
     async fn capture_native_scope(&self, _: &DatabaseConnection, _: &()) -> Result<(), DbErr> {
         unreachable!()

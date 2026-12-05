@@ -6,7 +6,7 @@ use super::{
         ActionClass, ActionFilter, Finish, OrgMode, ScheduleHostStores, SessionGuard, SessionKey,
         SessionPatch,
     },
-    settlement::{Settlement, settle_on},
+    settlement::{Settlement, open_settlement_scope, settle_on},
 };
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
 use desk_agent_protocol::{AgentError, schedule::ScheduledRunStatus};
@@ -14,9 +14,7 @@ use desk_diagnose_core::{
     chat::ChatRole,
     dynamic_run::PermissionRequestState,
     file_scope::DirectoryConsentState,
-    session::{
-        AgentSessionSurface, ExecutionState, PersistedAgentSession, TriggerOrigin, TurnState,
-    },
+    session::{AgentSessionSurface, PersistedAgentSession, TriggerOrigin, TurnState},
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, Set, sea_query::Expr,
@@ -53,10 +51,28 @@ impl SettlementLease {
 }
 
 /// The result an expired executor left committed on the original turn, if any.
+/// A permission event saved before the loop saved its idle turn is that
+/// turn's committed wait; any other running or approval checkpoint is an
+/// interruption.
 pub fn committed_result<'a>(
     work: &run::Model,
     session: &'a PersistedAgentSession,
 ) -> Option<CommittedResult<'a>> {
+    if let Some(id) = desk_diagnose_core::schedule::permission_wait::unfinished_pause(session) {
+        return session
+            .permission_requests
+            .iter()
+            .map(|request| request.request_id.as_str())
+            .chain(
+                session
+                    .file_scope
+                    .records()
+                    .iter()
+                    .map(|record| record.proposal.request_id.as_str()),
+            )
+            .find(|request| *request == id)
+            .map(CommittedResult::Permission);
+    }
     Some(match session.turn_state {
         TurnState::Idle if session.terminal_permission_request_id.is_some() => {
             CommittedResult::Permission(session.terminal_permission_request_id.as_deref().unwrap())
@@ -83,7 +99,7 @@ pub fn committed_result<'a>(
             CommittedResult::Answer(&answer.text)
         }
         TurnState::Failed => CommittedResult::Failure(session.terminal_error.as_ref()?),
-        TurnState::Running => CommittedResult::Interrupted {
+        TurnState::Running | TurnState::AwaitingApproval => CommittedResult::Interrupted {
             cancelled: work.cancel_requested_at.is_some(),
         },
         _ => return None,
@@ -184,8 +200,10 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
             Err(ScheduleStoreError::Conflict)
         };
     }
-    // Task -> session -> occurrence -> work matches action admission.
-    // Reread the occurrence after locks; a pre-lock peek is not authority.
+    // Owner scope -> task -> session -> occurrence -> work matches action
+    // admission. Reread the occurrence after locks; a pre-lock peek is not
+    // authority.
+    let history = open_settlement_scope(host, txn, lease.run_id).await?;
     let locked = entity::Entity::update_many()
         .col_expr(
             entity::Column::Revision,
@@ -246,8 +264,11 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
     }
     // Cancellation may commit after the loop persisted its permission
     // pause but before this occurrence checkpoint. Preserve that exact
-    // pause so cancellation cleanup can close it without redispatch.
+    // pause so cancellation cleanup can close it without redispatch. A
+    // committed answer, decision pause or failure settles as committed,
+    // whenever the cancellation arrived.
     let cancelled = cancelled || (waiting && work.cancel_requested_at.is_some());
+    let cancel_bound = interrupted || waiting;
     let mut session = PersistedAgentSession::decode_json(&row.state_json)
         .map_err(|_| ScheduleStoreError::Invalid)?;
     let failures: desk_diagnose_core::schedule::lifecycle::FailureState =
@@ -255,9 +276,27 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
     if i64::try_from(failures.recovery_epoch).ok() != Some(work.recovery_epoch) {
         return Err(ScheduleStoreError::Conflict);
     }
+    // An interruption and a pause committed before the loop saved its idle
+    // turn are checked against the state the turn actually saved: running or
+    // its approval checkpoint.
+    let unfinished = matches!(
+        (result, settlement_lease),
+        (CommittedResult::Permission(id), SettlementLease::Expired)
+            if desk_diagnose_core::schedule::permission_wait::unfinished_pause(&session).as_deref()
+                == Some(id)
+    );
+    let state = if (interrupted || unfinished)
+        && matches!(
+            session.turn_state,
+            TurnState::Running | TurnState::AwaitingApproval
+        ) {
+        session.turn_state
+    } else {
+        state
+    };
     let now = authority_now(txn).await?;
     if work.status != "running"
-        || work.cancel_requested_at.is_some() != cancelled
+        || (cancel_bound && work.cancel_requested_at.is_some() != cancelled)
         || !settlement_lease.accepts(work.lease_deadline, now)
         || task.kind != "conversation_resume"
         || task.calc_version != desk_diagnose_core::schedule::SCHEDULE_CALC_VERSION
@@ -281,7 +320,12 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
         || i64::try_from(lease.session_token).ok() != Some(row.lease_token)
         || session.turn_state != state
         || session.terminal_error.as_ref() != expected_error
-        || (!interrupted && session.execution_state != ExecutionState::None)
+        // A turn that ended may leave only unknown outcomes of its own
+        // actions; it settles as outcome unknown. A wait keeps none.
+        || (!interrupted
+            && (session.execution_state.is_running()
+                || session.execution_state.interrupted()
+                || (waiting && session.execution_state.unknown().is_some())))
         || (state == TurnState::Idle && session.handled_input_seq != session.latest_input_seq)
         || !session.pending_auto_triggers.is_empty()
         || (!waiting
@@ -336,6 +380,16 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
                 .id
         )),
         CommittedResult::Permission(id) => {
+            if unfinished {
+                if row.lease_deadline_ms.is_some_and(|at| at > now) {
+                    return Err(ScheduleStoreError::Conflict);
+                }
+                desk_diagnose_core::schedule::permission_wait::commit_unfinished_pause(
+                    &mut session,
+                    id.to_owned(),
+                    super::session::timestamp(now)?.to_rfc3339(),
+                );
+            }
             if matches!(settlement_lease, SettlementLease::Expired)
                 && session.terminal_permission_request_id.as_deref() != Some(id)
             {
@@ -364,7 +418,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
             .map_err(|_| ScheduleStoreError::Conflict)?;
     }
     let awaiting_result = interrupted && session.execution_state.is_running();
-    let unknown_result = interrupted && session.execution_state.unknown().is_some();
+    let unknown_result = session.execution_state.unknown().is_some();
     if unknown_result {
         outcome = ScheduledRunStatus::OutcomeUnknown;
         error_kind = Some("outcome_unknown".into());
@@ -434,7 +488,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
         && !awaiting_result
         && desk_diagnose_core::ai_agent::scheduled_retrieval::restore_owner_retrieval(&mut session)
             .map_err(|_| ScheduleStoreError::Invalid)?;
-    if interrupted || restored {
+    if interrupted || restored || unfinished {
         session.version = session
             .version
             .checked_add(1)
@@ -520,6 +574,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
     settle_on(
         host,
         txn,
+        history.as_deref(),
         Settlement {
             work,
             now,

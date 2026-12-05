@@ -13,7 +13,7 @@ use desk_agent_protocol::AgentScope;
 use desk_diagnose_core::{
     ai_agent::scheduled_retrieval::{RetrievalOccurrence, ScheduledRetrievalKind},
     schedule::{SCHEDULE_CALC_VERSION, lifecycle::FailureState},
-    session::{AgentSessionSurface, ExecutionState, PersistedAgentSession, TriggerOrigin},
+    session::{AgentSessionSurface, PersistedAgentSession, TriggerOrigin},
 };
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, Set};
 
@@ -233,6 +233,14 @@ pub async fn claim_continuation_on<C: ConnectionTrait, H: ScheduleHostStores<C>>
         snapshot.requirement_revision =
             Some(i64::try_from(session.input_revision).map_err(|_| ScheduleStoreError::Invalid)?);
     }
+    // A periodic first claim consumes the slots that fell due while its run
+    // waited, at the same instant that starts the run. The task row is
+    // already fenced by its revision CAS.
+    let consumed = if permission.is_none() {
+        super::queue::consume_due_slots(task, now)?
+    } else {
+        None
+    };
     let epoch = work
         .lease_epoch
         .checked_add(1)
@@ -254,6 +262,13 @@ pub async fn claim_continuation_on<C: ConnectionTrait, H: ScheduleHostStores<C>>
             turn_id: Set(turn_id),
             result_ref: Set(None),
             started_at: Set(work.started_at.or(Some(now))),
+            missed_count: Set(match &consumed {
+                Some(slots) => work
+                    .missed_count
+                    .checked_add(slots.count)
+                    .ok_or(ScheduleStoreError::Invalid)?,
+                None => work.missed_count,
+            }),
             updated_at: Set(now),
             ..Default::default()
         })
@@ -266,12 +281,17 @@ pub async fn claim_continuation_on<C: ConnectionTrait, H: ScheduleHostStores<C>>
     if changed.rows_affected != 1 {
         return Err(ScheduleStoreError::Conflict);
     }
+    let mut task_update = entity::ActiveModel {
+        updated_at: Set(now),
+        requirement_revision: Set(snapshot.requirement_revision),
+        ..Default::default()
+    };
+    if let Some(slots) = consumed {
+        task_update.recurrence_cursor_at = Set(Some(slots.cursor));
+        task_update.next_run_at = Set(slots.next);
+    }
     entity::Entity::update_many()
-        .set(entity::ActiveModel {
-            updated_at: Set(now),
-            requirement_revision: Set(snapshot.requirement_revision),
-            ..Default::default()
-        })
+        .set(task_update)
         .filter(entity::Column::Id.eq(task.id))
         .exec(txn)
         .await?;
@@ -443,17 +463,25 @@ async fn bind_continuation_session_on<C: ConnectionTrait, H: ScheduleHostStores<
     {
         return Err(ScheduleStoreError::NotFound);
     }
-    if host
-        .active_goal_conflict(txn, source, input.owner, Some(subject))
-        .await?
+    // A first claim passes an active goal only between two of its segments:
+    // after a scheduled turn, the goal runs a segment before the next timer.
+    // A permission resume continues a started run, which a goal never claims
+    // over while it is bound.
+    if permission.is_none()
+        && session.trigger_origin != TriggerOrigin::GoalContinuation
+        && host
+            .active_goal_conflict(txn, source, input.owner, Some(subject))
+            .await?
     {
         return Err(ScheduleStoreError::Conflict);
     }
+    // A running background service holds nothing back; any other execution
+    // state, and admitted owner input not yet claimed, does.
     if (permission.is_some() && session.input_revision != task.requirement_revision.unwrap() as u64)
         || session.input_revision < task.requirement_revision.unwrap() as u64
         || !session.turn_state.can_claim()
-        || session.latest_input_seq != session.handled_input_seq
-        || session.execution_state != ExecutionState::None
+        || crate::main_request::has_unclaimed_input(&session)
+        || session.execution_state.awaits_work()
         || session.version != row.version
         || i64::try_from(session.lease_token).ok() != Some(row.lease_token)
         || row.lease_token < 0
@@ -461,11 +489,14 @@ async fn bind_continuation_session_on<C: ConnectionTrait, H: ScheduleHostStores<
     {
         return Err(ScheduleStoreError::Conflict);
     }
-    // A first claim yields to the owner's pending continuation and to any
-    // wait on the owner's decision; it retries on a later scan. The
-    // occurrence's own approval resume is matched exactly below.
+    // A first claim yields to the owner's pending continuation, to any wait
+    // on the owner's decision and to another scheduled run still bound to the
+    // conversation; it retries on a later scan. The occurrence's own approval
+    // resume is matched exactly below.
     if permission.is_none()
-        && (!session.pending_auto_triggers.is_empty() || session.has_native_wait())
+        && (!session.pending_auto_triggers.is_empty()
+            || session.has_native_wait()
+            || session.scheduled_request.is_some())
     {
         return Err(ScheduleStoreError::Conflict);
     }

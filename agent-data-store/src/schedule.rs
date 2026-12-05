@@ -108,7 +108,9 @@ pub use scan::{
     scan_wait_expiry_once,
 };
 pub use search::search;
-pub use settlement::{Settlement, expire_pending_on, settle_on};
+pub use settlement::{
+    Settlement, expire_pending_on, open_settlement_scope, settle_on, started_runs_on,
+};
 pub use task::{list, pause_on, read};
 
 #[derive(Debug)]
