@@ -35,7 +35,7 @@ pub const DEFAULT_TASK_OUTPUT_BYTES: u32 = 8 * 1024;
 
 /// Shared model guidance for interactive conversations; task execution authority
 /// and scheduled-run completion rules remain owned by their respective runtimes.
-pub const BACKGROUND_TASK_GUIDANCE: &str = "\n\nBackground results arrive automatically; polling is unnecessary. In interactive conversations, continue independent work or end this turn with a brief pending status. Ending the turn neither cancels the task nor completes the user's request. Use wait_for_task only for an explicit status/wait request or an immediate dependent step; if still running, do not poll again or use sleep commands. Do not ask the user to return just to retrieve the result, or promise new actions without authorization.";
+pub const BACKGROUND_TASK_GUIDANCE: &str = "\n\nBackground results arrive automatically; polling is unnecessary. In interactive conversations, first continue any independent work so tasks run concurrently. Only when no independent work remains and the next step depends on the result, or the user explicitly asks to wait or for status, call wait_for_task once (it waits up to 30 seconds); if the task is still running, end this turn with a brief pending status instead of polling again or using sleep commands. Ending the turn neither cancels the task nor completes the user's request. Do not ask the user to return just to retrieve the result, or promise new actions without authorization.";
 
 /// The wait tool's model-facing arguments.
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -159,13 +159,14 @@ fn wait_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: WAIT_TOOL_NAME.to_string(),
-            description: "Wait for a previously dispatched background command to \
-                finish and return its result. Use {\"task_id\":\"<background_task_id from the dispatch result>\"}. \
-                Completion results are delivered automatically; \
-                polling is not required. Use only for an explicit user wait/status request \
-                or a brief check needed for an immediate dependent step. If still running, \
-                do not immediately wait again: continue independent work or end this turn \
-                with a pending-status answer and await automatic delivery."
+            description: "Wait up to 30 seconds for a previously dispatched background \
+                command to finish and return its result. Use {\"task_id\":\"<background_task_id from the dispatch result>\"}. \
+                Completion results are delivered automatically; polling is not required. \
+                Continue independent work first so tasks run concurrently. Use this only \
+                when no independent work remains and the next step depends on the result, \
+                or when the user explicitly asks to wait or for status. If still running, \
+                do not wait again: end this turn with a pending-status answer and await \
+                automatic delivery."
                 .to_string(),
             parameters_schema: json!({
                 "type": "object",
@@ -606,6 +607,23 @@ mod tests {
         );
         assert!(reg[1].spec.description.contains("untrusted device data"));
         assert!(reg[2].spec.description.contains("needs no approval"));
+        // Independent work comes before an explicit wait, which is bounded.
+        let wait = &reg[0].spec.description;
+        assert_eq!(reg[0].spec.name, WAIT_TOOL_NAME);
+        assert!(wait.contains("up to 30 seconds"), "{wait}");
+        let first = wait.find("Continue independent work first").unwrap();
+        assert!(
+            first < wait.find("no independent work remains").unwrap(),
+            "{wait}"
+        );
+        let guidance = BACKGROUND_TASK_GUIDANCE;
+        assert!(
+            guidance
+                .find("first continue any independent work")
+                .unwrap()
+                < guidance.find("call wait_for_task once").unwrap(),
+            "{guidance}"
+        );
     }
 
     #[test]

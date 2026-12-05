@@ -53,7 +53,7 @@ pub(crate) fn result_wait_ms(timeout_ms: u32) -> i64 {
     i64::from(timeout_ms) + i64::from(desk_agent_protocol::exec::EXEC_SNAPSHOT_TIME_BUDGET_MS)
 }
 const FOREGROUND_THRESHOLD: Duration = Duration::from_secs(8);
-const WAIT_FOR_TASK_TIMEOUT: Duration = Duration::from_secs(10);
+const WAIT_FOR_TASK_TIMEOUT: Duration = Duration::from_secs(30);
 const WAIT_FOR_TASK_POLL: Duration = Duration::from_millis(250);
 
 mod cancel;
