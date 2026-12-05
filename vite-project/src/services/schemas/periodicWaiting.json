@@ -1,0 +1,1 @@
+{"type":"string","description":"What a due run of a periodic conversation resume is waiting for.","enum":["none","session_idle","device"],"x-readme-ref-name":"PeriodicWaiting"}

@@ -34,6 +34,7 @@ import { AgentAutomaticApproval } from './agent-automatic-approval';
 import { useAgentApprovalMode } from './agent-approval-mode';
 import { useAiAgentSubagents } from './use-ai-agent-subagents';
 import { ScheduleProposalCards } from '@/features/schedules/proposal-card';
+import { PeriodicResumeReceipts } from '@/features/schedules/periodic-receipt';
 import { pendingSkillProposalCount, SkillProposalCards } from './agent-skill-proposal-card';
 import { ownerPendingDirectories } from './agent-decision-receipt';
 import { AgentContextMeter } from './agent-context-meter';
@@ -910,6 +911,7 @@ export function AiAgentWorkspace({
                         <ScheduleProposalCards key={permissionHistoryKey} tools={chat.tools} running={chat.running}
                             awaitingOwnerId={pause?.kind === 'schedule' && pause.awaitingOwner ? pause.requestId : null}
                             deviceId={stableDeviceId} connectionId={deskId} onPendingCountChange={setPendingScheduleCount} />
+                        <PeriodicResumeReceipts key={`periodic-${permissionHistoryKey}`} tools={chat.tools} />
                         <SkillProposalCards proposals={chat.skillProposals}
                             onRefresh={chat.refreshSnapshot} onDecided={chat.refreshSnapshot} />
                         {chat.contextCompressing && <p role="status" data-testid="agent-context-compressing"

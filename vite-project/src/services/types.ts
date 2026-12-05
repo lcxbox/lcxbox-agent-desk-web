@@ -11264,6 +11264,35 @@ export type OwnerQuestionAction = ({
     text: string;
 });
 
+export const periodicWaitingEnum = {
+    none: "none",
+    session_idle: "session_idle",
+    device: "device"
+} as const;
+
+export type PeriodicWaitingEnumKey = (typeof periodicWaitingEnum)[keyof typeof periodicWaitingEnum];
+
+/**
+ * @description What a due run of a periodic conversation resume is waiting for.
+*/
+export type PeriodicWaiting = PeriodicWaitingEnumKey;
+
+/**
+ * @description Server projection of a periodic conversation resume\'s calendar.
+*/
+export type PeriodicDisplay = {
+    /**
+     * @description Runs after now, cut at `until.end_at` and trimmed to the remaining runs.
+     * @type array
+    */
+    upcoming_runs: string[];
+    /**
+     * @description What a due run of a periodic conversation resume is waiting for.
+     * @type string
+    */
+    waiting: PeriodicWaiting;
+};
+
 export const permissionItemDecisionBodyDecisionEnum = {
     approve: "approve"
 } as const;
@@ -19719,6 +19748,7 @@ export type ScheduleView = {
      * @type array
     */
     pause_reasons: SchedulePauseReason[];
+    periodic?: (null | PeriodicDisplay);
     /**
      * @type string
     */
@@ -19727,6 +19757,12 @@ export type ScheduleView = {
      * @type integer, int64
     */
     revision: number;
+    /**
+     * @description Runs that actually started; only a periodic conversation resume has it.
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    runs_started?: number | null;
     /**
      * @type string
     */

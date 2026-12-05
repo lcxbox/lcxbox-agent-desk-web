@@ -520,6 +520,9 @@ async fn view(
     let target_device_id = public_target(db, owner, &row.target_device_id).await?;
     let spec = desk_diagnose_core::schedule::parse_json(&row.spec_json)
         .map_err(|_| ScheduleStoreError::Invalid)?;
+    let now_ms = jiff::Timestamp::now().as_millisecond();
+    let periodic =
+        desk_agent_data_store::schedule::periodic_view_on(db, &row, &spec, now_ms).await?;
     let upcoming_runs = if matches!(row.status.as_str(), "deleted" | "completed" | "expired")
         || (row.status == "pending_review"
             && matches!(
@@ -528,11 +531,8 @@ async fn view(
             )) {
         vec![]
     } else {
-        desk_diagnose_core::schedule::timezone::upcoming_runs(
-            &spec,
-            jiff::Timestamp::now().as_millisecond(),
-        )
-        .map_err(|_| ScheduleStoreError::Invalid)?
+        desk_diagnose_core::schedule::timezone::upcoming_runs(&spec, now_ms)
+            .map_err(|_| ScheduleStoreError::Invalid)?
     };
     Ok(ScheduleView {
         upcoming_runs,
@@ -553,6 +553,8 @@ async fn view(
         failure_threshold: failures.failure_threshold,
         created_at: utc(row.created_at)?,
         updated_at: utc(row.updated_at)?,
+        runs_started: periodic.as_ref().map(|(started, _)| *started),
+        periodic: periodic.map(|(_, display)| display),
     })
 }
 
@@ -702,6 +704,66 @@ mod tests {
             .await,
             Err(ScheduleStoreError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn task_view_projects_runs_and_waiting_of_a_periodic_resume_only() {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let (store, created) =
+            crate::schedule_store::tests::enabled_fresh_task_on(db.clone(), None, 1, None).await;
+        let get = |db: DatabaseConnection, schedule_id: String| async move {
+            let response = manage(&db, 1, Request::Get { schedule_id }).await.unwrap();
+            serde_json::to_value(response).unwrap()["task"].clone()
+        };
+        let fresh = get(db.clone(), created.schedule_id.clone()).await;
+        assert!(fresh["runs_started"].is_null());
+        assert!(fresh["periodic"].is_null());
+        // A periodic resume every ten minutes, at most four runs; its started
+        // run is executing while the 20-minute slot is already due.
+        let work = store
+            .enqueue_manual(1, &created.schedule_id, "periodic-view")
+            .await
+            .unwrap();
+        let now = jiff::Timestamp::now().as_second();
+        let anchor = now - now % 600 - 1200;
+        let mut task = row::Entity::find_by_id(created.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_active_model();
+        task.kind = Set("conversation_resume".into());
+        task.spec_json = Set(serde_json::json!({
+            "schema_version": 1,
+            "rule": {"kind": "interval", "every_seconds": 600,
+                "anchor_at": jiff::Timestamp::from_second(anchor).unwrap().to_string()},
+            "until": {"max_runs": 4,
+                "end_at": jiff::Timestamp::from_second(anchor + 7200).unwrap().to_string()},
+        })
+        .to_string());
+        task.next_run_at = Set(Some((anchor + 1200) * 1000));
+        task.active_run_id = Set(Some(work.run_id.clone()));
+        task.update(&db).await.unwrap();
+        let mut work = work.into_active_model();
+        work.status = Set("running".into());
+        work.started_at = Set(Some(anchor * 1000));
+        work.update(&db).await.unwrap();
+        let view = get(db.clone(), created.schedule_id.clone()).await;
+        assert_eq!(view["runs_started"], 1);
+        assert_eq!(view["periodic"]["waiting"], "session_idle");
+        // Four runs less the started and the waiting one leave two after now.
+        let upcoming = view["periodic"]["upcoming_runs"].as_array().unwrap();
+        assert_eq!(upcoming.len(), 2);
+        assert_eq!(
+            upcoming[0],
+            jiff::Timestamp::from_second(anchor + 1800)
+                .unwrap()
+                .to_string()
+        );
+        assert_eq!(view["periodic"].as_object().unwrap().len(), 2);
     }
 
     use super::*;
