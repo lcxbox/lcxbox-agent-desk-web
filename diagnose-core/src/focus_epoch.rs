@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{chat::TokenUsage, context_attachment::MAX_CONTEXT_ATTACHMENTS};
 
 pub const FOCUS_EPOCH_SCHEMA_VERSION: u16 = 2;
-pub const MAX_FOCUS_EPOCH_STEPS: u32 = 160;
+pub const MAX_FOCUS_EPOCH_STEPS: u32 = 1_000;
 pub const MAX_FOCUS_ATTACHMENT_ID_BYTES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +263,10 @@ mod tests {
         };
         assert!(state.validate(3, true).is_err());
         state.task_status_input_revision = Some(3);
+        assert_eq!(MAX_FOCUS_EPOCH_STEPS, 1_000);
+        state.steps_used = MAX_FOCUS_EPOCH_STEPS;
+        assert!(state.validate(3, true).is_ok());
+        assert!(state.step_budget_exhausted());
         state.steps_used = MAX_FOCUS_EPOCH_STEPS + 1;
         assert!(state.validate(3, true).is_err());
     }

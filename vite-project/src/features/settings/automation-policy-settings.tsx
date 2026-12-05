@@ -8,7 +8,7 @@ import type { AutomationPolicy } from '@/services/types';
 
 const path = '/api/admin/system/automation-policy';
 const minimum = 1;
-const maximum = 50;
+const maximum = 500;
 
 function validLimit(value: number): boolean {
     return Number.isSafeInteger(value) && value >= minimum && value <= maximum;

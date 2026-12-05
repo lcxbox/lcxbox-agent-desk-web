@@ -2761,9 +2761,8 @@ impl PersistedAgentSession {
     }
 
     /// Whether the per-turn step budget is exhausted (circuit breaker). The bound
-    /// is supplied by the caller (via `LoopDeps`) so different runtimes can tune
-    /// it — diagnose uses [`crate::MAX_STEPS_PER_TURN`], the latency-sensitive
-    /// Terminal AI Agent uses a tighter bound.
+    /// is supplied by the caller (via `LoopDeps`) from its configured limit,
+    /// which defaults to [`crate::MAX_STEPS_PER_TURN`].
     pub fn turn_step_budget_exhausted(&self, max_steps_per_turn: u32) -> bool {
         self.current_turn_steps >= max_steps_per_turn
     }

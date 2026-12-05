@@ -40,9 +40,9 @@ fn validate_execution_target(
 }
 
 pub const DEFAULT_MODEL_TOKENS: u64 = 10_000_000;
-pub const DEFAULT_MODEL_CALLS: u32 = 160;
-pub const DEFAULT_TOOL_CALLS: u32 = 200;
-pub const DEFAULT_SLICES: u32 = 20;
+pub const DEFAULT_MODEL_CALLS: u32 = 1_000;
+pub const DEFAULT_TOOL_CALLS: u32 = 2_000;
+pub const DEFAULT_SLICES: u32 = 200;
 pub const DEFAULT_STALLED_SLICES: u32 = 3;
 pub const GOAL_OPEN_REQUEST_TTL_MS: u64 = 24 * 60 * 60 * 1_000;
 
@@ -811,11 +811,11 @@ impl GoalLimits {
     /// Maximum platform-configurable budget for one goal.
     pub const fn policy_ceiling() -> Self {
         Self {
-            active_time_ms: 24 * 60 * 60 * 1_000,
+            active_time_ms: 7 * 24 * 60 * 60 * 1_000,
             model_tokens: 10_000_000,
-            model_calls: 1_000,
-            tool_calls: 2_000,
-            slices: 200,
+            model_calls: 10_000,
+            tool_calls: 20_000,
+            slices: 2_000,
             stalled_slices: 10,
         }
     }

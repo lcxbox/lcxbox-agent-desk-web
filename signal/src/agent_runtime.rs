@@ -27,7 +27,6 @@ use crate::model_dial::SignalModelSeam;
 use crate::model_provider;
 
 const AGENT_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
-const AUTO_FOLLOW_UP_MAX_STEPS: u32 = 4;
 
 pub(crate) struct SignalStoreHeartbeat {
     pub(crate) store: crate::agent_session_store::SignalAgentSessionStore,
@@ -388,6 +387,15 @@ async fn continuation_target(connections: &SharedConnectionMap, device_id: &str)
         .map(|_| connection_id)
 }
 
+/// A completion follow-up runs under the configured per-turn limits, like an
+/// interactive turn.
+fn completion_turn_limits(config: &model_provider::ModelProviderConfig) -> (u32, u32) {
+    (
+        config.max_steps_per_turn,
+        config.max_same_tool_calls_per_turn,
+    )
+}
+
 /// Run one bounded model turn after a durable execution completion: a continuation
 /// for the main agent's command, otherwise a tool-free interpretation.
 pub fn resume_completion_turn(
@@ -554,6 +562,7 @@ async fn resume_completion_turn_inner(
         trigger_origin: TriggerOrigin::WorkCompletion { kind: work_kind },
         now: clock(),
     };
+    let (max_steps_per_turn, max_same_tool_per_turn) = completion_turn_limits(&config);
     let tools = CompletionOnlyTools;
     let registry = Vec::new();
     let deps = LoopDeps {
@@ -571,10 +580,8 @@ async fn resume_completion_turn_inner(
         response_locale,
         interactive_user_home: None,
         interactive_user_home_incarnation: None,
-        max_steps_per_turn: config.max_steps_per_turn.min(AUTO_FOLLOW_UP_MAX_STEPS),
-        max_same_tool_per_turn: config
-            .max_same_tool_calls_per_turn
-            .min(AUTO_FOLLOW_UP_MAX_STEPS),
+        max_steps_per_turn,
+        max_same_tool_per_turn,
         clock: &clock,
         heartbeat: Some(&heartbeat),
         known_secrets,

@@ -2230,7 +2230,7 @@ export default {
   'pages.aiAgent.automationPolicyDescription': "后台命令或任务完成后，智能体可自动继续处理。关闭后结果仍写入对话，不再自动继续。一次请求最多自动继续这么多轮，到达上限后会话中会提示，发送“继续”即可接着处理。每个设备操作仍按原有审批规则逐项审查。",
   'pages.aiAgent.automationPolicyEnabled': "结果返回后自动继续",
   'pages.aiAgent.automationPolicyMaxTurns': "每次请求的自动继续次数",
-  'pages.aiAgent.automationPolicyInvalid': "请输入 1 到 50 之间的整数。",
+  'pages.aiAgent.automationPolicyInvalid': "请输入 1 到 500 之间的整数。",
   'pages.aiAgent.automationPolicySaved': "已保存。",
   'pages.aiAgent.automationPolicyLoadFailed': "无法读取自动续跑设置。",
   'pages.aiAgent.automationPolicySaveFailed': "无法保存自动续跑设置，请重新加载后再试。",

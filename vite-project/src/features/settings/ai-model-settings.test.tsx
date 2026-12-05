@@ -234,7 +234,7 @@ describe("AiModelSettings", () => {
         expect(h.providerMutateAsync).not.toHaveBeenCalled()
     })
 
-    it("uses the raised 40-round and 20-call defaults when limits are absent", async () => {
+    it("uses the 200-round and 100-call defaults when limits are absent", async () => {
         delete h.providerData.max_steps_per_turn
         delete h.providerData.max_same_tool_calls_per_turn
         render(<AiModelSettings />)
@@ -243,8 +243,8 @@ describe("AiModelSettings", () => {
         fireEvent.click(screen.getAllByText("Save Settings")[0])
         await waitFor(() => expect(h.providerMutateAsync).toHaveBeenCalled())
 
-        expect(lastProviderPayload().max_steps_per_turn).toBe(40)
-        expect(lastProviderPayload().max_same_tool_calls_per_turn).toBe(20)
+        expect(lastProviderPayload().max_steps_per_turn).toBe(200)
+        expect(lastProviderPayload().max_same_tool_calls_per_turn).toBe(100)
     })
 
     it("uses the 120-second approval default when the field is absent", async () => {
@@ -296,17 +296,38 @@ describe("AiModelSettings", () => {
         expect(lastProviderPayload().exec_enabled).toBe(true)
     })
 
-    it("accepts an 80-round limit", async () => {
+    it("rejects limits one above the 1000-round and 500-call maximums", async () => {
+        render(<AiModelSettings />)
+        await waitFor(() => expect(screen.getByDisplayValue("gpt-4o-mini")).toBeInTheDocument())
+
+        const steps = screen.getByLabelText("Model reasoning rounds per turn")
+        fireEvent.change(steps, { target: { value: "1001" } })
+        fireEvent.click(screen.getAllByText("Save Settings")[0])
+        expect(steps).toBeInvalid()
+
+        fireEvent.change(steps, { target: { value: "1000" } })
+        const sameTool = screen.getByLabelText("Same-tool calls per turn")
+        fireEvent.change(sameTool, { target: { value: "501" } })
+        fireEvent.click(screen.getAllByText("Save Settings")[0])
+        expect(sameTool).toBeInvalid()
+        expect(h.providerMutateAsync).not.toHaveBeenCalled()
+    })
+
+    it("accepts the 1000-round and 500-call maximums", async () => {
         render(<AiModelSettings />)
         await waitFor(() => expect(screen.getByDisplayValue("gpt-4o-mini")).toBeInTheDocument())
 
         fireEvent.change(screen.getByLabelText("Model reasoning rounds per turn"), {
-            target: { value: "80" },
+            target: { value: "1000" },
+        })
+        fireEvent.change(screen.getByLabelText("Same-tool calls per turn"), {
+            target: { value: "500" },
         })
         fireEvent.click(screen.getAllByText("Save Settings")[0])
         await waitFor(() => expect(h.providerMutateAsync).toHaveBeenCalled())
 
-        expect(lastProviderPayload().max_steps_per_turn).toBe(80)
+        expect(lastProviderPayload().max_steps_per_turn).toBe(1000)
+        expect(lastProviderPayload().max_same_tool_calls_per_turn).toBe(500)
     })
 
     it("includes a typed api_key in the provider payload", async () => {
