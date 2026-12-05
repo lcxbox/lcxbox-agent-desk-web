@@ -112,6 +112,17 @@ async fn answer_control(
     tail: Option<ExecOutputTail>,
 ) -> ExecControlAction {
     let frame = receive_device_frame_from(device).await;
+    reply_control(host, &frame, state, result, tail).await
+}
+
+/// Answer the control `frame` the device received.
+async fn reply_control(
+    host: &Host,
+    frame: &SignalingModel,
+    state: ExecState,
+    result: Option<AgentOutcome>,
+    tail: Option<ExecOutputTail>,
+) -> ExecControlAction {
     assert_eq!(frame.signaling_type, SignalingType::ControlExecution);
     let control: ExecControlPayload = frame.get_data().unwrap();
     let reply = SignalingModel::new(
@@ -1021,6 +1032,65 @@ async fn an_active_wait_rechecks_the_device_membership_before_returning_a_result
                 .unwrap();
         }
     );
+    let error = outcome.unwrap_err();
+    assert!(error.message.contains("outside"), "{}", error.message);
+}
+
+/// The wait's last poll asks the device, and the command's device is removed
+/// and added again before the device answers: the terminal answer it brings
+/// is not handed to the turn, since the re-added device is a new member.
+#[actix_web::test]
+async fn a_wait_rechecks_the_device_membership_after_the_device_answers() {
+    use desk_agent_data_store::device_roster::replace;
+    let _fixture = HOST_FIXTURE.lock().await;
+    let (host, mut device) = new_host_with(Parent::Current, foreground_call()).await;
+    let tools = host.tools(host.destination.clone());
+    let _ = dispatch(&host, &tools, &mut device, duplicate()).await;
+    crate::entity::agent_exec_task::Entity::update_many()
+        .col_expr(
+            crate::entity::agent_exec_task::Column::Status,
+            sea_orm::sea_query::Expr::value(crate::agent_exec_store::STATUS_RUNNING),
+        )
+        .exec(&host.db)
+        .await
+        .unwrap();
+    let task = task_of(&host).await;
+    let joined = replace(&host.db, "1", RUN, 0, vec![DEVICE.into()])
+        .await
+        .unwrap();
+    let mut later = host.session.clone();
+    later.input_revision += 1;
+    later.focus_epoch.input_revision = later.input_revision;
+    later.capability_disclosure.focus_input_revision = later.input_revision;
+    later
+        .bind_agent_input_targets(&[desk_diagnose_core::dynamic_run::AgentInputTarget {
+            reference: DEVICE.into(),
+            device_id: DEVICE.into(),
+            member_generation: joined.members.get(DEVICE).copied(),
+        }])
+        .unwrap();
+    let (outcome, action) = tokio::join!(
+        tools.wait_for_task(&later, &task.exec_request_id, &task.execution_generation),
+        async {
+            // The wait's deadline query reaches the device.
+            let frame = receive_device_frame_from(&mut device).await;
+            let removed = replace(&host.db, "1", RUN, joined.revision, vec![])
+                .await
+                .unwrap();
+            replace(&host.db, "1", RUN, removed.revision, vec![DEVICE.into()])
+                .await
+                .unwrap();
+            reply_control(
+                &host,
+                &frame,
+                ExecState::Terminal,
+                Some(exec_output("finished")),
+                None,
+            )
+            .await
+        }
+    );
+    assert_eq!(action, ExecControlAction::QueryState);
     let error = outcome.unwrap_err();
     assert!(error.message.contains("outside"), "{}", error.message);
 }

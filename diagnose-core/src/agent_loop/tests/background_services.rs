@@ -438,6 +438,16 @@ async fn a_scheduled_turn_refuses_a_background_command_before_dispatch() {
 /// A conversation whose only command has finished and been delivered: no
 /// task is tracked any more, the conversation still names it.
 fn settled_session() -> MemSession {
+    settled_session_of(&[(
+        "exec_command",
+        r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
+        "exec_service",
+    )])
+}
+
+/// A settled conversation whose finished tasks were started by `calls`, in
+/// order: (tool name, arguments, task id).
+fn settled_session_of(calls: &[(&str, &str, &str)]) -> MemSession {
     let mut s = PersistedAgentSession::new(
         "conv",
         "actor",
@@ -446,27 +456,70 @@ fn settled_session() -> MemSession {
         exec_scope(),
         "2026-06-20T00:00:00Z",
     );
-    s.conversation.push(ChatMessage::agent_tool_calls(
-        "start",
-        "",
-        vec![ToolCallRef {
-            id: "c0".into(),
-            name: "exec_command".into(),
-            arguments_json: r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#
-                .into(),
-        }],
-    ));
-    s.conversation.push(ChatMessage::background_task_running(
-        "started",
-        "c0",
-        "exec_service",
-        ExecRunMode::Background,
-    ));
+    for (index, (name, arguments, task)) in calls.iter().enumerate() {
+        s.conversation.push(ChatMessage::agent_tool_calls(
+            format!("start-{index}"),
+            "",
+            vec![ToolCallRef {
+                id: format!("c{index}"),
+                name: (*name).into(),
+                arguments_json: (*arguments).into(),
+            }],
+        ));
+        s.conversation.push(ChatMessage::background_task_running(
+            format!("started-{index}"),
+            format!("c{index}"),
+            *task,
+            ExecRunMode::Background,
+        ));
+    }
     s.conversation
         .push(ChatMessage::text("done", ChatRole::Assistant, "it exited"));
     MemSession {
         inner: RefCell::new(Some(s)),
         ..Default::default()
+    }
+}
+
+/// Only a command task has output to read: a conversation whose finished
+/// tasks were all Provider reads is not offered `read_task_output`, and one
+/// whose last finished task was a command is.
+#[tokio::test]
+async fn read_task_output_is_offered_for_a_finished_command_task_only() {
+    let provider = (
+        crate::tool_names::INSPECT_FILES,
+        r#"{"path":"/var/log"}"#,
+        "read_files",
+    );
+    let command = (
+        "exec_command",
+        r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#,
+        "exec_service",
+    );
+    for (calls, offered) in [(vec![provider], false), (vec![provider, command], true)] {
+        let sess = settled_session_of(&calls);
+        let model = ScriptModel {
+            turns: RefCell::new([answer("nothing to read")].into()),
+            requests: Rc::new(RefCell::new(vec![])),
+        };
+        let scripted = tools(vec![]);
+        let reg = registry();
+        let clock = || "t".to_string();
+        let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+        run_agent_turn(
+            &exec_deps(&sess, &model, &scripted, &reg, &clock),
+            exec_claim(),
+            ChatMessage::text("u", ChatRole::User, "what happened?"),
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        let first = advertised(&model, 0);
+        assert_eq!(
+            first.contains(&"read_task_output".to_string()),
+            offered,
+            "{calls:?}: {first:?}"
+        );
     }
 }
 
@@ -537,9 +590,23 @@ async fn the_next_turn_reads_the_output_of_a_finished_command() {
 
 /// The largest read the tool accepts, two full tails full of terminal color
 /// codes, is still delivered as the call's result, with its newest lines.
+/// The session is an admitted personal agent session, so the result takes
+/// the production delivery path that bounds a JSON result.
 #[tokio::test]
 async fn the_largest_read_is_delivered_whole_lines_first() {
-    let sess = seeded(vec![]);
+    let mut sess = seeded(vec![]);
+    sess.stored_attachments = Some(RefCell::default());
+    {
+        let mut inner = sess.inner.borrow_mut();
+        let session = inner.as_mut().unwrap();
+        session.surface = AgentSessionSurface::AiAgent;
+        session.input_revision = 1;
+        session.latest_input_seq = 1;
+        session.focus_epoch.input_revision = 1;
+        session
+            .bind_agent_request_targets(vec!["device".into()])
+            .unwrap();
+    }
     let line = "\u{1b}[32mGET /api 200\u{1b}[0m \"ok\"\n";
     let max = desk_agent_protocol::exec_lifecycle::MAX_READ_OUTPUT_BYTES as usize;
     let full = |last: &str| {
@@ -588,7 +655,7 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
             data_envelope: None,
         });
     let reg = registry();
-    let clock = || "t".to_string();
+    let clock = || "2026-06-20T00:01:00Z".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     run_agent_turn(
         &exec_deps(&sess, &model, &scripted, &reg, &clock),
@@ -602,7 +669,25 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
     let saved = saved.as_ref().unwrap();
     let recorded = result(saved, "r1");
     assert_eq!(recorded.tool_ok, Some(true), "{}", recorded.text);
-    let value: serde_json::Value = serde_json::from_str(&recorded.text).unwrap();
+    // A result this large is delivered as stored attachments the model reads
+    // on; the whole answer stays restorable behind the reference.
+    let reference: serde_json::Value = serde_json::from_str(&recorded.text).unwrap();
+    assert_eq!(reference["result_externalized"], true, "{}", recorded.text);
+    assert!(
+        !sess
+            .stored_attachments
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .is_empty()
+    );
+    let whole = &recorded
+        .resolved_result
+        .as_ref()
+        .expect("the whole answer is restorable")
+        .text;
+    assert_eq!(*whole, content);
+    let value: serde_json::Value = serde_json::from_str(whole).unwrap();
     for (stream, end) in [("stdout", "stdout end\n"), ("stderr", "stderr end\n")] {
         let text = value[stream].as_str().unwrap();
         assert!(text.ends_with(end), "{stream}");

@@ -267,18 +267,32 @@ pub fn parse_stop_task(call: &ToolCall) -> Result<String, AgentError> {
 }
 
 /// `read_task_output` stays offered after the conversation's last command
-/// task has finished, while the conversation still names a task by its start
-/// receipt or result: the runtime answers from its durable record of that
-/// task. Stopping needs a task that is still tracked.
+/// task has finished, while the conversation still names a command task by
+/// the start receipt or result of its command call: the runtime answers from
+/// its durable record of that task. A Provider read that ran as a task does
+/// not count, since only command tasks have output to read. Stopping needs a
+/// task that is still tracked.
 pub(crate) fn reads_finished_task(
     tool: &RegisteredTool,
     session: &crate::session::PersistedAgentSession,
 ) -> bool {
-    tool.name() == READ_TASK_OUTPUT_TOOL_NAME
-        && session
-            .conversation
-            .iter()
-            .any(|message| message.background_task_id.is_some())
+    if tool.name() != READ_TASK_OUTPUT_TOOL_NAME {
+        return false;
+    }
+    let command_calls: std::collections::HashSet<&str> = session
+        .conversation
+        .iter()
+        .flat_map(|message| &message.tool_calls)
+        .filter(|call| call.name == crate::exec_tools::EXEC_TOOL_NAME)
+        .map(|call| call.id.as_str())
+        .collect();
+    session.conversation.iter().any(|message| {
+        message.background_task_id.is_some()
+            && message
+                .tool_call_id
+                .as_deref()
+                .is_some_and(|id| command_calls.contains(id))
+    })
 }
 
 /// Whether a command task is still running when its output is read.

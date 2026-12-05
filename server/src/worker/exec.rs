@@ -676,33 +676,30 @@ struct Pumped {
     error: Option<std::io::Error>,
 }
 
-/// Read a pipe into `output` until EOF or a read error.
+/// Read a pipe into `output` until EOF or a read error. How it ended is
+/// written to `end`, outside the future, so a stream that reached EOF keeps
+/// that even when the other one is still read at the drain deadline.
 async fn pump<R: AsyncRead + Unpin>(
     reader: &mut Option<R>,
     output: &ExecOutputBuffer,
     stream: OutputStream,
-) -> Pumped {
+    end: &mut Pumped,
+) {
     let Some(reader) = reader.as_mut() else {
-        return Pumped {
-            eof: true,
-            error: None,
-        };
+        end.eof = true;
+        return;
     };
     let mut chunk = [0u8; 8192];
     loop {
         match reader.read(&mut chunk).await {
             Ok(0) => {
-                return Pumped {
-                    eof: true,
-                    error: None,
-                };
+                end.eof = true;
+                return;
             }
             Ok(n) => output.push(stream, &chunk[..n]),
             Err(error) => {
-                return Pumped {
-                    eof: false,
-                    error: Some(error),
-                };
+                end.error = Some(error);
+                return;
             }
         }
     }
@@ -725,22 +722,23 @@ async fn run_background(
     } = running;
     let mut stdout_pipe = child.take_stdout();
     let mut stderr_pipe = child.take_stderr();
-    let pumping = async {
+    let mut out_end = Pumped::default();
+    let mut err_end = Pumped::default();
+    let mut pumping = Box::pin(async {
         tokio::join!(
-            pump(&mut stdout_pipe, output, OutputStream::Stdout),
-            pump(&mut stderr_pipe, output, OutputStream::Stderr)
-        )
-    };
-    tokio::pin!(pumping);
+            pump(&mut stdout_pipe, output, OutputStream::Stdout, &mut out_end),
+            pump(&mut stderr_pipe, output, OutputStream::Stderr, &mut err_end)
+        );
+    });
     let cancelled = cancellation_requested(cancel);
     tokio::pin!(cancelled);
-    let mut pumped = None;
+    let mut pumped = false;
     // The main process's exit and a cancel race while both streams are read.
     let exit = loop {
         tokio::select! {
             status = child.wait() => break Some(status),
             _ = &mut cancelled => break None,
-            result = &mut pumping, if pumped.is_none() => pumped = Some(result),
+            () = &mut pumping, if !pumped => pumped = true,
         }
     };
     let mut diagnostics = Vec::new();
@@ -825,12 +823,10 @@ async fn run_background(
         }
     }
     // The writers are gone now, so the rest of the output drains promptly.
-    if pumped.is_none() {
-        pumped = tokio::time::timeout(Duration::from_millis(250), &mut pumping)
-            .await
-            .ok();
+    if !pumped {
+        let _ = tokio::time::timeout(Duration::from_millis(250), &mut pumping).await;
     }
-    let (out_end, err_end) = pumped.unwrap_or_default();
+    drop(pumping);
     output.finish(OutputStream::Stdout, out_end.eof);
     output.finish(OutputStream::Stderr, err_end.eof);
     for (name, end) in [("stdout", &out_end), ("stderr", &err_end)] {
@@ -1603,6 +1599,50 @@ mod tests {
         );
         let (stdout, _, _, _) = split_output(&output);
         assert_eq!(stdout, "ready\n");
+    }
+
+    /// One stream reaches EOF while a process that left the group still holds
+    /// the other past the drain deadline: the stream that ended keeps its
+    /// whole output, including a last run that only looked like the start of
+    /// an owner secret value, and only the held stream counts as cut short.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stream_that_ended_keeps_its_tail_when_the_other_is_not_drained() {
+        let value = "owner-secret-value-0123456789";
+        let secrets = SecretValues(
+            [("abcdefghijklmnop".to_owned(), value.to_owned())]
+                .into_iter()
+                .collect(),
+        );
+        for (ended, held, write_to, hold) in [
+            ("stdout", "stderr", "", ">/dev/null"),
+            ("stderr", "stdout", ">&2", "2>/dev/null"),
+        ] {
+            let outcome = execute_plan_cancellable(
+                &background_plan(&format!(
+                    "printf 'ready\\n{}' {write_to}; \
+                     perl -e 'use POSIX; POSIX::setsid(); sleep 2' {hold} & sleep 0.3",
+                    &value[..12]
+                )),
+                &secrets,
+                ExecLaunch::Unrestricted,
+                |_| {},
+                None,
+            )
+            .await;
+            let output = exec_output(outcome);
+            let failure = output.failure.as_ref().map(|e| e.message.clone());
+            assert_eq!(
+                failure,
+                Some(format!(
+                    "Command output is incomplete: {held} did not reach EOF"
+                )),
+                "{output:?}"
+            );
+            let (stdout, stderr, _, _) = split_output(&output);
+            let ended_text = if ended == "stdout" { stdout } else { stderr };
+            assert_eq!(ended_text, format!("ready\n{}", &value[..12]), "{ended}");
+        }
     }
 
     /// The background result is the redacted tail with the raw totals.

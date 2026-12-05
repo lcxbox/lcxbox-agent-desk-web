@@ -440,9 +440,23 @@ struct MemSession {
     missing_reports: RefCell<Vec<Vec<String>>>,
     /// Every successfully saved state, in order.
     saved_states: RefCell<Vec<PersistedAgentSession>>,
+    /// Durable attachment storage, when the fixture offers it.
+    stored_attachments:
+        Option<RefCell<Vec<crate::conversation_attachment::batch::PreparedAttachment>>>,
 }
 #[async_trait(?Send)]
 impl SessionSeam for MemSession {
+    async fn store_attachment_batch(
+        &self,
+        _: &PersistedAgentSession,
+        parts: &[crate::conversation_attachment::batch::PreparedAttachment],
+    ) -> Result<Vec<crate::conversation_attachment::AttachmentMetadata>, AgentError> {
+        let stored = self.stored_attachments.as_ref().ok_or_else(|| {
+            crate::conversation_attachment::invalid("Durable attachment storage is unavailable")
+        })?;
+        stored.borrow_mut().extend_from_slice(parts);
+        Ok(parts.iter().map(|part| part.metadata.clone()).collect())
+    }
     async fn read_attachment(
         &self,
         _: &PersistedAgentSession,
