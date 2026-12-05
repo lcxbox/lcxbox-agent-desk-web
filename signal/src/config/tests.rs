@@ -393,22 +393,26 @@ async fn automation_limit_is_file_owned_bounded_and_revisioned() {
         .await
         .unwrap();
     let initial = crate::automation_policy::read(&db).await;
-    assert_eq!(initial.max_auto_turns_per_chain, 20);
+    assert_eq!(initial.max_auto_turns_per_chain, 100);
     let update = |expected_revision, max_auto_turns_per_chain| UpdateAutomationPolicy {
         expected_revision,
         max_auto_turns_per_chain,
         auto_trigger_enabled: None,
     };
-    for invalid in [0, 51] {
+    for invalid in [0, 501] {
         assert!(matches!(
             crate::automation_policy::update(&db, &update(initial.revision, invalid)).await,
             Err(crate::automation_policy::WriteError::Invalid)
         ));
     }
-    let saved = crate::automation_policy::update(&db, &update(initial.revision, 8))
+    let at_max = crate::automation_policy::update(&db, &update(initial.revision, 500))
         .await
         .unwrap();
-    assert_eq!(saved.revision, initial.revision + 1);
+    assert_eq!(at_max.max_auto_turns_per_chain, 500);
+    let saved = crate::automation_policy::update(&db, &update(at_max.revision, 8))
+        .await
+        .unwrap();
+    assert_eq!(saved.revision, initial.revision + 2);
     assert!(matches!(
         crate::automation_policy::update(&db, &update(initial.revision, 9)).await,
         Err(crate::automation_policy::WriteError::Conflict)

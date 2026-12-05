@@ -474,9 +474,9 @@ pub struct ModelProviderPublic {
     pub probe_observation: Option<ModelProbeObservation>,
     pub response_format: ResponseFormatMode,
     pub exec_enabled: bool,
-    #[schema(minimum = 1, maximum = 50)]
+    #[schema(minimum = 1, maximum = 500)]
     pub max_same_tool_calls_per_turn: u32,
-    #[schema(minimum = 1, maximum = 80)]
+    #[schema(minimum = 1, maximum = 1000)]
     pub max_steps_per_turn: u32,
     #[schema(minimum = 30, maximum = 1800)]
     pub exec_approval_timeout_secs: u32,
@@ -526,12 +526,12 @@ pub struct ModelProviderUpdate {
     pub response_format: Option<ResponseFormatMode>,
     /// `None` leaves the central command switch unchanged.
     pub exec_enabled: Option<bool>,
-    /// Per-turn cap for calls to the same tool name. Valid range: 1..=50.
-    #[schema(minimum = 1, maximum = 50)]
+    /// Per-turn cap for calls to the same tool name. Valid range: 1..=500.
+    #[schema(minimum = 1, maximum = 500)]
     pub max_same_tool_calls_per_turn: Option<u32>,
     /// Per-turn model reasoning-round budget. Must be at least the same-tool
-    /// repeat limit. Valid range: 1..=80.
-    #[schema(minimum = 1, maximum = 80)]
+    /// repeat limit. Valid range: 1..=1000.
+    #[schema(minimum = 1, maximum = 1000)]
     pub max_steps_per_turn: Option<u32>,
     /// Owner-confirmed command approval window. Valid range: 30..=1800 seconds.
     #[schema(minimum = 30, maximum = 1800)]
@@ -981,6 +981,29 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(cfg.max_steps_per_turn, MAX_STEPS_MAX);
+    }
+
+    #[tokio::test]
+    async fn stored_turn_limits_accept_the_maximum_and_reject_one_above() {
+        assert_eq!((MAX_STEPS_DEFAULT, MAX_SAME_TOOL_CALLS_DEFAULT), (200, 100));
+        assert_eq!((MAX_STEPS_MAX, MAX_SAME_TOOL_CALLS_MAX), (1_000, 500));
+        let db = memory_db().await;
+        let mut at_max = configured();
+        at_max.max_steps_per_turn = MAX_STEPS_MAX;
+        at_max.max_same_tool_calls_per_turn = MAX_SAME_TOOL_CALLS_MAX;
+        save(&db, at_max).await.unwrap();
+        let loaded = load(&db).await.unwrap();
+        assert_eq!(loaded.max_steps_per_turn, MAX_STEPS_MAX);
+        assert_eq!(loaded.max_same_tool_calls_per_turn, MAX_SAME_TOOL_CALLS_MAX);
+
+        let mut steps_above = configured();
+        steps_above.max_steps_per_turn = MAX_STEPS_MAX + 1;
+        assert!(save(&db, steps_above).await.is_err());
+        let mut same_tool_above = configured();
+        same_tool_above.max_steps_per_turn = MAX_STEPS_MAX;
+        same_tool_above.max_same_tool_calls_per_turn = MAX_SAME_TOOL_CALLS_MAX + 1;
+        assert!(save(&db, same_tool_above).await.is_err());
+        assert_eq!(load(&db).await.unwrap().max_steps_per_turn, MAX_STEPS_MAX);
     }
 
     #[tokio::test]

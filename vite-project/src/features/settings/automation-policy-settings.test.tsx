@@ -52,18 +52,18 @@ describe('automation policy settings', () => {
         expect(toggle).not.toBeChecked();
     });
 
-    it('rejects values outside one to fifty without submitting', async () => {
+    it('rejects values outside one to five hundred without submitting', async () => {
         const fetchMock = vi.fn().mockResolvedValue(response(policy(0)));
         vi.stubGlobal('fetch', fetchMock);
         render(<AutomationPolicySettings />);
         const limit = await screen.findByLabelText('pages.aiAgent.automationPolicyMaxTurns');
         await waitFor(() => expect(limit).toHaveValue(20));
         const save = screen.getByRole('button', { name: 'pages.aiAgent.goalBudgetSave' });
-        for (const value of ['0', '1.5', '51', '']) {
+        for (const value of ['0', '1.5', '501', '']) {
             fireEvent.change(limit, { target: { value } });
             expect(save).toBeDisabled();
         }
-        fireEvent.change(limit, { target: { value: '50' } });
+        fireEvent.change(limit, { target: { value: '500' } });
         expect(save).toBeEnabled();
         expect(fetchMock).toHaveBeenCalledTimes(1);
     });

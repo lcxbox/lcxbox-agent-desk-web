@@ -2233,7 +2233,7 @@ export default {
   'pages.aiAgent.automationPolicyDescription': "After a background command or task finishes, the agent can continue on its own. When turned off, results are still added to the conversation without continuing. One request continues automatically at most this many times; at the limit the conversation shows a notice and you can send \"continue\" to carry on. Every device action is still reviewed under the existing approval rules.",
   'pages.aiAgent.automationPolicyEnabled': "Continue automatically after results",
   'pages.aiAgent.automationPolicyMaxTurns': "Automatic continuations per request",
-  'pages.aiAgent.automationPolicyInvalid': "Enter a whole number from 1 to 50.",
+  'pages.aiAgent.automationPolicyInvalid': "Enter a whole number from 1 to 500.",
   'pages.aiAgent.automationPolicySaved': "Saved.",
   'pages.aiAgent.automationPolicyLoadFailed': "Could not load the automatic continuation settings.",
   'pages.aiAgent.automationPolicySaveFailed': "Could not save the automatic continuation settings. Reload and try again.",

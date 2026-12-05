@@ -37,11 +37,11 @@ const PROFILE_PRESETS = ["standard", "deepseek", "anthropic_adaptive", "anthropi
 // `automated` are frozen in the protocol but not selectable yet (the backend
 // rejects them), so they are intentionally omitted here.
 const MAX_STEPS_MIN = 1
-const MAX_STEPS_MAX = 80
-const MAX_STEPS_DEFAULT = 40
+const MAX_STEPS_MAX = 1000
+const MAX_STEPS_DEFAULT = 200
 const SAME_TOOL_LIMIT_MIN = 1
-const SAME_TOOL_LIMIT_MAX = 50
-const SAME_TOOL_LIMIT_DEFAULT = 20
+const SAME_TOOL_LIMIT_MAX = 500
+const SAME_TOOL_LIMIT_DEFAULT = 100
 const EXEC_APPROVAL_TIMEOUT_MIN_SECS = 30
 const EXEC_APPROVAL_TIMEOUT_MAX_SECS = 1800
 const EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS = 120

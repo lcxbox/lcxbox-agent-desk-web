@@ -10853,13 +10853,13 @@ export type ModelProviderPublic = {
     max_context_bytes?: number | null;
     /**
      * @minLength 1
-     * @maxLength 50
+     * @maxLength 500
      * @type integer, int32
     */
     max_same_tool_calls_per_turn: number;
     /**
      * @minLength 1
-     * @maxLength 80
+     * @maxLength 1000
      * @type integer, int32
     */
     max_steps_per_turn: number;
@@ -10961,16 +10961,16 @@ export type ModelProviderUpdate = {
     */
     max_context_bytes?: number | null;
     /**
-     * @description Per-turn cap for calls to the same tool name. Valid range: 1..=50.
+     * @description Per-turn cap for calls to the same tool name. Valid range: 1..=500.
      * @minLength 1
-     * @maxLength 50
+     * @maxLength 500
      * @type integer,null, int32
     */
     max_same_tool_calls_per_turn?: number | null;
     /**
-     * @description Per-turn model reasoning-round budget. Must be at least the same-tool\nrepeat limit. Valid range: 1..=80.
+     * @description Per-turn model reasoning-round budget. Must be at least the same-tool\nrepeat limit. Valid range: 1..=1000.
      * @minLength 1
-     * @maxLength 80
+     * @maxLength 1000
      * @type integer,null, int32
     */
     max_steps_per_turn?: number | null;
@@ -15946,13 +15946,13 @@ export type RestResponseModelProviderPublic = {
         max_context_bytes?: number | null;
         /**
          * @minLength 1
-         * @maxLength 50
+         * @maxLength 500
          * @type integer, int32
         */
         max_same_tool_calls_per_turn: number;
         /**
          * @minLength 1
-         * @maxLength 80
+         * @maxLength 1000
          * @type integer, int32
         */
         max_steps_per_turn: number;

@@ -73,3 +73,20 @@ fn tool_for_requirements() -> desk_diagnose_core::registry::RegisteredTool {
         .unwrap()
         .registered_tool()
 }
+
+/// A completion follow-up keeps the configured per-turn limits instead of a
+/// smaller automation cap, at the defaults and at the configurable maximum.
+#[test]
+fn completion_follow_up_uses_the_configured_turn_limits() {
+    let mut config = model_provider::ModelProviderConfig::default();
+    assert_eq!(
+        completion_turn_limits(&config),
+        (
+            desk_diagnose_core::MAX_STEPS_PER_TURN,
+            desk_diagnose_core::MAX_SAME_TOOL_PER_TURN
+        )
+    );
+    config.max_steps_per_turn = model_provider::MAX_STEPS_MAX;
+    config.max_same_tool_calls_per_turn = model_provider::MAX_SAME_TOOL_CALLS_MAX;
+    assert_eq!(completion_turn_limits(&config), (1_000, 500));
+}

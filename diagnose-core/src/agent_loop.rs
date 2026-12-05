@@ -395,9 +395,8 @@ pub struct LoopDeps<'a> {
     pub interactive_user_home: Option<&'a str>,
     /// Worker incarnation that reported `interactive_user_home`.
     pub interactive_user_home_incarnation: Option<&'a str>,
-    /// Per-turn model→tool step budget (circuit breaker). Diagnose passes
-    /// [`crate::MAX_STEPS_PER_TURN`]; the latency-sensitive Terminal AI Agent
-    /// passes a tighter bound.
+    /// Per-turn model→tool step budget (circuit breaker). Hosts pass their
+    /// configured limit, defaulting to [`crate::MAX_STEPS_PER_TURN`].
     pub max_steps_per_turn: u32,
     /// Per-turn cap for calls to the same tool. Kept independent of the total
     /// step budget because one model response may request multiple tools.

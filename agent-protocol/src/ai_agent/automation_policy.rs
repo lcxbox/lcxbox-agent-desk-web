@@ -6,11 +6,11 @@ use utoipa::ToSchema;
 
 pub const SCHEMA_VERSION: u16 = 1;
 /// Automatic turns one chain may spend before follow-ups stop for it.
-pub const DEFAULT_MAX_AUTO_TURNS_PER_CHAIN: u32 = 20;
+pub const DEFAULT_MAX_AUTO_TURNS_PER_CHAIN: u32 = 100;
 /// One keeps automation meaningful: a completion can fire one reaction.
 pub const MIN_MAX_AUTO_TURNS_PER_CHAIN: u32 = 1;
 /// A hard ceiling, so a misconfiguration cannot uncork an unbounded run.
-pub const MAX_MAX_AUTO_TURNS_PER_CHAIN: u32 = 50;
+pub const MAX_MAX_AUTO_TURNS_PER_CHAIN: u32 = 500;
 
 pub fn valid_max_auto_turns_per_chain(value: u32) -> bool {
     (MIN_MAX_AUTO_TURNS_PER_CHAIN..=MAX_MAX_AUTO_TURNS_PER_CHAIN).contains(&value)
@@ -101,22 +101,22 @@ mod tests {
     #[test]
     fn limit_is_bounded_and_each_update_advances_the_revision() {
         let current = AutomationPolicy::default();
-        assert_eq!(current.max_auto_turns_per_chain, 20);
+        assert_eq!(current.max_auto_turns_per_chain, 100);
         assert!(current.auto_trigger_enabled);
         assert_eq!(
             serde_json::to_value(&current).unwrap(),
             serde_json::json!({
                 "schemaVersion": 1,
                 "revision": 0,
-                "maxAutoTurnsPerChain": 20,
+                "maxAutoTurnsPerChain": 100,
                 "autoTriggerEnabled": true
             })
         );
         let next = current.candidate(&limit(5)).unwrap();
         assert_eq!((next.revision, next.max_auto_turns_per_chain), (1, 5));
         assert!(current.candidate(&limit(0)).is_err());
-        assert!(current.candidate(&limit(51)).is_err());
-        assert!(current.candidate(&limit(50)).is_ok());
+        assert!(current.candidate(&limit(501)).is_err());
+        assert!(current.candidate(&limit(500)).is_ok());
     }
 
     /// The switch defaults on when absent; an update that omits it keeps the stored

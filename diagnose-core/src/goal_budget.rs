@@ -161,6 +161,56 @@ mod tests {
     }
 
     #[test]
+    fn initial_counts_and_ceilings_accept_the_maximum_and_reject_one_above() {
+        let initial = initial();
+        assert_eq!(
+            (
+                initial.limits.model_calls,
+                initial.limits.tool_calls,
+                initial.limits.slices,
+                initial.limits.model_tokens,
+                initial.limits.stalled_slices,
+            ),
+            (
+                Some(1_000),
+                Some(2_000),
+                Some(200),
+                Some(10_000_000),
+                Some(3)
+            )
+        );
+        let ceiling = GoalLimits::policy_ceiling();
+        let mut at_max = initial.limits;
+        at_max.active_time_ms = Some(7 * 24 * 60 * 60 * 1_000);
+        at_max.model_tokens = Some(10_000_000);
+        at_max.model_calls = Some(10_000);
+        at_max.tool_calls = Some(20_000);
+        at_max.slices = Some(2_000);
+        at_max.stalled_slices = Some(10);
+        assert_eq!(
+            effective_limits(&GoalBudgetPolicy {
+                limits: at_max,
+                ..initial.clone()
+            })
+            .unwrap(),
+            ceiling
+        );
+        let above: [fn(&mut GoalBudgetLimits); 6] = [
+            |limits| limits.active_time_ms = Some(7 * 24 * 60 * 60 * 1_000 + 1),
+            |limits| limits.model_tokens = Some(10_000_001),
+            |limits| limits.model_calls = Some(10_001),
+            |limits| limits.tool_calls = Some(20_001),
+            |limits| limits.slices = Some(2_001),
+            |limits| limits.stalled_slices = Some(11),
+        ];
+        for raise in above {
+            let mut limits = at_max;
+            raise(&mut limits);
+            assert!(validate_limits(limits).is_err());
+        }
+    }
+
+    #[test]
     fn disabled_limits_remove_goal_budget_enforcement() {
         let initial = initial();
         let mut limits = initial.limits;

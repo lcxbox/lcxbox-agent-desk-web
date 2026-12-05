@@ -9,8 +9,8 @@ const policy = (revision: number, deviceUnavailableMaxMs = 86_400_000) => ({
     ownerQuestionTimeoutMs: 60_000,
     revision,
     limits: {
-        activeTimeMs: 7_200_000, deadlineMs: null, modelTokens: 10_000_000, modelCalls: 160,
-        toolCalls: 200, slices: 20, stalledSlices: 3,
+        activeTimeMs: 7_200_000, deadlineMs: null, modelTokens: 10_000_000, modelCalls: 1_000,
+        toolCalls: 2_000, slices: 200, stalledSlices: 3,
     },
     deviceUnavailableMaxMs,
 });
@@ -34,6 +34,20 @@ describe('goal budget policy settings', () => {
         await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
         const saved = JSON.parse(fetchMock.mock.calls[1][1].body);
         expect(saved.limits).toMatchObject({ activeTimeMs: 7_200_000, deadlineMs: null });
+    });
+
+    it('accepts each count and active-time ceiling and rejects one above it', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, data: policy(1) }) }));
+        render(<GoalBudgetPolicySettings />);
+        await screen.findByLabelText('pages.aiAgent.goalBudgetDeviceUnavailableHours');
+        const [active, , , modelCalls, toolCalls, slices] = screen.getAllByRole('spinbutton');
+        const save = screen.getByRole('button', { name: 'pages.aiAgent.goalBudgetSave' });
+        for (const [input, maximum] of [[active, 168], [modelCalls, 10_000], [toolCalls, 20_000], [slices, 2_000]] as const) {
+            fireEvent.change(input, { target: { value: String(maximum + 1) } });
+            expect(save).toBeDisabled();
+            fireEvent.change(input, { target: { value: String(maximum) } });
+            expect(save).toBeEnabled();
+        }
     });
 
     it('edits the always-on device unavailable maximum together with the limits', async () => {
