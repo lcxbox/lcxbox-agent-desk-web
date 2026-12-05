@@ -5,7 +5,7 @@ use crate::session::PersistedAgentSession;
 use desk_agent_protocol::ai_agent::goal_budget::{GoalBudgetLimits, GoalBudgetPolicy};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub const GOAL_POLICY_CHANGED: &str = "goal_policy_changed";
 
@@ -1027,10 +1027,63 @@ pub enum GoalPermissionWake {
     Held,
 }
 
-/// Ledger capacity shared by in-flight reservations and settlements. Every
-/// reservation must leave room to be settled, recovered or force-cancelled, so
-/// the two maps together never exceed it.
-pub const MAX_BUDGET_LEDGER_ENTRIES: usize = 512;
+/// In-flight reservations, main and independent together. A full set stops
+/// new work like an exhausted budget; every open reservation can still be
+/// settled, recovered or force-cancelled.
+pub const MAX_BUDGET_RESERVATIONS: usize = 256;
+
+/// Most recent settlements kept per settlement ledger. Older entries are
+/// dropped: their usage is already in [`GoalRun::used`], so only the budget
+/// limits bound how many calls a goal makes.
+pub const MAX_RETAINED_SETTLEMENTS: usize = 128;
+
+/// Settled budget identities in settlement order, keeping the most recent
+/// [`MAX_RETAINED_SETTLEMENTS`] so a late or duplicate settlement stays
+/// idempotent. A dropped identity no longer has a reservation either, so a
+/// late settlement for it is rejected rather than charged again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SettlementLedger(VecDeque<(String, GoalUsage)>);
+
+impl SettlementLedger {
+    pub fn get(&self, id: &str) -> Option<&GoalUsage> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == id)
+            .map(|(_, usage)| usage)
+    }
+
+    pub fn contains_key(&self, id: &str) -> bool {
+        self.get(id).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &GoalUsage)> {
+        self.0.iter().map(|(id, usage)| (id, usage))
+    }
+
+    fn insert(&mut self, id: String, usage: GoalUsage) {
+        self.0.push_back((id, usage));
+        if self.0.len() > MAX_RETAINED_SETTLEMENTS {
+            self.0.pop_front();
+        }
+    }
+
+    /// Records every open reservation as settled at its reserved amount; the
+    /// caller charges it to `used`.
+    fn append(&mut self, reservations: &mut BTreeMap<String, GoalUsage>) {
+        for (id, usage) in std::mem::take(reservations) {
+            self.insert(id, usage);
+        }
+    }
+}
 
 /// Why the system, not the owner or the model, ended a goal. These paths do not
 /// require execution eligibility: they run exactly when the subject lost it.
@@ -1119,13 +1172,13 @@ pub struct GoalRun {
     pub reserved: GoalUsage,
     /// Bounded in-flight reservations keyed by a stable dispatch identity.
     pub budget_reservations: BTreeMap<String, GoalUsage>,
-    /// Idempotent settlement identities; only usage counters are retained.
-    pub budget_settlements: BTreeMap<String, GoalUsage>,
+    /// Recent settlement identities for idempotency; totals live in `used`.
+    pub budget_settlements: SettlementLedger,
     /// Delegated calls share this goal's cumulative usage independently of
     /// the current main segment lease. Unknown calls
     /// remain reserved after a segment settles, cancellation or main-only stop.
     pub independent_reservations: BTreeMap<String, GoalUsage>,
-    pub independent_settlements: BTreeMap<String, GoalUsage>,
+    pub independent_settlements: SettlementLedger,
     /// Digests of distinct, server-observed successful tool results. This keeps
     /// repeated reads from resetting the stalled-segment guard after compaction.
     pub seen_result_fingerprints: BTreeSet<String>,
@@ -1256,18 +1309,17 @@ impl GoalRun {
         {
             return Err(GoalError::InvalidState);
         }
-        if self.budget_reservations.len()
-            + self.budget_settlements.len()
-            + self.independent_reservations.len()
-            + self.independent_settlements.len()
-            > MAX_BUDGET_LEDGER_ENTRIES
+        if self.budget_reservations.len() + self.independent_reservations.len()
+            > MAX_BUDGET_RESERVATIONS
+            || self.budget_settlements.len() > MAX_RETAINED_SETTLEMENTS
+            || self.independent_settlements.len() > MAX_RETAINED_SETTLEMENTS
         {
             return Err(GoalError::InvalidState);
         }
         for (id, usage) in self
             .independent_reservations
             .iter()
-            .chain(&self.independent_settlements)
+            .chain(self.independent_settlements.iter())
         {
             valid_id(id)?;
             if usage.slices != 0
@@ -1314,7 +1366,7 @@ impl GoalRun {
         if reserved != self.reserved {
             return Err(GoalError::InvalidState);
         }
-        for id in self.budget_settlements.keys() {
+        for (id, _) in self.budget_settlements.iter() {
             valid_id(id)?;
         }
         for id in [
@@ -1423,9 +1475,9 @@ impl GoalRun {
             used: GoalUsage::default(),
             reserved: GoalUsage::default(),
             budget_reservations: BTreeMap::new(),
-            budget_settlements: BTreeMap::new(),
+            budget_settlements: SettlementLedger::default(),
             independent_reservations: BTreeMap::new(),
-            independent_settlements: BTreeMap::new(),
+            independent_settlements: SettlementLedger::default(),
             seen_result_fingerprints: BTreeSet::new(),
             stalled_slices: 0,
             created_at_unix_ms,
@@ -1571,13 +1623,10 @@ impl GoalRun {
         if self.budget_settlements.contains_key(id) {
             return Err(GoalError::InvalidState);
         }
-        // A full ledger stops new work the same way an exhausted budget does:
-        // the segment can still settle, recover or be cancelled.
-        if self.budget_reservations.len()
-            + self.budget_settlements.len()
-            + self.independent_reservations.len()
-            + self.independent_settlements.len()
-            >= MAX_BUDGET_LEDGER_ENTRIES
+        // Full in-flight reservations stop new work the same way an exhausted
+        // budget does: the segment can still settle, recover or be cancelled.
+        if self.budget_reservations.len() + self.independent_reservations.len()
+            >= MAX_BUDGET_RESERVATIONS
         {
             return Err(GoalError::BudgetExceeded);
         }
@@ -1635,11 +1684,8 @@ impl GoalRun {
         if self.independent_settlements.contains_key(id) {
             return Err(GoalError::InvalidState);
         }
-        if self.budget_reservations.len()
-            + self.budget_settlements.len()
-            + self.independent_reservations.len()
-            + self.independent_settlements.len()
-            >= MAX_BUDGET_LEDGER_ENTRIES
+        if self.budget_reservations.len() + self.independent_reservations.len()
+            >= MAX_BUDGET_RESERVATIONS
         {
             return Err(GoalError::BudgetExceeded);
         }
@@ -2724,8 +2770,7 @@ impl GoalRun {
     /// running segment whose owner or conversation disappeared. A running
     /// segment is fenced exactly like [`Self::recover_interrupted_slice`]:
     /// every open reservation is charged at its reserved upper bound and kept
-    /// as a settlement, so a late worker cannot settle it as success. The
-    /// shared ledger capacity invariant guarantees this move always fits.
+    /// as a settlement, so a late worker cannot settle it as success.
     pub fn cancel_for_removal(
         &mut self,
         reason: GoalRemovalReason,
@@ -3476,34 +3521,162 @@ mod tests {
     }
 
     #[test]
-    fn full_ledger_stops_new_reservations_but_never_blocks_termination() {
+    fn full_reservations_stop_new_work_but_never_block_termination() {
         let mut goal = unlimited_goal();
         goal.claim_slice(1_001).unwrap();
-        let mut now = 1_002;
-        for index in 0..MAX_BUDGET_LEDGER_ENTRIES - 1 {
-            let id = format!("tool-{index}");
-            goal.reserve_with_id(&id, tool_call(), now).unwrap();
-            goal.settle_with_id(&id, tool_call(), now).unwrap();
-            now += 1;
+        for index in 0..MAX_BUDGET_RESERVATIONS / 2 {
+            goal.reserve_with_id(&format!("tool-{index}"), tool_call(), 1_002)
+                .unwrap();
+            goal.reserve_independent_with_id(&format!("child-{index}"), tool_call(), 1_002)
+                .unwrap();
         }
-        // The 512th entry is accepted as an open reservation.
-        goal.reserve_with_id("last", tool_call(), now).unwrap();
+        // Full in-flight reservations are a budget stop, not a corrupt state.
         assert_eq!(
-            goal.budget_reservations.len() + goal.budget_settlements.len(),
-            MAX_BUDGET_LEDGER_ENTRIES
+            goal.reserve_with_id("overflow", tool_call(), 1_003),
+            Err(GoalError::BudgetExceeded)
         );
-        // A 513th is a budget stop, not a corrupt state.
         assert_eq!(
-            goal.reserve_with_id("overflow", tool_call(), now),
+            goal.reserve_independent_with_id("child-overflow", tool_call(), 1_003),
             Err(GoalError::BudgetExceeded)
         );
         goal.validate().unwrap();
-        let mut recovered = goal.clone();
-        recovered.recover_interrupted_slice(true, now).unwrap();
-        goal.cancel_for_removal(GoalRemovalReason::OwnerDisabled, now)
+        // Settling one reservation frees room for the next.
+        goal.settle_with_id("tool-0", tool_call(), 1_003).unwrap();
+        goal.reserve_with_id("tool-next", tool_call(), 1_004)
             .unwrap();
-        assert_eq!(goal.budget_settlements.len(), MAX_BUDGET_LEDGER_ENTRIES);
+        let mut recovered = goal.clone();
+        recovered.recover_interrupted_slice(true, 1_005).unwrap();
+        recovered.validate().unwrap();
+        // Every open main reservation is charged at its reserved amount even
+        // though only the most recent settlements are retained.
+        assert_eq!(
+            recovered.used.tool_calls,
+            u32::try_from(MAX_BUDGET_RESERVATIONS / 2 + 1).unwrap()
+        );
+        assert_eq!(recovered.budget_settlements.len(), MAX_RETAINED_SETTLEMENTS);
+        goal.cancel_for_removal(GoalRemovalReason::OwnerDisabled, 1_005)
+            .unwrap();
+        goal.validate().unwrap();
+        assert_eq!(goal.budget_settlements.len(), MAX_RETAINED_SETTLEMENTS);
         assert_eq!(goal.state, GoalState::Cancelled);
+    }
+
+    #[test]
+    fn settled_entries_are_compacted_so_only_the_budget_limits_calls() {
+        let mut goal = goal();
+        let calls = 4 * 512 + 7;
+        goal.limits.tool_calls = calls;
+        goal.limits.model_calls = calls;
+        goal.limits.model_tokens = 10_000_000;
+        goal.claim_slice(1_001).unwrap();
+        let model_call = |index: u32| GoalUsage {
+            input_tokens: u64::from(index % 13) + 1,
+            output_tokens: 2,
+            model_calls: 1,
+            ..GoalUsage::default()
+        };
+        let mut expected = GoalUsage {
+            slices: 1,
+            ..GoalUsage::default()
+        };
+        let mut now = 1_002;
+        for index in 0..calls {
+            let (id, usage) = if index % 2 == 0 {
+                (format!("tool-{index}"), tool_call())
+            } else {
+                (format!("model-{index}"), model_call(index))
+            };
+            assert_eq!(goal.reserve_with_id(&id, usage, now), Ok(true));
+            assert_eq!(goal.settle_with_id(&id, usage, now), Ok(true));
+            expected = expected.checked_add(usage).unwrap();
+            now += 1;
+        }
+        goal.validate().unwrap();
+        assert_eq!(goal.used.checked_add(goal.reserved), Some(expected));
+        assert_eq!(goal.budget_settlements.len(), MAX_RETAINED_SETTLEMENTS);
+        let used = goal.used;
+        // A duplicate settlement of a retained id stays idempotent.
+        let recent = format!("model-{}", calls - 2);
+        let recent_usage = model_call(calls - 2);
+        assert_eq!(goal.settle_with_id(&recent, recent_usage, now), Ok(false));
+        assert_eq!(
+            goal.settle_with_id(&recent, GoalUsage::default(), now),
+            Err(GoalError::InvalidState)
+        );
+        assert_eq!(
+            goal.reserve_with_id(&recent, recent_usage, now),
+            Err(GoalError::InvalidState)
+        );
+        // A late settlement of a compacted id has no reservation to charge.
+        assert!(!goal.budget_settlements.contains_key("tool-0"));
+        assert_eq!(
+            goal.settle_with_id("tool-0", tool_call(), now),
+            Err(GoalError::InvalidState)
+        );
+        assert_eq!(goal.used, used);
+        // The configured budget, not the ledger, ends the goal.
+        let remaining = calls - goal.used.tool_calls;
+        for index in 0..remaining {
+            let id = format!("extra-{index}");
+            goal.reserve_with_id(&id, tool_call(), now).unwrap();
+            goal.settle_with_id(&id, tool_call(), now).unwrap();
+        }
+        assert_eq!(goal.used.tool_calls, calls);
+        assert_eq!(
+            goal.reserve_with_id("over-budget", tool_call(), now),
+            Err(GoalError::BudgetExceeded)
+        );
+        assert_eq!(
+            goal.exhausted_dimension(tool_call()),
+            Ok(crate::subagent::budget::BudgetDimension::ToolCalls)
+        );
+        goal.validate().unwrap();
+    }
+
+    #[test]
+    fn settled_independent_entries_are_compacted_without_double_charging() {
+        let mut goal = goal();
+        let calls = 3 * 512 + 1;
+        goal.limits.tool_calls = calls;
+        let mut now = 1_001;
+        for index in 0..calls {
+            let id = format!("child-{index}");
+            assert_eq!(
+                goal.reserve_independent_with_id(&id, tool_call(), now),
+                Ok(true)
+            );
+            assert_eq!(
+                goal.settle_independent_with_id(&id, tool_call(), now),
+                Ok(true)
+            );
+            now += 1;
+        }
+        goal.validate().unwrap();
+        assert_eq!(goal.used.tool_calls, calls);
+        assert_eq!(goal.independent_settlements.len(), MAX_RETAINED_SETTLEMENTS);
+        let recent = format!("child-{}", calls - 1);
+        assert_eq!(
+            goal.settle_independent_with_id(&recent, tool_call(), now),
+            Ok(false)
+        );
+        assert!(!goal.independent_settlements.contains_key("child-0"));
+        assert_eq!(
+            goal.settle_independent_with_id("child-0", tool_call(), now),
+            Err(GoalError::InvalidState)
+        );
+        assert_eq!(goal.used.tool_calls, calls);
+        // The compacted ledger round-trips through the stored JSON.
+        let decoded: GoalRun =
+            serde_json::from_str(&serde_json::to_string(&goal).unwrap()).unwrap();
+        assert_eq!(decoded, goal);
+        assert_eq!(
+            decoded
+                .independent_settlements
+                .iter()
+                .next()
+                .map(|(id, _)| id.as_str()),
+            Some(format!("child-{}", calls - MAX_RETAINED_SETTLEMENTS as u32).as_str())
+        );
     }
 
     #[test]

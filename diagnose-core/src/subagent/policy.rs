@@ -4,8 +4,8 @@ use desk_agent_protocol::ai_agent::subagent_policy::{SubAgentLimits, SubAgentPol
 
 pub const DEFAULT_SUBAGENTS_PER_ROOT: u32 = 2;
 pub const MAX_SUBAGENTS_PER_ROOT: u32 = 32;
-pub const DEFAULT_ACTIVATION_MODEL_CALLS: u32 = 160;
-pub const DEFAULT_ACTIVATION_TOOL_CALLS: u32 = 200;
+pub const DEFAULT_ACTIVATION_MODEL_CALLS: u32 = 1_000;
+pub const DEFAULT_ACTIVATION_TOOL_CALLS: u32 = 2_000;
 pub const MAX_ACTIVATION_CALLS: u32 = 10_000;
 const SCHEMA_VERSION: u16 = 3;
 
@@ -65,8 +65,8 @@ mod tests {
             serde_json::to_value(current.limits).unwrap(),
             serde_json::json!({
                 "maxSubagentsPerRoot": 2,
-                "activationModelCalls": 160,
-                "activationToolCalls": 200
+                "activationModelCalls": 1000,
+                "activationToolCalls": 2000
             })
         );
         let with = |change: fn(&mut SubAgentLimits, u32), value| {

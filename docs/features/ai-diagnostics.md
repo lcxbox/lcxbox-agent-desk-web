@@ -110,8 +110,8 @@ The device owner sets subagent limits under **Settings → Subagent policy**:
 | Setting | Meaning | Default |
 |---|---|---|
 | Subagents per conversation | How many subagents one main conversation can keep, 1–32. Deleting one makes room. | 2 |
-| Model calls per task or message | Model calls a subagent can make after each task or message it receives. | 160 |
-| Tool calls per task or message | Tool calls a subagent can make, counted the same way. | 200 |
+| Model calls per task or message | Model calls a subagent can make after each task or message it receives. | 1000 |
+| Tool calls per task or message | Tool calls a subagent can make, counted the same way. | 2000 |
 
 A subagent's usage is counted on its own and does not use the budget of the main conversation, a goal or a scheduled run. When a subagent of a scheduled run is still working after the run's own answer, the run waits for its tasks and continues with their updates within its original deadline.
 
