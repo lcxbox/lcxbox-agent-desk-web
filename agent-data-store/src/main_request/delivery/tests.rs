@@ -91,8 +91,11 @@ fn an_active_turn_is_busy_while_it_owns_the_session_or_left_a_group_open() {
     );
 }
 
+/// Under a scheduled binding the run's own command result is written even
+/// while the run waits; an owner service's result stays queued until the
+/// binding is released; a command retired by a stop is archived.
 #[test]
-fn a_scheduled_binding_only_writes_command_results_even_while_waiting() {
+fn a_scheduled_binding_writes_its_commands_and_defers_owner_services() {
     let mut session = personal();
     session.awaiting_permission = Some(Box::default());
     let origin = command(&session, "d1");
@@ -115,8 +118,40 @@ fn a_scheduled_binding_only_writes_command_results_even_while_waiting() {
     );
     assert_eq!(
         decide(&session, Some(service(&session, "d1")), false),
-        CompletionDelivery::Write
+        CompletionDelivery::Busy
     );
+    let mut retired = origin;
+    retired.control_revision = Some(session.control_revision + 1);
+    assert_eq!(
+        decide(&session, Some(retired), false),
+        CompletionDelivery::Archive
+    );
+    session.scheduled_request = None;
+    session.awaiting_permission = None;
+    assert_eq!(
+        decide(&session, Some(service(&session, "d1")), false),
+        CompletionDelivery::WriteAndContinue
+    );
+}
+
+#[test]
+fn an_owner_services_unknown_outcome_waits_for_a_binding_release() {
+    let mut session = personal();
+    assert!(!holds_back_unknown(&session, false, true));
+    session.scheduled_request = Some(Box::new(
+        desk_diagnose_core::ai_agent::scheduled_retrieval::ScheduledRequestBinding {
+            schedule_id: "schedule".into(),
+            run_id: "run".into(),
+            execution_target: desk_diagnose_core::dynamic_run::AgentInputTarget::fixed("d1".into()),
+            original_read_context: None,
+            recorded_at_unix_ms: 1,
+        },
+    ));
+    assert!(holds_back_unknown(&session, false, true));
+    assert!(!holds_back_unknown(&session, false, false));
+    open_call(&mut session);
+    session.turn_state = TurnState::Running;
+    assert!(holds_back_unknown(&session, true, false));
 }
 
 #[test]

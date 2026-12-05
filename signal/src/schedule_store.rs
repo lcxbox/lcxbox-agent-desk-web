@@ -51,7 +51,9 @@ pub use resume_activation::ProposalDecider;
 pub use subject::{SignalTaskSubjectVerifier, TaskSubjectVerifier};
 mod queue;
 mod resume_admission;
-pub(crate) use resume_admission::{fresh_action_authority_on, lock_action_session};
+pub(crate) use resume_admission::{
+    admit_scheduled_task_call, fresh_action_authority_on, lock_action_session,
+};
 mod continuation_candidates;
 mod continuation_heartbeat;
 mod resume_activation;

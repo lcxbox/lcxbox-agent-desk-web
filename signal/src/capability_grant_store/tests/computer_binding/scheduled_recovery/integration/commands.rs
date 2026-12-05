@@ -273,7 +273,7 @@ async fn scheduled_command_recovery_uses_original_exec_identity_and_atomic_recei
         );
         assert_eq!(
             sessions
-                .mark_execution_unknown("run-1", &generation, &command.tool_call_id, &now)
+                .mark_execution_unknown("run-1", &generation, &command.tool_call_id, false, &now)
                 .await
                 .unwrap(),
             crate::agent_session_store::EventAppend::Busy
@@ -512,7 +512,8 @@ async fn scheduled_command_recovery_uses_original_exec_identity_and_atomic_recei
 /// A recovered background command keeps its task while its row is in flight,
 /// even after a restart marked its outbox unknown or its dispatch deadline
 /// passed before the reconcile ran; only the reconcile's expiry makes it
-/// unknown.
+/// unknown. A running background command is a resident service: it does not
+/// hold the interrupted run, which settles while the service keeps running.
 #[tokio::test]
 async fn scheduled_background_command_recovery_follows_its_task_row() {
     use sea_orm::sea_query::Expr;
@@ -610,7 +611,7 @@ async fn scheduled_background_command_recovery_follows_its_task_row() {
                 "{case}"
             );
         } else {
-            assert_eq!(recovered.status, "running", "{case}");
+            assert_eq!(recovered.status, "failed", "{case}");
             assert!(
                 projected
                     .execution_state

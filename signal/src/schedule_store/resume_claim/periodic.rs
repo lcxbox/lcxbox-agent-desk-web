@@ -466,3 +466,37 @@ async fn cancelling_a_run_drops_due_slots_once_and_ends_the_task_on_its_last_slo
     assert_eq!(task.recurrence_cursor_at, Some(fixture.anchor));
     assert_eq!(task.next_run_at, Some(fixture.anchor + MINUTE));
 }
+
+/// The run context of a claimed run counts the started runs, this one
+/// included, and is the last run on the final allowed run or past the end.
+#[tokio::test]
+async fn the_run_context_names_the_last_run_by_count_and_end() {
+    for case in ["more", "last", "ended"] {
+        let fixture = periodic(Some(if case == "last" { 1 } else { 3 }), 10).await;
+        let claimed = fixture
+            .store
+            .claim_conversation_resume(claim(&fixture.queued))
+            .await
+            .unwrap();
+        if case == "ended" {
+            let task = fixture
+                .store
+                .read(1, &fixture.queued.schedule_id)
+                .await
+                .unwrap();
+            let mut spec: ScheduleSpec = serde_json::from_str(&task.spec_json).unwrap();
+            spec.until.as_mut().unwrap().end_at = Some(utc(fixture.anchor + 2 * MINUTE));
+            let mut task: entity::ActiveModel = task.into();
+            task.spec_json = Set(serde_json::to_string(&spec).unwrap());
+            task.update(&fixture.store.db).await.unwrap();
+        }
+        let context =
+            desk_agent_data_store::schedule::scheduled_run_on(&fixture.store.db, &claimed.session)
+                .await
+                .unwrap();
+        assert_eq!(context.schedule_id, fixture.queued.schedule_id);
+        assert_eq!(context.run_id, claimed.run.run_id);
+        assert_eq!(context.run_number, 1);
+        assert_eq!(context.is_last, case != "more", "{case}");
+    }
+}

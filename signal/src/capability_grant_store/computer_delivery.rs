@@ -235,8 +235,10 @@ impl SignalCapabilityGrantStore {
                     return Ok(EventAppend::AlreadyPresent);
                 }
             }
-            // With automatic follow-up off the result is only written.
+            // With automatic follow-up off the result is only written; under a
+            // scheduled binding the run's settlement needs no continuation.
             if !already
+                && session.scheduled_request.is_none()
                 && crate::automation_policy::auto_trigger_enabled(&txn).await
                 && binding.origin.turn_fence.input_revision == session.input_revision
                 && binding

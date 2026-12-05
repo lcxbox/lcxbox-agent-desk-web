@@ -782,6 +782,7 @@ impl SignalAgentExecStore {
                         &task.conversation_id,
                         &task.execution_generation,
                         &task.tool_call_id,
+                        task.run_mode == RUN_MODE_BACKGROUND,
                         &now,
                     )
                     .await?

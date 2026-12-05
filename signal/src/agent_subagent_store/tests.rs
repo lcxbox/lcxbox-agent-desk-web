@@ -893,3 +893,163 @@ async fn a_stop_with_subagents_keeps_their_background_services_and_deletion_stop
         .unwrap();
     assert_stop_only(&service, &current(service.id).await);
 }
+
+/// A scheduled binding keeps a subagent update from waking the main
+/// conversation: the mailbox keeps the update, and the wake after the
+/// release claims it once.
+#[tokio::test]
+async fn a_main_wake_waits_for_the_release_of_a_scheduled_binding() {
+    use sea_orm::ActiveModelTrait;
+    let db = database().await;
+    let mut session = PersistedAgentSession::new(
+        "wake-root",
+        "1",
+        "DEVICE",
+        1,
+        scope(),
+        "2026-12-01T00:00:00Z",
+    );
+    session.surface = desk_diagnose_core::session::AgentSessionSurface::AiAgent;
+    // A scheduled run saved its answer and has not settled yet.
+    session.trigger_origin = desk_diagnose_core::session::TriggerOrigin::ScheduledContinuation;
+    session.current_request_id = Some("run".into());
+    session.scheduled_request = Some(Box::new(
+        desk_diagnose_core::ai_agent::scheduled_retrieval::ScheduledRequestBinding {
+            schedule_id: "schedule".into(),
+            run_id: "run".into(),
+            execution_target: desk_diagnose_core::dynamic_run::AgentInputTarget::fixed(
+                "DEVICE".into(),
+            ),
+            original_read_context: None,
+            recorded_at_unix_ms: 1,
+        },
+    ));
+    let write = |session: PersistedAgentSession| {
+        let db = db.clone();
+        async move {
+            session_row::Entity::update_many()
+                .col_expr(
+                    session_row::Column::StateJson,
+                    sea_orm::sea_query::Expr::value(session.encode_json_for_storage().unwrap()),
+                )
+                .filter(session_row::Column::ConversationId.eq("wake-root"))
+                .exec(&db)
+                .await
+                .unwrap();
+        }
+    };
+    session_row::ActiveModel {
+        conversation_id: Set("wake-root".into()),
+        actor_id: Set("1".into()),
+        device_id: Set("DEVICE".into()),
+        state_json: Set(session.encode_json_for_storage().unwrap()),
+        version: Set(0),
+        lease_token: Set(0),
+        created_at: Set(desk_agent_data_store::datetime::utc_now()),
+        updated_at: Set(desk_agent_data_store::datetime::utc_now()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    subagent_row::ActiveModel {
+        subagent_id: Set("agent-1".into()),
+        actor_id: Set("1".into()),
+        device_id: Set("DEVICE".into()),
+        root_conversation_id: Set("wake-root".into()),
+        child_conversation_id: Set("wake-child".into()),
+        origin_key: Set("origin".into()),
+        name: Set("disk".into()),
+        instructions: Set("Check the disks".into()),
+        creation_label_json: Set("{}".into()),
+        activation: Set(1),
+        activation_model_calls: Set(0),
+        activation_tool_calls: Set(0),
+        model_calls_used: Set(0),
+        tool_calls_used: Set(0),
+        ended_seq: Set(0),
+        owner_read_seq: Set(0),
+        version: Set(1),
+        created_at: Set(0),
+        updated_at: Set(0),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let payload = desk_diagnose_core::subagent::mailbox::MailboxPayload {
+        content: desk_diagnose_core::subagent::mailbox::MailboxContent::Message {
+            task_id: None,
+            text: "120 GB free".into(),
+        },
+        label: desk_diagnose_core::model_message_labels::model_bound_user_message(
+            "issuing".into(),
+            "Check the disks".into(),
+            destination(),
+        )
+        .unwrap()
+        .data_envelope
+        .unwrap(),
+        read_context: None,
+    };
+    mailbox_row::ActiveModel {
+        entry_key: Set("update".into()),
+        subagent_id: Set("agent-1".into()),
+        root_conversation_id: Set("wake-root".into()),
+        direction: Set(MailboxDirection::ToMain.as_str().into()),
+        kind: Set(payload.content.kind().into()),
+        task_id: Set(None),
+        payload_json: Set(payload.encode().unwrap()),
+        created_at: Set(0),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let store = SubAgentStore::new(db.clone());
+    let params = desk_diagnose_core::seam::ClaimTurnParams {
+        conversation_id: "wake-root".into(),
+        actor_id: "1".into(),
+        device_id: "DEVICE".into(),
+        policy_revision: 1,
+        current_pdp_scope: scope(),
+        turn_id: "wake-turn".into(),
+        request_id: None,
+        connection_id: None,
+        trigger_origin: desk_diagnose_core::session::TriggerOrigin::SubAgentCompletion,
+        now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+    };
+    assert!(matches!(
+        store.claim_main_wake(&params, 20).await.unwrap(),
+        WakeOutcome::Idle
+    ));
+    let [kept]: [_; 1] = mailbox(&db, MailboxDirection::ToMain)
+        .await
+        .try_into()
+        .unwrap();
+    assert!(kept.consumed_at_ms.is_none());
+    session.scheduled_request = None;
+    write(session).await;
+    let WakeOutcome::Claimed(claimed) = store.claim_main_wake(&params, 20).await.unwrap() else {
+        panic!("the released conversation is woken");
+    };
+    assert_eq!(
+        claimed.session.current_turn_id.as_deref(),
+        Some("wake-turn")
+    );
+    assert!(
+        claimed
+            .session
+            .conversation
+            .last()
+            .unwrap()
+            .text
+            .contains("120 GB free")
+    );
+    assert_eq!(
+        mailbox(&db, MailboxDirection::ToMain).await[0]
+            .consumer_turn_id
+            .as_deref(),
+        Some("wake-turn")
+    );
+}

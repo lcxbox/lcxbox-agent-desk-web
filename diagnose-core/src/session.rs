@@ -716,6 +716,10 @@ pub struct PersistedAgentSession {
     pub scheduled_owner_retrieval:
         Option<Box<crate::ai_agent::scheduled_retrieval::OwnerRetrievalState>>,
     pub scheduled_owner_group_id: Option<String>,
+    /// Whether the conversation served the owner's own request before a
+    /// scheduled run's first claim; the binding's release restores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled_owner_request: bool,
     /// Authorization anchor. A change is detected at turn boundaries (recompute)
     /// and mid-turn (narrow-only intersection); see [`Self::begin_turn`].
     pub policy_revision: i64,
@@ -1657,6 +1661,7 @@ impl PersistedAgentSession {
             scheduled_request: None,
             scheduled_owner_retrieval: None,
             scheduled_owner_group_id: None,
+            scheduled_owner_request: false,
             policy_revision,
             turn_start_scope: clone_initial_scope(&scope),
             scope_snapshot: scope,
@@ -2018,6 +2023,17 @@ impl PersistedAgentSession {
                     | TriggerOrigin::WorkContinuation
                     | TriggerOrigin::SubAgentCompletion
             ) || crate::owner_question::owner_answer_turn(self))
+    }
+
+    /// Keeps the owner request identity across a scheduled run, whose claim
+    /// clears it, until the binding's release restores it.
+    pub fn suspend_owner_request(&mut self) {
+        self.scheduled_owner_request = self.owner_request;
+    }
+
+    /// Restores the owner request identity a scheduled run suspended.
+    pub(crate) fn restore_owner_request(&mut self) {
+        self.owner_request = std::mem::take(&mut self.scheduled_owner_request);
     }
 
     /// A turn acting on the owner's work: a turn of the owner's own request,

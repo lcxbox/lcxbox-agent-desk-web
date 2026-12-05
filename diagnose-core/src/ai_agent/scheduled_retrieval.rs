@@ -90,6 +90,7 @@ pub fn restore_owner_retrieval(session: &mut PersistedAgentSession) -> Result<bo
     let mut changed = session.scheduled_request.take().is_some();
     if changed {
         session.delegation_group_id = session.scheduled_owner_group_id.take();
+        session.restore_owner_request();
     }
     if let Some(owner) = session.scheduled_owner_retrieval.take() {
         owner.apply(

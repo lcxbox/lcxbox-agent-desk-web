@@ -1144,3 +1144,141 @@ async fn untracked_read_with_a_persisted_result_is_preserved_during_cancellation
         serde_json::from_str(&task.failure_state_json).unwrap();
     assert_eq!(failures.consecutive_failures, 0);
 }
+
+/// A running owner service holds neither the settlement of a scheduled run's
+/// answer nor the recovery of its interrupted turn; the service keeps running
+/// and the binding's release restores the owner request.
+#[tokio::test]
+async fn a_running_owner_service_holds_neither_settlement_nor_recovery() {
+    use desk_diagnose_core::session::{ActionIdentity, ExecutionState, TriggerOrigin};
+    for interrupted in [false, true] {
+        let (store, queued, _, mut source) = super::super::resume_claim::tests::fixture().await;
+        let schema = Schema::new(store.db.get_database_backend());
+        for statement in [
+            schema.entity_table(agent_action_item::Entity),
+            schema.entity_table(agent_exec_task::Entity),
+        ] {
+            store.db.execute(&statement).await.unwrap();
+        }
+        let now = desk_agent_data_store::datetime::utc_now();
+        let service = agent_exec_task::ActiveModel {
+            exec_request_id: Set("owner-service".into()),
+            execution_generation: Set("service-generation".into()),
+            conversation_id: Set("source".into()),
+            tool_call_id: Set("service-call".into()),
+            target_connection_id: Set("edge".into()),
+            target_device_id: Set("device-1".into()),
+            status: Set(crate::agent_exec_store::STATUS_RUNNING.into()),
+            disposition_json: Set(None),
+            result_text: Set(None),
+            event_id: Set("service-completion".into()),
+            delivery_state: Set("pending".into()),
+            run_mode: Set(crate::agent_exec_store::RUN_MODE_BACKGROUND.into()),
+            deadline: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        let service_work = agent_action_item::ActiveModel {
+            kind: Set("capability_work".into()),
+            action_request_id: Set("owner-service".into()),
+            exec_request_id: Set(Some("owner-service".into())),
+            conversation_id: Set("source".into()),
+            turn_id: Set("owner-turn".into()),
+            tool_call_id: Set("service-call".into()),
+            actor_id: Set("1".into()),
+            target_device_id: Set("device-1".into()),
+            status: Set(crate::capability_grant_store::CAPABILITY_WORK_DISPATCHING.into()),
+            attempt: Set(1),
+            draft_hash: Set("hash".into()),
+            policy_revision: Set(1),
+            is_side_effecting: Set(true),
+            payload_json: Set("{}".into()),
+            payload_schema_version: Set(1),
+            completion_event_id: Set("service-call:done".into()),
+            completion_delivery_state: Set("pending".into()),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        source.adopt_trigger(TriggerOrigin::User, "owner-turn");
+        source.execution_state = ExecutionState::Executing {
+            action: ActionIdentity::agent_exec(service.id, "owner-service", "service-generation"),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+        };
+        save_session(&store, &source).await;
+        let claimed = store
+            .claim_conversation_resume(super::super::ContinuationClaim {
+                owner: 1,
+                run_id: &queued.run_id,
+                node_id: "original-node",
+                lease_seconds: 90,
+                policy_revision: 1,
+                scope: AgentScope {
+                    granted: vec![],
+                    expires_at: None,
+                    policy_name: None,
+                },
+            })
+            .await
+            .unwrap();
+        let mut session = claimed.session;
+        if !interrupted {
+            session.conversation.push(
+                ChatMessage::text("answer", ChatRole::Assistant, "service sampled")
+                    .with_turn_id(claimed.run.turn_id.clone()),
+            );
+            session.finish_turn(
+                TurnState::Idle,
+                desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            );
+        }
+        save_session(&store, &session).await;
+        expire(&store, &claimed.run).await;
+        let settled = store
+            .recover_committed_continuation(1, &claimed.run.run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            settled.status,
+            if interrupted { "failed" } else { "succeeded" }
+        );
+        let mut after = PersistedAgentSession::decode_json(
+            &agent_session::Entity::find()
+                .one(&store.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .state_json,
+        )
+        .unwrap();
+        assert!(after.scheduled_request.is_none());
+        assert_eq!(after.execution_state, source.execution_state);
+        assert_eq!(
+            agent_exec_task::Entity::find_by_id(service.id)
+                .one(&store.db)
+                .await
+                .unwrap()
+                .unwrap(),
+            service
+        );
+        assert_eq!(
+            agent_action_item::Entity::find_by_id(service_work.id)
+                .one(&store.db)
+                .await
+                .unwrap()
+                .unwrap(),
+            service_work
+        );
+        // The service's delivered result continues the owner's request.
+        after.adopt_trigger(TriggerOrigin::WorkContinuation, "service-result");
+        assert!(after.owner_request_turn(), "interrupted: {interrupted}");
+    }
+}

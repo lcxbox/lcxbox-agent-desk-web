@@ -181,7 +181,7 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
         if exclusive {
             query = query.lock_exclusive();
         }
-        Ok(query.all(txn).await?.into_iter().map(action_view).collect())
+        action_views(txn, query.all(txn).await?).await
     }
 
     async fn find_action(
@@ -195,7 +195,11 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
         if exclusive {
             query = query.lock_exclusive();
         }
-        Ok(query.one(txn).await?.map(action_view))
+        Ok(
+            action_views(txn, query.one(txn).await?.into_iter().collect())
+                .await?
+                .pop(),
+        )
     }
 
     async fn verify_manual_outbox(
@@ -349,6 +353,7 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
             .await?;
         Ok(executions.iter().any(|execution| {
             execution.status != "done"
+                && execution.run_mode != crate::agent_exec_store::RUN_MODE_BACKGROUND
                 && !(allow_result
                     && session.execution_state.tasks().into_iter().any(|action| {
                         action.kind == desk_diagnose_core::session::WorkKind::AgentExec
@@ -492,7 +497,8 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
         Ok(true)
     }
 
-    /// Settled actions and finished exec tasks only; unresolved effects block.
+    /// Settled actions and finished exec tasks only; unresolved effects other
+    /// than background services block.
     async fn has_open_actions(
         &self,
         txn: &DatabaseTransaction,
@@ -503,21 +509,25 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
             .lock_exclusive()
             .all(txn)
             .await?;
-        Ok(actions.iter().any(|action| {
-            !matches!(
-                action.status.as_str(),
-                "done"
-                    | "rejected"
-                    | "expired"
-                    | "cancelled"
-                    | "capability_succeeded"
-                    | "capability_failed"
-                    | "capability_superseded_before_intent"
-                    | "capability_revoked_before_intent"
-            )
+        Ok(action_views(txn, actions).await?.iter().any(|action| {
+            !action.service
+                && !matches!(
+                    action.raw.status.as_str(),
+                    "done"
+                        | "rejected"
+                        | "expired"
+                        | "cancelled"
+                        | "capability_succeeded"
+                        | "capability_failed"
+                        | "capability_superseded_before_intent"
+                        | "capability_revoked_before_intent"
+                )
         }) || agent_exec_task::Entity::find()
             .filter(agent_exec_task::Column::ConversationId.eq(conversation))
             .filter(agent_exec_task::Column::Status.ne("done"))
+            .filter(
+                agent_exec_task::Column::RunMode.ne(crate::agent_exec_store::RUN_MODE_BACKGROUND),
+            )
             .lock_exclusive()
             .one(txn)
             .await?
@@ -758,8 +768,50 @@ fn action_query(conversation: &str, filter: ActionFilter<'_>) -> Select<agent_ac
     query
 }
 
-fn action_view(model: agent_action_item::Model) -> ActionView<agent_action_item::Model> {
+/// Action views of OSS rows; a command row is a service when its execution
+/// task runs in the background.
+async fn action_views(
+    txn: &DatabaseTransaction,
+    models: Vec<agent_action_item::Model>,
+) -> Result<Vec<ActionView<agent_action_item::Model>>, DbErr> {
+    let requests: Vec<&str> = models
+        .iter()
+        .filter_map(|model| model.exec_request_id.as_deref())
+        .collect();
+    let services: std::collections::HashSet<String> = if requests.is_empty() {
+        Default::default()
+    } else {
+        agent_exec_task::Entity::find()
+            .select_only()
+            .column(agent_exec_task::Column::ExecRequestId)
+            .filter(agent_exec_task::Column::ExecRequestId.is_in(requests))
+            .filter(
+                agent_exec_task::Column::RunMode.eq(crate::agent_exec_store::RUN_MODE_BACKGROUND),
+            )
+            .into_tuple()
+            .all(txn)
+            .await?
+            .into_iter()
+            .collect()
+    };
+    Ok(models
+        .into_iter()
+        .map(|model| {
+            let service = model
+                .exec_request_id
+                .as_ref()
+                .is_some_and(|request| services.contains(request));
+            action_view(model, service)
+        })
+        .collect())
+}
+
+fn action_view(
+    model: agent_action_item::Model,
+    service: bool,
+) -> ActionView<agent_action_item::Model> {
     ActionView {
+        service,
         id: model.id,
         kind: model.kind.clone(),
         class: SignalScheduleHost::action_class(&model.status),

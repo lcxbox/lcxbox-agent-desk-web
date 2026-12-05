@@ -35,6 +35,37 @@ pub fn lock_action_session<'a, C: ConnectionTrait, H: ScheduleHostStores<C>>(
     })
 }
 
+/// A scheduled turn's read or stop of a task on `caller.device_id`: the run
+/// must still hold the conversation (running, not cancelled, unsettled, both
+/// leases live), and the locked turn must be the caller's own turn under the
+/// same lease and control revision. `lock_action_session` alone names the
+/// current holder, which may be a newer turn or another run.
+#[inline(never)]
+pub fn admit_scheduled_task_call<'a, C: ConnectionTrait, H: ScheduleHostStores<C>>(
+    host: &'a H,
+    txn: &'a C,
+    caller: &'a desk_diagnose_core::action_turn_fence::AgentTurnFence,
+) -> Fence<'a, ()> {
+    desk_diagnose_core::future::send_phase(|| async move {
+        let row = lock_action_session_inner(host, txn, &caller.conversation_id)
+            .await?
+            .ok_or_else(invalid)?;
+        let locked = decode(&row)?;
+        if desk_diagnose_core::action_turn_fence::AgentTurnFence::for_device(
+            &locked,
+            &caller.device_id,
+        )
+        .ok()
+        .flatten()
+        .as_ref()
+            != Some(caller)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    })
+}
+
 /// The session row of an action transaction, with every organization session
 /// returned as before; scheduled sessions are joined to their task fences.
 #[inline(never)]
@@ -282,6 +313,37 @@ fn decode<R>(row: &SessionRow<R>) -> Result<Box<PersistedAgentSession>, DbErr> {
     }
     Ok(session)
 }
+/// The run context of the scheduled run bound to `session`, from its task
+/// record and started runs at the database clock.
+pub async fn scheduled_run_on<C: ConnectionTrait>(
+    db: &C,
+    session: &PersistedAgentSession,
+) -> Result<desk_diagnose_core::schedule::run_context::ScheduledRunContext, ScheduleStoreError> {
+    let binding = session
+        .scheduled_request
+        .as_ref()
+        .ok_or(ScheduleStoreError::Conflict)?;
+    let task = entity::Entity::find()
+        .filter(entity::Column::ScheduleId.eq(&binding.schedule_id))
+        .one(db)
+        .await?
+        .ok_or(ScheduleStoreError::NotFound)?;
+    let spec = desk_diagnose_core::schedule::parse_json(&task.spec_json)
+        .map_err(|_| ScheduleStoreError::Invalid)?;
+    let started = super::settlement::started_runs_on(db, &task.schedule_id).await?;
+    let now = authority_now(db).await?;
+    Ok(
+        desk_diagnose_core::schedule::run_context::ScheduledRunContext::new(
+            task.schedule_id,
+            binding.run_id.clone(),
+            &spec,
+            task.next_run_at,
+            started,
+            now,
+        ),
+    )
+}
+
 /// Return only the immutable task input. Operation dispatch retains its
 /// existing task, cancellation, lease and action checks.
 pub async fn scheduled_context_on<C: ConnectionTrait>(

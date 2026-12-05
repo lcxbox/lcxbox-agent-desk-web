@@ -280,6 +280,9 @@ pub fn holds_input_slot(session: &PersistedAgentSession) -> bool {
             .iter()
             .any(|trigger| trigger.chain_id == session.chain_id)
         || has_unclaimed_input(session)
+        // A scheduled run holds the conversation until its settlement releases
+        // the binding, also after its turn saved the final answer.
+        || session.scheduled_request.is_some()
 }
 
 /// An owner message was admitted but its first turn has not been claimed.
@@ -300,16 +303,20 @@ pub fn has_unclaimed_input(session: &PersistedAgentSession) -> bool {
 pub fn require_goal_input_slot(
     session: &PersistedAgentSession,
 ) -> Result<(), desk_agent_protocol::AgentError> {
-    if has_unclaimed_input(session) {
-        return Err(desk_agent_protocol::AgentError {
-            kind: desk_agent_protocol::AgentErrorKind::SessionUnavailable,
-            message: "The previous input is starting. Send the goal again after it starts.".into(),
-            retryable: true,
-            safe_for_model: false,
-            error_code: None,
-        });
-    }
-    Ok(())
+    let message = if has_unclaimed_input(session) {
+        "The previous input is starting. Send the goal again after it starts."
+    } else if session.scheduled_request.is_some() {
+        "A scheduled run holds the conversation. Send the goal again after it ends."
+    } else {
+        return Ok(());
+    };
+    Err(desk_agent_protocol::AgentError {
+        kind: desk_agent_protocol::AgentErrorKind::SessionUnavailable,
+        message: message.into(),
+        retryable: true,
+        safe_for_model: false,
+        error_code: None,
+    })
 }
 
 pub fn same_input(fence: &AgentTurnFence, session: &PersistedAgentSession) -> bool {
