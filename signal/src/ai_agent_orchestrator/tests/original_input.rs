@@ -1511,6 +1511,11 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                         .to_string()
                         .contains("SELECTED_DISK_RECEIPT")
                 );
+                // The running command stays a task of this targetless conversation.
+                let names = tool_names(&request);
+                for name in ["read_task_output", "stop_task"] {
+                    assert!(names.iter().any(|tool| tool == name), "{name} {names:?}");
+                }
                 return memory_sse(json!({"content":"Waiting for the disk report."}), "stop");
             }
             assert!(
@@ -1523,6 +1528,12 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
         })
         .await;
         if background && !retired {
+            let task_id = crate::entity::agent_exec_task::Entity::find()
+                .one(&model_db)
+                .await
+                .unwrap()
+                .unwrap()
+                .exec_request_id;
             let mut received_result = false;
             while !received_result {
                 capture_one_openai_request_with_reply(&listener, |body| {
@@ -1540,10 +1551,39 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                         request["messages"].as_array().unwrap().last().unwrap()
                     );
                     received_result = true;
-                    memory_sse(json!({"content":"Received the disk report."}), "stop")
+                    // The finished command's output stays readable.
+                    let names = tool_names(&request);
+                    assert!(
+                        names.iter().any(|tool| tool == "read_task_output"),
+                        "{names:?}"
+                    );
+                    memory_sse(
+                        json!({"tool_calls":[{"index":0,"id":"read-output","type":"function","function":{
+                            "name":"read_task_output",
+                            "arguments":json!({"background_task_id":task_id}).to_string()
+                        }}]}),
+                        "tool_calls",
+                    )
                 })
                 .await;
             }
+            capture_one_openai_request_with_reply(&listener, |body| {
+                let request: Value = serde_json::from_slice(body).unwrap();
+                let read = request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|m| m["role"] == "tool" && m["tool_call_id"] == "read-output")
+                    .unwrap_or_else(|| panic!("{request}"));
+                assert!(
+                    read["content"]
+                        .as_str()
+                        .is_some_and(|content| content.contains("SELECTED_DISK_RECEIPT")),
+                    "{read}"
+                );
+                memory_sse(json!({"content":"Received the disk report."}), "stop")
+            })
+            .await;
         }
     });
     let roster = crate::controller::ai_agent_session::update_roster(
@@ -4462,6 +4502,19 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
     db.close().await.unwrap();
 }
 
+/// The tool names a model request offers.
+pub(super) fn tool_names(request: &serde_json::Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub(super) fn memory_sse(delta: serde_json::Value, reason: &str) -> String {
     format!(
         "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
@@ -4653,6 +4706,7 @@ mod background_service;
 mod command_exemption;
 mod retention;
 
+mod question_schedule;
 mod schedule_input;
 
 #[actix_web::test]

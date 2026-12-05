@@ -64,10 +64,8 @@ pub fn available(session: &PersistedAgentSession) -> bool {
         && session.agent_role.issue_source().is_none()
         && (session.agent_role.workbench_id().is_none()
             || session.agent_role.workbench_request_id().is_some())
-        && matches!(
-            session.trigger_origin,
-            TriggerOrigin::User | TriggerOrigin::GoalContinuation
-        )
+        && (session.trigger_origin == TriggerOrigin::GoalContinuation
+            || session.owner_request_turn())
         && !session.main_stopped
 }
 
@@ -404,6 +402,35 @@ pub fn directed_goal_reply(session: &PersistedAgentSession) -> Option<&ChatMessa
     (reply.message_id == format!("owner-response-{}", wait.view.wait_id)).then_some(reply)
 }
 
+/// The turn the owner's own answer to a question card resumed. Only that turn
+/// qualifies: once the model has answered in it, a later decision resume of
+/// the same request does not. A declined card or a goal segment's question
+/// never qualifies. [`PersistedAgentSession::owner_request_turn`] decides
+/// whether the request itself is the owner's.
+pub fn owner_answer_turn(session: &PersistedAgentSession) -> bool {
+    let Some(wait) = session.owner_question.as_deref() else {
+        return false;
+    };
+    let Some(issuing) = session
+        .conversation
+        .iter()
+        .position(|m| m.message_id == wait.issuing_message_id)
+    else {
+        return false;
+    };
+    session.trigger_origin == TriggerOrigin::ProposalDecision
+        && !wait.open
+        && !wait.needs_adjustment
+        && wait.goal.is_none()
+        && wait
+            .resumed_from
+            .as_ref()
+            .is_some_and(|pause| pause.is(DecisionKind::OwnerQuestion, &wait.view.wait_id))
+        && session.conversation[issuing + 1..]
+            .iter()
+            .all(|m| m.role != ChatRole::Assistant || m.turn_id == session.current_turn_id)
+}
+
 pub fn planning_reply(session: &PersistedAgentSession) -> bool {
     session.trigger_origin == TriggerOrigin::ProposalDecision
         && session
@@ -508,4 +535,282 @@ pub fn finished_goal_clarification(session: &PersistedAgentSession, id: &str) ->
             .rev()
             .find(|m| m.role == ChatRole::Assistant && m.turn_id == session.current_turn_id)
             .is_some_and(|m| m.tool_calls.is_empty() && !m.text.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        schedule::{management_tools, proposal},
+        skills::authoring,
+    };
+    use desk_agent_protocol::ai_agent::owner_question::OwnerAnswer;
+
+    /// The owner-request tools in registry order.
+    const OWNER_TOOLS: [&str; 6] = [
+        proposal::REQUEST_SCHEDULE,
+        management_tools::LIST,
+        management_tools::CANCEL,
+        authoring::PROPOSE_TOOL,
+        authoring::REMOVE_TOOL,
+        TOOL,
+    ];
+
+    fn owner_tools() -> Vec<RegisteredTool> {
+        proposal::registry()
+            .into_iter()
+            .chain(authoring::registry())
+            .chain(registry())
+            .collect()
+    }
+
+    fn owner_tool_names(session: &PersistedAgentSession) -> Vec<String> {
+        let tools = owner_tools();
+        let exposed = crate::registry::exposed_for_session(&tools, session)
+            .iter()
+            .map(|tool| tool.name().to_owned())
+            .collect::<Vec<_>>();
+        // Dispatch resolves a returned call through the same gate.
+        for name in OWNER_TOOLS {
+            assert_eq!(
+                crate::registry::lookup_for_session(&tools, name, session).is_some(),
+                exposed.iter().any(|exposed| exposed == name),
+                "{name}"
+            );
+        }
+        exposed
+    }
+
+    fn timer() -> ToolCall {
+        ToolCall {
+            id: "timer".into(),
+            name: proposal::REQUEST_SCHEDULE.into(),
+            arguments_json: json!({"kind":"conversation_resume","title":"Check","prompt":"Check the backups again","rule":{"kind":"after_confirmation","delay_seconds":600}}).to_string(),
+        }
+    }
+
+    /// The owner's own input turn in a main conversation.
+    fn owner_turn() -> PersistedAgentSession {
+        let mut session =
+            crate::ai_agent::test_support::personal_session("owner", "chat", "device");
+        session.input_revision = 1;
+        session.bind_agent_input_targets(&[]).unwrap();
+        session.turn_state = crate::session::TurnState::Running;
+        session.adopt_trigger(TriggerOrigin::User, "turn-1");
+        session.current_turn_id = Some("turn-1".into());
+        session
+    }
+
+    fn continued(session: &PersistedAgentSession, origin: TriggerOrigin) -> PersistedAgentSession {
+        let mut session = session.clone();
+        session.adopt_trigger(origin, "turn-2");
+        session.current_turn_id = Some("turn-2".into());
+        session
+    }
+
+    /// A main conversation whose owner answered the card its own turn asked,
+    /// claimed by the resumed turn the way both hosts claim it.
+    fn answered() -> PersistedAgentSession {
+        let mut session = owner_turn();
+        let call = ToolCall {
+            id: "ask".into(),
+            name: TOOL.into(),
+            arguments_json: r#"{"questions":[{"question":"How many timers?"}]}"#.into(),
+        };
+        session.conversation.push(
+            ChatMessage::agent_tool_calls("issuer", "", vec![call.to_ref()]).with_turn_id("turn-1"),
+        );
+        let questions = parse(&call).unwrap();
+        session.decision_pause = Some(
+            publish(
+                &mut session,
+                &call,
+                "issuer",
+                "wait".into(),
+                1,
+                None,
+                questions,
+            )
+            .unwrap(),
+        );
+        let label = crate::model_message_labels::model_bound_user_message(
+            "owner-response-wait".into(),
+            "Two".into(),
+            desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+                connection_id: "connection".into(),
+                connection_revision: 1,
+                model_id: "model".into(),
+                profile_revision: 1,
+            },
+        )
+        .unwrap()
+        .data_envelope;
+        insert_result(
+            &mut session,
+            &OwnerQuestionResult::Answered {
+                answers: vec![OwnerAnswer::Text {
+                    value: "Two".into(),
+                }],
+            },
+            label.as_ref(),
+        )
+        .unwrap();
+        session.owner_question.as_mut().unwrap().open = false;
+        resume(&mut session, "turn-2");
+        session
+    }
+
+    fn resume(session: &mut PersistedAgentSession, turn_id: &str) {
+        session.adopt_trigger(TriggerOrigin::ProposalDecision, turn_id);
+        session.current_turn_id = Some(turn_id.into());
+        claim_resume(session);
+    }
+
+    fn assert_owner_turn(session: &PersistedAgentSession) {
+        let origin = session.trigger_origin;
+        assert!(session.owner_request_turn(), "{origin:?}");
+        assert!(session.owner_direct_planning(), "{origin:?}");
+        assert!(available(session), "{origin:?}");
+        assert_eq!(owner_tool_names(session), OWNER_TOOLS, "{origin:?}");
+        // The owner's timer is created as in the input turn, without review.
+        let creation = proposal::creation(session, &timer(), &Default::default()).unwrap();
+        assert_eq!(
+            creation.kind,
+            desk_agent_protocol::schedule::ScheduledTaskKind::ConversationResume
+        );
+        assert!(!proposal::clock_prompt(session, 1).is_empty());
+        assert!(authoring::may_propose(session));
+    }
+
+    fn assert_no_planning(session: &PersistedAgentSession) {
+        let origin = session.trigger_origin;
+        assert!(!session.owner_request_turn(), "{origin:?}");
+        assert!(!session.owner_direct_planning(), "{origin:?}");
+        assert!(!available(session), "{origin:?}");
+        let names = owner_tool_names(session);
+        if session.agent_role.is_main() {
+            assert!(names.is_empty(), "{origin:?} {names:?}");
+        } else {
+            // A subagent keeps only its own delegated inspection.
+            assert!(
+                names.iter().all(|name| name == management_tools::LIST),
+                "{origin:?} {names:?}"
+            );
+        }
+        assert!(proposal::creation(session, &timer(), &Default::default()).is_err());
+        assert!(!authoring::may_propose(session));
+    }
+
+    fn issue_work(session: &mut PersistedAgentSession) {
+        session.agent_role = crate::subagent::AgentRole::Coordinator {
+            workbench_id: "wb1".into(),
+            request_id: Some("rq1".into()),
+            issue_source: Some(Box::new(crate::issue_authority::IssueWorkSource::for_test(
+                crate::issue_authority::IssueWorkKind::DeviceInvestigation,
+            ))),
+        };
+    }
+
+    #[test]
+    fn continuations_of_the_owner_request_plan_and_ask_as_its_input_turn() {
+        let owner = owner_turn();
+        assert_owner_turn(&owner);
+        for origin in [
+            TriggerOrigin::PermissionDecision,
+            TriggerOrigin::WorkContinuation,
+            TriggerOrigin::SubAgentCompletion,
+        ] {
+            let turn = continued(&owner, origin);
+            assert_owner_turn(&turn);
+            // The request stays the owner's across continuations.
+            assert_owner_turn(&continued(&turn, TriggerOrigin::WorkContinuation));
+
+            let mut stopped = turn.clone();
+            stopped.main_stopped = true;
+            assert_no_planning(&stopped);
+            // A scheduled, goal or issue request is not the owner's input.
+            for source in [
+                TriggerOrigin::ScheduledTask,
+                TriggerOrigin::ScheduledContinuation,
+                TriggerOrigin::GoalContinuation,
+                TriggerOrigin::IssueSubscription,
+            ] {
+                assert_no_planning(&continued(&continued(&owner, source), origin));
+            }
+            let mut fresh = owner_turn();
+            fresh.adopt_trigger(TriggerOrigin::ScheduledTask, "run");
+            assert_no_planning(&continued(&fresh, origin));
+            let mut issue = owner.clone();
+            issue_work(&mut issue);
+            assert_no_planning(&continued(&issue, origin));
+            let mut workbench = owner.clone();
+            workbench.agent_role = crate::subagent::AgentRole::Coordinator {
+                workbench_id: "wb1".into(),
+                request_id: None,
+                issue_source: None,
+            };
+            assert_no_planning(&continued(&workbench, origin));
+            let mut child = owner.clone();
+            child.agent_role = crate::subagent::AgentRole::subagent_for_test("chat");
+            assert_no_planning(&continued(&child, origin));
+        }
+        // A schedule, skill or directory decision and an interpretation-only
+        // completion do not continue as the owner's input.
+        for origin in [
+            TriggerOrigin::ProposalDecision,
+            TriggerOrigin::ExecCompletion,
+        ] {
+            assert_no_planning(&continued(&owner, origin));
+        }
+    }
+
+    #[test]
+    fn the_turn_an_owner_answer_resumed_plans_as_the_owner_turn() {
+        let session = answered();
+        assert!(owner_answer_turn(&session));
+        assert_owner_turn(&session);
+
+        // The turn keeps planning through its own steps.
+        let mut later = session.clone();
+        later.conversation.push(
+            ChatMessage::agent_tool_calls("proposer", "", vec![timer().to_ref()])
+                .with_turn_id("turn-2"),
+        );
+        assert!(owner_answer_turn(&later));
+        // A later decision resume of the same request does not plan, as
+        // after the owner's own input turn.
+        resume(&mut later, "turn-3");
+        assert!(!owner_answer_turn(&later));
+        assert_no_planning(&later);
+    }
+
+    #[test]
+    fn other_resumes_and_sources_do_not_plan_after_an_answer() {
+        let mut declined = answered();
+        declined.owner_question.as_mut().unwrap().needs_adjustment = true;
+        assert_no_planning(&declined);
+
+        let mut goal = answered();
+        goal.owner_question.as_mut().unwrap().goal = Some(GoalSegmentIdentity {
+            goal_id: "goal".into(),
+            source_message_id: "owner-goal".into(),
+            segment_seq: 1,
+            goal_revision: 1,
+            lease_epoch: 1,
+        });
+        assert_no_planning(&goal);
+
+        // A schedule or directory decision resumed this turn, not the answer.
+        let mut proposal = answered();
+        proposal.owner_question.as_mut().unwrap().resumed_from = None;
+        assert_no_planning(&proposal);
+
+        let mut issue = answered();
+        issue_work(&mut issue);
+        assert_no_planning(&issue);
+
+        let mut child = answered();
+        child.agent_role = crate::subagent::AgentRole::subagent_for_test("chat");
+        assert_no_planning(&child);
+    }
 }

@@ -313,6 +313,7 @@ pub fn exposed_for_session<'a>(
                 session.trigger_origin,
             ) || (tool.effect == ToolEffect::GoalOpenPlanning
                 && crate::owner_question::planning_reply(session))
+                || owner_request_tool(tool, session)
                 || crate::wait_tools::reads_finished_task(tool, session))
                 && available_to_session(tool, session)
         })
@@ -341,6 +342,7 @@ pub fn lookup_for_session<'a>(
                             .parameters_schema
                             .pointer("/properties/target_ref")
                             .is_some())
+                    || owner_request_tool(tool, session)
                     || crate::wait_tools::reads_finished_task(tool, session)
                     || is_exposed(
                         tool,
@@ -350,6 +352,21 @@ pub fn lookup_for_session<'a>(
                     ))
         })
         .filter(|tool| available_to_session(tool, session))
+}
+
+/// Tools of the owner's input turn that every turn of the owner's own
+/// request shares; their availability to the session is checked as usual.
+fn owner_request_tool(
+    tool: &RegisteredTool,
+    session: &crate::session::PersistedAgentSession,
+) -> bool {
+    matches!(
+        tool.effect,
+        ToolEffect::SchedulePlanning
+            | ToolEffect::ScheduleQuery
+            | ToolEffect::SkillAuthoring
+            | ToolEffect::OwnerQuestion
+    ) && session.owner_request_turn()
 }
 
 fn available_to_session(
@@ -366,10 +383,7 @@ fn available_to_session(
         ) || session.owner_direct_planning())
         && (tool.effect != ToolEffect::ScheduleQuery
             || !session.agent_role.is_main()
-            || matches!(
-                session.trigger_origin,
-                TriggerOrigin::User | TriggerOrigin::SubAgentCompletion
-            ))
+            || session.owner_direct_planning())
 }
 
 #[cfg(test)]
