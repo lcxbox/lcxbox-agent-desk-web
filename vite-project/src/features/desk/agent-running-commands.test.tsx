@@ -40,7 +40,7 @@ describe('running commands in the conversation', () => {
         expect(within(list).getByText('pages.aiAgent.backgroundState.cancel_requested')).toBeTruthy();
         expect(within(list).getAllByText('pages.aiAgent.backgroundRunningFor')).toHaveLength(3);
         expect(within(list).queryByText('done')).toBeNull();
-        const stops = within(list).getAllByRole('button');
+        const stops = within(list).getAllByRole('button', { name: /^pages\.aiAgent\.tasks\.stopCommand:/ });
         expect(stops.map(button => button.getAttribute('aria-label'))).toEqual([
             'pages.aiAgent.tasks.stopCommand:npm run dev', 'pages.aiAgent.tasks.stopCommand:cargo build',
         ]);
@@ -53,10 +53,25 @@ describe('running commands in the conversation', () => {
     it('reports a failed stop and offers no stop while the device is offline', async () => {
         const onCancel = vi.fn().mockRejectedValue(new Error('rejected'));
         const view = render(<AgentRunningCommands {...base} onCancel={onCancel} commands={[command({})]} />);
-        fireEvent.click(screen.getByRole('button'));
+        const stop = 'pages.aiAgent.tasks.stopCommand:pages.aiAgent.tasks.command';
+        fireEvent.click(screen.getByRole('button', { name: stop }));
         expect(await screen.findByRole('alert')).toHaveTextContent('pages.aiAgent.tasks.cancelFailed');
         view.rerender(<AgentRunningCommands {...base} connected={false} commands={[command({})]} />);
-        expect(screen.queryByRole('button')).toBeNull();
+        expect(screen.queryByRole('button', { name: stop })).toBeNull();
         expect(screen.getByText('pages.aiAgent.tasks.command')).toBeTruthy();
+    });
+
+    it('expands a long command line to its full text and collapses it again', () => {
+        const line = 'python3 -m http.server 8000 --bind 127.0.0.1 --directory /srv/www/a/very/long/path';
+        render(<AgentRunningCommands {...base} tools={[tool('call', line)]} commands={[command({})]} />);
+        const text = screen.getByRole('button', { name: line });
+        expect(text).toHaveAttribute('aria-expanded', 'false');
+        expect(text.className).toContain('truncate');
+        fireEvent.click(text);
+        expect(text).toHaveAttribute('aria-expanded', 'true');
+        expect(text.className).toContain('whitespace-pre-wrap');
+        expect(text.className).not.toContain('truncate');
+        fireEvent.click(text);
+        expect(text).toHaveAttribute('aria-expanded', 'false');
     });
 });

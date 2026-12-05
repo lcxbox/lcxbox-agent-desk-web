@@ -10,6 +10,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import type { AiAgentToolActivity } from './use-ai-agent-chat';
 import { formatLocalTime } from '@/lib/local-time';
 import { AgentRunDuration } from './agent-run-duration';
+import { commandText } from './agent-running-commands';
 
 export function AgentBackgroundTasks({ open, onOpenChange, commands, providers, tools,
     connected, canCancelProvider, cancelling, onCancel }: {
@@ -30,11 +31,11 @@ export function AgentBackgroundTasks({ open, onOpenChange, commands, providers, 
     const tasks = !open ? [] : [
         ...commands.map(task => ({ kind: 'command' as const, id: task.taskId,
             name: t(task.runInBackground ? 'pages.aiAgent.tasks.service' : 'pages.aiAgent.tasks.command'),
-            deviceId: task.deviceId, state: task.state, updatedAt: task.updatedAt, reference: task.taskId,
+            deviceId: task.deviceId, state: task.state, updatedAt: task.updatedAt, command: commandText(task, tools),
             result: task.result, truncated: task.resultTruncated, supportsCancel: connected,
             runningSince: task.runInBackground && task.state === 'running' ? task.dispatchedAt ?? null : null })),
         ...providers.map(task => ({ kind: 'provider' as const, id: task.taskId, name: task.toolName,
-            deviceId: task.deviceId, state: task.state, updatedAt: task.updatedAt, reference: task.taskId,
+            deviceId: task.deviceId, state: task.state, updatedAt: task.updatedAt, command: null,
             result: tools.find(tool => tool.callId === task.callId)?.output ?? null,
             truncated: false, supportsCancel: canCancelProvider && task.supportsCancel, runningSince: null })),
     ].sort((a, b) => {
@@ -67,7 +68,7 @@ export function AgentBackgroundTasks({ open, onOpenChange, commands, providers, 
                         <Badge variant="outline">{t(`pages.aiAgent.backgroundState.${task.state}`)}</Badge>
                     </div>
                     {task.deviceId && <p className="break-all text-xs text-muted-foreground">{task.deviceId}</p>}
-                    <p className="break-all text-xs text-muted-foreground">{task.reference}</p>
+                    {task.command && <p className="whitespace-pre-wrap break-all rounded bg-muted px-2 py-1 font-mono text-xs">{task.command}</p>}
                     <p className="text-xs text-muted-foreground">{task.runningSince
                         ? <AgentRunDuration since={task.runningSince} />
                         : t('pages.aiAgent.backgroundUpdated', { time: formatLocalTime(task.updatedAt) })}</p>
