@@ -2048,6 +2048,14 @@ impl PersistedAgentSession {
         }
     }
 
+    /// A scheduled conversation run's main turn: it may list and end only
+    /// the task it runs for, and never schedules a new one.
+    pub fn scheduled_self_management(&self) -> bool {
+        self.agent_role.is_main()
+            && self.trigger_origin == TriggerOrigin::ScheduledContinuation
+            && self.scheduled_request.is_some()
+    }
+
     /// The main conversation, or a subagent with the owner data it was given.
     pub fn uses_owner_agent_data(&self) -> bool {
         self.agent_role.is_main() || self.agent_data.is_some()

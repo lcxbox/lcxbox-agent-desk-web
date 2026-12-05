@@ -42,12 +42,14 @@ pub async fn handle(
         if let Request::ResumeTask {
             schedule_id,
             expected_revision,
-        } = request
+        } = &request
         {
+            let (schedule_id, expected_revision) = (schedule_id.clone(), *expected_revision);
             let db = db.clone();
             return actix_web::rt::spawn(async move {
                 let store = ScheduleStore::new(db.clone());
                 let current = store.read(owner, &schedule_id).await?;
+                desk_agent_data_store::schedule::periodic_resume_allows(&current, &request)?;
                 if public_target(&db, owner, &current.target_device_id)
                     .await?
                     .is_none()
@@ -71,42 +73,45 @@ pub async fn handle(
         manage(db, owner, request).await
     }
     .await;
-    reply(
-        actor,
-        model,
-        result.map_err(|error| match error {
-            ScheduleStoreError::NotFound => (
-                DeskErrorCode::PERMISSION_ERROR,
-                "task not found or not accessible",
-            )
-                .into(),
-            ScheduleStoreError::Invalid | ScheduleStoreError::ToolInput(_) => (
-                DeskErrorCode::INVALID_PARAMS,
-                "invalid task management request",
-            )
-                .into(),
-            ScheduleStoreError::Conflict => (
-                DeskErrorCode::PRECONDITION_FAILED,
-                "task changed; refresh before retrying",
-            )
-                .into(),
-            ScheduleStoreError::BudgetExceeded => {
-                (DeskErrorCode::PRECONDITION_FAILED, "task budget exceeded").into()
-            }
-            ScheduleStoreError::ExceedsSessionRetention { max_delay_seconds } => {
-                ScheduleManagementFailure::exceeds_session_retention(max_delay_seconds)
-            }
-            ScheduleStoreError::CredentialInPrompt => (
-                DeskErrorCode::INVALID_PARAMS,
-                "task prompt must not contain secrets or credentials",
-            )
-                .into(),
-            ScheduleStoreError::Backend(_) => {
-                (DeskErrorCode::SYSTEM_ERROR, "task management unavailable").into()
-            }
-        }),
-    )
-    .await
+    reply(actor, model, result.map_err(failure)).await
+}
+
+/// The owner-facing failure of a management error.
+fn failure(error: ScheduleStoreError) -> ScheduleManagementFailure {
+    match error {
+        ScheduleStoreError::NotFound => (
+            DeskErrorCode::PERMISSION_ERROR,
+            "task not found or not accessible",
+        )
+            .into(),
+        ScheduleStoreError::Invalid | ScheduleStoreError::ToolInput(_) => (
+            DeskErrorCode::INVALID_PARAMS,
+            "invalid task management request",
+        )
+            .into(),
+        ScheduleStoreError::Conflict => (
+            DeskErrorCode::PRECONDITION_FAILED,
+            "task changed; refresh before retrying",
+        )
+            .into(),
+        ScheduleStoreError::BudgetExceeded => {
+            (DeskErrorCode::PRECONDITION_FAILED, "task budget exceeded").into()
+        }
+        ScheduleStoreError::ExceedsSessionRetention { max_delay_seconds } => {
+            ScheduleManagementFailure::exceeds_session_retention(max_delay_seconds)
+        }
+        ScheduleStoreError::CredentialInPrompt => (
+            DeskErrorCode::INVALID_PARAMS,
+            "task prompt must not contain secrets or credentials",
+        )
+            .into(),
+        ScheduleStoreError::Backend(_) => {
+            (DeskErrorCode::SYSTEM_ERROR, "task management unavailable").into()
+        }
+        ScheduleStoreError::PeriodicResumeFixed => {
+            ScheduleManagementFailure::periodic_resume_fixed()
+        }
+    }
 }
 
 // Keep the dispatch state out of callers' futures and construction frames.
@@ -126,6 +131,10 @@ async fn manage_inner(
     request: Request,
 ) -> Result<Response, ScheduleStoreError> {
     let store = ScheduleStore::new(db.clone());
+    if let Some(schedule_id) = desk_agent_data_store::schedule::periodic_fixed_target(&request) {
+        let task = desk_diagnose_core::future::boxed(|| store.read(owner, schedule_id)).await?;
+        desk_agent_data_store::schedule::periodic_resume_allows(&task, &request)?;
+    }
     let row = match request {
         Request::ResumeTask { .. } => {
             return Err(ScheduleStoreError::Conflict);
@@ -704,6 +713,88 @@ mod tests {
             .await,
             Err(ScheduleStoreError::NotFound)
         ));
+    }
+
+    /// A periodic conversation timer refuses every owner change except
+    /// cancelling its current run and deletion, with the fixed failure.
+    #[tokio::test]
+    async fn a_periodic_resume_only_cancels_its_run_or_is_deleted() {
+        use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let (_, created) =
+            crate::schedule_store::tests::enabled_fresh_task_on(db.clone(), None, 1, None).await;
+        let mut task = created.clone().into_active_model();
+        task.kind = Set("conversation_resume".into());
+        task.spec_json = Set(serde_json::json!({"schema_version": 1,
+            "rule": {"kind": "interval", "every_seconds": 600,
+                "anchor_at": "2026-12-01T00:00:00Z"},
+            "until": {"max_runs": 4, "end_at": "2099-01-01T00:00:00Z"}})
+        .to_string());
+        let task = task.update(&db).await.unwrap();
+        let id = || task.schedule_id.clone();
+        let revision = task.revision;
+        for request in [
+            Request::Rename {
+                schedule_id: id(),
+                expected_revision: revision,
+                title: "Renamed".into(),
+            },
+            Request::SetFailureThreshold {
+                schedule_id: id(),
+                expected_revision: revision,
+                failure_threshold: 5,
+            },
+            Request::ChangePrompt {
+                schedule_id: id(),
+                expected_revision: revision,
+                prompt: "Another prompt".into(),
+            },
+            Request::ChangeTime {
+                schedule_id: id(),
+                expected_revision: revision,
+                spec: serde_json::from_str(&task.spec_json).unwrap(),
+                time_confirmation: None,
+            },
+            Request::Pause {
+                schedule_id: id(),
+                expected_revision: revision,
+            },
+        ] {
+            let error = manage(&db, 1, request).await.unwrap_err();
+            assert!(matches!(error, ScheduleStoreError::PeriodicResumeFixed));
+            assert_eq!(
+                failure(error),
+                ScheduleManagementFailure::periodic_resume_fixed()
+            );
+        }
+        assert_eq!(
+            ScheduleManagementFailure::periodic_resume_fixed().code,
+            DeskErrorCode::PRECONDITION_FAILED
+        );
+        assert_eq!(
+            row::Entity::find_by_id(task.id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap(),
+            task
+        );
+        let deleted = manage(
+            &db,
+            1,
+            Request::Delete {
+                schedule_id: id(),
+                expected_revision: revision,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(deleted).unwrap()["task"]["status"],
+            "deleted"
+        );
     }
 
     #[tokio::test]

@@ -32,6 +32,19 @@ pub async fn manage_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     observation: &ToolObservation,
 ) -> Result<(String, Box<PersistedAgentSession>), ScheduleStoreError> {
     let target = lock_target(txn, owner, session, &action).await?;
+    // A scheduled run manages its task only while it holds the
+    // conversation: running, not cancelled, unsettled, both leases live.
+    // The session lock below confirms the caller is that run's turn.
+    let own_run = session
+        .scheduled_request
+        .as_ref()
+        .filter(|_| session.scheduled_self_management())
+        .map(|binding| binding.run_id.as_str());
+    if own_run.is_some() {
+        super::resume_admission::lock_action_session(host, txn, &session.conversation_id)
+            .await?
+            .ok_or(ScheduleStoreError::Conflict)?;
+    }
     let (row, parent_index, now) = lock_tool_call_on(host, txn, session, call).await?;
     let parent = session.conversation[parent_index]
         .data_envelope
@@ -91,6 +104,7 @@ pub async fn manage_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
                 target,
                 expected_revision,
                 now,
+                own_run,
                 observation,
                 &parent.allowed_destinations,
             )

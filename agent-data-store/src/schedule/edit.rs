@@ -7,7 +7,9 @@ use super::{
     task::read,
 };
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
-use desk_agent_protocol::schedule::ScheduleSpec;
+use desk_agent_protocol::schedule::{
+    ScheduleSpec, management::ScheduleManagementRequest as ManagementRequest,
+};
 use desk_diagnose_core::schedule::{normalize, validate_publication};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
 
@@ -345,12 +347,129 @@ pub async fn edit_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     Ok(result)
 }
 
+/// The task an owner request changes beyond cancelling its current run or
+/// deleting it; read-only requests and those naming no task have none.
+pub fn periodic_fixed_target(request: &ManagementRequest) -> Option<&str> {
+    use ManagementRequest as R;
+    match request {
+        R::DecideRunDirectory { schedule_id, .. }
+        | R::RevokeRunDirectory { schedule_id, .. }
+        | R::DisposeRunOutcome { schedule_id, .. }
+        | R::AcknowledgeRunOutcome { schedule_id, .. }
+        | R::ResumeTask { schedule_id, .. }
+        | R::RunTaskNow { schedule_id, .. }
+        | R::DecideScheduleProposal { schedule_id, .. }
+        | R::Rename { schedule_id, .. }
+        | R::SetFailureThreshold { schedule_id, .. }
+        | R::ChangePrompt { schedule_id, .. }
+        | R::ChangeTime { schedule_id, .. }
+        | R::Pause { schedule_id, .. } => Some(schedule_id),
+        R::ListResumeSources { .. }
+        | R::ConvertTime { .. }
+        | R::Search { .. }
+        | R::List { .. }
+        | R::Get { .. }
+        | R::CancelTaskRun { .. }
+        | R::ListRuns { .. }
+        | R::CreateTask { .. }
+        | R::Delete { .. } => None,
+    }
+}
+
+/// A periodic conversation timer is fixed once created: the owner can only
+/// cancel its current run or delete it. `task` is the task the request's
+/// [`periodic_fixed_target`] names, read before its store function runs.
+pub fn periodic_resume_allows(
+    task: &entity::Model,
+    request: &ManagementRequest,
+) -> Result<(), ScheduleStoreError> {
+    if periodic_fixed_target(request).is_some() && super::settlement::periodic_spec(task)?.is_some()
+    {
+        return Err(ScheduleStoreError::PeriodicResumeFixed);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::entity_table::EntityTableExt;
     use crate::schedule::test_host::Recorder;
     use sea_orm::{Database, Schema};
+
+    /// A periodic conversation timer refuses every owner change except
+    /// cancelling its current run and deletion; a one-time timer and
+    /// read-only requests pass.
+    #[tokio::test]
+    async fn a_periodic_resume_accepts_only_run_cancellation_and_deletion() {
+        use ManagementRequest as R;
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        crate::schedule::test_host::continuation_rows(&db, "running", None, false, None).await;
+        let mut task = entity::Entity::find().one(&db).await.unwrap().unwrap();
+        task.spec_json = serde_json::json!({"schema_version":1,
+            "rule":{"kind":"once","at":"2026-12-01T00:00:00Z"}})
+        .to_string();
+        let id = || "task".to_owned();
+        let edits = [
+            R::Rename {
+                schedule_id: id(),
+                expected_revision: 2,
+                title: "t".into(),
+            },
+            R::SetFailureThreshold {
+                schedule_id: id(),
+                expected_revision: 2,
+                failure_threshold: 2,
+            },
+            R::ChangePrompt {
+                schedule_id: id(),
+                expected_revision: 2,
+                prompt: "p".into(),
+            },
+            R::ChangeTime {
+                schedule_id: id(),
+                expected_revision: 2,
+                spec: serde_json::from_str(&task.spec_json).unwrap(),
+                time_confirmation: None,
+            },
+            R::Pause {
+                schedule_id: id(),
+                expected_revision: 2,
+            },
+            R::ResumeTask {
+                schedule_id: id(),
+                expected_revision: 2,
+            },
+        ];
+        let kept = [
+            R::CancelTaskRun {
+                run_id: "run".into(),
+            },
+            R::Delete {
+                schedule_id: id(),
+                expected_revision: 2,
+            },
+            R::Get { schedule_id: id() },
+        ];
+        for request in edits.iter().chain(&kept) {
+            assert!(periodic_resume_allows(&task, request).is_ok());
+        }
+        task.spec_json = serde_json::json!({"schema_version":1,
+            "rule":{"kind":"interval","every_seconds":600,"anchor_at":"2026-12-01T00:00:00Z"},
+            "until":{"max_runs":3,"end_at":"2026-12-02T00:00:00Z"}})
+        .to_string();
+        for request in &edits {
+            assert_eq!(periodic_fixed_target(request), Some("task"));
+            assert!(matches!(
+                periodic_resume_allows(&task, request),
+                Err(ScheduleStoreError::PeriodicResumeFixed)
+            ));
+        }
+        for request in &kept {
+            assert_eq!(periodic_fixed_target(request), None);
+            assert!(periodic_resume_allows(&task, request).is_ok());
+        }
+    }
 
     #[tokio::test]
     async fn a_prompt_change_carrying_a_secret_or_credential_is_refused() {
