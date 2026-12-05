@@ -43,6 +43,7 @@ mod scan;
 mod search;
 pub mod session;
 mod settlement;
+mod stopped_continuation;
 mod task;
 #[cfg(test)]
 pub(crate) mod test_host;
@@ -60,7 +61,8 @@ pub use budget::{
 };
 pub use cancellation::{expired_pending, record_run_cancellation_on};
 pub use candidates::{
-    continuation_candidates, expired_continuation_candidates, fresh_task_candidates,
+    continuation_candidates, due_resume_candidate_on, due_resume_tasks_on,
+    expired_continuation_candidates, fresh_task_candidates,
 };
 pub use continuation_wait::{cancel_continuation_wait_on, lock_approval_on};
 pub use create::create_task_on;
@@ -115,6 +117,9 @@ pub use scan::{
 pub use search::search;
 pub use settlement::{
     Settlement, expire_pending_on, open_settlement_scope, settle_on, started_runs_on,
+};
+pub use stopped_continuation::{
+    cancel_stopped_run_on, lock_stopped_task_on, settle_stopped_continuation_on,
 };
 pub use task::{list, pause_on, read};
 

@@ -115,6 +115,14 @@ impl ScheduleStore {
             .ok_or(ScheduleStoreError::NotFound)?;
         let session = PersistedAgentSession::decode_json(&row.state_json)
             .map_err(|_| ScheduleStoreError::Invalid)?;
+        // A main stop released the run; it settles without a turn result.
+        if session
+            .scheduled_request
+            .as_ref()
+            .is_none_or(|binding| binding.run_id != run_id)
+        {
+            return self.settle_stopped_continuation(run_id).await;
+        }
         let Some(result) = committed_result(&work, &session) else {
             return Ok(None);
         };
@@ -131,6 +139,21 @@ impl ScheduleStore {
         )
         .await
         .map(Some)
+    }
+
+    async fn settle_stopped_continuation(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<run::Model>, ScheduleStoreError> {
+        let txn = crate::db::begin_write(&self.db, crate::entity::agent_schedule::Entity).await?;
+        let settled = desk_agent_data_store::schedule::settle_stopped_continuation_on(
+            &super::SignalScheduleHost,
+            &txn,
+            run_id,
+        )
+        .await?;
+        txn.commit().await?;
+        Ok(settled)
     }
 
     async fn record_committed_continuation(

@@ -534,6 +534,33 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
             .is_some())
     }
 
+    async fn withdraw_unsent_on(
+        &self,
+        txn: &DatabaseTransaction,
+        conversation: &str,
+        turn: &str,
+        now_ms: i64,
+    ) -> Result<(), DbErr> {
+        let now = u64::try_from(now_ms).map_err(|_| DbErr::Custom("invalid clock".into()))?;
+        for work in agent_action_item::Entity::find()
+            .filter(agent_action_item::Column::ConversationId.eq(conversation))
+            .filter(agent_action_item::Column::TurnId.eq(turn))
+            .filter(
+                agent_action_item::Column::Status
+                    .eq(crate::capability_grant_store::CAPABILITY_WORK_PREPARED),
+            )
+            .filter(agent_action_item::Column::CancelRequestedAt.is_not_null())
+            .all(txn)
+            .await?
+        {
+            crate::capability_grant_store::scheduled_recovery::prepared::withdraw_on(
+                txn, &work, now,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn close_wait_decision(
         &self,
         txn: &DatabaseTransaction,
@@ -764,6 +791,9 @@ fn action_query(conversation: &str, filter: ActionFilter<'_>) -> Select<agent_ac
     }
     if filter.not_cancel_requested {
         query = query.filter(agent_action_item::Column::CancelRequestedAt.is_null());
+    }
+    if let Some(turn) = filter.turn {
+        query = query.filter(agent_action_item::Column::TurnId.eq(turn));
     }
     query
 }

@@ -20,6 +20,7 @@ pub(crate) enum Call {
     FindId(i64, OrgMode),
     Touch(TouchColumn, Guard),
     Write(Guard, Patch),
+    Withdraw(String, String),
 }
 
 /// Owned copies of the guard and patch a rule passed.
@@ -77,6 +78,7 @@ impl Recorder {
             .iter()
             .enumerate()
             .filter(|(_, class)| filter.exclude != Some(**class))
+            .filter(|_| filter.turn.is_none_or(|turn| turn == "turn"))
             .map(|(index, class)| super::session::ActionView {
                 raw: (),
                 id: index as i64 + 1,
@@ -404,6 +406,19 @@ impl ScheduleHostStores<DatabaseConnection> for Recorder {
     }
     async fn has_open_actions(&self, _: &DatabaseConnection, _: &str) -> Result<bool, DbErr> {
         Ok(false)
+    }
+    async fn withdraw_unsent_on(
+        &self,
+        _: &DatabaseConnection,
+        conversation: &str,
+        turn: &str,
+        _: i64,
+    ) -> Result<(), DbErr> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(Call::Withdraw(conversation.into(), turn.into()));
+        Ok(())
     }
     async fn close_wait_decision(
         &self,

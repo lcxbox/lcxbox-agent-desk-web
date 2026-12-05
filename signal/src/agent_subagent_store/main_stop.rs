@@ -441,6 +441,23 @@ async fn stop_native_parent_on(
     if !stop_planning {
         return Ok(parent.control_revision);
     }
+    // A scheduled run bound to the conversation ends with the stop: its
+    // task is locked before the session row is written.
+    let bound_run = match &parent.scheduled_request {
+        Some(binding) => {
+            let history = desk_diagnose_core::future::boxed(|| {
+                desk_agent_data_store::schedule::lock_stopped_task_on(
+                    &crate::schedule_store::SignalScheduleHost,
+                    txn,
+                    &binding.run_id,
+                )
+            })
+            .await
+            .map_err(schedule_error)?;
+            Some((binding.run_id.clone(), history))
+        }
+        None => None,
+    };
     effects
         .cancel_request_ids
         .extend(parent.current_request_id.iter().cloned());
@@ -471,6 +488,10 @@ async fn stop_native_parent_on(
     let mut stopped = Box::new(parent.clone());
     desk_diagnose_core::session::stop::stop_main_session(&mut stopped, &now.to_rfc3339())
         .map_err(|_| invalid())?;
+    if bound_run.is_some() {
+        desk_diagnose_core::ai_agent::scheduled_retrieval::restore_owner_retrieval(&mut stopped)
+            .map_err(|_| invalid())?;
+    }
     desk_diagnose_core::future::boxed(|| async {
         crate::decision_resume::withdraw_on(txn, parent, &stopped).await
     })
@@ -508,7 +529,26 @@ async fn stop_native_parent_on(
     if changed.rows_affected != 1 {
         return Err(invalid());
     }
+    if let Some((run_id, history)) = bound_run {
+        desk_diagnose_core::future::boxed(|| {
+            desk_agent_data_store::schedule::cancel_stopped_run_on(
+                &crate::schedule_store::SignalScheduleHost,
+                txn,
+                history.as_deref(),
+                &run_id,
+            )
+        })
+        .await
+        .map_err(schedule_error)?;
+    }
     Ok(stopped.control_revision)
+}
+
+fn schedule_error(error: desk_agent_data_store::schedule::ScheduleStoreError) -> DbErr {
+    match error {
+        desk_agent_data_store::schedule::ScheduleStoreError::Backend(error) => error,
+        _ => invalid(),
+    }
 }
 
 fn validate(control: &AiAgentStopControl) -> Result<(), DbErr> {

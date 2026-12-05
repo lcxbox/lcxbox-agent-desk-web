@@ -66,6 +66,26 @@ async fn claimed_fixture_for_goal(
     now: sea_orm::prelude::DateTimeUtc,
     model_binding: Option<&desk_diagnose_core::goal::GoalModelBinding>,
 ) -> ClaimedGoalSlice {
+    let session = queued_goal_session(db, &goal, now).await;
+    claim_slice(
+        db,
+        &params(&session, "random-first-turn", now),
+        &goal.goal_id,
+        Some(goal.state_version),
+        "coordinator-a",
+        model_binding,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+/// The conversation of a queued goal, with the owner input it plans.
+async fn queued_goal_session(
+    db: &DatabaseConnection,
+    goal: &GoalRun,
+    now: sea_orm::prelude::DateTimeUtc,
+) -> PersistedAgentSession {
     let cid = &goal.conversation_id;
     seed_session(db, cid).await;
     let mut session = read_session(db, cid).await;
@@ -84,7 +104,7 @@ async fn claimed_fixture_for_goal(
         .unwrap(),
     );
     store_fixture(db, &session).await;
-    insert(db, &goal).await;
+    insert(db, goal).await;
     let txn = crate::db::begin_write(db, agent_session::Entity)
         .await
         .unwrap();
@@ -94,7 +114,7 @@ async fn claimed_fixture_for_goal(
         &mut session,
         requirement,
         None,
-        Some(&goal),
+        Some(goal),
         now.timestamp_millis(),
         Default::default(),
     )
@@ -102,17 +122,7 @@ async fn claimed_fixture_for_goal(
     .unwrap();
     txn.commit().await.unwrap();
     store_fixture(db, &session).await;
-    claim_slice(
-        db,
-        &params(&session, "random-first-turn", now),
-        &goal.goal_id,
-        Some(goal.state_version),
-        "coordinator-a",
-        model_binding,
-    )
-    .await
-    .unwrap()
-    .unwrap()
+    session
 }
 
 async fn deliver_fixture(
@@ -1706,4 +1716,46 @@ async fn directed_goal_reply_proposes_a_revision_and_requires_the_owner_decision
             assert_eq!(latest.goal_text, original.goal_text);
         }
     }
+}
+
+/// A scheduled run's binding holds the conversation from the goal's next
+/// segment until the run settles; the segment is claimed after the release.
+#[tokio::test]
+async fn a_goal_segment_waits_for_the_release_of_a_scheduled_binding() {
+    let db = db().await;
+    let now = desk_agent_data_store::datetime::utc_now();
+    let goal = goal("bound-goal", now.timestamp_millis() as u64 - 1_000);
+    let mut session = queued_goal_session(&db, &goal, now).await;
+    let owner = (session.trigger_origin, session.current_request_id.clone());
+    session.trigger_origin = TriggerOrigin::ScheduledContinuation;
+    session.current_request_id = Some("run".into());
+    session.scheduled_request = Some(Box::new(
+        desk_diagnose_core::ai_agent::scheduled_retrieval::ScheduledRequestBinding {
+            schedule_id: "schedule".into(),
+            run_id: "run".into(),
+            execution_target: goal.execution_target.clone(),
+            original_read_context: None,
+            recorded_at_unix_ms: 1,
+        },
+    ));
+    store_fixture(&db, &session).await;
+    let params = params(&session, "segment-turn", now);
+    let claim = || {
+        claim_slice(
+            &db,
+            &params,
+            &goal.goal_id,
+            Some(goal.state_version),
+            "coordinator-a",
+            None,
+        )
+    };
+    assert!(claim().await.unwrap().is_none());
+    session.scheduled_request = None;
+    (session.trigger_origin, session.current_request_id) = owner;
+    store_fixture(&db, &session).await;
+    let claimed = claim().await.unwrap().unwrap();
+    assert_eq!(claimed.goal.state, GoalState::Running);
+    assert_eq!(claimed.session.input_revision, session.input_revision);
+    assert_eq!(claimed.session.control_revision, session.control_revision);
 }

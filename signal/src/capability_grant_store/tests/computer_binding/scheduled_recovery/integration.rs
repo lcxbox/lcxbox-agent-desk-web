@@ -561,6 +561,118 @@ async fn scheduled_prepared_recovery_releases_only_unused_reservation_atomically
     );
 }
 
+/// A main stop releases the binding of the conversation's scheduled run and
+/// records its cancellation. A waiting run settles in the stop; a running
+/// run settles once its lease lapsed. Either way the unsent action of its
+/// turn is withdrawn with its reservation, and the stopped conversation is
+/// not written again.
+#[tokio::test]
+async fn a_main_stop_ends_the_bound_run_and_withdraws_its_unsent_action() {
+    for waiting in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Fixture::new_at_stage(
+            file_db(&dir.path().join("stopped.db")).await,
+            "1",
+            true,
+            true,
+        )
+        .await;
+        let store = ScheduleStore::new(f.store.db.clone());
+        let original = run(&f).await;
+        if waiting {
+            let mut work: agent_schedule_run::ActiveModel = original.clone().into();
+            work.status = Set("awaiting_permission".into());
+            work.lease_deadline = Set(None);
+            work.update(&f.store.db).await.unwrap();
+        }
+        let bound = PersistedAgentSession::decode_json(&session(&f).await.state_json).unwrap();
+        assert!(bound.scheduled_request.is_some());
+        let outcome = crate::agent_subagent_store::SubAgentStore::new(f.store.db.clone())
+            .stop_for_owner(
+                "run-1",
+                "1",
+                "device-1",
+                &desk_agent_protocol::ai_agent::subagent::AiAgentStopControl {
+                    client_request_id: "stop-scheduled".into(),
+                    expected_input_revision: bound.input_revision,
+                    expected_control_revision: bound.control_revision,
+                    subagent_choice: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(outcome.cancel_request_ids.contains(&original.run_id));
+        let stopped_row = session(&f).await;
+        let stopped = PersistedAgentSession::decode_json(&stopped_row.state_json).unwrap();
+        assert!(stopped.main_stopped && stopped.stopped_at.is_some());
+        assert!(stopped.scheduled_request.is_none());
+        let unsent = || async {
+            (
+                agent_action_item::Entity::find()
+                    .one(&f.store.db)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                agent_grant_reservation::Entity::find()
+                    .one(&f.store.db)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                agent_capability_grant::Entity::find()
+                    .one(&f.store.db)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+            )
+        };
+        if !waiting {
+            // The executor's lease is live: the run keeps running with the
+            // cancellation recorded, and recovery leaves it alone.
+            let cancelled = run(&f).await;
+            assert_eq!(cancelled.status, "running");
+            assert!(cancelled.cancel_requested_at.is_some());
+            let (work, reservation, _) = unsent().await;
+            assert_eq!(work.status, CAPABILITY_WORK_PREPARED);
+            assert!(work.cancel_requested_at.is_some());
+            assert_eq!(reservation.state, RESERVATION_STATUS_RESERVED);
+            assert!(
+                store
+                    .recover_committed_continuation(1, &original.run_id)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(run(&f).await, cancelled);
+            let mut work: agent_schedule_run::ActiveModel = cancelled.into();
+            work.lease_deadline = Set(Some(store.database_time().await.unwrap() - 1));
+            work.update(&f.store.db).await.unwrap();
+            let settled = store
+                .recover_committed_continuation(1, &original.run_id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(settled.status, "cancelled");
+        }
+        let settled = run(&f).await;
+        assert_eq!(settled.status, "cancelled");
+        assert!(settled.failure_accounted);
+        assert_eq!(settled.error_kind.as_deref(), Some("cancelled"));
+        assert!(
+            store
+                .read(1, &original.schedule_id)
+                .await
+                .unwrap()
+                .active_run_id
+                .is_none()
+        );
+        let (work, reservation, grant) = unsent().await;
+        assert_eq!(work.status, CAPABILITY_WORK_SUPERSEDED);
+        assert_eq!(reservation.state, RESERVATION_STATUS_RELEASED);
+        assert_eq!(grant.remaining_uses, 1);
+        assert_eq!(session(&f).await, stopped_row);
+    }
+}
+
 #[tokio::test]
 async fn unbound_dispatch_intent_pauses_without_refund_or_redispatch() {
     for intent_only in [true, false] {
