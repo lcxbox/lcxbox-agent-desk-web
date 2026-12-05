@@ -2122,6 +2122,11 @@ export type BackgroundTaskDto = {
     */
     deviceId: string;
     /**
+     * @description The display name of the owner\'s device; absent when the host does not\nknow it.
+     * @type string,null
+    */
+    deviceName?: string | null;
+    /**
      * @type string
     */
     effect: CapabilityEffect;
@@ -2221,9 +2226,19 @@ export type CommandTaskDto = {
     */
     callId: string;
     /**
+     * @description The command line the task was started with, as the owner saw it:\nowner secrets stay their `<secret:REF>` placeholders. Empty when the\nhost no longer keeps the command\'s dispatch record.
+     * @type string
+    */
+    command: string;
+    /**
      * @type string
     */
     deviceId: string;
+    /**
+     * @description The display name of the owner\'s device; absent when the host does not\nknow it, such as while the device is offline or after it was removed.
+     * @type string,null
+    */
+    deviceName?: string | null;
     /**
      * @description When the command was dispatched to its device. It does not claim the\ndevice has started it.
      * @type string,null
@@ -14104,6 +14119,11 @@ export type RestResponseBackgroundTaskDto = {
          * @type string
         */
         deviceId: string;
+        /**
+         * @description The display name of the owner\'s device; absent when the host does not\nknow it.
+         * @type string,null
+        */
+        deviceName?: string | null;
         /**
          * @type string
         */

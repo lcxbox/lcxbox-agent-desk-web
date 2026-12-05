@@ -2,18 +2,15 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest';
 import { AgentRunningCommands } from './agent-running-commands';
 import type { CommandTaskDto } from '@/services/types';
-import type { AiAgentToolActivity } from './use-ai-agent-chat';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({
     t: (key: string, values?: Record<string, string>) => values?.command ? `${key}:${values.command}` : key,
 }) }));
 const dispatchedAt = new Date(Date.now() - 65_000).toISOString();
-const command = (overrides: Partial<CommandTaskDto>): CommandTaskDto => ({ deviceId: 'device', taskId: 'command',
-    callId: 'call', executionGeneration: 'generation', state: 'running', updatedAt: dispatchedAt, result: null,
-    resultTruncated: false, runInBackground: false, dispatchedAt, ...overrides });
-const tool = (callId: string, commandLine: string): AiAgentToolActivity => ({ callId, name: 'exec_command',
-    status: 'returned', argumentsJson: JSON.stringify({ command: commandLine, shell: 'bash' }), output: null });
-const base = { tools: [], connected: true, cancelling: null, onCancel: vi.fn().mockResolvedValue(undefined) };
+const command = (overrides: Partial<CommandTaskDto>): CommandTaskDto => ({ deviceId: 'device', deviceName: 'build box',
+    taskId: 'command', callId: 'call', executionGeneration: 'generation', command: '', state: 'running',
+    updatedAt: dispatchedAt, result: null, resultTruncated: false, runInBackground: false, dispatchedAt, ...overrides });
+const base = { connected: true, cancelling: null, onCancel: vi.fn().mockResolvedValue(undefined) };
 
 describe('running commands in the conversation', () => {
     it('renders nothing without a running command', () => {
@@ -24,10 +21,10 @@ describe('running commands in the conversation', () => {
     it('lists background services and commands still running past their wait, each with its own stop', async () => {
         const onCancel = vi.fn().mockResolvedValue(undefined);
         render(<AgentRunningCommands {...base} onCancel={onCancel}
-            tools={[tool('service-call', 'npm run dev'), tool('long-call', 'cargo build')]}
             commands={[
-                command({ taskId: 'service', callId: 'service-call', executionGeneration: 'service-generation', runInBackground: true }),
-                command({ taskId: 'long', callId: 'long-call', executionGeneration: 'long-generation' }),
+                command({ taskId: 'service', callId: 'service-call', executionGeneration: 'service-generation',
+                    command: 'npm run dev', runInBackground: true }),
+                command({ taskId: 'long', callId: 'long-call', executionGeneration: 'long-generation', command: 'cargo build' }),
                 command({ taskId: 'done', callId: 'done-call', executionGeneration: 'done-generation', state: 'succeeded' }),
                 command({ taskId: 'stopping', callId: 'unknown-call', executionGeneration: 'stopping-generation',
                     runInBackground: true, state: 'cancel_requested' }),
@@ -35,11 +32,12 @@ describe('running commands in the conversation', () => {
         const list = screen.getByTestId('agent-running-commands');
         expect(within(list).getByText('npm run dev')).toBeTruthy();
         expect(within(list).getByText('cargo build')).toBeTruthy();
-        // Without its tool call the item falls back to its kind.
+        // Without a recorded command line the item falls back to its kind.
         expect(within(list).getByText('pages.aiAgent.tasks.service')).toBeTruthy();
         expect(within(list).getByText('pages.aiAgent.backgroundState.cancel_requested')).toBeTruthy();
         expect(within(list).getAllByText('pages.aiAgent.backgroundRunningFor')).toHaveLength(3);
         expect(within(list).queryByText('done')).toBeNull();
+        expect(within(list).queryByText('service')).toBeNull();
         const stops = within(list).getAllByRole('button', { name: /^pages\.aiAgent\.tasks\.stopCommand:/ });
         expect(stops.map(button => button.getAttribute('aria-label'))).toEqual([
             'pages.aiAgent.tasks.stopCommand:npm run dev', 'pages.aiAgent.tasks.stopCommand:cargo build',
@@ -63,7 +61,7 @@ describe('running commands in the conversation', () => {
 
     it('expands a long command line to its full text and collapses it again', () => {
         const line = 'python3 -m http.server 8000 --bind 127.0.0.1 --directory /srv/www/a/very/long/path';
-        render(<AgentRunningCommands {...base} tools={[tool('call', line)]} commands={[command({})]} />);
+        render(<AgentRunningCommands {...base} commands={[command({ command: line })]} />);
         const text = screen.getByRole('button', { name: line });
         expect(text).toHaveAttribute('aria-expanded', 'false');
         expect(text.className).toContain('truncate');
