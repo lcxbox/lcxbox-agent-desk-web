@@ -458,7 +458,18 @@ pub async fn get_ai_agent_session(
     }
     match snapshot {
         Some(snapshot) => {
-            let background_tasks = snapshot.background_tasks;
+            let mut background_tasks: Vec<BackgroundTaskDto> = snapshot
+                .background_tasks
+                .into_iter()
+                .map(Into::into)
+                .collect();
+            let mut command_tasks = command_tasks::list(crate::db::get_db(), &session_id).await?;
+            command_tasks::name_devices(
+                connection_map.get_ref(),
+                &mut background_tasks,
+                &mut command_tasks,
+            )
+            .await;
             let capability_grants = snapshot.capability_grants;
             let goal = snapshot.goal;
             let pending_goal_open_request = snapshot.pending_goal_open_request;
@@ -658,8 +669,8 @@ pub async fn get_ai_agent_session(
                 })?,
                 task_status_projection: snapshot.task_status_projection.map(Into::into),
                 permission_requests,
-                background_tasks: background_tasks.into_iter().map(Into::into).collect(),
-                command_tasks: command_tasks::list(crate::db::get_db(), &session_id).await?,
+                background_tasks,
+                command_tasks,
                 capability_grants: capability_grants.into_iter().map(Into::into).collect(),
                 evidence_counts: counts,
                 section_digests: std::collections::BTreeMap::new(),

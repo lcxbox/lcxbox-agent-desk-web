@@ -9,7 +9,8 @@ pub(super) async fn list(
     db: &crate::config::connection::DatabaseConnection,
     run: &str,
 ) -> Result<Vec<CommandTaskDto>, DeskSignalError> {
-    let mut result = Vec::new();
+    use crate::entity::agent_capability_dispatch_outbox as outbox;
+    let mut tasks = Vec::new();
     // Keep active tasks visible even when the conversation has extensive history.
     for active in [true, false] {
         let query = task::Entity::find().filter(task::Column::ConversationId.eq(run));
@@ -24,44 +25,82 @@ pub(super) async fn list(
             .limit(if active { 128 } else { 50 })
             .all(db)
             .await?;
-        for row in rows {
-            let disposition = row.disposition_json.as_deref().and_then(|value| {
-                serde_json::from_str::<desk_agent_protocol::edge_exec::EdgeExecDisposition>(value)
-                    .ok()
-            });
-            use desk_agent_protocol::edge_exec::EdgeExecDisposition;
-            let outcome = match disposition {
-                Some(EdgeExecDisposition::Executed { outcome }) => Some(outcome),
-                Some(
-                    EdgeExecDisposition::RejectedBeforeDispatch { error }
-                    | EdgeExecDisposition::DispatchFailedBeforeWorker { error }
-                    | EdgeExecDisposition::HostAtCapacity { error },
-                ) => Some(desk_agent_protocol::AgentOutcome::Err(error)),
-                _ => None,
-            };
-            let run_in_background = crate::agent_exec_store::run_mode(&row).is_background();
-            let dispatched_at = row.created_at.to_rfc3339();
-            result.push(
-                CommandTaskDto::project(
-                    row.target_device_id.clone(),
-                    row.exec_request_id,
-                    row.tool_call_id,
-                    row.execution_generation,
-                    if row.cancel_requested_at.is_some()
-                        && matches!(row.status.as_str(), "dispatching" | "running" | "unknown")
-                    {
-                        "cancel_requested"
-                    } else {
-                        &row.status
-                    },
-                    row.updated_at.to_rfc3339(),
-                    outcome,
-                )
-                .with_run(run_in_background, dispatched_at),
-            );
-        }
+        tasks.extend(rows);
+    }
+    // The command line is the canonical input recorded with the dispatch.
+    let mut commands: std::collections::HashMap<String, String> = outbox::Entity::find()
+        .filter(
+            outbox::Column::DispatchId
+                .is_in(tasks.iter().map(|row| row.execution_generation.clone())),
+        )
+        .all(db)
+        .await?
+        .into_iter()
+        .filter_map(|row| {
+            let payload = serde_json::from_str::<
+                crate::capability_grant_store::CapabilityDispatchPayload,
+            >(&row.payload_json)
+            .ok()?;
+            Some((
+                row.dispatch_id,
+                CommandTaskDto::command_line(&payload.canonical_input_json),
+            ))
+        })
+        .collect();
+    let mut result = Vec::with_capacity(tasks.len());
+    for row in tasks {
+        let disposition = row.disposition_json.as_deref().and_then(|value| {
+            serde_json::from_str::<desk_agent_protocol::edge_exec::EdgeExecDisposition>(value).ok()
+        });
+        use desk_agent_protocol::edge_exec::EdgeExecDisposition;
+        let outcome = match disposition {
+            Some(EdgeExecDisposition::Executed { outcome }) => Some(outcome),
+            Some(
+                EdgeExecDisposition::RejectedBeforeDispatch { error }
+                | EdgeExecDisposition::DispatchFailedBeforeWorker { error }
+                | EdgeExecDisposition::HostAtCapacity { error },
+            ) => Some(desk_agent_protocol::AgentOutcome::Err(error)),
+            _ => None,
+        };
+        let run_in_background = crate::agent_exec_store::run_mode(&row).is_background();
+        let dispatched_at = row.created_at.to_rfc3339();
+        let command = commands
+            .remove(&row.execution_generation)
+            .unwrap_or_default();
+        result.push(
+            CommandTaskDto::project(
+                row.target_device_id.clone(),
+                row.exec_request_id,
+                row.tool_call_id,
+                row.execution_generation,
+                if row.cancel_requested_at.is_some()
+                    && matches!(row.status.as_str(), "dispatching" | "running" | "unknown")
+                {
+                    "cancel_requested"
+                } else {
+                    &row.status
+                },
+                row.updated_at.to_rfc3339(),
+                outcome,
+            )
+            .with_run(command, run_in_background, dispatched_at),
+        );
     }
     Ok(result)
+}
+
+/// Name the devices of a snapshot's tasks while they are connected.
+pub(super) async fn name_devices(
+    connections: &SharedConnectionMap,
+    background_tasks: &mut [BackgroundTaskDto],
+    command_tasks: &mut [CommandTaskDto],
+) {
+    let registry = connections.read().await;
+    name_task_devices(background_tasks, command_tasks, |device| {
+        registry
+            .current_oss_server(device)
+            .and_then(|host| host.model.peer.display_name.clone())
+    });
 }
 
 /// The running background commands of the owner's conversations, subagents
@@ -184,9 +223,13 @@ mod tests {
         let db = crate::config::test_support::Database::connect("sqlite::memory:")
             .await
             .unwrap();
-        db.execute(&Schema::new(db.get_database_backend()).entity_table(task::Entity))
-            .await
-            .unwrap();
+        let schema = Schema::new(db.get_database_backend());
+        for statement in [
+            schema.entity_table(task::Entity),
+            schema.entity_table(crate::entity::agent_capability_dispatch_outbox::Entity),
+        ] {
+            db.execute(&statement).await.unwrap();
+        }
         let store = crate::agent_exec_store::SignalAgentExecStore::new(db.clone());
         store
             .create(
@@ -217,6 +260,133 @@ mod tests {
         assert_eq!(tasks[0].execution_generation, "generation-a");
         assert_eq!(tasks[0].device_id, "device-1");
         assert!(list(&db, "unrelated-run").await.unwrap().is_empty());
+    }
+
+    /// A command task carries the command line recorded with its dispatch,
+    /// owner secrets as their placeholders, and each task the name of its
+    /// device while connected.
+    #[actix_web::test]
+    async fn command_tasks_carry_the_recorded_command_and_the_device_name() {
+        use crate::entity::agent_capability_dispatch_outbox as outbox;
+        use desk_agent_protocol::{
+            capability_grant::CapabilityRiskTier, capability_provider::CapabilityEffect,
+        };
+        use sea_orm::{ActiveModelTrait, Set};
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        let now = desk_agent_data_store::datetime::utc_now();
+        let store = crate::agent_exec_store::SignalAgentExecStore::new(db.clone());
+        for (id, device) in [("service", "device-1"), ("gone", "device-2")] {
+            store
+                .create(
+                    id,
+                    &format!("{id}-generation"),
+                    "run",
+                    id,
+                    "host",
+                    device,
+                    now,
+                )
+                .await
+                .unwrap();
+        }
+        let command = r#"curl -H "Authorization: <secret:api-token>" https://example.test"#;
+        let canonical_input_json =
+            serde_json::json!({ "command": command, "shell": "bash" }).to_string();
+        let payload = crate::capability_grant_store::CapabilityDispatchPayload {
+            observed_authority:
+                desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority {
+                    target_session_id: None,
+                    envelope_ids: vec![],
+                    provider_id: "provider".into(),
+                    capability_id: "command".into(),
+                    tool_name: "exec_command".into(),
+                    tool_schema_version: 1,
+                    effect: CapabilityEffect::ExecuteCommand,
+                    risk_tier: CapabilityRiskTier::R2,
+                    canonical_input_sha256: "digest".into(),
+                    resources: vec![],
+                    operations: vec![],
+                    export_destinations: vec![],
+                },
+            command_origin: None,
+            command_receipt: None,
+            command_export: None,
+            command_snapshot_roots: Vec::new(),
+            dispatch_id: "service-generation".into(),
+            grant_id: "grant".into(),
+            reservation_id: "reservation".into(),
+            work_id: 1,
+            call_id: "service".into(),
+            generation: 1,
+            input_revision: 1,
+            input_watermark: 1,
+            canonical_input_json,
+            canonical_input_digest_sha256: "digest".into(),
+            provider_id: "provider".into(),
+            capability_id: "command".into(),
+            tool_name: "exec_command".into(),
+        };
+        outbox::ActiveModel {
+            dispatch_id: Set("service-generation".into()),
+            call_id: Set("service".into()),
+            work_id: Set(1),
+            reservation_id: Set("reservation".into()),
+            generation: Set(1),
+            state: Set("sending".into()),
+            payload_json: Set(serde_json::to_string(&payload).unwrap()),
+            payload_schema_version: Set(1),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let mut commands = list(&db, "run").await.unwrap();
+        let recorded = |commands: &[CommandTaskDto], id: &str| {
+            commands
+                .iter()
+                .find(|task| task.task_id == id)
+                .map(|task| (task.command.clone(), task.device_name.clone()))
+                .unwrap()
+        };
+        assert_eq!(recorded(&commands, "service").0, command);
+        // Without its dispatch record a command has no command line.
+        assert_eq!(recorded(&commands, "gone").0, "");
+
+        let connections = SharedConnectionMap::new_oss();
+        let mut host =
+            crate::command_policy::tests::owner_host("host", "device-1", &["bash"], None).await;
+        let mut model = host.model.as_ref().clone();
+        model.peer.display_name = Some("build box".into());
+        host.model = model.into();
+        connections.write().await.insert("host".into(), host);
+        let mut background = vec![BackgroundTaskDto {
+            device_id: "device-1".into(),
+            device_name: None,
+            task_id: "provider-task".into(),
+            call_id: "provider-call".into(),
+            provider_id: "browser".into(),
+            capability_id: "browser.wait".into(),
+            tool_name: "browser_wait_for".into(),
+            effect: CapabilityEffect::ReadExternal,
+            state: BackgroundTaskStateDto::Running,
+            progress_sequence: 0,
+            supports_cancel: true,
+            updated_at: now.to_rfc3339(),
+            terminal_at: None,
+        }];
+        name_devices(&connections, &mut background, &mut commands).await;
+        assert_eq!(background[0].device_name.as_deref(), Some("build box"));
+        assert_eq!(
+            recorded(&commands, "service").1.as_deref(),
+            Some("build box")
+        );
+        // A device that is not connected has no known name.
+        assert_eq!(recorded(&commands, "gone").1, None);
     }
 
     /// Only the owner's running background commands are listed, a subagent's

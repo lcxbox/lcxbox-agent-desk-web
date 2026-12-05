@@ -1085,7 +1085,7 @@ export function AiAgentWorkspace({
                     )}
                     </div>
                     {!subagents.selected && <AgentRunningCommands key={`running:${permissionHistoryKey}`} commands={chat.commandTasks}
-                        tools={chat.tools} connected={isConnected} cancelling={chat.taskCancelling} onCancel={chat.cancelTask} />}
+                        connected={isConnected} cancelling={chat.taskCancelling} onCancel={chat.cancelTask} />}
                     <form onSubmit={submit} className="agent-composer mx-auto w-full max-w-[840px] shrink-0 space-y-2 rounded-xl border bg-background p-3 shadow-sm">
 
 

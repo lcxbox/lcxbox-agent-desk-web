@@ -4,29 +4,15 @@ import { LoaderCircle } from 'lucide-react';
 import type { CommandTaskDto } from '@/services/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import type { AiAgentToolActivity } from './use-ai-agent-chat';
 import { AgentRunDuration } from './agent-run-duration';
-
-/** The command line a task was started with, from its tool call. */
-export function commandText(task: CommandTaskDto, tools: AiAgentToolActivity[]): string | null {
-    const call = tools.find(tool => tool.callId === task.callId);
-    if (!call) return null;
-    try {
-        const command = (JSON.parse(call.argumentsJson) as { command?: unknown }).command;
-        return typeof command === 'string' && command.trim() ? command : null;
-    } catch {
-        return null;
-    }
-}
 
 /**
  * The conversation's commands that are still running, background services and
  * commands still running past their wait alike, each stoppable on its own.
  * Renders nothing without any.
  */
-export function AgentRunningCommands({ commands, tools, connected, cancelling, onCancel }: {
+export function AgentRunningCommands({ commands, connected, cancelling, onCancel }: {
     commands: CommandTaskDto[];
-    tools: AiAgentToolActivity[];
     connected: boolean;
     cancelling: string | null;
     onCancel: (kind: 'command', id: string) => Promise<void>;
@@ -43,8 +29,8 @@ export function AgentRunningCommands({ commands, tools, connected, cancelling, o
     return <div className="mx-auto max-h-32 w-full max-w-[840px] shrink-0 space-y-1 overflow-y-auto" data-testid="agent-running-commands">
         {failed && <p role="alert" className="px-1 text-xs text-destructive">{t('pages.aiAgent.tasks.cancelFailed')}</p>}
         {running.map(task => {
-            const command = commandText(task, tools)
-                ?? t(task.runInBackground ? 'pages.aiAgent.tasks.service' : 'pages.aiAgent.tasks.command');
+            const command = task.command
+                || t(task.runInBackground ? 'pages.aiAgent.tasks.service' : 'pages.aiAgent.tasks.command');
             const open = expanded === task.executionGeneration;
             return <div key={task.executionGeneration} className={`flex min-w-0 gap-2 rounded-md border bg-background px-2 py-1 text-xs ${open ? 'items-start' : 'items-center'}`}>
                 <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? null : task.executionGeneration)}

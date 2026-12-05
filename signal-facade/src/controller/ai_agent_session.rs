@@ -1729,9 +1729,16 @@ pub enum BackgroundTaskStateDto {
 #[serde(rename_all = "camelCase")]
 pub struct CommandTaskDto {
     pub device_id: String,
+    /// The display name of the owner's device; absent when the host does not
+    /// know it, such as while the device is offline or after it was removed.
+    pub device_name: Option<String>,
     pub task_id: String,
     pub call_id: String,
     pub execution_generation: String,
+    /// The command line the task was started with, as the owner saw it:
+    /// owner secrets stay their `<secret:REF>` placeholders. Empty when the
+    /// host no longer keeps the command's dispatch record.
+    pub command: String,
     pub state: BackgroundTaskStateDto,
     pub updated_at: String,
     pub result: Option<String>,
@@ -1745,11 +1752,26 @@ pub struct CommandTaskDto {
 }
 
 impl CommandTaskDto {
-    /// Add the run mode and dispatch time recorded with the command.
-    pub fn with_run(mut self, run_in_background: bool, dispatched_at: String) -> Self {
+    /// Add the command line, run mode and dispatch time recorded with the
+    /// command.
+    pub fn with_run(
+        mut self,
+        command: String,
+        run_in_background: bool,
+        dispatched_at: String,
+    ) -> Self {
+        self.command = command;
         self.run_in_background = run_in_background;
         self.dispatched_at = Some(dispatched_at);
         self
+    }
+
+    /// The command line of a command's canonical input.
+    pub fn command_line(canonical_input_json: &str) -> String {
+        serde_json::from_str::<serde_json::Value>(canonical_input_json)
+            .ok()
+            .and_then(|input| input.get("command")?.as_str().map(str::to_owned))
+            .unwrap_or_default()
     }
 
     pub fn project(
@@ -1805,9 +1827,11 @@ impl CommandTaskDto {
         }
         Self {
             device_id,
+            device_name: None,
             task_id,
             call_id,
             execution_generation,
+            command: String::new(),
             state,
             updated_at,
             result,
@@ -1858,10 +1882,7 @@ impl BackgroundServiceDto {
     /// The command line of a command's canonical input, shortened to
     /// [`BACKGROUND_SERVICE_COMMAND_BYTES`] on a character boundary.
     pub fn command_summary(canonical_input_json: &str) -> String {
-        let command = serde_json::from_str::<serde_json::Value>(canonical_input_json)
-            .ok()
-            .and_then(|input| input.get("command")?.as_str().map(str::to_owned))
-            .unwrap_or_default();
+        let command = CommandTaskDto::command_line(canonical_input_json);
         if command.len() <= BACKGROUND_SERVICE_COMMAND_BYTES {
             return command;
         }
@@ -1905,6 +1926,9 @@ impl BackgroundServiceDto {
 #[serde(rename_all = "camelCase")]
 pub struct BackgroundTaskDto {
     pub device_id: String,
+    /// The display name of the owner's device; absent when the host does not
+    /// know it.
+    pub device_name: Option<String>,
     pub task_id: String,
     pub call_id: String,
     pub provider_id: String,
@@ -1946,6 +1970,7 @@ impl From<desk_diagnose_core::dynamic_run::BackgroundTaskRecord> for BackgroundT
         use desk_diagnose_core::dynamic_run::BackgroundTaskState;
         Self {
             device_id: record.device_id,
+            device_name: None,
             task_id: record.task.task_id,
             call_id: record.task.call_id,
             provider_id: record.task.provider_id,
@@ -1965,6 +1990,21 @@ impl From<desk_diagnose_core::dynamic_run::BackgroundTaskRecord> for BackgroundT
             updated_at: record.updated_at,
             terminal_at: record.terminal_at,
         }
+    }
+}
+
+/// Name the devices of a snapshot's background and command tasks with
+/// `name`, the host's display name for a device id.
+pub fn name_task_devices(
+    background_tasks: &mut [BackgroundTaskDto],
+    command_tasks: &mut [CommandTaskDto],
+    name: impl Fn(&str) -> Option<String>,
+) {
+    for task in background_tasks.iter_mut() {
+        task.device_name = name(&task.device_id);
+    }
+    for task in command_tasks.iter_mut() {
+        task.device_name = name(&task.device_id);
     }
 }
 
