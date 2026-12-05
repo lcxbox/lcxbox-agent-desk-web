@@ -22,15 +22,17 @@ const STEM_LEN: usize = 28;
 
 /// Give every call of `turn` an id that is neither in `issued` (the ids the
 /// session's conversation already holds) nor used by an earlier call of the
-/// same response. The rewrite is a function of `issued` and the response, so
+/// same response. A rewritten id also avoids every id the response sent, so a
+/// later call's original id stays its own. The rewrite is a function of `issued` and the response, so
 /// the same response for the same step always gets the same ids. Anthropic
 /// replay blocks carry the call ids too and are rewritten alongside.
 pub fn make_unique(turn: &mut ModelTurn, issued: &BTreeSet<String>) {
+    let sent: BTreeSet<String> = turn.tool_calls.iter().map(|call| call.id.clone()).collect();
     let mut taken: BTreeSet<String> = BTreeSet::new();
     let mut renamed = Vec::new();
     for (index, call) in turn.tool_calls.iter_mut().enumerate() {
         if issued.contains(&call.id) || taken.contains(&call.id) {
-            let fresh = fresh_id(&call.id, issued, &taken);
+            let fresh = fresh_id(&call.id, issued, &taken, &sent);
             renamed.push((index, std::mem::replace(&mut call.id, fresh.clone())));
             taken.insert(fresh);
         } else {
@@ -60,9 +62,14 @@ pub fn make_unique(turn: &mut ModelTurn, issued: &BTreeSet<String>) {
     }
 }
 
-/// The first `<stem>-r<n>` that no call holds, where the stem is the
-/// original id's leading id-safe characters.
-fn fresh_id(original: &str, issued: &BTreeSet<String>, taken: &BTreeSet<String>) -> String {
+/// The first `<stem>-r<n>` that no call holds or was sent with, where the stem
+/// is the original id's leading id-safe characters.
+fn fresh_id(
+    original: &str,
+    issued: &BTreeSet<String>,
+    taken: &BTreeSet<String>,
+    sent: &BTreeSet<String>,
+) -> String {
     let stem: String = original
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
@@ -71,7 +78,7 @@ fn fresh_id(original: &str, issued: &BTreeSet<String>, taken: &BTreeSet<String>)
     let stem = if stem.is_empty() { "call" } else { &stem };
     (1u32..)
         .map(|n| format!("{stem}-r{n}"))
-        .find(|id| !issued.contains(id) && !taken.contains(id))
+        .find(|id| !issued.contains(id) && !taken.contains(id) && !sent.contains(id))
         .expect("a session holds fewer than u32::MAX call ids")
 }
 
@@ -133,10 +140,13 @@ mod tests {
 
     #[test]
     fn a_repeat_within_one_response_is_rewritten() {
-        let mut t = turn(&["c1", "c1", "c1-r1", "c1"]);
+        let mut t = turn(&["c1", "c1", "c1-r1"]);
+        make_unique(&mut t, &issued(&[]));
+        assert_eq!(ids(&t), ["c1", "c1-r2", "c1-r1"]);
+        let mut t = turn(&["c1", "c1", "c1-r1", "c1", "c1-r1"]);
         make_unique(&mut t, &issued(&[]));
         let got = ids(&t);
-        assert_eq!(got, ["c1", "c1-r1", "c1-r1-r1", "c1-r2"]);
+        assert_eq!(got, ["c1", "c1-r2", "c1-r1", "c1-r3", "c1-r1-r1"]);
         assert_eq!(got.iter().collect::<BTreeSet<_>>().len(), got.len());
     }
 

@@ -280,6 +280,85 @@ async fn publication_gateway_keeps_the_exact_original_issue_proof() {
     crate::test_server::stop(&handle).await;
 }
 
+/// The production model entry gives a call that reuses an id the session
+/// already holds its own id before the turn reaches the agent loop.
+#[actix_web::test]
+async fn the_model_entry_rewrites_a_reused_call_id() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = actix_web::HttpServer::new(|| {
+        actix_web::App::new().route("/v1/chat/completions", actix_web::web::post().to(|| async {
+            let calls = serde_json::json!({"choices":[{"delta":{"tool_calls":[
+                {"index":0,"id":"call_1","type":"function","function":{"name":"read_system_info","arguments":"{}"}},
+                {"index":1,"id":"call_2","type":"function","function":{"name":"read_system_info","arguments":"{}"}}
+            ]}}]});
+            let done = serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}]});
+            actix_web::HttpResponse::Ok().content_type("text/event-stream").body(format!("data: {calls}\n\ndata: {done}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":5,\"completion_tokens\":2}}}}\n\ndata: [DONE]\n\n"))
+        }))
+    }).workers(1).listen(listener).unwrap().run();
+    let handle = server.handle();
+    actix_web::rt::spawn(server);
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    crate::ai_agent_gate::enable_test_host();
+    crate::model_provider::save(
+        &db,
+        crate::model_provider::ModelProviderConfig {
+            wire_protocol: Some(
+                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+            ),
+            model: Some("fake-model".into()),
+            base_url: Some(format!("http://{address}/v1")),
+            api_key: Some("fixture-key".into()),
+            max_context_bytes: Some(131_072),
+            runtime_max_output_tokens: 4096,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let config = crate::model_provider::load(&db).await.unwrap();
+    let model = MeteredModel {
+        fresh_task: None,
+        inner: SignalModelSeam::from_config(&config)
+            .unwrap()
+            .with_context_db(db.clone()),
+        db: db.clone(),
+        destination: config.destination_identity().unwrap(),
+        selected_source_tools: Default::default(),
+        export_authorization_id: "ordinary-export".into(),
+        permission_resume: false,
+        completed_compression_receipt: std::cell::RefCell::new(None),
+        model_call_ordinal: std::sync::atomic::AtomicU64::new(0),
+    };
+    let mut request = desk_diagnose_core::seam::ModelRequest::text_only(
+        vec![
+            desk_diagnose_core::model_message_labels::model_bound_user_message(
+                "input".into(),
+                "check the system".into(),
+                model.destination.clone(),
+            )
+            .unwrap(),
+        ],
+        desk_diagnose_core::prompt::ResponseFormatSpec::None,
+    );
+    request.context_conversation_id = Some("reused-call-id".into());
+    request.issued_call_ids = ["call_1".to_string()].into();
+    let turn = model
+        .call(request, &mut desk_diagnose_core::seam::NullTurnSink)
+        .await
+        .unwrap();
+    let ids = turn
+        .tool_calls
+        .iter()
+        .map(|call| call.id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["call_1-r1", "call_2"]);
+    crate::test_server::stop(&handle).await;
+}
+
 async fn seed_native_publication(
     db: &crate::config::connection::DatabaseConnection,
     access: desk_diagnose_core::external_tools::IssueAccess,

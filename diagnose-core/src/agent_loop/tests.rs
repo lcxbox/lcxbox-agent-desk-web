@@ -463,10 +463,18 @@ impl SessionSeam for MemSession {
         id: &str,
         _: bool,
     ) -> Result<crate::conversation_attachment::batch::PreparedAttachment, AgentError> {
+        let stored = self.stored_attachments.as_ref().and_then(|stored| {
+            stored
+                .borrow()
+                .iter()
+                .find(|p| p.metadata.attachment_id == id)
+                .cloned()
+        });
         self.attachment
             .as_ref()
             .filter(|p| p.metadata.attachment_id == id)
             .cloned()
+            .or(stored)
             .ok_or_else(|| {
                 crate::conversation_attachment::invalid("Attachment reading is unavailable")
             })

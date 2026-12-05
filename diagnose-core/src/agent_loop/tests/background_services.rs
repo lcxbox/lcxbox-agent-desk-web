@@ -665,9 +665,8 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
     )
     .await
     .unwrap();
-    let saved = sess.inner.borrow();
-    let saved = saved.as_ref().unwrap();
-    let recorded = result(saved, "r1");
+    let saved = sess.inner.borrow().clone().unwrap();
+    let recorded = result(&saved, "r1");
     assert_eq!(recorded.tool_ok, Some(true), "{}", recorded.text);
     // A result this large is delivered as stored attachments the model reads
     // on; the whole answer stays restorable behind the reference.
@@ -681,7 +680,15 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
             .borrow()
             .is_empty()
     );
-    let whole = &recorded
+    // The whole answer is restored from those stored attachments alone.
+    let mut restored = saved.clone();
+    for message in &mut restored.conversation {
+        message.resolved_result = None;
+    }
+    crate::conversation_attachment::delivery::resolve_session(&sess, &mut restored)
+        .await
+        .unwrap();
+    let whole = &result(&restored, "r1")
         .resolved_result
         .as_ref()
         .expect("the whole answer is restorable")
