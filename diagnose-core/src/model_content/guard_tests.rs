@@ -20,7 +20,8 @@ const PATTERNS: &[&str] = &[
 /// - `ChatMessage`'s own mutators in `chat.rs`, and typed content in
 ///   `model_content.rs` and `runtime_context.rs`;
 /// - same-named fields of other types: compression messages, streaming text
-///   buffers and the label of a model response's metadata;
+///   buffers, attachment page text and the label of a model response's
+///   metadata;
 /// - each site that marks text unverified.
 const ALLOWED: &[(&str, &str, usize)] = &[
     (
@@ -60,6 +61,11 @@ const ALLOWED: &[(&str, &str, usize)] = &[
     ("diagnose-core/src/chat.rs", ".image_data_url = ", 2),
     ("diagnose-core/src/chat.rs", ".stored_roots = ", 1),
     ("diagnose-core/src/chat.rs", ".text = ", 3),
+    (
+        "diagnose-core/src/conversation_attachment/read.rs",
+        ".text.push_str(",
+        1,
+    ),
     ("diagnose-core/src/model_content.rs", ".data_envelope = ", 3),
     ("diagnose-core/src/model_content.rs", ".stored_roots = ", 2),
     ("diagnose-core/src/model_content.rs", ".text = ", 2),

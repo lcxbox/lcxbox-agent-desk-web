@@ -28,6 +28,7 @@ pub enum ReadMode {
 pub struct ReadRequest {
     pub attachment_id: String,
     pub selection: ReadMode,
+    /// Matching lines per search page; a line-range page is bounded by bytes only.
     pub limit: usize,
     pub max_bytes: usize,
     pub cursor: Option<String>,
@@ -44,10 +45,25 @@ pub struct ReadLine {
     pub line_complete: bool,
 }
 
+/// The contiguous text of a line-range page.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadText {
+    pub start_line: usize,
+    /// Non-zero when the page continues a line split by the previous page.
+    pub byte_offset_in_line: usize,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadPage {
     pub attachment_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queries: Vec<String>,
+    /// Line-range reads; absent when the range selects nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<ReadText>,
+    /// Search hits and their context lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<ReadLine>,
     pub body_bytes: usize,
     pub has_more: bool,
@@ -179,6 +195,7 @@ pub(crate) fn read_verified_page(
             ReadMode::Read { .. } => vec![],
             ReadMode::Search { queries, .. } => queries.clone(),
         },
+        content: None,
         lines: Vec::new(),
         body_bytes: 0,
         has_more: false,
@@ -192,6 +209,7 @@ pub(crate) fn read_verified_page(
         .map_err(|_| invalid("Cannot encode attachment page"))?
         .len()
         + 1024;
+    let search = matches!(request.selection, ReadMode::Search { .. });
     let mut matched_lines = 0;
     while let Some(&line_index) = selected.get(position.index) {
         let line = lines[line_index];
@@ -200,14 +218,14 @@ pub(crate) fn read_verified_page(
             return Err(invalid("Invalid attachment cursor offset"));
         }
         let hit = !hits[line_index].is_empty();
-        if matched_lines >= request.limit && hit && position.byte_offset == 0 {
+        if search && matched_lines >= request.limit && hit && position.byte_offset == 0 {
             break;
         }
         let rest = &line[position.byte_offset..];
         // A line that fits an empty page is never split at the end of a
         // non-empty one, so a token on it reaches the model in one piece.
         if position.byte_offset == 0
-            && !page.lines.is_empty()
+            && page.body_bytes > 0
             && rest.len() <= request.max_bytes
             && rest.len() > request.max_bytes - page.body_bytes
         {
@@ -218,30 +236,41 @@ pub(crate) fn read_verified_page(
             break;
         }
         let complete = take == rest.len();
-        let row = ReadLine {
-            line: line_index + 1,
-            byte_offset_in_line: position.byte_offset,
-            text: rest[..take].into(),
-            matched_queries: hits[line_index].clone(),
-            context: matches!(request.selection, ReadMode::Search { .. }) && !hit,
-            line_complete: complete,
-        };
-        let row_bytes = serde_json::to_vec(&row)
-            .map_err(|_| invalid("Cannot encode attachment row"))?
-            .len();
-        let text_bytes = serde_json::to_vec(&row.text)
-            .map_err(|_| invalid("Cannot encode attachment text"))?
-            .len();
-        let overhead = row_bytes - text_bytes + 1;
-        if metadata_bytes + overhead > MAX_PAGE_METADATA_BYTES {
-            break;
+        if search {
+            let row = ReadLine {
+                line: line_index + 1,
+                byte_offset_in_line: position.byte_offset,
+                text: rest[..take].into(),
+                matched_queries: hits[line_index].clone(),
+                context: !hit,
+                line_complete: complete,
+            };
+            let row_bytes = serde_json::to_vec(&row)
+                .map_err(|_| invalid("Cannot encode attachment row"))?
+                .len();
+            let text_bytes = serde_json::to_vec(&row.text)
+                .map_err(|_| invalid("Cannot encode attachment text"))?
+                .len();
+            let overhead = row_bytes - text_bytes + 1;
+            if metadata_bytes + overhead > MAX_PAGE_METADATA_BYTES {
+                break;
+            }
+            metadata_bytes += overhead;
+            if position.byte_offset == 0 && hit {
+                matched_lines += 1;
+            }
+            page.lines.push(row);
+        } else {
+            // A line range is contiguous, so one block carries the page.
+            page.content
+                .get_or_insert_with(|| ReadText {
+                    start_line: line_index + 1,
+                    byte_offset_in_line: position.byte_offset,
+                    text: String::new(),
+                })
+                .text
+                .push_str(&rest[..take]);
         }
-        metadata_bytes += overhead;
-        if position.byte_offset == 0 && (hit || matches!(request.selection, ReadMode::Read { .. }))
-        {
-            matched_lines += 1;
-        }
-        page.lines.push(row);
         page.body_bytes += take;
         if complete {
             position.index += 1;
@@ -249,11 +278,7 @@ pub(crate) fn read_verified_page(
         } else {
             position.byte_offset += take;
         }
-        if page.body_bytes == request.max_bytes
-            || (matches!(request.selection, ReadMode::Read { .. })
-                && matched_lines >= request.limit)
-            || page.lines.len() >= 1000
-        {
+        if page.body_bytes == request.max_bytes || page.lines.len() >= 1000 {
             break;
         }
     }

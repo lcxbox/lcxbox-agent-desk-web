@@ -512,8 +512,15 @@ pub fn validate_format(name: &str, input: &Value) -> Result<(), String> {
     let Some(tool) = tools().get(name) else {
         return Ok(());
     };
-    check(&tool.parameters_schema, input, "$", 0)
-        .map_err(|reason| describe_error(name, &reason.message))
+    check(&tool.parameters_schema, input, "$", 0).map_err(|reason| {
+        let mut tool = tool.clone();
+        crate::ui_model_ids::project_tool(&mut tool);
+        describe_error_with_schema(
+            name,
+            &required_by_input(&tool.parameters_schema, input),
+            &reason.message,
+        )
+    })
 }
 pub fn validate_format_with_schema(
     name: &str,
@@ -549,9 +556,30 @@ pub fn validate_format_reported(
     input: &Value,
 ) -> Result<(), FormatError> {
     check(schema, input, "$", 0).map_err(|mut error| {
-        error.message = describe_error_with_schema(name, schema, &error.message);
+        error.message =
+            describe_error_with_schema(name, &required_by_input(schema, input), &error.message);
         error
     })
+}
+
+/// `schema` with the fields that the keys present in `input` make required
+/// added to `required`, so feedback names and exemplifies a conditional field.
+fn required_by_input(schema: &Value, input: &Value) -> Value {
+    let mut schema = schema.clone();
+    let (Some(dependencies), Some(object)) =
+        (schema["dependentRequired"].as_object(), input.as_object())
+    else {
+        return schema;
+    };
+    let required = dependencies
+        .iter()
+        .filter(|(key, _)| object.contains_key(*key))
+        .flat_map(|(key, fields)| {
+            std::iter::once(json!(key)).chain(fields.as_array().cloned().unwrap_or_default())
+        })
+        .collect::<Vec<_>>();
+    merge_schema(&mut schema, &json!({ "required": required }));
+    schema
 }
 
 fn check(schema: &Value, value: &Value, path: &str, depth: usize) -> Result<(), FormatError> {
@@ -878,8 +906,12 @@ pub fn error_output(
     }
 }
 
+/// Ends every schema-described input error, so describing it again is a no-op.
+const CORRECTION_ADVICE: &str =
+    "Correct the arguments rather than repeating them or asking the user to supply the format.";
+
 pub fn describe_error_with_schema(name: &str, schema: &Value, reason: &str) -> String {
-    if reason.contains("Structural example") {
+    if reason.contains(CORRECTION_ADVICE) {
         return reason.into();
     }
     let lower = reason.to_ascii_lowercase();
@@ -900,13 +932,28 @@ pub fn describe_error_with_schema(name: &str, schema: &Value, reason: &str) -> S
 
     let mut schema = schema.clone();
     hide_versions(&mut schema);
+    let mut text = format!("tool error: {reason}. Tool: {name}.");
+    if let Some(required) = schema["required"]
+        .as_array()
+        .filter(|required| !required.is_empty())
+    {
+        text.push_str(&format!(
+            " Required fields: {}.",
+            Value::from(required.clone())
+        ));
+    }
     let sample = example(&schema);
-    format!(
-        "tool error: {reason}. Tool: {name}. Required fields: {}. Structural example (replace placeholders with observed IDs and intended values): {sample}. Load the target Provider tool with describe_tools for field constraints before requesting permission (built-in conversation tools must not be loaded); correct the arguments rather than repeating them or asking the user to supply the format.",
-        schema
-            .get("required")
-            .map_or_else(|| "none".into(), Value::to_string)
-    )
+    if sample.as_object().is_none_or(|fields| !fields.is_empty()) {
+        text.push_str(&format!(
+            " Structural example (replace placeholders with observed IDs and intended values): {sample}."
+        ));
+    }
+    if !is_built_in_tool(name) {
+        text.push_str(" Load the target Provider tool with describe_tools for field constraints before requesting permission.");
+    }
+    text.push(' ');
+    text.push_str(CORRECTION_ADVICE);
+    text
 }
 
 #[cfg(test)]
@@ -928,7 +975,18 @@ mod tests {
             "{}",
             error.message
         );
-        assert!(error.message.contains("Required fields: none"));
+        // Alternatives are not required fields; the example picks one.
+        assert!(
+            !error.message.contains("Required fields"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains(r#"Structural example (replace placeholders with observed IDs and intended values): {"queries":[]}"#)
+                || error.message.contains(r#"{"allow_unfiltered":true}"#),
+            "{}",
+            error.message
+        );
         let error = validate_format_reported(
             "list_applications",
             &schema,
@@ -939,6 +997,65 @@ mod tests {
             error
                 .message
                 .contains("omit an optional field instead of passing null"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_conditional_field_is_named_and_exemplified_with_its_trigger() {
+        let schema = model_schema("read_text_file");
+        let error =
+            validate_format_reported("read_text_file", &schema, &json!({"entry_name":"app.js"}))
+                .unwrap_err();
+        let message = error.message;
+        assert!(
+            message.contains("$.file_result_call_id: required with entry_name"),
+            "{message}"
+        );
+        assert!(
+            message.contains(r#"Required fields: ["entry_name","file_result_call_id"]."#),
+            "{message}"
+        );
+        let example: Value = serde_json::from_str(
+            message
+                .split("intended values): ")
+                .nth(1)
+                .and_then(|rest| rest.split(". Load").next())
+                .unwrap(),
+        )
+        .unwrap();
+        let fields = example.as_object().unwrap();
+        assert!(fields.contains_key("file_result_call_id") && fields.contains_key("entry_name"));
+        assert!(!message.contains("Required fields: none"));
+        assert!(!message.contains(": {}."));
+        // read_text_file is a Provider tool, so loading its details applies.
+        assert!(message.contains("describe_tools"));
+        // Described feedback is not described twice.
+        assert_eq!(describe_error("read_text_file", &message), message);
+    }
+
+    #[test]
+    fn built_in_tool_feedback_does_not_suggest_loading_it() {
+        let schema = model_schema(crate::conversation_attachment::READ_ATTACHMENT_TOOL);
+        let error = validate_format_reported(
+            crate::conversation_attachment::READ_ATTACHMENT_TOOL,
+            &schema,
+            &json!({}),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .message
+                .contains(r#"Required fields: ["attachment_id"]."#)
+        );
+        assert!(
+            error.message.contains(r#"{"attachment_id":"#),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("describe_tools"),
             "{}",
             error.message
         );

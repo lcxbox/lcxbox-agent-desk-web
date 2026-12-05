@@ -573,7 +573,10 @@ mod tests {
         )
         .unwrap();
         let second_page: ReadPage = serde_json::from_str(&second).unwrap();
-        assert_ne!(page.lines[0].line, second_page.lines[0].line);
+        assert_ne!(
+            page.content.unwrap().start_line,
+            second_page.content.unwrap().start_line
+        );
         let mut message = ChatMessage::tool_result("page", "second", &second);
         message.attachment_read = Some(Box::new(proof));
         canonical_source(&message).unwrap();
@@ -650,7 +653,7 @@ mod tests {
             },
             vec![OutputPart {
                 name: "result".into(),
-                content: PartContent::Text("\"\\\t\n".repeat(4000)),
+                content: PartContent::Text("\"\\\t\n".repeat(5000)),
                 source_truncated: false,
             }],
             1,
@@ -923,11 +926,16 @@ mod tests {
         pages
     }
 
-    fn joined(pages: &[ReadPage]) -> String {
-        pages
+    fn page_text(page: &ReadPage) -> String {
+        page.content
             .iter()
-            .flat_map(|page| page.lines.iter().map(|line| line.text.as_str()))
+            .map(|content| content.text.as_str())
+            .chain(page.lines.iter().map(|line| line.text.as_str()))
             .collect()
+    }
+
+    fn joined(pages: &[ReadPage]) -> String {
+        pages.iter().map(page_text).collect()
     }
 
     const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE\nbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZWQy\nNTUxOQAAACDsecretmiddlelineXYZ0123456\n-----END OPENSSH PRIVATE KEY-----\n";
@@ -955,11 +963,7 @@ mod tests {
                 "hunter2",
             ] {
                 assert!(!text.contains(secret), "{sizes:?}: {secret}");
-                assert!(
-                    pages
-                        .iter()
-                        .all(|page| page.lines.iter().all(|line| !line.text.contains(secret)))
-                );
+                assert!(pages.iter().all(|page| !page_text(page).contains(secret)));
             }
             // Paging reproduces the derived view exactly.
             assert_eq!(
@@ -1042,9 +1046,11 @@ mod tests {
         assert!(page.storage_truncated);
         assert!(page.has_more);
         assert!(
-            page.lines
-                .iter()
-                .all(|line| line.text == "password=<redacted:password>\n" || !line.line_complete)
+            page.content
+                .unwrap()
+                .text
+                .split_inclusive('\n')
+                .all(|line| line == "password=<redacted:password>\n" || !line.ends_with('\n'))
         );
         assert_eq!(receipt.projection_version, 2);
         part.metadata.verify(&part.content).unwrap();

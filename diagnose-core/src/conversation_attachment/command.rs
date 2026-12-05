@@ -111,8 +111,8 @@ mod tests {
                 }),
                 diagnostics: vec![diagnostic.clone()],
                 streams: ExecOutputStreams::Split {
-                    stdout: "retained".repeat(1000),
-                    stderr: "error".repeat(1000),
+                    stdout: "retained".repeat(3000),
+                    stderr: "error".repeat(4000),
                     stdout_truncated: false,
                     stderr_truncated: false,
                     stdout_total_bytes: 0,
@@ -132,8 +132,8 @@ mod tests {
             prepared.receipt.failure.unwrap().kind,
             desk_agent_protocol::AgentErrorKind::Timeout
         );
-        assert_eq!(prepared.attachments[0].content, b"retained".repeat(1000));
-        assert_eq!(prepared.attachments[1].content, b"error".repeat(1000));
+        assert_eq!(prepared.attachments[0].content, b"retained".repeat(3000));
+        assert_eq!(prepared.attachments[1].content, b"error".repeat(4000));
     }
     #[test]
     fn typed_pty_result_does_not_invent_split_streams() {
@@ -148,7 +148,7 @@ mod tests {
                 duration_ms: 23,
                 redactions: vec!["secret".into()],
                 streams: ExecOutputStreams::PtyCombined {
-                    terminal: "x".repeat(5000),
+                    terminal: "x".repeat(20_000),
                     truncated: true,
                 },
                 file_changes: None,
