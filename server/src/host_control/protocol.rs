@@ -156,20 +156,15 @@ pub struct HostAccessSnapshot {
 }
 
 /// Identifies the role of a client connecting to the hub's WS endpoint.
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientRole {
     /// Tauri UI shell (consumer of commands, producer of state events).
+    #[default]
     Tauri,
     /// Worker forwarder (producer of business-side commands and approval requests;
     /// only valid on the aggregator's `/ws/host_upstream` endpoint).
     Forwarder,
-}
-
-impl Default for ClientRole {
-    fn default() -> Self {
-        Self::Tauri
-    }
 }
 
 /// Service installation operation kind.

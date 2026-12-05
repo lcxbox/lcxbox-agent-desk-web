@@ -173,7 +173,6 @@ async fn segments_and_continuations() {
     );
     // Two continuations of the conversation fall due while the goal runs;
     // nothing materializes them but the goal executor.
-    let store = ScheduleStore::new(db.clone());
     let input_revision = session().await.input_revision;
     let mut schedules = Vec::new();
     for key in ["continuation-a", "continuation-b"] {
