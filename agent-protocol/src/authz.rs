@@ -133,9 +133,10 @@ impl AuthorizationBlock {
         if let Some(expires_at) = &self.expires_at
             && expires_at.as_str() <= now_rfc3339
         {
-            // RFC3339 timestamps in UTC ("...Z") are lexicographically ordered,
-            // which the manager always emits; compare as strings to keep this
-            // crate free of a datetime dependency.
+            // UTC RFC3339 timestamps printed alike (`desk_utils::datetime::rfc3339`,
+            // as `now` is) are lexicographically ordered; compare as strings to
+            // keep this crate free of a datetime dependency. A whole-second
+            // "...Z" expiry stays valid through the end of its second.
             return Err(AuthzValidationError::Expired);
         }
         Ok(())
