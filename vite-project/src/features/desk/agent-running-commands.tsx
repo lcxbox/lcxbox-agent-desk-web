@@ -8,7 +8,7 @@ import type { AiAgentToolActivity } from './use-ai-agent-chat';
 import { AgentRunDuration } from './agent-run-duration';
 
 /** The command line a task was started with, from its tool call. */
-function commandText(task: CommandTaskDto, tools: AiAgentToolActivity[]): string | null {
+export function commandText(task: CommandTaskDto, tools: AiAgentToolActivity[]): string | null {
     const call = tools.find(tool => tool.callId === task.callId);
     if (!call) return null;
     try {
@@ -33,6 +33,7 @@ export function AgentRunningCommands({ commands, tools, connected, cancelling, o
 }) {
     const { t } = useTranslation();
     const [failed, setFailed] = useState(false);
+    const [expanded, setExpanded] = useState<string | null>(null);
     const running = commands.filter(task => task.state === 'running' || task.state === 'cancel_requested');
     if (running.length === 0) return null;
     const stop = async (id: string) => {
@@ -44,8 +45,10 @@ export function AgentRunningCommands({ commands, tools, connected, cancelling, o
         {running.map(task => {
             const command = commandText(task, tools)
                 ?? t(task.runInBackground ? 'pages.aiAgent.tasks.service' : 'pages.aiAgent.tasks.command');
-            return <div key={task.executionGeneration} className="flex min-w-0 items-center gap-2 rounded-md border bg-background px-2 py-1 text-xs">
-                <span className="min-w-0 flex-1 truncate font-mono" title={command}>{command}</span>
+            const open = expanded === task.executionGeneration;
+            return <div key={task.executionGeneration} className={`flex min-w-0 gap-2 rounded-md border bg-background px-2 py-1 text-xs ${open ? 'items-start' : 'items-center'}`}>
+                <button type="button" aria-expanded={open} onClick={() => setExpanded(open ? null : task.executionGeneration)}
+                    className={`min-w-0 flex-1 text-left font-mono ${open ? 'whitespace-pre-wrap break-all' : 'truncate'}`}>{command}</button>
                 {task.dispatchedAt && <span className="shrink-0 text-muted-foreground"><AgentRunDuration since={task.dispatchedAt} /></span>}
                 {task.state === 'cancel_requested'
                     ? <Badge variant="outline" className="shrink-0">{t('pages.aiAgent.backgroundState.cancel_requested')}</Badge>

@@ -40,16 +40,24 @@ describe('agent background tasks', () => {
     it('shows how long a running background service has run and offers to stop it', async () => {
         const onCancel = vi.fn().mockResolvedValue(undefined);
         const dispatchedAt = new Date(Date.now() - 3_725_000).toISOString();
-        render(<AgentBackgroundTasks {...base} onCancel={onCancel} commands={[
-            { ...command, taskId: 'service', runInBackground: true, dispatchedAt },
-            { ...command, taskId: 'stopped', runInBackground: true, dispatchedAt, state: 'cancelled' },
+        const tools = [
+            { callId: 'service-call', name: 'exec_command', status: 'returned', output: null,
+                argumentsJson: JSON.stringify({ command: 'npm run dev -- --port 5173', run_in_background: true }) },
+            { callId: 'stopped-call', name: 'exec_command', status: 'returned', output: null,
+                argumentsJson: JSON.stringify({ command: 'python3 -m http.server', run_in_background: true }) },
+        ];
+        render(<AgentBackgroundTasks {...base} onCancel={onCancel} tools={tools} commands={[
+            { ...command, taskId: 'service', callId: 'service-call', runInBackground: true, dispatchedAt },
+            { ...command, taskId: 'stopped', callId: 'stopped-call', runInBackground: true, dispatchedAt, state: 'cancelled' },
         ]} />);
-        const running = screen.getByText('service').closest('section')!;
+        // Each task shows the full command it was started with, not its internal id.
+        expect(screen.queryByText('service')).toBeNull();
+        const running = screen.getByText('npm run dev -- --port 5173').closest('section')!;
         expect(within(running).getByText('pages.aiAgent.tasks.service')).toBeTruthy();
         expect(within(running).getByText('pages.aiAgent.backgroundRunningFor')).toBeTruthy();
         expect(within(running).queryByText('pages.aiAgent.backgroundUpdated')).toBeNull();
         // A finished service shows when it last changed instead.
-        const stopped = screen.getByText('stopped').closest('section')!;
+        const stopped = screen.getByText('python3 -m http.server').closest('section')!;
         expect(within(stopped).getByText('pages.aiAgent.backgroundUpdated')).toBeTruthy();
         fireEvent.click(within(running).getByRole('button', { name: 'pages.aiAgent.tasks.cancel' }));
         await waitFor(() => expect(onCancel).toHaveBeenCalledWith('command', 'service'));
