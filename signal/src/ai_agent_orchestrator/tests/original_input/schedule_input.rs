@@ -103,6 +103,13 @@ async fn scenario() {
                     .find(|m| m["role"] == "tool" && m["tool_call_id"] == call_id)
                     .unwrap();
                 assert_feedback(step, tool["content"].as_str().unwrap());
+                // A decision resume of the owner's request does not plan anew.
+                let planning = request["tools"].as_array().is_some_and(|tools| {
+                    tools
+                        .iter()
+                        .any(|tool| tool["function"]["name"] == "request_scheduled_task")
+                });
+                assert_eq!(planning, step != 2, "step {step}");
                 memory_sse(json!({"content":"schedule-answer"}), "stop")
             }),
         )

@@ -1,0 +1,257 @@
+use super::*;
+use crate::entity::agent_schedule;
+use desk_agent_protocol::ai_agent::owner_question::{OwnerAnswer, OwnerQuestionAction};
+use desk_diagnose_core::session::{PersistedAgentSession, TriggerOrigin};
+use sea_orm::{EntityTrait, PaginatorTrait};
+use serde_json::{Value, json};
+
+const ASK: &str = "ask-call";
+const TIMER: &str = "timer-call";
+
+fn is_title(request: &Value) -> bool {
+    request["messages"][0]["content"]
+        .as_str()
+        .is_some_and(|text| text.contains("Create a short conversation title"))
+}
+
+fn tool_result(request: &Value, call_id: &str) -> String {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "tool" && m["tool_call_id"] == call_id)
+        .and_then(|m| m["content"].as_str())
+        .unwrap_or_else(|| panic!("missing result of {call_id}"))
+        .to_owned()
+}
+
+/// The next main model request, answering any title request on the way.
+async fn next_model_request(listener: &TcpListener, reply: impl FnOnce(&Value) -> String) -> Value {
+    let mut reply = Some(reply);
+    loop {
+        let mut main = None;
+        tokio::time::timeout(
+            MODEL_IO_TIMEOUT,
+            capture_one_openai_request_with_reply(listener, |body| {
+                let request: Value = serde_json::from_slice(body).unwrap();
+                if is_title(&request) {
+                    return memory_sse(json!({"content":r#"{"title":"Timers"}"#}), "stop");
+                }
+                let sse = (reply.take().unwrap())(&request);
+                main = Some(request);
+                sse
+            }),
+        )
+        .await
+        .expect("model request timed out");
+        if let Some(request) = main {
+            return request;
+        }
+    }
+}
+
+/// Wait for a turn while answering only title requests.
+async fn finish(listener: &TcpListener, running: actix_web::rt::task::JoinHandle<()>) {
+    tokio::pin!(running);
+    loop {
+        tokio::select! {
+            joined = &mut running => {
+                joined.unwrap();
+                return;
+            }
+            _ = capture_one_openai_request_with_reply(listener, |body| {
+                let request: Value = serde_json::from_slice(body).unwrap();
+                assert!(is_title(&request), "unexpected model request");
+                memory_sse(json!({"content":r#"{"title":"Timers"}"#}), "stop")
+            }) => {}
+        }
+    }
+}
+
+fn tool_call(id: &str, name: &str, arguments: Value) -> String {
+    memory_sse(
+        json!({"tool_calls":[{
+            "index":0,"id":id,"type":"function",
+            "function":{"name":name,"arguments":arguments.to_string()}
+        }]}),
+        "tool_calls",
+    )
+}
+
+async fn stored(db: &sea_orm::DatabaseConnection) -> (String, PersistedAgentSession) {
+    let row = crate::entity::agent_session::Entity::find()
+        .one(db)
+        .await
+        .unwrap()
+        .unwrap();
+    let session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    (row.conversation_id, session)
+}
+
+async fn scenario() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    crate::ai_agent_gate::enable_test_host();
+    crate::model_provider::save(
+        &db,
+        crate::model_provider::ModelProviderConfig {
+            wire_protocol: Some(
+                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+            ),
+            model: Some("fake-model".into()),
+            base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            api_key: Some("test-only-key".into()),
+            max_context_bytes: Some(131_072),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let connections = web::Data::new(SharedConnectionMap::new());
+    let owner = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID;
+    let running = {
+        let db = db.clone();
+        let connections = connections.clone();
+        actix_web::rt::spawn(async move {
+            run_turn_inner(
+                connections,
+                db,
+                "question-transport".into(),
+                "controller".into(),
+                "offline-host".into(),
+                owner,
+                "device".into(),
+                AiAgentAsk {
+                    client_timezone: "UTC".into(),
+                    question: "Set up reminders to check the backups".into(),
+                    client_message_id: "question-input".into(),
+                    conversation_id: Some("question-schedule-entry".into()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await;
+        })
+    };
+    // The owner's own turn asks a question first.
+    let first = next_model_request(&listener, |_| {
+        tool_call(
+            ASK,
+            desk_diagnose_core::owner_question::TOOL,
+            json!({"questions":[{"question":"How long until the check?"}]}),
+        )
+    })
+    .await;
+    let first_tools = tool_names(&first);
+    assert!(first_tools.iter().any(|name| name == "ask_user"));
+    assert!(
+        first_tools
+            .iter()
+            .any(|name| name == "request_scheduled_task")
+    );
+    finish(&listener, running).await;
+    let (conversation, paused) = stored(&db).await;
+    let wait_id = paused.owner_question.as_ref().unwrap().view.wait_id.clone();
+    assert_eq!(
+        crate::decision_resume::settle_question(
+            &db,
+            &owner.to_string(),
+            &conversation,
+            &wait_id,
+            Some((
+                "submit",
+                &OwnerQuestionAction::Answer {
+                    answers: vec![OwnerAnswer::Text {
+                        value: "Ten minutes".into(),
+                    }],
+                    secret_inputs: vec![],
+                }
+            )),
+        )
+        .await
+        .unwrap(),
+        "answered"
+    );
+
+    // The answer resumes the same request, which plans as the owner's turn did.
+    let resumer = {
+        let db = db.clone();
+        let connections = connections.clone();
+        actix_web::rt::spawn(async move {
+            crate::decision_resume::DecisionResumeExecutor::new(
+                db,
+                connections,
+                crate::ai_agent_gate::global_ai_agent_gate(),
+            )
+            .scan_once(0)
+            .await
+            .unwrap();
+        })
+    };
+    let resumed = next_model_request(&listener, |_| {
+        tool_call(
+            TIMER,
+            "request_scheduled_task",
+            json!({"kind":"conversation_resume","title":"Backup check","prompt":"Check the backups again","rule":{"kind":"after_confirmation","delay_seconds":600}}),
+        )
+    })
+    .await;
+    assert!(tool_result(&resumed, ASK).contains("Ten minutes"));
+    let resumed_tools = tool_names(&resumed);
+    for name in ["request_scheduled_task", "list_scheduled_tasks"] {
+        assert!(
+            resumed_tools.iter().any(|tool| tool == name),
+            "{name} {resumed_tools:?}"
+        );
+    }
+    let receipt = next_model_request(&listener, |_| {
+        memory_sse(json!({"content":"The backup check is scheduled."}), "stop")
+    })
+    .await;
+    let receipt: Value = serde_json::from_str(&tool_result(&receipt, TIMER)).unwrap();
+    assert_eq!(receipt["kind"], "conversation_resume", "{receipt}");
+    assert_eq!(receipt["awaiting_decision"], false, "{receipt}");
+    finish(&listener, resumer).await;
+
+    // The owner's timer is enabled at once without a review.
+    assert_eq!(agent_schedule::Entity::find().count(&db).await.unwrap(), 1);
+    let timer = agent_schedule::Entity::find()
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(timer.kind, "conversation_resume");
+    assert_eq!(timer.status, "active");
+    let (_, session) = stored(&db).await;
+    assert_eq!(session.trigger_origin, TriggerOrigin::ProposalDecision);
+    assert!(session.decision_pause.is_none());
+    assert_eq!(
+        crate::entity::agent_decision_resume::Entity::find()
+            .count(&db)
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn an_owner_answer_resumes_a_turn_that_creates_the_owner_timer_on_small_stacks() {
+    for bytes in [1024 * 1024, 2 * 1024 * 1024] {
+        std::thread::Builder::new()
+            .name("question-schedule".into())
+            .stack_size(bytes)
+            .spawn(|| {
+                actix_web::rt::System::new().block_on(async {
+                    tokio::time::timeout(SCENARIO_TIMEOUT, scenario())
+                        .await
+                        .expect("question schedule scenario timed out")
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}

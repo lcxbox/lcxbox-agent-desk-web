@@ -34,6 +34,8 @@ pub fn is_targetless_web_tool(tool: &crate::registry::RegisteredTool) -> bool {
                 | crate::registry::ToolEffect::OwnerQuestion
                 | crate::registry::ToolEffect::GoalControl
                 | crate::registry::ToolEffect::GoalOpenPlanning
+                | crate::registry::ToolEffect::WaitTask
+                | crate::registry::ToolEffect::TaskControl
         )
 }
 
@@ -45,6 +47,9 @@ pub fn targetless_web_internal_tools() -> Vec<crate::registry::RegisteredTool> {
     tools.extend(crate::goal_tools::registry());
     tools.extend(crate::owner_question::registry());
     tools.extend(crate::goal_tools::open_registry());
+    // Commands the owner's turn runs on a selected device remain tasks of
+    // this conversation; the registry offers these only while a task exists.
+    tools.extend(crate::wait_tools::wait_tool_registry());
     tools.extend(
         crate::conversation_history::conversation_history_tool_registry()
             .into_iter()
@@ -564,6 +569,19 @@ pub fn validate_decision_resume_claim(
 mod tests {
     use super::*;
     use desk_agent_protocol::AgentScope;
+
+    #[test]
+    fn targetless_sessions_keep_the_task_tools_of_selected_device_commands() {
+        let tools = targetless_web_internal_tools();
+        assert!(tools.iter().all(is_targetless_web_tool));
+        for name in [
+            crate::wait_tools::WAIT_TOOL_NAME,
+            crate::wait_tools::READ_TASK_OUTPUT_TOOL_NAME,
+            crate::wait_tools::STOP_TASK_TOOL_NAME,
+        ] {
+            assert!(tools.iter().any(|tool| tool.name() == name), "{name}");
+        }
+    }
 
     #[test]
     fn a_decision_resume_claims_only_the_paused_input() {

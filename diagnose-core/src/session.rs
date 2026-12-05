@@ -733,6 +733,10 @@ pub struct PersistedAgentSession {
     /// carry-over). Gates whether the turn may start new mutations.
     #[serde(default)]
     pub trigger_origin: TriggerOrigin,
+    /// The current request is the owner's own input. Its continuations keep
+    /// it; a scheduled, goal, issue or delegated request clears it.
+    #[serde(default)]
+    owner_request: bool,
     /// Whether this conversation may use the no-review approval mode, fixed
     /// when the conversation is created: a run of a scheduled task the
     /// approval AI approved cannot, and a child takes its main conversation's.
@@ -1657,6 +1661,7 @@ impl PersistedAgentSession {
             turn_start_scope: clone_initial_scope(&scope),
             scope_snapshot: scope,
             trigger_origin: TriggerOrigin::User,
+            owner_request: false,
             no_review_eligible: true,
             chain_id: String::new(),
             automation_turns_used: 0,
@@ -1989,11 +1994,37 @@ impl PersistedAgentSession {
         self.stopped_at = None;
     }
 
-    /// A turn acting on the owner's work: the owner's own input, or the
-    /// main agent's assignment to a subagent outside an issue work.
+    /// A main conversation turn serving the owner's own current request: the
+    /// owner's input turn, or a turn continuing that request after a
+    /// permission decision, a work result, subagent updates or the owner's
+    /// answer to a question card. Such a turn plans and asks the owner as the
+    /// input turn does. Issue work, a workbench without a current request and
+    /// a stopped conversation never continue as one.
+    pub fn owner_request_turn(&self) -> bool {
+        if !self.agent_role.is_main() {
+            return false;
+        }
+        if self.trigger_origin == TriggerOrigin::User {
+            return true;
+        }
+        self.owner_request
+            && self.agent_role.issue_source().is_none()
+            && (self.agent_role.workbench_id().is_none()
+                || self.agent_role.workbench_request_id().is_some())
+            && !self.main_stopped
+            && (matches!(
+                self.trigger_origin,
+                TriggerOrigin::PermissionDecision
+                    | TriggerOrigin::WorkContinuation
+                    | TriggerOrigin::SubAgentCompletion
+            ) || crate::owner_question::owner_answer_turn(self))
+    }
+
+    /// A turn acting on the owner's work: a turn of the owner's own request,
+    /// or the main agent's assignment to a subagent outside an issue work.
     pub fn owner_direct_planning(&self) -> bool {
         match self.agent_role.subagent() {
-            None => self.trigger_origin == TriggerOrigin::User,
+            None => self.owner_request_turn(),
             Some(identity) => {
                 self.trigger_origin == TriggerOrigin::SubAgentMailbox
                     && identity.issue_source.is_none()
@@ -2776,6 +2807,20 @@ impl PersistedAgentSession {
                 self.owner_question = None;
             }
             self.scheduled_request = None;
+        }
+        match origin {
+            TriggerOrigin::User => self.owner_request = true,
+            TriggerOrigin::IssueSubscription
+            | TriggerOrigin::ScheduledTask
+            | TriggerOrigin::ScheduledContinuation
+            | TriggerOrigin::GoalContinuation
+            | TriggerOrigin::SubAgentMailbox => self.owner_request = false,
+            TriggerOrigin::PermissionDecision
+            | TriggerOrigin::ProposalDecision
+            | TriggerOrigin::WorkContinuation
+            | TriggerOrigin::SubAgentCompletion
+            | TriggerOrigin::ExecCompletion
+            | TriggerOrigin::WorkCompletion { .. } => {}
         }
         match origin {
             TriggerOrigin::User | TriggerOrigin::ScheduledTask | TriggerOrigin::SubAgentMailbox => {

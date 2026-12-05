@@ -134,6 +134,161 @@ fn bridge() -> ChatMessage {
     )
 }
 
+/// Creates an owner's conversation timer the way both hosts do: through the
+/// shared parse, enabled at once without a decision pause.
+struct OwnerTimerStore<'a> {
+    mem: &'a MemSession,
+}
+#[async_trait(?Send)]
+impl SessionSeam for OwnerTimerStore<'_> {
+    async fn claim_turn(
+        &self,
+        params: ClaimTurnParams,
+    ) -> Result<PersistedAgentSession, ClaimError> {
+        let mut session = self.mem.claim_turn(params).await?;
+        session.surface = AgentSessionSurface::AiAgent;
+        // The owner's input was admitted with the request's device.
+        session.input_revision = 1;
+        session.bind_agent_input_targets(&[]).unwrap();
+        Ok(session)
+    }
+    async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {
+        self.mem.save(session).await
+    }
+    async fn latest_input_revision(&self, id: &str) -> Result<Option<u64>, AgentError> {
+        self.mem.latest_input_revision(id).await
+    }
+    async fn manage_schedule_tool(
+        &self,
+        session: &mut PersistedAgentSession,
+        call: &ToolCall,
+        observation: crate::model_observability::tool::ToolObservation,
+    ) -> Result<String, AgentError> {
+        let crate::schedule::management_tools::Action::Create(creation) =
+            crate::schedule::management_tools::parse(session, call, &observation)
+                .map_err(crate::schedule::proposal::invalid_input)?
+        else {
+            panic!("not a creation");
+        };
+        assert_eq!(
+            creation.kind,
+            desk_agent_protocol::schedule::ScheduledTaskKind::ConversationResume
+        );
+        let id = format!("schedule-created:{}", call.id);
+        store_receipt(
+            session,
+            &id,
+            &call.id,
+            r#"{"schedule_id":"timer","state":"active","kind":"conversation_resume","awaiting_decision":false}"#,
+            crate::model_message_labels::ServerResultSource::ScheduleProposal,
+        )?;
+        self.mem.save(session).await?;
+        Ok(id)
+    }
+}
+
+#[tokio::test]
+async fn continuations_of_the_owner_request_create_timers_and_ask_the_owner() {
+    use crate::session::TriggerOrigin;
+    for origin in [
+        TriggerOrigin::PermissionDecision,
+        TriggerOrigin::WorkContinuation,
+    ] {
+        let mem = MemSession::default();
+        let store = OwnerTimerStore { mem: &mem };
+        let model = ScriptModel {
+            turns: RefCell::new(
+                [
+                    answer("Checking the backups."),
+                    tool_use_args("timer", crate::schedule::proposal::REQUEST_SCHEDULE, r#"{"kind":"conversation_resume","title":"Backups","prompt":"Check the backups again","rule":{"kind":"after_confirmation","delay_seconds":600}}"#),
+                    answer("The check is scheduled."),
+                    tool_use_args("question", crate::owner_question::TOOL, r#"{"questions":[{"question":"Keep the old backups?"}]}"#),
+                ]
+                .into(),
+            ),
+            requests: Default::default(),
+        };
+        let tools = RecordingTools {
+            calls: Default::default(),
+            reply: String::new(),
+        };
+        let registry: Vec<_> = crate::schedule::proposal::registry()
+            .into_iter()
+            .chain(crate::owner_question::registry())
+            .collect();
+        let clock = || "2026-09-09T00:00:00Z".to_owned();
+        let mut deps = deps(&mem, &model, &tools, &registry, &clock);
+        deps.session_seam = &store;
+        run_agent_turn(
+            &deps,
+            claim(),
+            ChatMessage::text("user", ChatRole::User, "Check the backups and remind me"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        let resume = |turn_id: &str| ClaimTurnParams {
+            turn_id: turn_id.into(),
+            request_id: None,
+            connection_id: None,
+            trigger_origin: origin,
+            ..claim()
+        };
+        let continue_turn = async |turn_id: &str| {
+            if origin == TriggerOrigin::PermissionDecision {
+                resume_agent_turn_after_permission(
+                    &deps,
+                    resume(turn_id),
+                    bridge(),
+                    &mut NullTurnSink,
+                )
+                .await
+            } else {
+                resume_agent_turn(&deps, resume(turn_id), &mut NullTurnSink).await
+            }
+            .unwrap()
+        };
+        let created = continue_turn("turn-2").await;
+        assert!(
+            matches!(created, LoopOutcome::Answered(_)),
+            "{origin:?} {created:?}"
+        );
+        {
+            let requests = model.requests.borrow();
+            let names: Vec<_> = requests[1]
+                .tools
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect();
+            for name in [
+                crate::schedule::proposal::REQUEST_SCHEDULE,
+                crate::schedule::management_tools::LIST,
+                crate::owner_question::TOOL,
+            ] {
+                assert!(names.contains(&name), "{origin:?} {names:?}");
+            }
+        }
+        assert!(
+            mem.inner
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .conversation
+                .iter()
+                .any(|m| m.message_id == "schedule-created:timer")
+        );
+        let asked = continue_turn("turn-3").await;
+        let LoopOutcome::DecisionRequested { pause } = asked else {
+            panic!("{origin:?} {asked:?}")
+        };
+        assert_eq!(
+            pause.kind,
+            crate::proposal_review::DecisionKind::OwnerQuestion
+        );
+        assert!(tools.calls.borrow().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn a_schedule_proposal_ends_the_turn_and_its_decision_resumes_it() {
     for decision in ["scheduled_task_activated", "scheduled_task_rejected"] {
@@ -200,6 +355,13 @@ async fn a_schedule_proposal_ends_the_turn_and_its_decision_resumes_it() {
         assert_eq!(projected["review_complete"], true);
         assert_eq!(projected["awaiting_decision"], false);
         assert!(second.messages.iter().any(|m| m.text.contains(decision)));
+        // The decision resumes the owner's request without planning anew.
+        assert!(
+            second
+                .tools
+                .iter()
+                .all(|spec| spec.name != crate::schedule::proposal::REQUEST_SCHEDULE)
+        );
         // The stored receipt is unchanged; only the model sees the decision on it.
         assert!(
             mem.inner
