@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import SubAgentPolicySettings from './subagent-policy-settings';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-const policy = (revision: number, subagents = 2, modelCalls = 160, toolCalls = 200) => ({
+const policy = (revision: number, subagents = 2, modelCalls = 1000, toolCalls = 2000) => ({
     schemaVersion: 3, revision,
     limits: { maxSubagentsPerRoot: subagents, activationModelCalls: modelCalls, activationToolCalls: toolCalls },
 });
@@ -20,8 +20,8 @@ describe('subagent policy settings', () => {
         await waitFor(() => expect(unfinished).toHaveValue(2));
         const modelCalls = screen.getByLabelText('pages.aiAgent.subagentPolicyModelCalls');
         const toolCalls = screen.getByLabelText('pages.aiAgent.subagentPolicyToolCalls');
-        expect(modelCalls).toHaveValue(160);
-        expect(toolCalls).toHaveValue(200);
+        expect(modelCalls).toHaveValue(1000);
+        expect(toolCalls).toHaveValue(2000);
         fireEvent.change(unfinished, { target: { value: '8' } });
         fireEvent.change(modelCalls, { target: { value: '45' } });
         fireEvent.change(toolCalls, { target: { value: '60' } });
