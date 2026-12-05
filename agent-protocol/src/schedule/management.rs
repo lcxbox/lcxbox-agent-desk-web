@@ -142,6 +142,32 @@ pub struct ScheduleView {
     pub failure_threshold: u32,
     pub created_at: String,
     pub updated_at: String,
+    /// Runs that actually started; only a periodic conversation resume has it.
+    pub runs_started: Option<u32>,
+    /// Waiting state and remaining runs of a periodic conversation resume.
+    pub periodic: Option<PeriodicDisplay>,
+}
+
+/// Server projection of a periodic conversation resume's calendar.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct PeriodicDisplay {
+    pub waiting: PeriodicWaiting,
+    /// Runs after now, cut at `until.end_at` and trimmed to the remaining runs.
+    pub upcoming_runs: Vec<String>,
+}
+
+/// What a due run of a periodic conversation resume is waiting for.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PeriodicWaiting {
+    None,
+    SessionIdle,
+    Device,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema)]
@@ -245,6 +271,46 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn periodic_task_view_wire_round_trip() {
+        let value = serde_json::json!({"result":"task", "task":{
+            "upcoming_runs":[], "schedule_id":"task", "target_device_id":null,
+            "kind":"conversation_resume", "title":"t", "prompt":"p", "status":"active",
+            "revision":1, "spec":{"schema_version":1,
+                "rule":{"kind":"interval","every_seconds":600,"anchor_at":"2026-12-01T00:00:00Z"},
+                "until":{"max_runs":3}},
+            "next_run_at":null, "active_run_id":"run", "pause_reasons":[],
+            "consecutive_failures":0, "failure_threshold":3,
+            "created_at":"2026-12-01T00:00:00.000Z", "updated_at":"2026-12-01T00:00:00.000Z",
+            "runs_started":1,
+            "periodic":{"waiting":"session_idle","upcoming_runs":["2026-12-01T00:20:00Z"]}
+        }});
+        for (runs_started, periodic) in [
+            (serde_json::json!(1), value["task"]["periodic"].clone()),
+            (
+                serde_json::json!(2),
+                serde_json::json!({"waiting":"device","upcoming_runs":[]}),
+            ),
+            (
+                serde_json::json!(0),
+                serde_json::json!({"waiting":"none","upcoming_runs":[]}),
+            ),
+            (serde_json::Value::Null, serde_json::Value::Null),
+        ] {
+            let mut value = value.clone();
+            value["task"]["runs_started"] = runs_started;
+            value["task"]["periodic"] = periodic;
+            let response: ScheduleManagementResponse =
+                serde_json::from_value(value.clone()).unwrap();
+            let wire = wincode::serialize(&response).unwrap();
+            let decoded: ScheduleManagementResponse = wincode::deserialize(&wire).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+        }
+        let mut unknown = value;
+        unknown["task"]["periodic"]["waiting"] = serde_json::json!("approval");
+        assert!(serde_json::from_value::<ScheduleManagementResponse>(unknown).is_err());
+    }
 
     #[test]
     fn proposal_decision_round_trips_and_rejects_extra_authority() {

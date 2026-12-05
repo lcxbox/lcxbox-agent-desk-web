@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import SchedulePage from './page';
+import { formatTime } from './time';
 import { selectOption } from '@/test-utils/select-option';
 import type { SendTrackedOptions, SignalingSubscriber } from '@/features/desk/use-desk-signaling';
 import { deskErrorCodeEnum } from '@/services/types';
@@ -128,6 +129,47 @@ describe('scheduled task management page', () => {
             ? ['convert_time', 'convert_time', 'convert_time', 'create_task'] : ['convert_time', 'convert_time', 'create_task']);
         expect(transport.send.mock.calls.find(([request]) => request.data.operation === 'create_task')![0].data.task).toMatchObject({ kind: 'conversation_resume', target_device_id: selectable ? 'device-2' : 'device-1', source_conversation_id: 'chat-1', requirement_revision: 7, spec: { rule: { kind: 'once' } } });
         await waitFor(() => expect(screen.queryByRole('button', { name: 'Enable scheduled continuation' })).not.toBeInTheDocument());
+    });
+
+    const periodic = { ...task, kind: 'conversation_resume', title: 'Sample memory', active_run_id: 'run-7', runs_started: 1,
+        spec: { schema_version: 1, rule: { kind: 'interval', every_seconds: 600, anchor_at: '2026-12-01T00:00:00Z' }, until: { max_runs: 3, end_at: '2026-12-02T00:00:00Z' } },
+        upcoming_runs: ['2026-12-01T00:30:00Z', '2026-12-01T00:40:00Z', '2026-12-01T00:50:00Z'],
+        periodic: { waiting: 'session_idle', upcoming_runs: ['2026-12-01T00:30:00Z'] } };
+    it('shows a periodic resume with its runs and wait and offers only cancelling this run and deleting', async () => {
+        storedTasks = [periodic];
+        transport.send.mockImplementation((request: SendTrackedOptions) => {
+            if (request.data.operation === 'search') queueMicrotask(() => respond(request, { result: 'search_results', tasks: storedTasks, next_cursor: null }));
+            if (request.data.operation === 'cancel_task_run') queueMicrotask(() => respond(request, { result: 'task', task: { ...periodic, active_run_id: null, revision: 2 } }));
+            return { requestId: request.requestId!, disposition: 'sent' };
+        });
+        render(<MemoryRouter initialEntries={['/schedules?kind=conversation_resume']}><SchedulePage devices={[]} /></MemoryRouter>);
+        const card = (await screen.findByText('Sample memory')).closest('article')!;
+        for (const text of ['Every 10 minutes', 'At most 3 runs', 'Runs: 1 · Remaining: 2', 'Waiting for the conversation to be idle'])
+            expect(within(card).getByText(text)).toBeInTheDocument();
+        fireEvent.click(within(card).getByRole('button', { name: 'Upcoming times in the selected time zone' }));
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+        // The server-trimmed list replaces the plain calendar preview.
+        expect(within(card).getByText(formatTime('2026-12-01T00:30:00Z', zone, 'en-US'))).toBeInTheDocument();
+        expect(within(card).queryByText(formatTime('2026-12-01T00:40:00Z', zone, 'en-US'))).not.toBeInTheDocument();
+        for (const name of ['Pause future runs', 'Resume future runs', 'Run once now'])
+            expect(within(card).queryByRole('button', { name })).not.toBeInTheDocument();
+        fireEvent.click(within(card).getByRole('button', { name: 'More actions' }));
+        for (const name of ['Rename', 'Change time', 'Failure pause threshold', 'Edit task instructions'])
+            expect(within(card).queryByRole('button', { name })).not.toBeInTheDocument();
+        expect(within(card).getByRole('button', { name: 'Delete' })).toBeEnabled();
+        fireEvent.click(within(card).getByRole('button', { name: 'Cancel this run' }));
+        await waitFor(() => expect(operations()).toContain('cancel_task_run'));
+        expect(transport.send.mock.calls.find(([request]) => request.data.operation === 'cancel_task_run')![0].data).toEqual({ operation: 'cancel_task_run', run_id: 'run-7' });
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel this run' })).not.toBeInTheDocument());
+    });
+
+    it('explains why a periodic resume ended instead of showing a pause', async () => {
+        storedTasks = [{ ...periodic, status: 'completed', active_run_id: null, runs_started: 2, pause_reasons: ['consecutive_failures'], periodic: { waiting: 'none', upcoming_runs: [] } }];
+        render(<MemoryRouter initialEntries={['/schedules?kind=conversation_resume']}><SchedulePage devices={[]} /></MemoryRouter>);
+        expect(await screen.findByText('Ended after consecutive failures')).toBeInTheDocument();
+        expect(screen.queryByText('Paused after consecutive failures')).not.toBeInTheDocument();
+        expect(screen.getByText('Runs: 2 · Remaining: 1')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Upcoming times in the selected time zone' })).not.toBeInTheDocument();
     });
 
     it('opens an occurrence deep link even when its task is not on the first list page', async () => {

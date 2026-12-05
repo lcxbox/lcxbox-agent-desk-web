@@ -32,3 +32,11 @@ export function projectRule(spec: ScheduleSpec, zone: string, reference = new Da
     return { kind: rule.kind, date, time, days: rule.kind === 'weekly' ? rule.weekdays.map(day => (day - 1 + dayShift + 7) % 7 + 1).sort() : [1],
         seconds: rule.kind === 'interval' ? rule.every_seconds : 86400 };
 }
+
+export type IntervalUnit = 'days' | 'hours' | 'minutes' | 'seconds';
+const intervalUnits: [IntervalUnit, number][] = [['days', 86_400], ['hours', 3_600], ['minutes', 60], ['seconds', 1]];
+/** The largest unit that divides the interval exactly, so 5400 seconds reads as 90 minutes. */
+export function intervalParts(seconds: number): { count: number; unit: IntervalUnit } {
+    const [unit, size] = intervalUnits.find(([, size]) => seconds % size === 0)!;
+    return { count: seconds / size, unit };
+}

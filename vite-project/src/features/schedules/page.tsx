@@ -22,6 +22,8 @@ import type { ScheduleManagementRequest, ScheduleSpec, ScheduleView, ScheduleTim
 import { ScheduleClient, ScheduleRequestError, scheduleErrorMessage } from './client';
 import { formatTime, ruleTimes, validTimezone, projectRule } from './time';
 import { RunHistory } from './run-history';
+import { isPeriodicResume, periodicEndReason, remainingRuns, taskActions } from './periodic';
+import { intervalText, UntilLines } from './periodic-receipt';
 import { AiAgentHubLayout } from '@/features/desk/ai-agent-hub-layout';
 
 import { PageTitle } from '@/features/layout/shell-header';
@@ -38,7 +40,8 @@ export default function SchedulePage({ devices, loadingDevices = false }: { devi
     const [counts, setCounts] = useState<{ total: number; attention: number } | null>(null);
     const [cursor, setCursor] = useState<string | null>(null);
     const [choosingConversation, setChoosingConversation] = useState(false);
-    const [tab, setTab] = useState<'fresh_task' | 'conversation_resume'>('fresh_task');
+    const [search, setSearch] = useSearchParams();
+    const [tab, setTab] = useState<'fresh_task' | 'conversation_resume'>(() => search.get('kind') === 'conversation_resume' ? 'conversation_resume' : 'fresh_task');
     const [filterTitle, setFilterTitle] = useState('');
     const [filterDevice, setFilterDevice] = useState('');
     const [filterStatus, setFilterStatus] = useState<ScheduleView['status'] | ''>('');
@@ -47,7 +50,6 @@ export default function SchedulePage({ devices, loadingDevices = false }: { devi
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const [editor, setEditor] = useState<Editor | null>(null);
-    const [search, setSearch] = useSearchParams();
     const sourceConversation = search.get('resume_conversation');
     const sourceDevice = search.get('resume_device');
     const sourceRevision = Number(search.get('resume_revision'));
@@ -165,41 +167,50 @@ export default function SchedulePage({ devices, loadingDevices = false }: { devi
         {counts && <p className="text-sm text-muted-foreground">{t('schedules.filters.total', { count: counts.total })}</p>}
         <div role="tabpanel" className="space-y-3" aria-busy={busy}>
             {!visible.length && <p className="py-8 text-muted-foreground">{t(busy ? 'schedules.loading' : 'schedules.empty')}</p>}
-            {visible.map(task => <article key={task.schedule_id} className="space-y-3 rounded-xl border p-4">
+            {visible.map(task => { const actions = taskActions(task); const upcoming = task.periodic?.upcoming_runs ?? task.upcoming_runs; const ended = periodicEndReason(task); const remaining = remainingRuns(task);
+                return <article key={task.schedule_id} className="space-y-3 rounded-xl border p-4">
                 <div className="flex flex-wrap justify-between gap-2"><h2 className="font-semibold">{task.title}</h2><Badge variant="secondary">{t(`schedules.status.${task.status}`)}</Badge></div>
                 {task.status === 'expired' && <p className="text-sm text-muted-foreground">{t('schedules.expiredReason')}</p>}
                 <p className="whitespace-pre-wrap text-sm">{task.prompt}</p>
                 <p className="text-sm text-muted-foreground">{allDevices.find(d => d.id === task.target_device_id)?.name ?? t('schedules.targetUnavailable')}</p>
-                {validZone && <p className="text-sm">{task.spec.rule.kind === 'after_confirmation' ? t('schedules.proposal.afterConfirmation', { seconds: task.spec.rule.delay_seconds }) : task.spec.rule.kind === 'interval' ? t('schedules.everySeconds', { count: task.spec.rule.every_seconds }) : `${t(`schedules.rule.${task.spec.rule.kind}`)} · ${ruleTimes(task.spec, zone, i18n.language, task.next_run_at ? new Date(task.next_run_at) : undefined).join(' / ')}`}</p>}
+                {validZone && <p className="text-sm">{task.spec.rule.kind === 'after_confirmation' ? t('schedules.proposal.afterConfirmation', { seconds: task.spec.rule.delay_seconds }) : task.spec.rule.kind === 'interval' ? intervalText(t, task.spec.rule.every_seconds) : `${t(`schedules.rule.${task.spec.rule.kind}`)} · ${ruleTimes(task.spec, zone, i18n.language, task.next_run_at ? new Date(task.next_run_at) : undefined).join(' / ')}`}</p>}
+                {isPeriodicResume(task) && <>
+                    {validZone && task.spec.until && <UntilLines until={task.spec.until} zone={zone} />}
+                    {task.runs_started != null && <p className="text-sm">{remaining == null ? t('schedules.periodic.runsStarted', { count: task.runs_started }) : t('schedules.periodic.runsRemaining', { count: task.runs_started, remaining })}</p>}
+                    {task.periodic && task.periodic.waiting !== 'none' && <p className="text-sm">{t(`schedules.periodic.waiting.${task.periodic.waiting}`)}</p>}
+                </>}
                 <p className="text-sm">{t('schedules.next')}: {validZone && task.next_run_at ? formatTime(task.next_run_at, zone, i18n.language) : t('schedules.notScheduled')}</p>
-                {validZone && task.upcoming_runs.length > 0 && <Collapsible className="text-sm"><CollapsibleTrigger asChild><Button variant="ghost" size="sm">{t('schedules.timePreview.upcoming')}<ChevronDown className="ml-2 h-4 w-4" /></Button></CollapsibleTrigger><CollapsibleContent>
+                {validZone && upcoming.length > 0 && <Collapsible className="text-sm"><CollapsibleTrigger asChild><Button variant="ghost" size="sm">{t('schedules.timePreview.upcoming')}<ChevronDown className="ml-2 h-4 w-4" /></Button></CollapsibleTrigger><CollapsibleContent>
                     <p>{t('schedules.timePreview.projection')}</p>
-                    {task.upcoming_runs.map(at => <p key={at}>{formatTime(at, zone, i18n.language)}</p>)}
+                    {upcoming.map(at => <p key={at}>{formatTime(at, zone, i18n.language)}</p>)}
                 </CollapsibleContent></Collapsible>}
                 <p className="text-sm text-muted-foreground">{t('schedules.failureCount', { failures: task.consecutive_failures, threshold: task.failure_threshold })}</p>
-                {task.pause_reasons.map(reason => <p key={reason} className="text-sm">{t(`schedules.pause.${reason}`)}</p>)}
+                {ended ? <p className="text-sm text-destructive">{t(`schedules.periodic.ended.${ended}`)}</p>
+                    : task.pause_reasons.map(reason => <p key={reason} className="text-sm">{t(`schedules.pause.${reason}`)}</p>)}
                 <div className="flex flex-wrap gap-2">
                     <Button variant="outline" disabled={!available} onClick={() => openHistory(task.schedule_id)}>{t('schedules.history.title')}</Button>
                     {task.status === 'pending_review' && <Button disabled={!available} onClick={() => { const next = new URLSearchParams(search); next.set('review_task', task.schedule_id); setSearch(next); }}>{t('schedules.proposal.open')}</Button>}
-                    {task.kind === 'fresh_task' && task.status === 'active' && <Button variant="outline"
+                    {actions.has('runNow') && <Button variant="outline"
                         disabled={!available || !!task.active_run_id || task.pause_reasons.length > 0}
                         onClick={() => void mutate({ operation: 'run_task_now', schedule_id: task.schedule_id, expected_revision: task.revision, client_request_key: v4() }).catch(() => {})}>{t('schedules.runNow')}</Button>}
-                    {task.status === 'paused'  && <Button variant="outline"
+                    {actions.has('resume') && <Button variant="outline"
                         disabled={!available || !!task.active_run_id || task.pause_reasons.includes('unknown_side_effect') || task.pause_reasons.includes('schedule_upgrade_required')}
                         onClick={() => void mutate({ operation: 'resume_task', schedule_id: task.schedule_id, expected_revision: task.revision }).catch(() => {})}>{t('schedules.resumeTask')}</Button>}
-                    {['active', 'triggered'].includes(task.status) && <Button variant="outline" disabled={!available} onClick={() => void mutate({ operation: 'pause', schedule_id: task.schedule_id, expected_revision: task.revision }).catch(() => {})}>{t('schedules.pauseTask')}</Button>}
+                    {actions.has('pause') && <Button variant="outline" disabled={!available} onClick={() => void mutate({ operation: 'pause', schedule_id: task.schedule_id, expected_revision: task.revision }).catch(() => {})}>{t('schedules.pauseTask')}</Button>}
+                    {actions.has('cancelRun') && <Button variant="outline" disabled={!available}
+                        onClick={() => void mutate({ operation: 'cancel_task_run', run_id: task.active_run_id! }).catch(() => {})}>{t('schedules.cancelRun')}</Button>}
                     <Collapsible className="w-full">
                         <CollapsibleTrigger asChild><Button variant="ghost">{t('schedules.moreActions')}<ChevronDown className="ml-2 h-4 w-4" /></Button></CollapsibleTrigger>
                         <CollapsibleContent className="flex flex-wrap gap-2 pt-2">
-                            {!['completed', 'deleted', 'expired', 'pending_review'].includes(task.status) && <Button variant="outline" disabled={!available || !!task.active_run_id}
+                            {actions.has('failureThreshold') && <Button variant="outline" disabled={!available || !!task.active_run_id}
                                 onClick={() => setEditor({ kind: 'failureThreshold', task, key: v4() })}>{t('schedules.failureThreshold')}</Button>}
-                            {!['completed', 'deleted', 'expired', 'pending_review'].includes(task.status) && <Button variant="outline" disabled={!available || (task.kind === 'conversation_resume' && !!task.active_run_id)}
+                            {actions.has('editPrompt') && <Button variant="outline" disabled={!available || (task.kind === 'conversation_resume' && !!task.active_run_id)}
                                 onClick={() => setEditor({ kind: 'editPrompt', task, key: v4() })}>{t('schedules.editPrompt')}</Button>}
-                            {(['rename', 'time', 'delete'] as const).filter(kind => task.status === 'pending_review' ? kind === 'delete' : kind !== 'time' || !['completed', 'deleted', 'expired'].includes(task.status)).map(kind => <Button key={kind} variant="outline" disabled={!available} onClick={() => setEditor({ kind, task, key: v4() })}>{t(`schedules.${kind}`)}</Button>)}
+                            {(['rename', 'time', 'delete'] as const).filter(kind => actions.has(kind)).map(kind => <Button key={kind} variant="outline" disabled={!available} onClick={() => setEditor({ kind, task, key: v4() })}>{t(`schedules.${kind}`)}</Button>)}
                         </CollapsibleContent>
                     </Collapsible>
                 </div>
-            </article>)}
+            </article>; })}
         </div>
         <Dialog open={!!validReviewSelector} onOpenChange={open => { if (!open) { const next = new URLSearchParams(search); next.delete('review_task'); setSearch(next); void load(); } }}><DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto" aria-describedby={undefined}>
             <DialogHeader><DialogTitle>{t('schedules.proposal.open')}</DialogTitle></DialogHeader>
