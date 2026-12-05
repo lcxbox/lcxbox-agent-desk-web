@@ -149,6 +149,14 @@ impl ExecutionState {
             .any(|state| matches!(state, Self::Executing { .. }))
     }
 
+    /// Whether a foreground command is still running; a running background
+    /// service is not awaited.
+    pub fn running_awaited(&self) -> bool {
+        self.states().iter().any(
+            |state| matches!(state, Self::Executing { run_mode, .. } if !run_mode.is_background()),
+        )
+    }
+
     pub fn interrupted(&self) -> bool {
         self.states()
             .iter()

@@ -189,6 +189,13 @@ impl SubAgentStore {
         {
             return Err(invalid());
         }
+        // A scheduled run's stop also needs its run: running, not cancelled,
+        // unsettled, with live leases, under the caller's own turn.
+        if let Some(fence) = fence
+            && session.scheduled_request.is_some()
+        {
+            crate::schedule_store::admit_scheduled_task_call(&txn, fence).await?;
+        }
         let lease_deadline = row.lease_deadline;
         let row = command::Entity::find()
             .filter(command::Column::ConversationId.eq(session_id))

@@ -54,6 +54,18 @@ pub fn holds_back(session: &PersistedAgentSession, turn_owned: bool, command: bo
         || (!(command && session.scheduled_request.is_some()) && session.has_native_wait())
 }
 
+/// Whether a command's unknown outcome waits instead of entering the session:
+/// it would split an open group or a native wait just as a result would, and
+/// an owner service's unknown outcome waits for a scheduled binding's release
+/// like its result.
+pub fn holds_back_unknown(
+    session: &PersistedAgentSession,
+    turn_owned: bool,
+    service: bool,
+) -> bool {
+    holds_back(session, turn_owned, true) || (service && session.scheduled_request.is_some())
+}
+
 /// Decide a result that is not yet in the conversation.
 pub fn decide(
     session: &PersistedAgentSession,
@@ -67,10 +79,24 @@ pub fn decide(
     let Some(origin) = origin else {
         return CompletionDelivery::WriteAndContinue;
     };
-    // A scheduled binding holds the conversation: its settlement needs no
-    // continuation.
-    if command && session.scheduled_request.is_some() {
-        return CompletionDelivery::Write;
+    // A scheduled binding holds the conversation. An owner service's result
+    // waits until the binding is released; a command retired by a stop is
+    // archived; the run's own command result is written, its settlement needs
+    // no continuation.
+    if session.scheduled_request.is_some() {
+        if origin.service {
+            return CompletionDelivery::Busy;
+        }
+        if command
+            && origin
+                .control_revision
+                .is_some_and(|revision| revision != session.control_revision)
+        {
+            return CompletionDelivery::Archive;
+        }
+        if command {
+            return CompletionDelivery::Write;
+        }
     }
     let main = session.agent_role.is_main();
     // A subagent's continuation follows the turn that dispatched the work.

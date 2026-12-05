@@ -192,6 +192,9 @@ pub async fn claim_continuation_on<C: ConnectionTrait, H: ScheduleHostStores<C>>
             now_dt.to_rfc3339(),
         )
         .map_err(|_| ScheduleStoreError::Conflict)?;
+    if permission.is_none() {
+        session.suspend_owner_request();
+    }
     session.adopt_trigger(TriggerOrigin::ScheduledContinuation, &turn_id);
     session.scheduled_request = Some(Box::new(consent.request_binding(&work.run_id)));
     if permission.is_none() {

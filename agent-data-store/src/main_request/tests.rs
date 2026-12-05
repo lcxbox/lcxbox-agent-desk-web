@@ -132,3 +132,34 @@ fn only_unknown_commands_hold_the_input_slot() {
         });
     assert!(holds_input_slot(&session));
 }
+
+/// A scheduled binding holds owner input and a goal start until its
+/// settlement releases it, also after the run's turn saved its final answer.
+#[test]
+fn a_scheduled_binding_holds_owner_input_and_goal_starts() {
+    let scope = desk_agent_protocol::AgentScope {
+        granted: vec![],
+        expires_at: None,
+        policy_name: None,
+    };
+    let mut session = PersistedAgentSession::new("root", "owner", "", 1, scope, "now");
+    session.input_revision = 1;
+    assert!(!holds_input_slot(&session));
+    assert!(require_goal_input_slot(&session).is_ok());
+    session.scheduled_request = Some(Box::new(
+        desk_diagnose_core::ai_agent::scheduled_retrieval::ScheduledRequestBinding {
+            schedule_id: "schedule".into(),
+            run_id: "run".into(),
+            execution_target: desk_diagnose_core::dynamic_run::AgentInputTarget::fixed("d1".into()),
+            original_read_context: None,
+            recorded_at_unix_ms: 1,
+        },
+    ));
+    assert!(holds_input_slot(&session));
+    let refused = require_goal_input_slot(&session).unwrap_err();
+    assert!(refused.retryable);
+    assert_eq!(
+        refused.kind,
+        desk_agent_protocol::AgentErrorKind::SessionUnavailable
+    );
+}

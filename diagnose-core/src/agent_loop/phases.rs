@@ -1425,6 +1425,16 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     goal.can_propose_revision(session.input_revision).is_ok(),
                 )?);
             }
+            if session.trigger_origin == TriggerOrigin::ScheduledContinuation
+                && session.scheduled_request.is_some()
+            {
+                let run =
+                    crate::future::boxed(|| deps.session_seam.load_scheduled_run(session)).await?;
+                let parent =
+                    crate::permission_resume::latest_user_requirement(&session.conversation)
+                        .and_then(|message| message.data_envelope.as_ref());
+                messages.push(run.message(parent)?);
+            }
             if let Some(goal) = latest_completed_goal.as_deref() {
                 let marker_id = format!(
                     "goal-completed-hint-{}-{}",

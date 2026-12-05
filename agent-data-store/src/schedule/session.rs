@@ -233,8 +233,9 @@ pub trait ScheduleHostStores<C: ConnectionTrait>: SessionRows<C> + ScheduleLocks
         action: &ActionView<Self::Action>,
         identity: &desk_diagnose_core::session::ActionIdentity,
     ) -> bool;
-    /// OSS `agent_exec_task` rows that are not done and not the session's own
-    /// awaited execution when `allow_result`; Manager has no such table.
+    /// OSS `agent_exec_task` rows that are not done, not a background service
+    /// and not the session's own awaited execution when `allow_result`;
+    /// Manager has no such table.
     async fn has_open_exec_tasks(
         &self,
         txn: &C,
@@ -417,7 +418,8 @@ pub trait ScheduleHostStores<C: ConnectionTrait>: SessionRows<C> + ScheduleLocks
         )>,
         ScheduleStoreError,
     >;
-    /// Unfinished device actions on the conversation, locked for the caller.
+    /// Unfinished device actions on the conversation other than background
+    /// services, locked for the caller.
     async fn has_open_actions(&self, txn: &C, conversation: &str) -> Result<bool, DbErr>;
     /// Closes the owner's pending permission decision for a cancelled wait.
     /// Every refusal, including a backend error, is a Conflict.
@@ -497,6 +499,8 @@ pub struct ActionView<R> {
     pub tool_call_id: String,
     pub has_result: bool,
     pub is_side_effecting: bool,
+    /// The row is a background command: a resident service.
+    pub service: bool,
     pub dispatch_intent_at_ms: Option<i64>,
     pub manual_resolved_at_ms: Option<i64>,
 }

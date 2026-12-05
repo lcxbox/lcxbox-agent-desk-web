@@ -46,6 +46,9 @@ pub struct RecoveredAction {
     pub tool_call_id: String,
     pub execution_id: Option<String>,
     pub new_status: String,
+    /// The action ran as a background service; its unknown outcome waits for
+    /// a scheduled binding's release.
+    pub service: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

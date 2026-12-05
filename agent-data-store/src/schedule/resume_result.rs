@@ -323,7 +323,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
         // A turn that ended may leave only unknown outcomes of its own
         // actions; it settles as outcome unknown. A wait keeps none.
         || (!interrupted
-            && (session.execution_state.is_running()
+            && (session.execution_state.running_awaited()
                 || session.execution_state.interrupted()
                 || (waiting && session.execution_state.unknown().is_some())))
         || (state == TurnState::Idle && session.handled_input_seq != session.latest_input_seq)
@@ -417,7 +417,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
             .await
             .map_err(|_| ScheduleStoreError::Conflict)?;
     }
-    let awaiting_result = interrupted && session.execution_state.is_running();
+    let awaiting_result = interrupted && session.execution_state.running_awaited();
     let unknown_result = session.execution_state.unknown().is_some();
     if unknown_result {
         outcome = ScheduledRunStatus::OutcomeUnknown;
@@ -429,15 +429,20 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
         .find_actions(txn, &work.conversation_id, ActionFilter::default(), true)
         .await?;
     let allow_result = awaiting_result || unknown_result;
-    if actions.iter().any(|action| {
-        let awaited = allow_result
-            && session
-                .execution_state
-                .tasks()
-                .into_iter()
-                .any(|identity| host.action_matches_identity(action, identity));
-        blocks_continuation(action.class, awaited)
-    }) {
+    // An owner service keeps running across the run; only its delivery waits.
+    if actions
+        .iter()
+        .filter(|action| !action.service)
+        .any(|action| {
+            let awaited = allow_result
+                && session
+                    .execution_state
+                    .tasks()
+                    .into_iter()
+                    .any(|identity| host.action_matches_identity(action, identity));
+            blocks_continuation(action.class, awaited)
+        })
+    {
         return Err(ScheduleStoreError::Conflict);
     }
     if host

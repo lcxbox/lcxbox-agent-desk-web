@@ -1529,11 +1529,13 @@ impl SignalAgentSessionStore {
     }
 
     /// Move a stranded running task to the core's recoverable unknown state.
+    /// `service` is the task row's background run mode.
     pub async fn mark_execution_unknown(
         &self,
         conversation_id: &str,
         execution_id: &str,
         tool_call_id: &str,
+        service: bool,
         now: &str,
     ) -> Result<EventAppend, AgentError> {
         let now_dt = now_from(now);
@@ -1554,10 +1556,9 @@ impl SignalAgentSessionStore {
             ) || row
                 .lease_deadline
                 .is_some_and(|deadline| deadline >= now_dt);
-            // An unknown outcome waits like a result: it would split an open
-            // group or a waiting call group the same way.
-            if desk_agent_data_store::main_request::delivery::holds_back(&session, turn_owned, true)
-            {
+            if desk_agent_data_store::main_request::delivery::holds_back_unknown(
+                &session, turn_owned, service,
+            ) {
                 return Ok(EventAppend::Busy);
             }
             if !session.mark_execution_unknown(execution_id, tool_call_id, now) {
@@ -2665,6 +2666,15 @@ impl SessionSeam for SignalAgentSessionStore {
         crate::agent_goal_store::load_claimed(&self.db, session)
             .await
             .map_err(|error| internal(format!("load claimed AI Agent goal: {error}")))
+    }
+
+    async fn load_scheduled_run(
+        &self,
+        session: &PersistedAgentSession,
+    ) -> Result<desk_diagnose_core::schedule::run_context::ScheduledRunContext, AgentError> {
+        desk_agent_data_store::schedule::scheduled_run_on(&self.db, session)
+            .await
+            .map_err(|error| internal(format!("load scheduled run context: {error:?}")))
     }
 
     async fn load_goal_for_planning(

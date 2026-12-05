@@ -241,17 +241,21 @@ fn only_a_running_service_awaits_no_work() {
         run_mode: ExecRunMode::Background,
     };
     assert!(!state.awaits_work());
+    assert!(!state.running_awaited());
+    assert!(state.is_running());
     state.insert(ExecutionState::Executing {
         action: command,
         run_mode: ExecRunMode::Foreground,
     });
     assert!(state.awaits_work());
+    assert!(state.running_awaited());
     let unknown = ExecutionState::OutcomeUnknown {
         action: service.clone(),
         placeholder_message_id: "placeholder".into(),
         since: "now".into(),
     };
     assert!(unknown.awaits_work());
+    assert!(!unknown.running_awaited());
     let interrupted = ExecutionState::from_states(vec![
         ExecutionState::Executing {
             action: service,

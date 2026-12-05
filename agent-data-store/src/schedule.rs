@@ -92,8 +92,8 @@ pub use resume_activation::{
     record_decision_on,
 };
 pub use resume_admission::{
-    agent_retrieval_deadline_on, fresh_action_authority_on, lock_action_session,
-    same_retrieval_definition, scheduled_context_on,
+    admit_scheduled_task_call, agent_retrieval_deadline_on, fresh_action_authority_on,
+    lock_action_session, same_retrieval_definition, scheduled_context_on, scheduled_run_on,
 };
 pub use resume_claim::{
     ClaimedContinuation, ContinuationClaim, ContinuationPermissionClaim, FreshTaskClaim,

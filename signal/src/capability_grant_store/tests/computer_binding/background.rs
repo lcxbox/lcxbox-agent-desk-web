@@ -731,6 +731,58 @@ async fn with_automatic_follow_up_off_a_computer_result_is_only_written() {
     );
 }
 
+/// Under a scheduled binding a Computer Action result is written without a
+/// trigger: the run's settlement needs no continuation.
+#[tokio::test]
+async fn under_a_scheduled_binding_a_computer_result_is_only_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = accepted_background(&dir.path().join("bound.db")).await;
+    let row = agent_session::Entity::find()
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut bound = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    bound.trigger_origin = desk_diagnose_core::session::TriggerOrigin::ScheduledContinuation;
+    bound.current_request_id = Some("run".into());
+    bound.scheduled_request = Some(Box::new(
+        desk_diagnose_core::ai_agent::scheduled_retrieval::ScheduledRequestBinding {
+            schedule_id: "schedule".into(),
+            run_id: "run".into(),
+            execution_target: desk_diagnose_core::dynamic_run::AgentInputTarget::fixed(
+                "device-1".into(),
+            ),
+            original_read_context: None,
+            recorded_at_unix_ms: 1,
+        },
+    ));
+    let mut row: agent_session::ActiveModel = row.into();
+    row.state_json = Set(bound.encode_json_for_storage().unwrap());
+    row.update(&f.store.db).await.unwrap();
+    assert_eq!(
+        f.store
+            .deliver_computer_result(&f.plan.execution_generation)
+            .await
+            .unwrap(),
+        crate::agent_session_store::EventAppend::Appended
+    );
+    let state = session_state(&f).await;
+    assert!(state.pending_auto_triggers.is_empty());
+    assert!(state.scheduled_request.is_some());
+    let original = f
+        .store
+        .read_computer_result(&f.plan.execution_generation, "run-1", "actor-1", "device-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        state
+            .conversation
+            .iter()
+            .any(|message| message.message_id == original.work.completion_event_id)
+    );
+}
+
 /// A trigger written while the switch was on is pruned by the publisher once the
 /// switch is off; the result stays and the delivery is consumed without a model.
 #[tokio::test]

@@ -1631,6 +1631,21 @@ pub trait SessionSeam {
         })
     }
 
+    /// Read the run context of the scheduled run bound to the session before
+    /// every model request of its turn, from the current run and task records.
+    async fn load_scheduled_run(
+        &self,
+        _session: &PersistedAgentSession,
+    ) -> Result<crate::schedule::run_context::ScheduledRunContext, AgentError> {
+        Err(AgentError {
+            kind: AgentErrorKind::Internal,
+            message: "scheduled run context is unavailable".into(),
+            retryable: false,
+            safe_for_model: false,
+            error_code: None,
+        })
+    }
+
     async fn reserve_goal_budget(
         &self,
         _session: &PersistedAgentSession,

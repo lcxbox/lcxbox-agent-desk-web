@@ -637,6 +637,9 @@ impl DurableActionLifecycle<DbErr> for SignalActionStore {
                         .then_some(row.execution_id)
                         .flatten(),
                     new_status: new_status.into(),
+                    // OSS keeps a command's run mode on its execution task,
+                    // whose own publisher projects the unknown outcome.
+                    service: false,
                 });
             }
         }

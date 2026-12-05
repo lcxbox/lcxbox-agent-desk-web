@@ -21,6 +21,18 @@ pub(crate) fn lock_action_session<'a>(
     )
 }
 
+/// A scheduled turn's task read or stop still belongs to its running run.
+pub(crate) fn admit_scheduled_task_call<'a>(
+    txn: &'a crate::config::connection::DatabaseTransaction,
+    caller: &'a desk_diagnose_core::action_turn_fence::AgentTurnFence,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), DbErr>> + Send + 'a>> {
+    desk_agent_data_store::schedule::admit_scheduled_task_call(
+        &super::SignalScheduleHost,
+        txn,
+        caller,
+    )
+}
+
 /// Join task authority to the action transaction before taking the session lock.
 pub(crate) async fn fresh_action_authority_on(
     txn: &crate::config::connection::DatabaseTransaction,
@@ -334,6 +346,103 @@ mod tests {
             assert_eq!(
                 run::Entity::find().one(&store.db).await.unwrap().unwrap(),
                 work
+            );
+        }
+    }
+
+    /// A scheduled turn's task read or stop is admitted only while its run
+    /// holds the conversation under that very turn: a cancelled run, a main
+    /// stop or a newer turn refuses it, and the refused stop writes nothing.
+    #[tokio::test]
+    async fn a_scheduled_turns_task_calls_need_its_own_running_run() {
+        use crate::entity::agent_exec_task;
+        use sea_orm::{ConnectionTrait, Schema};
+        for case in ["live", "cancelled", "stopped", "next_turn"] {
+            let (store, claimed) = fixture().await;
+            let schema = Schema::new(store.db.get_database_backend());
+            store
+                .db
+                .execute(
+                    &desk_agent_data_store::entity_table::EntityTableExt::entity_table(
+                        &schema,
+                        agent_exec_task::Entity,
+                    ),
+                )
+                .await
+                .unwrap();
+            let now = desk_agent_data_store::datetime::utc_now();
+            let service = agent_exec_task::ActiveModel {
+                exec_request_id: Set("owner-service".into()),
+                execution_generation: Set("service-generation".into()),
+                conversation_id: Set("source".into()),
+                tool_call_id: Set("service-call".into()),
+                target_connection_id: Set("edge".into()),
+                target_device_id: Set("device-1".into()),
+                status: Set(crate::agent_exec_store::STATUS_RUNNING.into()),
+                event_id: Set("service-completion".into()),
+                delivery_state: Set("pending".into()),
+                run_mode: Set(crate::agent_exec_store::RUN_MODE_BACKGROUND.into()),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&store.db)
+            .await
+            .unwrap();
+            let caller = desk_diagnose_core::action_turn_fence::AgentTurnFence::for_device(
+                &claimed.session,
+                "device-1",
+            )
+            .unwrap()
+            .unwrap();
+            match case {
+                "cancelled" => {
+                    store.cancel_run(1, &claimed.run.run_id).await.unwrap();
+                }
+                "stopped" | "next_turn" => {
+                    let row = agent_session::Entity::find()
+                        .one(&store.db)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    let mut session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+                    if case == "stopped" {
+                        session.control_revision += 1;
+                        session.lease_token += 1;
+                    } else {
+                        session.current_turn_id = Some("next-turn".into());
+                    }
+                    let mut row: agent_session::ActiveModel = row.into();
+                    row.state_json = Set(session.encode_json_for_storage().unwrap());
+                    row.lease_token = Set(session.lease_token as i64);
+                    row.update(&store.db).await.unwrap();
+                }
+                _ => {}
+            }
+            let txn = store.db.begin().await.unwrap();
+            let admitted = crate::schedule_store::admit_scheduled_task_call(&txn, &caller).await;
+            txn.rollback().await.unwrap();
+            assert_eq!(admitted.is_ok(), case == "live", "{case}");
+            let stopped = crate::agent_subagent_store::SubAgentStore::new(store.db.clone())
+                .cancel_command_for_owner(
+                    "source",
+                    "1",
+                    "device-1",
+                    "owner-service",
+                    "service-generation",
+                    Some(&caller),
+                )
+                .await;
+            assert_eq!(stopped.is_ok(), case == "live", "{case}");
+            let after = agent_exec_task::Entity::find_by_id(service.id)
+                .one(&store.db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                after.cancel_requested_at.is_some(),
+                case == "live",
+                "{case}"
             );
         }
     }

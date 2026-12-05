@@ -24,6 +24,15 @@ fn not_own_task() -> AgentError {
     )
 }
 
+fn run_ended() -> AgentError {
+    error(
+        AgentErrorKind::InvalidInput,
+        "this scheduled run no longer holds the conversation",
+        false,
+        true,
+    )
+}
+
 fn now_ms() -> Result<u64, AgentError> {
     u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| {
         error(
@@ -261,6 +270,23 @@ impl SignalAiAgentTools {
         let task = self.own_command_task(task_id).await?;
         // Neither a device read nor a stored tail leaves the request's devices.
         crate::agent_exec::admit_task_device(&self.db, session, &task.target_device_id).await?;
+        if session.scheduled_request.is_some() {
+            // A scheduled turn reads only while its run still holds the
+            // conversation under this turn.
+            let fence = desk_diagnose_core::action_turn_fence::AgentTurnFence::for_device(
+                session,
+                &task.target_device_id,
+            )
+            .ok()
+            .flatten()
+            .ok_or_else(run_ended)?;
+            let txn = crate::db::begin_write(&self.db, crate::entity::agent_session::Entity)
+                .await
+                .map_err(|_| completion::invalid())?;
+            crate::schedule_store::admit_scheduled_task_call(&txn, &fence)
+                .await
+                .map_err(|_| run_ended())?;
+        }
         let policy = self
             .model_egress_policy
             .as_ref()

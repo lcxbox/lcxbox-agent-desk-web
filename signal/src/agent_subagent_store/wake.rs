@@ -243,6 +243,9 @@ impl SubAgentStore {
                 .is_some_and(|question| question.open)
             || !session.pending_auto_triggers.is_empty()
             || !session.unclosed_tool_call_ids().is_empty()
+            // A scheduled run holds the conversation until its settlement; the
+            // mailbox keeps the updates for the wake after the release.
+            || session.scheduled_request.is_some()
             || (session.subagent_wait.is_none()
                 && session.automation_turns_used >= automation_limit)
         {

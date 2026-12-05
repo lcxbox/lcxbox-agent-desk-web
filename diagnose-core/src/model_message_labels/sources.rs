@@ -132,6 +132,7 @@ server_result_sources! {
     InvalidToolArgumentsRetry => "invalid_tool_arguments_retry",
     LatestInputProjection => "latest_input_projection",
     RuntimeContext => "runtime_context",
+    ScheduledRunContext => "scheduled_run_context",
     TruncatedTurnRetry => "truncated_turn_retry",
     // Host recovery of device actions.
     ChildMutationResultUnavailable => "child_mutation_result_unavailable",

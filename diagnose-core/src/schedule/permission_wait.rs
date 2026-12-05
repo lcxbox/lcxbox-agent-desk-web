@@ -125,11 +125,11 @@ fn close(
     cancelled: bool,
     origin: crate::session::TriggerOrigin,
 ) -> Option<()> {
-    use crate::session::{ExecutionState, TurnState};
+    use crate::session::TurnState;
     let (_, id) = stored_reference.split_once(':')?;
     if session.trigger_origin != origin
         || session.turn_state != TurnState::Idle
-        || session.execution_state != ExecutionState::None
+        || session.execution_state.awaits_work()
         || session.terminal_error.is_some()
         || !session.pending_auto_triggers.is_empty()
         || !session.unclosed_tool_call_ids().is_empty()
@@ -542,6 +542,46 @@ mod held_call_tests {
             assert_eq!(result.tool_call_id.as_deref(), Some("call-1"));
             assert!(result.text.contains(text), "{}", result.text);
             assert!(session.unclosed_tool_call_ids().is_empty());
+        }
+    }
+
+    /// A running owner service does not hold a wait open; a running
+    /// foreground command or an unknown outcome does.
+    #[test]
+    fn only_awaited_work_keeps_a_wait_from_closing() {
+        use crate::session::{ActionIdentity, ExecutionState};
+        use desk_agent_protocol::exec::ExecRunMode;
+        let service = ActionIdentity::agent_exec(1, "service", "service-generation");
+        for (state, closes) in [
+            (
+                ExecutionState::Executing {
+                    action: service.clone(),
+                    run_mode: ExecRunMode::Background,
+                },
+                true,
+            ),
+            (
+                ExecutionState::Executing {
+                    action: service.clone(),
+                    run_mode: ExecRunMode::Foreground,
+                },
+                false,
+            ),
+            (
+                ExecutionState::OutcomeUnknown {
+                    action: service.clone(),
+                    placeholder_message_id: "placeholder".into(),
+                    since: "2026-09-06T00:00:30Z".into(),
+                },
+                false,
+            ),
+        ] {
+            let mut session = waiting();
+            session.execution_state = state.clone();
+            let ended = cancel(&mut session, "permission:request", "2026-09-06T00:01:00Z");
+            assert_eq!(ended.is_some(), closes, "{state:?}");
+            assert_eq!(session.awaiting_permission.is_none(), closes);
+            assert_eq!(session.execution_state, state);
         }
     }
 

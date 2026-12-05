@@ -822,3 +822,123 @@ async fn a_scheduled_turn_that_runs_out_of_steps_fails_with_its_reason() {
     );
     assert_eq!(Some(error), crate::stream::terminal_error_for(&outcome));
 }
+
+/// The scheduled run's context is rebuilt at the tail of every model request
+/// of the bound turn and never saved; a run that becomes the last one
+/// between two steps says so at the next step.
+struct RunContextStore<'a> {
+    inner: PreclaimedStore<'a>,
+    contexts:
+        RefCell<std::collections::VecDeque<crate::schedule::run_context::ScheduledRunContext>>,
+}
+#[async_trait(?Send)]
+impl SessionSeam for RunContextStore<'_> {
+    async fn agent_data_access(
+        &self,
+        session: &PersistedAgentSession,
+        now: u64,
+    ) -> Result<Option<crate::ai_agent::data_access::AgentDataToolAccess>, AgentError> {
+        self.inner.agent_data_access(session, now).await
+    }
+    async fn claim_turn(
+        &self,
+        params: ClaimTurnParams,
+    ) -> Result<PersistedAgentSession, ClaimError> {
+        self.inner.claim_turn(params).await
+    }
+    async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {
+        self.inner.save(session).await
+    }
+    async fn latest_input_revision(&self, id: &str) -> Result<Option<u64>, AgentError> {
+        self.inner.latest_input_revision(id).await
+    }
+    async fn settle_superseded(
+        &self,
+        session: &PersistedAgentSession,
+        now: &str,
+    ) -> Result<bool, AgentError> {
+        self.inner.settle_superseded(session, now).await
+    }
+    async fn load_scheduled_run(
+        &self,
+        session: &PersistedAgentSession,
+    ) -> Result<crate::schedule::run_context::ScheduledRunContext, AgentError> {
+        assert_eq!(
+            session.scheduled_request.as_ref().unwrap().run_id,
+            "scheduled-run"
+        );
+        Ok(self.contexts.borrow_mut().pop_front().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn every_request_of_a_bound_turn_ends_with_the_current_run_context() {
+    use crate::schedule::run_context::ScheduledRunContext;
+    let mem = MemSession::default();
+    let context = |is_last| ScheduledRunContext {
+        schedule_id: "schedule".into(),
+        run_id: "scheduled-run".into(),
+        run_number: 3,
+        max_runs: Some(5),
+        end_at: Some("2026-09-06T00:05:00Z".into()),
+        is_last,
+    };
+    let store = RunContextStore {
+        inner: PreclaimedStore(&mem),
+        contexts: RefCell::new([context(false), context(true)].into()),
+    };
+    let model = ScriptModel {
+        turns: RefCell::new([tool_use("call-0", "sysinfo"), answer("sampled")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: "observed".into(),
+    };
+    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let clock = || "2026-09-06T00:00:01Z".to_string();
+    let heartbeat = ScheduledHeartbeat {
+        healthy: Cell::new(true),
+        current: Cell::new(true),
+        starts: RefCell::new(vec![]),
+        drops: Rc::new(Cell::new(0)),
+    };
+    let scheduled_model = ScheduledModel(&model);
+    let mut deps = deps(&mem, &scheduled_model, &tools, &registry, &clock);
+    deps.session_seam = &store;
+    deps.heartbeat = Some(&heartbeat);
+    let mut session = claimed();
+    session.scheduled_request = Some(Box::new(
+        crate::ai_agent::scheduled_retrieval::ScheduledRequestBinding {
+            schedule_id: "schedule".into(),
+            run_id: "scheduled-run".into(),
+            execution_target: crate::dynamic_run::AgentInputTarget::fixed("device".into()),
+            original_read_context: None,
+            recorded_at_unix_ms: 1,
+        },
+    ));
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    let outcome = resume_claimed_scheduled_turn(&deps, session, "scheduled-run", &mut sink)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, LoopOutcome::Answered(_)), "{outcome:?}");
+    let requests = model.requests.borrow();
+    assert_eq!(requests.len(), 2);
+    for (request, last) in requests.iter().zip([false, true]) {
+        let notice = request.messages.last().unwrap();
+        assert!(notice.message_id.starts_with("scheduled-run-context-"));
+        let body: serde_json::Value = serde_json::from_str(&notice.text).unwrap();
+        assert_eq!(body["run_number"], 3);
+        assert_eq!(body["max_runs"], 5);
+        assert_eq!(body["last_run"], last);
+        assert_eq!(notice.text.contains("stop background services"), last);
+    }
+    assert!(store.contexts.borrow().is_empty());
+    let saved = mem.inner.borrow().as_ref().unwrap().clone();
+    assert!(
+        !saved
+            .conversation
+            .iter()
+            .any(|message| message.message_id.starts_with("scheduled-run-context-"))
+    );
+}

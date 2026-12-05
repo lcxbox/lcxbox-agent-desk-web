@@ -91,6 +91,7 @@ impl Recorder {
                 tool_call_id: format!("call-{index}"),
                 has_result: false,
                 is_side_effecting: false,
+                service: false,
                 dispatch_intent_at_ms: None,
                 manual_resolved_at_ms: None,
             })
