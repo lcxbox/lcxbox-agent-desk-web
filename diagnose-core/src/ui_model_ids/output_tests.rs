@@ -712,7 +712,7 @@ fn attachment_pages_share_inline_projection_and_keep_original_proof_on_small_sta
                 let (wire,proof)=model_read::text_page_with_references(&part,&input,"read",100000,None,&crate::model_observability::tool::ToolObservation::default(),&mut refs).unwrap();
                 assert_eq!(proof.projection_version,2);
                 let page:ReadPage=serde_json::from_str(&wire).unwrap();
-                for line in page.lines { body.push_str(&line.text); }
+                body.push_str(&page.content.unwrap().text);
                 pages+=1;
                 let Some(cursor)=page.cursor else { break; };
                 let call=crate::chat::ToolCall {id:"next".into(),name:"read_conversation_attachment".into(),arguments_json:json!({"attachment_id":input.attachment_id,"cursor":cursor}).to_string()};

@@ -871,7 +871,9 @@ pub(super) fn append_consumed_page(
     source: SourceContextKey,
 ) {
     use crate::conversation_attachment::{batch::*, model_read::*};
-    let text = format!("{}\n", "attachment text ".repeat(100)).repeat(6);
+    // Larger than the inline limit; the page reads its first six lines.
+    let line = format!("{}\n", "attachment text ".repeat(100));
+    let text = line.repeat(12);
     let mut delivery = prepare_delivery(
         &DeliveryIdentity {
             conversation_id: "conv",
@@ -889,9 +891,11 @@ pub(super) fn append_consumed_page(
     )
     .unwrap();
     let part = delivery.attachments.remove(0);
-    let input: Input =
-        serde_json::from_value(serde_json::json!({"attachment_id":part.metadata.attachment_id}))
-            .unwrap();
+    let input: Input = serde_json::from_value(serde_json::json!({
+        "attachment_id": part.metadata.attachment_id,
+        "max_bytes": line.len() * 6,
+    }))
+    .unwrap();
     let (body, mut receipt) =
         text_page(&part, &input, "read", 32_768, &Default::default()).unwrap();
     receipt.consumed = true;

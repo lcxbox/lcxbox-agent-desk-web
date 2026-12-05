@@ -142,28 +142,121 @@ pub struct AttachmentPageDto {
     pub json_fragment: bool,
 }
 
+/// Owner views number every line, so a line-range block is split into rows.
 impl From<desk_diagnose_core::conversation_attachment::read::ReadPage> for AttachmentPageDto {
     fn from(page: desk_diagnose_core::conversation_attachment::read::ReadPage) -> Self {
+        let mut lines = Vec::new();
+        if let Some(content) = page.content {
+            let mut offset = content.byte_offset_in_line;
+            for (index, text) in content.text.split_inclusive('\n').enumerate() {
+                lines.push(AttachmentLineDto {
+                    line: content.start_line + index,
+                    byte_offset_in_line: offset,
+                    // Only the last line of a file lacks a terminator, so an
+                    // unterminated row ends the page early only when more follows.
+                    line_complete: text.ends_with('\n') || !page.has_more,
+                    text: text.into(),
+                    matched_queries: Vec::new(),
+                    context: false,
+                });
+                offset = 0;
+            }
+        }
+        lines.extend(page.lines.into_iter().map(|line| AttachmentLineDto {
+            line: line.line,
+            byte_offset_in_line: line.byte_offset_in_line,
+            text: line.text,
+            matched_queries: line.matched_queries,
+            context: line.context,
+            line_complete: line.line_complete,
+        }));
         Self {
             attachment_id: page.attachment_id,
             queries: page.queries,
-            lines: page
-                .lines
-                .into_iter()
-                .map(|line| AttachmentLineDto {
-                    line: line.line,
-                    byte_offset_in_line: line.byte_offset_in_line,
-                    text: line.text,
-                    matched_queries: line.matched_queries,
-                    context: line.context,
-                    line_complete: line.line_complete,
-                })
-                .collect(),
+            lines,
             body_bytes: page.body_bytes,
             has_more: page.has_more,
             cursor: page.cursor,
             storage_truncated: page.storage_truncated,
             json_fragment: page.json_fragment,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desk_diagnose_core::conversation_attachment::read::{ReadMode, ReadRequest, read_page};
+
+    fn text_metadata(content: &str) -> AttachmentMetadata {
+        AttachmentMetadata {
+            attachment_id: "a".into(),
+            conversation_id: "conversation".into(),
+            actor_id: "owner".into(),
+            device_id: "device".into(),
+            message_id: "message".into(),
+            tool_call_id: "call".into(),
+            part: "body".into(),
+            kind: ContentKind::Text,
+            media_type: "text/plain".into(),
+            original_bytes: content.len() as u64,
+            size_bytes: content.len() as u64,
+            source_truncated: false,
+            storage_truncated: false,
+            created_at_unix_ms: 1,
+            last_accessed_at_unix_ms: 1,
+            availability: Availability::Available,
+            image_source: None,
+            source_envelope: None,
+        }
+    }
+
+    fn page(content: &str, max_bytes: usize, cursor: Option<String>) -> AttachmentPageDto {
+        let request = ReadRequest {
+            attachment_id: "a".into(),
+            selection: ReadMode::Read {
+                start_line: Some(2),
+                end_line: None,
+            },
+            limit: 1000,
+            max_bytes,
+            cursor,
+        };
+        read_page(&text_metadata(content), content.as_bytes(), &request)
+            .unwrap()
+            .into()
+    }
+
+    fn rows(page: &AttachmentPageDto) -> Vec<(usize, usize, &str, bool)> {
+        page.lines
+            .iter()
+            .map(|line| {
+                let row = (
+                    line.line,
+                    line.byte_offset_in_line,
+                    line.text.as_str(),
+                    line.line_complete,
+                );
+                assert!(line.matched_queries.is_empty() && !line.context);
+                row
+            })
+            .collect()
+    }
+
+    #[test]
+    fn owner_pages_number_each_line_of_a_line_range_block() {
+        let content = "zero\none\r\ntwo-long-line-x\nend";
+        let first = page(content, 13, None);
+        assert_eq!(
+            rows(&first),
+            vec![(2, 0, "one\r\n", true), (3, 0, "two-long", false)]
+        );
+        assert!(first.has_more);
+        let second = page(content, 13, first.cursor.clone());
+        assert_eq!(
+            rows(&second),
+            vec![(3, 8, "-line-x\n", true), (4, 0, "end", true)]
+        );
+        assert!(!second.has_more);
     }
 }

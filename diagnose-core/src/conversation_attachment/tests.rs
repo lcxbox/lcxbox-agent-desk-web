@@ -24,6 +24,12 @@ fn metadata(id: &str, kind: ContentKind, content: &str) -> AttachmentMetadata {
     }
 }
 
+fn body(page: &ReadPage) -> &str {
+    page.content
+        .as_ref()
+        .map_or("", |content| content.text.as_str())
+}
+
 fn request() -> ReadRequest {
     ReadRequest {
         attachment_id: "a".into(),
@@ -39,7 +45,7 @@ fn request() -> ReadRequest {
 
 #[test]
 fn result_thresholds_do_not_mutate_json() {
-    // Structured results stay inline up to 16 KiB; text bodies up to 4 KiB.
+    // Structured results and text bodies stay inline up to 16 KiB.
     for (size, external) in [
         (4 * 1024 + 1, false),
         (6 * 1024, false),
@@ -52,7 +58,12 @@ fn result_thresholds_do_not_mutate_json() {
         assert_eq!(prepared.content, content);
         assert_eq!(prepared.external, external, "{size}");
     }
-    for (size, external) in [(4 * 1024, false), (4 * 1024 + 1, true), (6 * 1024, true)] {
+    for (size, external) in [
+        (10 * 1024, false),
+        (16 * 1024, false),
+        (16 * 1024 + 1, true),
+        (17 * 1024, true),
+    ] {
         let prepared = prepare_text(ContentKind::Text, "x".repeat(size)).unwrap();
         assert_eq!(prepared.external, external, "{size}");
     }
@@ -112,7 +123,7 @@ fn json_page_marks_fragments_even_when_a_fragment_is_itself_valid_json() {
     let page = read_page(&meta, content.as_bytes(), &req).unwrap();
     assert!(page.json_fragment);
     assert!(!page.has_more);
-    assert!(serde_json::from_str::<serde_json::Value>(&page.lines[0].text).is_ok());
+    assert!(serde_json::from_str::<serde_json::Value>(body(&page)).is_ok());
 }
 
 #[test]
@@ -125,10 +136,8 @@ fn long_line_pages_reconstruct_original_without_splitting_characters() {
     for _ in 0..1000 {
         let page = read_page(&meta, content.as_bytes(), &req).unwrap();
         assert!(page.body_bytes <= 101);
-        assert!(!page.lines.is_empty());
-        for line in &page.lines {
-            reconstructed.push_str(&line.text);
-        }
+        assert!(page.body_bytes > 0);
+        reconstructed.push_str(body(&page));
         req.cursor = page.cursor;
         if !page.has_more {
             break;
@@ -182,15 +191,15 @@ fn a_line_range_past_the_end_reports_the_stored_line_count() {
         end_line: Some(9),
     };
     let past = read_page(&meta, content.as_bytes(), &req).unwrap();
-    assert!(past.lines.is_empty());
+    assert!(past.content.is_none() && past.lines.is_empty());
     assert_eq!(past.total_lines, 3);
     req.selection = ReadMode::Read {
         start_line: Some(3),
         end_line: Some(9),
     };
     let last = read_page(&meta, content.as_bytes(), &req).unwrap();
-    assert_eq!(last.lines.len(), 1);
-    assert_eq!(last.lines[0].text, "three");
+    assert_eq!(last.content.as_ref().unwrap().start_line, 3);
+    assert_eq!(body(&last), "three");
     assert_eq!(last.total_lines, 3);
 }
 
@@ -295,7 +304,10 @@ fn personal_conversation_without_device_keeps_web_result_attachments() {
 #[test]
 fn streams_are_externalized_individually_without_envelope_recursion() {
     let small = delivery(
-        vec![text_part("stdout", 4096), text_part("stderr", 4096)],
+        vec![
+            text_part("stdout", INLINE_TEXT_BYTES),
+            text_part("stderr", INLINE_TEXT_BYTES),
+        ],
         1,
     )
     .unwrap();
@@ -303,13 +315,16 @@ fn streams_are_externalized_individually_without_envelope_recursion() {
     assert_eq!(small.parts.len(), 2);
     assert!(serde_json::to_vec(&small.parts).unwrap().len() > INLINE_TEXT_BYTES);
     let split = delivery(
-        vec![text_part("stdout", 4097), text_part("stderr", 4096)],
+        vec![
+            text_part("stdout", INLINE_TEXT_BYTES + 1),
+            text_part("stderr", INLINE_TEXT_BYTES),
+        ],
         1,
     )
     .unwrap();
     assert_eq!(split.attachments.len(), 1);
     assert_eq!(split.attachments[0].metadata.part, "stdout");
-    assert_eq!(split.stored_bytes, 4097);
+    assert_eq!(split.stored_bytes, INLINE_TEXT_BYTES as u64 + 1);
     let reference = serde_json::to_string(&split.parts[0]).unwrap();
     assert!(!reference.contains(&"x".repeat(20)));
     assert!(!reference.contains("preview"));
@@ -317,7 +332,7 @@ fn streams_are_externalized_individually_without_envelope_recursion() {
 
 #[test]
 fn batch_rejects_late_invalid_json_or_image_without_partial_delivery() {
-    let mut parts = vec![text_part("stdout", 5000)];
+    let mut parts = vec![text_part("stdout", 20_000)];
     parts.push(batch::OutputPart {
         name: "body".into(),
         content: batch::PartContent::Json("{broken".into()),
@@ -327,7 +342,7 @@ fn batch_rejects_late_invalid_json_or_image_without_partial_delivery() {
     assert!(
         delivery(
             vec![
-                text_part("stdout", 5000),
+                text_part("stdout", 20_000),
                 batch::OutputPart {
                     name: "image".into(),
                     content: batch::PartContent::ImageDataUrl(
@@ -340,7 +355,13 @@ fn batch_rejects_late_invalid_json_or_image_without_partial_delivery() {
         )
         .is_err()
     );
-    assert!(delivery(vec![text_part("same", 5000), text_part("same", 5000)], 1).is_err());
+    assert!(
+        delivery(
+            vec![text_part("same", 20_000), text_part("same", 20_000)],
+            1
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -358,14 +379,14 @@ fn source_declared_text_is_not_reclassified_as_json() {
 
 #[test]
 fn batch_retries_preserve_access_time_and_never_resurrect_tombstones() {
-    let first = delivery(vec![text_part("stdout", 5000)], 1).unwrap();
-    let retry = delivery(vec![text_part("stdout", 5000)], 99).unwrap();
+    let first = delivery(vec![text_part("stdout", 20_000)], 1).unwrap();
+    let retry = delivery(vec![text_part("stdout", 20_000)], 99).unwrap();
     let mut stored = first.attachments[0].metadata.clone();
     stored.last_accessed_at_unix_ms = 20;
     let plan = batch::plan_batch(std::slice::from_ref(&stored), &retry.attachments).unwrap();
     assert!(plan.insert_indices.is_empty());
     assert!(plan.evict_ids.is_empty());
-    let changed = delivery(vec![text_part("stdout", 5001)], 99).unwrap();
+    let changed = delivery(vec![text_part("stdout", 20_001)], 99).unwrap();
     assert!(batch::plan_batch(std::slice::from_ref(&stored), &changed.attachments).is_err());
     stored.availability = Availability::Evicted { at_unix_ms: 21 };
     assert!(batch::plan_batch(std::slice::from_ref(&stored), &retry.attachments).is_err());
@@ -376,13 +397,13 @@ fn batch_retries_preserve_access_time_and_never_resurrect_tombstones() {
 #[test]
 fn batch_quota_protects_already_present_parts_from_its_own_eviction() {
     let incoming = delivery(
-        vec![text_part("stdout", 5000), text_part("stderr", 5000)],
+        vec![text_part("stdout", 20_000), text_part("stderr", 20_000)],
         1,
     )
     .unwrap();
     let protected = incoming.attachments[0].metadata.clone();
     let mut other = metadata("other", ContentKind::Text, "");
-    other.size_bytes = MAX_SESSION_BYTES - 5000;
+    other.size_bytes = MAX_SESSION_BYTES - 20_000;
     other.last_accessed_at_unix_ms = 100;
     let plan = batch::plan_batch(&[protected, other], &incoming.attachments).unwrap();
     assert_eq!(plan.insert_indices, vec![1]);
@@ -394,7 +415,7 @@ fn batch_quota_protects_already_present_parts_from_its_own_eviction() {
 
 #[test]
 fn goal_dependencies_are_not_lru_victims() {
-    let incoming = delivery(vec![text_part("stdout", 5000)], 1).unwrap();
+    let incoming = delivery(vec![text_part("stdout", 20_000)], 1).unwrap();
     let mut checkpoint = metadata("checkpoint", ContentKind::Text, "");
     checkpoint.size_bytes = MAX_SESSION_BYTES / 2;
     checkpoint.last_accessed_at_unix_ms = 1;
@@ -423,15 +444,66 @@ fn goal_dependencies_are_not_lru_victims() {
 }
 
 #[test]
-fn many_short_lines_keep_metadata_bounded_and_can_be_fully_read() {
+fn a_line_range_page_fills_its_byte_budget_whatever_the_line_count() {
+    // A typical source file of short lines fits one page.
+    let source = "  color: #333;\n".repeat(640);
+    assert!(source.len() > 9000 && source.len() < 16384);
+    let meta = metadata("a", ContentKind::Text, &source);
+    let mut req = request();
+    req.max_bytes = 16384;
+    let page = read_page(&meta, source.as_bytes(), &req).unwrap();
+    assert!(!page.has_more);
+    assert_eq!(body(&page), source);
+    assert!(page.lines.is_empty());
+
+    // Longer files page by bytes; short lines are never split.
+    let content = "x\n".repeat(20_000);
+    let meta = metadata("a", ContentKind::Text, &content);
+    let pages = read_all(&meta, &content, req.clone());
+    assert_eq!(
+        pages.iter().map(|page| page.body_bytes).collect::<Vec<_>>(),
+        vec![16384, 16384, 7232]
+    );
+    assert_eq!(
+        pages
+            .iter()
+            .map(|page| page.content.as_ref().unwrap().start_line)
+            .collect::<Vec<_>>(),
+        vec![1, 8193, 16385]
+    );
+    assert_eq!(pages.iter().map(body).collect::<String>(), content);
+
+    // Multi-byte lines keep character and line boundaries.
+    let content = "界面元素\n".repeat(2000);
+    let meta = metadata("a", ContentKind::Text, &content);
+    let pages = read_all(&meta, &content, req);
+    assert_eq!(pages.len(), 2);
+    for page in &pages {
+        let content = page.content.as_ref().unwrap();
+        assert_eq!(content.byte_offset_in_line, 0);
+        assert!(content.text.ends_with('\n'));
+    }
+    assert_eq!(pages[0].body_bytes, 1260 * 13);
+    assert_eq!(pages.iter().map(body).collect::<String>(), content);
+}
+
+#[test]
+fn many_short_search_hits_keep_metadata_bounded_and_can_be_fully_read() {
     let content = "x\n".repeat(2000);
     let meta = metadata("a", ContentKind::Text, &content);
     let mut req = request();
+    req.selection = ReadMode::Search {
+        queries: vec!["x".into()],
+        ignore_case: false,
+        before_context: 0,
+        after_context: 0,
+    };
     req.limit = 1000;
     let mut recovered = String::new();
     loop {
         let page = read_page(&meta, content.as_bytes(), &req).unwrap();
         assert!(!page.lines.is_empty());
+        assert!(page.content.is_none());
         let encoded_body: usize = page
             .lines
             .iter()
@@ -442,6 +514,7 @@ fn many_short_lines_keep_metadata_bounded_and_can_be_fully_read() {
                 <= read::MAX_PAGE_METADATA_BYTES
         );
         for line in &page.lines {
+            assert_eq!(line.matched_queries, vec![0]);
             recovered.push_str(&line.text);
         }
         req.cursor = page.cursor;
@@ -463,7 +536,10 @@ fn json_cursor_continues_on_the_same_view_and_expires_when_the_view_is_regenerat
     req.cursor = first.cursor;
     // Unchanged bytes, such as an owner REST read of the stored attachment.
     let second = read_page(&meta, content.as_bytes(), &req).unwrap();
-    assert_ne!(first.lines[0].line, second.lines[0].line);
+    assert_ne!(
+        first.content.unwrap().start_line,
+        second.content.unwrap().start_line
+    );
     // A model view regenerated with other aliases keeps the attachment id and size.
     let regenerated = content.replace("bravo-2", "bravo-9");
     assert_eq!(regenerated.len(), content.len());
@@ -497,23 +573,17 @@ fn a_line_that_fits_a_page_moves_to_the_next_page_whole() {
     req.max_bytes = 32;
     let pages = read_all(&meta, &content, req);
     // The first page holds only the first line; the token line follows whole.
-    assert_eq!(pages[0].lines.len(), 1);
+    assert_eq!(body(&pages[0]), format!("{}\n", "a".repeat(23)));
     assert_eq!(pages[0].body_bytes, 24);
-    assert_eq!(pages[1].lines[0].text, format!("{token} tail\n"));
-    assert!(pages[1].lines[0].line_complete);
+    let second = pages[1].content.as_ref().unwrap();
+    assert_eq!((second.start_line, second.byte_offset_in_line), (2, 0));
+    assert!(second.text.starts_with(&format!("{token} tail\nbbb")));
     // A line longer than a page is still split inside the line.
-    let long = pages
-        .iter()
-        .flat_map(|page| &page.lines)
-        .filter(|line| line.line == 3)
-        .collect::<Vec<_>>();
-    assert!(long.len() > 1);
-    let recovered: String = pages
-        .iter()
-        .flat_map(|page| &page.lines)
-        .map(|line| line.text.as_str())
-        .collect();
-    assert_eq!(recovered, content);
+    assert!(pages.iter().any(|page| {
+        let content = page.content.as_ref().unwrap();
+        content.start_line == 3 && content.byte_offset_in_line > 0
+    }));
+    assert_eq!(pages.iter().map(body).collect::<String>(), content);
 }
 
 #[test]

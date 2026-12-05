@@ -806,8 +806,8 @@ pub(crate) mod tests {
         for (text, format, stored) in [
             (json(6 * 1024), ToolOutputFormat::Json, false),
             (json(20 * 1024), ToolOutputFormat::Json, true),
-            ("x".repeat(6 * 1024), ToolOutputFormat::Text, true),
-            ("x".repeat(1024), ToolOutputFormat::Text, false),
+            ("x".repeat(20 * 1024), ToolOutputFormat::Text, true),
+            ("x".repeat(10 * 1024), ToolOutputFormat::Text, false),
         ] {
             let message = ChatMessage::tool_result("message", "call", &text);
             assert_eq!(
