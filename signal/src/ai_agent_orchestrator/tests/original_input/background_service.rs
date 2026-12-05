@@ -1094,3 +1094,5 @@ async fn a_wait_rechecks_the_device_membership_after_the_device_answers() {
     let error = outcome.unwrap_err();
     assert!(error.message.contains("outside"), "{}", error.message);
 }
+
+mod scheduled;

@@ -1099,3 +1099,7 @@ async fn scheduled_executor_preserves_approved_timer_after_real_new_user_input()
 mod process_restart;
 
 mod selectable;
+
+mod periodic;
+
+mod goal_segments;
