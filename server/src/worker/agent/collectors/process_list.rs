@@ -70,7 +70,7 @@ pub fn collect(params: &ProcessListParams) -> ProcessListOutput {
                 .unwrap_or_default()
                 .total_cmp(&a.cpu_percent.unwrap_or_default())
         }),
-        ProcessSort::MemoryDesc => entries.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes)),
+        ProcessSort::MemoryDesc => entries.sort_by_key(|e| std::cmp::Reverse(e.memory_bytes)),
         ProcessSort::Pid => entries.sort_by_key(|e| e.pid),
     }
 

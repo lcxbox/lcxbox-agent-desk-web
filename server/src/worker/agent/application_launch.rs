@@ -17,6 +17,10 @@ pub(crate) mod unix_catalog_host;
 #[cfg(windows)]
 pub(crate) mod windows_package;
 
+#[expect(
+    clippy::result_large_err,
+    reason = "platform launch error carries its full diagnostic; boxing would change every caller"
+)]
 pub(crate) async fn resolve(
     request: desk_agent_protocol::application_launch::LaunchApplicationRequest,
 ) -> Result<
