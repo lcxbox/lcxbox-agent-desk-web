@@ -673,6 +673,66 @@ async fn a_main_stop_ends_the_bound_run_and_withdraws_its_unsent_action() {
     }
 }
 
+/// The stop settles the bound run by its own turn's actions only: a command
+/// an earlier turn of the conversation still dispatches does not hold it.
+#[tokio::test]
+async fn a_main_stop_settles_the_bound_run_by_its_own_turn_only() {
+    use sea_orm::IntoActiveModel;
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new_at_stage(
+        file_db(&dir.path().join("earlier-turn.db")).await,
+        "1",
+        true,
+        true,
+    )
+    .await;
+    let original = run(&f).await;
+    let mut work: agent_schedule_run::ActiveModel = original.clone().into();
+    work.status = Set("awaiting_permission".into());
+    work.lease_deadline = Set(None);
+    work.update(&f.store.db).await.unwrap();
+    let mut earlier = agent_action_item::Entity::find()
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(earlier.turn_id, "earlier-turn");
+    earlier.turn_id = "earlier-turn".into();
+    earlier.action_request_id = "earlier-action".into();
+    earlier.exec_request_id = None;
+    earlier.claim_token = None;
+    earlier.tool_call_id = "earlier-call".into();
+    earlier.completion_event_id = "earlier-call:done".into();
+    earlier.status = CAPABILITY_WORK_DISPATCHING.into();
+    let mut earlier = earlier.into_active_model();
+    earlier.id = sea_orm::ActiveValue::NotSet;
+    let earlier = earlier.insert(&f.store.db).await.unwrap();
+    let bound = PersistedAgentSession::decode_json(&session(&f).await.state_json).unwrap();
+    crate::agent_subagent_store::SubAgentStore::new(f.store.db.clone())
+        .stop_for_owner(
+            "run-1",
+            "1",
+            "device-1",
+            &desk_agent_protocol::ai_agent::subagent::AiAgentStopControl {
+                client_request_id: "stop-earlier-turn".into(),
+                expected_input_revision: bound.input_revision,
+                expected_control_revision: bound.control_revision,
+                subagent_choice: None,
+            },
+        )
+        .await
+        .unwrap();
+    let settled = run(&f).await;
+    assert_eq!(settled.status, "cancelled");
+    assert!(settled.failure_accounted);
+    let still = agent_action_item::Entity::find_by_id(earlier.id)
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(still.status, CAPABILITY_WORK_DISPATCHING);
+}
+
 #[tokio::test]
 async fn unbound_dispatch_intent_pauses_without_refund_or_redispatch() {
     for intent_only in [true, false] {

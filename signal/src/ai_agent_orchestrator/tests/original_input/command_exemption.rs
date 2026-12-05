@@ -379,7 +379,7 @@ impl Host {
 }
 
 /// Whether the device receives a frame within a short window.
-async fn device_received_frame(device: &mut actix_web::body::BoxBody) -> bool {
+pub(super) async fn device_received_frame(device: &mut actix_web::body::BoxBody) -> bool {
     tokio::time::timeout(
         std::time::Duration::from_millis(500),
         receive_device_frame_from(device),
