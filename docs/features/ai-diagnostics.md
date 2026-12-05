@@ -139,7 +139,7 @@ An enabled conversation timer survives ordinary follow-up chat, including “con
 - **Busy conversations do not skip runs**: when a run falls due while the conversation is busy, it waits until the conversation is idle. Further due times during the wait merge into that one run and appear as its missed occurrences in run history.
 - **Limits and end**: the run limit counts only runs that actually start. No new run starts at or after the end time; a run that has not started by then is recorded as missed. The task becomes **Completed** when the runs are used up or the end time is reached.
 - **Last run**: each run tells the agent which run it is and whether it is the last, so the agent can wrap up on the last run, for example by stopping a background service that is no longer needed.
-- **Ended by the agent**: during a scheduled run the agent can view and end its own task. The current run finishes normally and no further runs start. A scheduled run cannot create or change tasks, and cannot end any other task.
+- **Ended by the agent**: during a scheduled run the agent can view and end its own task. The current run finishes normally and no further runs start; tasks you created by hand can only be ended by you. A scheduled run cannot create or change tasks, and cannot end any other task.
 
 On the task page, the Conversation continuations tab shows a recurring continuation's interval, end time, run limit, runs so far and runs remaining, the next run time and the following run times. While a run waits, it shows **Waiting for the conversation to be idle** or **Waiting for the device**. The card in the conversation shows only what was created; the task page has the current count and waiting state.
 
