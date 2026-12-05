@@ -116,6 +116,14 @@ reconnects. A conversation with a running background command does not expire
 from inactivity. A background slot on the device does not expire; it is held until
 the command ends or its worker exits.
 
+A scheduled conversation continuation cannot start a background command. During
+its run it can see, read and stop the owner's background commands, but only on the
+device bound to that run. Each read and stop first checks that the run still holds
+the conversation in the same turn; once the run is cancelled, the main conversation
+is stopped or a newer turn has started, a late read does not reach the device and a
+late stop records no stop intent. Output read in a scheduled run is sent to the
+model only under that turn's egress authorization.
+
 Reading the output of a running command returns a bounded tail that the device
 redacts line by line before returning it, and the answer goes only to the
 upstream connection that asked.
@@ -158,9 +166,10 @@ it.
 The result is only written, with no continuation, when: the original request of a
 conversation started by an external source such as an issue subscription has been
 superseded by newer input; a background command ends after the conversation was
-stopped and the owner has not sent a message since; a scheduled run holds the
-conversation; or the automatic continuation switch is off. A scheduled run cannot
-start a background command.
+stopped and the owner has not sent a message since; the command belongs to the
+scheduled run that holds the conversation; or the automatic continuation switch is
+off. A background command that ends while a scheduled run holds the conversation is
+written after the run releases it and then follows these rules.
 
 Once the result is in the conversation, every later model call is authorized under
 the normal egress rules: the assistant message that issued the command call must be
@@ -177,6 +186,8 @@ OSS SQLite stores `agent_permission_resume`, a continuation fence referencing th
 Confirmed scheduled conversation continuations are scanned and dispatched by the single-instance Signal central process without a connected browser. Dispatch requires a unique online device, an enabled Agent switch, fresh capability readiness, and an atomic claim of the original session and occurrence. Historical scope is only a ceiling; model and tool calls still check current authorization. Scheduled permission waits use a separate claim path and continue the original input after a decision. Repeated scans do not reclaim started work. A persisted failure can be settled, but transport errors and unresolved action outcomes do not authorize a failed-result retry. When the original turn has persisted a success or failure and every action has a known terminal outcome, the central process can finalize its unsettled occurrence after the original lease expires. Recovery neither calls the model nor dispatches actions or increments attempts. Older-turn answers, running sessions and unresolved execution states are not terminal evidence. Ordinary session retention does not independently terminate scheduled work; the conversation and its occurrence follow the same recovery process. A persisted exact permission pause is restored to its original request after restart without another model call or approval request. An already-recorded user decision still passes current authorization checks before continuation. After the original execution leases expire, an interrupted turn with no tool calls, action records or pending approvals is settled as failed. If cancellation was requested, it is settled as cancelled without increasing the failure count. Neither case reruns automatically; turns with tools or actions still require original-result reconciliation.
 
 Scheduled task requirements are limited to 16 KiB of UTF-8 text, matching conversation input admission. The limit is checked when creating or editing a task.
+
+A scheduled conversation continuation can list and end only the task it belongs to. It cannot create or change tasks, and tasks the owner created by hand can only be cancelled by the owner. Ending its own task lets the current run finish and stops later runs; after the run is cancelled or the main conversation is stopped, a late end request from the old turn is rejected.
 
 Select **Run history** on a task to browse scheduled and manual occurrences, their status, request/scheduled/start/end times, cancellation requests, and missed counts. Times use the selected display time zone; refresh reloads the newest records. Reading history does not execute a task. Known failure or interruption reasons are shown. Missing or unrecognized reasons display as unavailable; raw internal errors are not exposed. For a started occurrence, select **View conversation** to read its original conversation, mark messages from this run's initial turn, and load earlier messages. The server rechecks access; in Manager, a device transfer or deletion prevents its former owner from reading the conversation. Opening history or an occurrence keeps its public task/run identifiers in the address bar, so the page can be bookmarked or linked. Reopening still checks current access. Viewing alone does not execute or resume a task. If this is the current run and its device has one online connection, you can review pending requests, narrow their permissions, and approve or deny them here. The server rechecks the current run and original request; recording a decision may allow execution to continue. The page reloads the conversation, and a recorded decision is not shown as successful task execution. If the response is uncertain, review the latest state before resubmitting; the page does not retry automatically. Reconciliation actions are not provided here yet.
 
