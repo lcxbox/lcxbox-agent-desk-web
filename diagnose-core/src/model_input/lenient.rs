@@ -154,21 +154,38 @@ fn walk(
 }
 
 /// Normalize the tool calls of one agent turn once, at the host, before the
-/// output envelope binds them. Every later consumer sees only this copy.
+/// output envelope binds them: each call gets a session-unique id, then its
+/// input is normalized. Every later consumer sees only this copy.
 pub fn normalize_model_turn(
     turn: &mut crate::chat::ModelTurn,
     request: &crate::seam::ModelRequest,
 ) {
     if request.use_case == crate::model_profile::ModelUseCase::Agent {
+        crate::tool_call_ids::make_unique(turn, &request.issued_call_ids);
         normalize_turn_tools(turn, &request.tools);
     }
 }
 
-/// The tool definitions to normalize against, captured before a seam moves the
-/// request into its provider call. Only agent turns are normalized.
-pub fn agent_tools(request: &crate::seam::ModelRequest) -> Option<Vec<crate::chat::ToolSpec>> {
-    (request.use_case == crate::model_profile::ModelUseCase::Agent && !request.tools.is_empty())
-        .then(|| request.tools.clone())
+/// What [`normalize_model_turn`] needs from an agent request, captured before
+/// a seam moves the request into its provider call.
+pub struct AgentTurnIngress {
+    tools: Vec<crate::chat::ToolSpec>,
+    issued_call_ids: std::collections::BTreeSet<String>,
+}
+
+impl AgentTurnIngress {
+    /// Only agent turns are normalized.
+    pub fn capture(request: &crate::seam::ModelRequest) -> Option<Self> {
+        (request.use_case == crate::model_profile::ModelUseCase::Agent).then(|| Self {
+            tools: request.tools.clone(),
+            issued_call_ids: request.issued_call_ids.clone(),
+        })
+    }
+
+    pub fn apply(&self, turn: &mut crate::chat::ModelTurn) {
+        crate::tool_call_ids::make_unique(turn, &self.issued_call_ids);
+        normalize_turn_tools(turn, &self.tools);
+    }
 }
 
 pub fn normalize_turn_tools(turn: &mut crate::chat::ModelTurn, tools: &[crate::chat::ToolSpec]) {

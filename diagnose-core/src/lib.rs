@@ -196,6 +196,7 @@ pub mod model_input;
 pub mod native_ids;
 
 pub mod runtime_context;
+pub mod tool_call_ids;
 pub mod tool_exposure;
 
 pub mod approval_observation;

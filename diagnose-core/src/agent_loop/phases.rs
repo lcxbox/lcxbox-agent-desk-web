@@ -1499,6 +1499,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 caller_output_hard_cap: None,
                 custom_redaction,
                 known_secrets,
+                issued_call_ids: session.issued_call_ids(),
             });
             if session.surface == crate::session::AgentSessionSurface::TerminalAiAgent
                 && let Some(context) = &mut request.observation

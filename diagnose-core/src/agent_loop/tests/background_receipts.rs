@@ -778,65 +778,125 @@ async fn the_wait_is_closed_before_the_original_result_is_first_saved() {
     );
 }
 
-/// A later turn reused the original command's call id. The original result
-/// is still located by the command's own start receipt, before and after
-/// its outcome became unknown.
-#[tokio::test]
-async fn a_reused_call_id_does_not_hide_the_original_command() {
-    for unknown_first in [false, true] {
-        let sess = original_task_session();
-        {
-            let mut inner = sess.inner.borrow_mut();
-            let session = inner.as_mut().unwrap();
-            if unknown_first {
-                assert!(session.mark_execution_unknown("e9", "c1", "2026-06-20T00:00:30Z"));
-            }
-            session.conversation.push(ChatMessage::agent_tool_calls(
-                "reused-proposal",
-                "",
-                vec![ToolCallRef {
-                    id: "c1".into(),
-                    name: "read_system_info".into(),
-                    arguments_json: "{}".into(),
-                }],
-            ));
-            session
+/// The ids of every call in `session` with the number of `Tool` results
+/// answering each.
+fn tool_results_per_call(session: &PersistedAgentSession) -> Vec<(String, usize)> {
+    session
+        .conversation
+        .iter()
+        .flat_map(|message| &message.tool_calls)
+        .map(|call| {
+            let results = session
                 .conversation
-                .push(ChatMessage::tool_result("reused-result", "c1", "observed"));
-        }
-        let model = waiter();
-        let scripted = tools_with_waits(vec![], vec![completed_receipt()]);
-        let reg = wait_reg();
-        let clock = || "2026-06-20T00:01:00Z".to_string();
-        run_agent_turn(
-            &exec_deps(&sess, &model, &scripted, &reg, &clock),
-            exec_claim(),
-            ChatMessage::text("u", ChatRole::User, "is it done?"),
-            &mut NullTurnSink,
-        )
-        .await
+                .iter()
+                .filter(|m| m.role == ChatRole::Tool && m.tool_call_id.as_deref() == Some(&call.id))
+                .count();
+            (call.id.clone(), results)
+        })
+        .collect()
+}
+
+/// The model waits on the command it started as `c1` and names the wait
+/// `c1` too. The host gives the wait its own id, so the command keeps its
+/// result and the wait gets exactly one of its own.
+#[tokio::test]
+async fn a_wait_reusing_the_command_s_call_id_gets_its_own_result() {
+    let sess = original_task_session();
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args("c1", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                answer("done"),
+            ]
+            .into(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools_with_waits(vec![], vec![completed_receipt()]);
+    let reg = wait_reg();
+    let clock = || "2026-06-20T00:01:00Z".to_string();
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "is it done?"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    let saved = sess.inner.borrow();
+    let session = saved.as_ref().unwrap();
+    assert_eq!(
+        tool_results_per_call(session),
+        [("c1".to_string(), 1), ("c1-r1".to_string(), 1)]
+    );
+    let original = session
+        .conversation
+        .iter()
+        .find(|m| m.message_id == "work:8:done")
         .unwrap();
-        let saved = sess.inner.borrow();
-        let session = saved.as_ref().unwrap();
-        assert_eq!(
-            session.execution_state,
-            ExecutionState::None,
-            "{unknown_first}"
-        );
-        let result = session
-            .conversation
+    assert_eq!(original.tool_call_id.as_deref(), Some("c1"));
+    assert_eq!(original.text, "original native result");
+    assert_eq!(session.execution_state, ExecutionState::None);
+    // The model sees the wait under the id the host gave it.
+    let replayed = &model.requests.borrow()[1];
+    assert!(replayed.messages.iter().any(|m| {
+        m.tool_calls
             .iter()
-            .find(|m| m.message_id == "work:8:done")
-            .unwrap();
-        assert_eq!(result.text, "original native result");
-        assert_eq!(result.background_task_id.as_deref(), Some("exec_task9"));
-        // The later read keeps its own result.
-        let reused = session
-            .conversation
-            .iter()
-            .find(|m| m.message_id == "reused-result")
-            .unwrap();
-        assert_eq!(reused.text, "observed");
-        assert_eq!(scripted.acks.borrow().as_slice(), ["work:8:done"]);
-    }
+            .any(|call| call.id == "c1-r1" && call.name == "wait_for_task")
+    }));
+}
+
+/// Two waits named like the command: the first finds it still running, the
+/// second finds its outcome unknown. The unknown outcome still lands on the
+/// command's own start receipt.
+#[tokio::test]
+async fn reused_wait_ids_leave_the_command_s_receipt_the_anchor_of_an_unknown_outcome() {
+    let sess = original_task_session();
+    let model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args("c1", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args("c1", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                answer("unknown"),
+            ]
+            .into(),
+        ),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let action = crate::session::ActionIdentity::agent_exec(8, "exec_task9", "e9");
+    let scripted = tools_with_waits(
+        vec![],
+        vec![
+            WaitOutcome::StillRunning,
+            WaitOutcome::UnknownWithIdentity {
+                action: action.clone(),
+                original_call_id: "c1".into(),
+            },
+        ],
+    );
+    let reg = wait_reg();
+    let clock = || "2026-06-20T00:01:00Z".to_string();
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "is it done?"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    let saved = sess.inner.borrow();
+    let session = saved.as_ref().unwrap();
+    assert_eq!(
+        tool_results_per_call(session),
+        [
+            ("c1".to_string(), 1),
+            ("c1-r1".to_string(), 1),
+            ("c1-r2".to_string(), 1)
+        ]
+    );
+    assert!(matches!(
+        session.execution_state.execution("e9"),
+        Some(ExecutionState::OutcomeUnknown { action: unknown, placeholder_message_id, .. })
+            if unknown == action && placeholder_message_id == "accepted-status"
+    ));
 }

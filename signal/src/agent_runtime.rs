@@ -161,10 +161,10 @@ impl ModelSeam for MeteredSignalModel {
             );
         }
         let observation = request.observation.clone();
-        let tools = desk_diagnose_core::model_input::lenient::agent_tools(&request);
+        let ingress = desk_diagnose_core::model_input::lenient::AgentTurnIngress::capture(&request);
         let mut turn = self.inner.call(request, sink).await?;
-        if let Some(tools) = tools {
-            desk_diagnose_core::model_input::lenient::normalize_turn_tools(&mut turn, &tools);
+        if let Some(ingress) = ingress {
+            ingress.apply(&mut turn);
         }
         record_metered(observation.as_ref());
         Ok(turn)
