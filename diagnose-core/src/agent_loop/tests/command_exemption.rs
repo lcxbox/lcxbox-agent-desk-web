@@ -471,17 +471,6 @@ async fn a_closed_call_id_gets_no_record_and_is_not_dispatched() {
     let tools = CommandTools::new(&store, Outcome::Executed);
     let call = command("c1", "docker ps");
     let mut session = selected_session(&[&call]);
-    // A later message reuses the id; a result after it closes that call
-    // too. A reused id without its own result is an open call of its turn.
-    session.conversation.push(ChatMessage::agent_tool_calls(
-        "again",
-        "",
-        vec![ToolCallRef {
-            id: call.id.clone(),
-            name: call.name.clone(),
-            arguments_json: call.arguments_json.clone(),
-        }],
-    ));
     session.conversation.push(ChatMessage::tool_result(
         "earlier",
         "c1",

@@ -198,10 +198,10 @@ async fn dial_configured_request(
         context.attribution.surface = desk_diagnose_core::model_observability::Surface::Terminal;
     }
     let observation = request.observation.clone();
-    let tools = desk_diagnose_core::model_input::lenient::agent_tools(&request);
+    let ingress = desk_diagnose_core::model_input::lenient::AgentTurnIngress::capture(&request);
     let mut turn = seam.call(request, sink).await?;
-    if let Some(tools) = tools {
-        desk_diagnose_core::model_input::lenient::normalize_turn_tools(&mut turn, &tools);
+    if let Some(ingress) = ingress {
+        ingress.apply(&mut turn);
     }
     record_metered(observation.as_ref());
     // Return the model name so the caller can stamp AI provenance on the answer.

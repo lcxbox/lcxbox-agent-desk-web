@@ -185,7 +185,7 @@ pub fn resolve_recorded_call(
     if expected.is_empty() {
         return Ok(expanded);
     }
-    // Later observations belong to later calls, even when a native ID is reused.
+    // Later observations belong to later calls.
     let history = session
         .conversation
         .iter()

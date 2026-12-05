@@ -925,12 +925,14 @@ impl ModelSeam for ScriptModel {
         request: ModelRequest,
         sink: &mut dyn TurnSink,
     ) -> Result<ModelTurn, AgentError> {
-        self.requests.borrow_mut().push(request);
-        let turn = self
+        // Like a host seam, give each call a session-unique id.
+        let mut turn = self
             .turns
             .borrow_mut()
             .pop_front()
             .expect("a scripted turn");
+        crate::model_input::lenient::normalize_model_turn(&mut turn, &request);
+        self.requests.borrow_mut().push(request);
         sink.on_text_delta(&turn.text);
         Ok(turn)
     }

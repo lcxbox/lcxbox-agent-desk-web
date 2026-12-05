@@ -2815,6 +2815,7 @@ mod tests {
             caller_output_hard_cap: None,
             custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
             known_secrets: Default::default(),
+            issued_call_ids: Default::default(),
         }
     }
 
@@ -3273,6 +3274,103 @@ mod tests {
         let none = build_anthropic_body("claude-x", &tool_request(ToolChoice::None));
         assert!(none.get("tools").is_none());
         assert!(none.get("tool_choice").is_none());
+    }
+
+    /// A response naming its calls like a call the conversation already holds
+    /// gets fresh ids at the host's ingress. Both wire bodies replay the calls
+    /// and their results under those ids; the Anthropic replay blocks carry
+    /// them too.
+    #[test]
+    fn rewritten_call_ids_round_trip_through_both_wire_bodies() {
+        use desk_diagnose_core::model_input::lenient::normalize_model_turn;
+        let valid = |id: &str| {
+            !id.is_empty()
+                && id.len() <= 40
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        };
+        let mut request = tool_request(ToolChoice::Auto);
+        request.issued_call_ids = ["call_1".to_string()].into();
+        let replayed = |request: &ModelRequest, call: ChatMessage, ids: &[String]| {
+            let mut request = request.clone();
+            request.messages.push(call);
+            for (index, id) in ids.iter().enumerate() {
+                request.messages.push(ChatMessage::tool_result(
+                    format!("result-{index}"),
+                    id,
+                    "{}",
+                ));
+            }
+            request
+        };
+
+        // OpenAI: the model names two calls `call_1`.
+        let mut stream = OpenAiStreamState::default();
+        for payload in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read_system_info","arguments":"{}"}},{"index":1,"id":"call_1","type":"function","function":{"name":"read_system_info","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ] {
+            assert!(stream.apply(payload).is_none());
+        }
+        let mut turn = stream.into_turn();
+        normalize_model_turn(&mut turn, &request);
+        let ids = turn
+            .tool_calls
+            .iter()
+            .map(|call| call.id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["call_1-r1", "call_1-r2"]);
+        assert!(ids.iter().all(|id| valid(id)));
+        let call = ChatMessage::agent_tool_calls(
+            "b",
+            "",
+            turn.tool_calls.iter().map(ToolCall::to_ref).collect(),
+        );
+        let body = build_openai_body("gpt-test", &replayed(&request, call, &ids));
+        assert_eq!(body["messages"][4]["tool_calls"][0]["id"], "call_1-r1");
+        assert_eq!(body["messages"][4]["tool_calls"][1]["id"], "call_1-r2");
+        assert_eq!(body["messages"][5]["tool_call_id"], "call_1-r1");
+        assert_eq!(body["messages"][6]["tool_call_id"], "call_1-r2");
+
+        // Anthropic: thinking, then a tool use named `call_1`.
+        let mut stream = AnthropicStreamState {
+            source_context_key: Some(SourceContextKey::derive(
+                WireProtocol::AnthropicMessages,
+                "oss:connection:2",
+                "oss:model:3",
+                "claude-x",
+            )),
+            ..Default::default()
+        };
+        for payload in [
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_1","name":"read_system_info","input":{}}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{}"}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}}"#,
+        ] {
+            let _ = stream.apply(payload);
+        }
+        let mut turn = stream.into_turn();
+        normalize_model_turn(&mut turn, &request);
+        let ids = vec![turn.tool_calls[0].id.clone()];
+        assert_eq!(ids, ["call_1-r1"]);
+        let call = ChatMessage::agent_tool_calls_with_replay(
+            "b",
+            "",
+            turn.tool_calls.iter().map(ToolCall::to_ref).collect(),
+            turn.provider_meta.replay.clone().unwrap(),
+        );
+        let body = build_anthropic_body("claude-x", &replayed(&request, call, &ids));
+        assert_eq!(body["messages"][3]["role"], "assistant");
+        assert_eq!(body["messages"][3]["content"][0]["signature"], "sig");
+        assert_eq!(body["messages"][3]["content"][1]["type"], "tool_use");
+        assert_eq!(body["messages"][3]["content"][1]["id"], "call_1-r1");
+        assert_eq!(
+            body["messages"][4]["content"][0]["tool_use_id"],
+            "call_1-r1"
+        );
     }
 
     #[test]
@@ -3809,6 +3907,7 @@ mod tests {
                 caller_output_hard_cap: Some(1024),
                 custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
                 known_secrets: Default::default(),
+                issued_call_ids: Default::default(),
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             let started = std::time::Instant::now();
@@ -4229,6 +4328,7 @@ mod tests {
                 caller_output_hard_cap: Some(1024),
                 custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
                 known_secrets: Default::default(),
+                issued_call_ids: Default::default(),
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             seam.call(request, &mut sink).await.unwrap()

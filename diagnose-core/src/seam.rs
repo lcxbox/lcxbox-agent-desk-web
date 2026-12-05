@@ -70,6 +70,10 @@ pub struct ModelRequest {
     /// frozen with `custom_redaction`; the egress projection puts their
     /// placeholders back. Never serialized.
     pub known_secrets: std::sync::Arc<crate::redaction::KnownSecrets>,
+    /// Host-only: every tool-call id the session's conversation holds. A
+    /// response repeating one gets a fresh id at the host's ingress
+    /// ([`crate::tool_call_ids`]). Never serialized.
+    pub issued_call_ids: std::collections::BTreeSet<String>,
 }
 
 /// Content-free size and cardinality measurements captured immediately before
@@ -182,6 +186,7 @@ impl ModelRequest {
             caller_output_hard_cap: None,
             custom_redaction: crate::redaction::custom::installed(),
             known_secrets: Default::default(),
+            issued_call_ids: Default::default(),
         }
     }
 
@@ -1845,6 +1850,7 @@ mod tests {
             caller_output_hard_cap: None,
             custom_redaction: crate::redaction::CustomRules::none(),
             known_secrets: Default::default(),
+            issued_call_ids: Default::default(),
         };
 
         assert!(request.requirements().image_input);

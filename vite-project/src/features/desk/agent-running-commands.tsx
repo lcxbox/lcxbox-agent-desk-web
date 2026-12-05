@@ -7,25 +7,9 @@ import { Button } from '@/components/ui/button';
 import type { AiAgentToolActivity } from './use-ai-agent-chat';
 import { AgentRunDuration } from './agent-run-duration';
 
-/** The task a tool's start receipt names, if its output is one. */
-function startedTask(output: string | null): string | null {
-    if (!output) return null;
-    try {
-        const id = (JSON.parse(output) as { background_task_id?: unknown }).background_task_id;
-        return typeof id === 'string' ? id : null;
-    } catch {
-        return null;
-    }
-}
-
-/**
- * The command line a task was started with, from its tool call. A later turn
- * may reuse the call id: a call whose start receipt names another task does
- * not label this one.
- */
+/** The command line a task was started with, from its tool call. */
 function commandText(task: CommandTaskDto, tools: AiAgentToolActivity[]): string | null {
-    const call = tools.find(tool => tool.callId === task.callId
-        && (startedTask(tool.output) ?? task.taskId) === task.taskId);
+    const call = tools.find(tool => tool.callId === task.callId);
     if (!call) return null;
     try {
         const command = (JSON.parse(call.argumentsJson) as { command?: unknown }).command;
