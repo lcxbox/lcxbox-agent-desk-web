@@ -321,7 +321,65 @@ impl SignalScheduleExecutor {
                 return false;
             }
         }
+        if phase(|| self.dispatch_due_continuation(&goal)).await {
+            return false;
+        }
         phase(|| self.dispatch_goal(goal)).await
+    }
+
+    /// Between two segments of a goal, one due continuation of the same
+    /// conversation is tried first through the ordinary dispatch, after its
+    /// due slots are materialized. Returns whether it took the conversation;
+    /// a deferred run lets the goal's segment start.
+    async fn dispatch_due_continuation(&self, goal: &desk_diagnose_core::goal::GoalRun) -> bool {
+        let Ok(Some(row)) = agent_session::Entity::find()
+            .filter(agent_session::Column::ConversationId.eq(&goal.conversation_id))
+            .filter(agent_session::Column::ActorId.eq(&goal.owner_id))
+            .filter(agent_session::Column::DeviceId.eq(&goal.device_id))
+            .one(&self.db)
+            .await
+        else {
+            return false;
+        };
+        if PersistedAgentSession::decode_json(&row.state_json).map_or(true, |session| {
+            session.trigger_origin != desk_diagnose_core::session::TriggerOrigin::GoalContinuation
+        }) {
+            return false;
+        }
+        let store = ScheduleStore::new(self.db.clone());
+        let Ok(now) = desk_agent_data_store::schedule::database_now(&self.db).await else {
+            return false;
+        };
+        if let Ok(tasks) = desk_agent_data_store::schedule::due_resume_tasks_on(
+            &self.db,
+            &goal.conversation_id,
+            now,
+        )
+        .await
+        {
+            for task in tasks {
+                // Another instance may materialize it first; its run is used.
+                let _ = store
+                    .materialize_due(&task.schedule_id, task.revision)
+                    .await;
+            }
+        }
+        let Ok(now) = desk_agent_data_store::schedule::database_now(&self.db).await else {
+            return false;
+        };
+        let Ok(Some(candidate)) = desk_agent_data_store::schedule::due_resume_candidate_on(
+            &self.db,
+            &goal.conversation_id,
+            now,
+        )
+        .await
+        else {
+            return false;
+        };
+        !matches!(
+            phase(|| self.process(candidate)).await,
+            DispatchResult::Deferred
+        )
     }
 
     /// Record why a queued goal could not start, conditioned on the goal the

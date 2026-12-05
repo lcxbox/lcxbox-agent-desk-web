@@ -159,3 +159,26 @@ pub(in crate::capability_grant_store) async fn close_on(
     }
     Ok(call_id)
 }
+
+/// Withdraws a prepared row a main stop cancelled before its dispatch intent
+/// and releases its reserved grant use. The stop already answered its call,
+/// so the session is not written.
+pub(crate) async fn withdraw_on(
+    txn: &DatabaseTransaction,
+    work: &agent_action_item::Model,
+    now_ms: u64,
+) -> Result<(), DbErr> {
+    let payload = decode_prepared_payload(work)?;
+    let (reservation, _) = load_prepared(txn, &payload.call_id)
+        .await?
+        .ok_or_else(invalid)?;
+    release_before_intent(
+        txn,
+        &reservation,
+        work,
+        now_ms,
+        CAPABILITY_WORK_SUPERSEDED,
+        "owner_stopped_before_dispatch_intent",
+    )
+    .await
+}

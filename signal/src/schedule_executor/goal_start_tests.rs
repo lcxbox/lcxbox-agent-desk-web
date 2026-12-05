@@ -319,3 +319,89 @@ async fn an_unwritable_database_paces_the_goal_on_this_node() {
     );
     assert!(!executor.process_goal(goal).await);
 }
+
+/// Between two segments of a goal, a due continuation of its conversation is
+/// materialized and tried before the next segment; a deferred claim (the
+/// device is offline here) lets the segment start. After any other turn the
+/// executor leaves the continuation to the ordinary scan.
+#[actix_web::test]
+async fn a_due_continuation_is_tried_first_only_between_segments() {
+    use crate::entity::{agent_schedule, agent_schedule_run};
+    use desk_agent_protocol::schedule::{
+        ScheduleCreation, ScheduleCreationSource, ScheduleRule, ScheduleSpec, ScheduledTaskKind,
+    };
+    use desk_diagnose_core::session::TriggerOrigin;
+    for between in [true, false] {
+        let executor = executor().await;
+        let db = executor.db.clone();
+        let goal = queued(&db, "segments").await;
+        let row = agent_session::Entity::find()
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+        session.trigger_origin = if between {
+            TriggerOrigin::GoalContinuation
+        } else {
+            TriggerOrigin::User
+        };
+        session.bind_agent_input_targets(&[]).unwrap();
+        let mut row: agent_session::ActiveModel = row.into();
+        row.state_json = Set(session.encode_json_for_storage().unwrap());
+        row.update(&db).await.unwrap();
+        let store = ScheduleStore::new(db.clone());
+        let now = store.database_time().await.unwrap();
+        let at = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now - 1_000)
+            .unwrap()
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string();
+        let task = store
+            .create_pending_task(
+                1,
+                &ScheduleCreation {
+                    time_confirmation: None,
+                    client_create_key: "between-segments".into(),
+                    kind: ScheduledTaskKind::ConversationResume,
+                    target_device_id: "device-1".into(),
+                    title: "Check the service".into(),
+                    prompt: "Check the service".into(),
+                    locale: None,
+                    model_id: None,
+                    spec: ScheduleSpec {
+                        until: None,
+                        schema_version: 1,
+                        rule: ScheduleRule::Once {
+                            at: "2099-01-01T00:00:00Z".into(),
+                        },
+                    },
+                    source_conversation_id: Some("segments".into()),
+                    requirement_revision: Some(1),
+                    creation_source: ScheduleCreationSource::Manual,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        let mut active: agent_schedule::ActiveModel = task.into();
+        active.status = Set("active".into());
+        active.spec_json = Set(serde_json::to_string(&ScheduleSpec {
+            until: None,
+            schema_version: 1,
+            rule: ScheduleRule::Once { at },
+        })
+        .unwrap());
+        active.next_run_at = Set(Some(now - 1_000));
+        active.update(&db).await.unwrap();
+        assert!(!executor.dispatch_due_continuation(&goal).await);
+        let runs = agent_schedule_run::Entity::find().all(&db).await.unwrap();
+        if between {
+            let [run]: [_; 1] = runs.try_into().unwrap();
+            assert_eq!(run.status, "waiting_device");
+            assert_eq!(run.conversation_id, "segments");
+        } else {
+            assert!(runs.is_empty());
+        }
+        assert_eq!(stored(&db, &goal).await, goal);
+    }
+}

@@ -421,6 +421,17 @@ pub trait ScheduleHostStores<C: ConnectionTrait>: SessionRows<C> + ScheduleLocks
     /// Unfinished device actions on the conversation other than background
     /// services, locked for the caller.
     async fn has_open_actions(&self, txn: &C, conversation: &str) -> Result<bool, DbErr>;
+    /// Withdraws the actions of `turn` a main stop left unsent: the stop
+    /// recorded their cancellation before any dispatch intent. Releases their
+    /// reservations; the session is not written, since the stop already
+    /// answered their calls.
+    async fn withdraw_unsent_on(
+        &self,
+        txn: &C,
+        conversation: &str,
+        turn: &str,
+        now_ms: i64,
+    ) -> Result<(), DbErr>;
     /// Closes the owner's pending permission decision for a cancelled wait.
     /// Every refusal, including a backend error, is a Conflict.
     async fn close_wait_decision(
@@ -514,6 +525,8 @@ pub struct ActionFilter<'a> {
     pub exclude: Option<ActionClass>,
     /// Only rows without a recorded cancellation request.
     pub not_cancel_requested: bool,
+    /// Only rows of this turn.
+    pub turn: Option<&'a str>,
 }
 
 #[cfg(test)]

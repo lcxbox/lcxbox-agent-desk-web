@@ -12,7 +12,7 @@ use sea_orm::{QueryOrder, QuerySelect};
 use std::collections::BTreeSet;
 
 pub(super) mod command;
-pub(super) mod prepared;
+pub(crate) mod prepared;
 mod reads;
 mod unbound;
 

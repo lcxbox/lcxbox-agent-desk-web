@@ -2049,6 +2049,8 @@ async fn claim_slice_source_on(
         || desk_diagnose_core::goal_continuation::pending_approval(&session)
         || !desk_diagnose_core::future::boxed(|| crate::goal_work::all_tracked_on(txn, &session))
             .await?
+        // A scheduled run holds the conversation until it settles.
+        || session.scheduled_request.is_some()
         || session_row
             .lease_deadline
             .as_ref()

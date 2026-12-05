@@ -274,6 +274,64 @@ async fn a_claim_after_a_stop_and_queue_resume_uses_the_current_control_revision
     );
 }
 
+/// While the owner's stop holds the conversation, its due slots merge into
+/// the one waiting run as for any busy conversation; once the owner resumes
+/// the queue, that run claims once and consumes them.
+#[tokio::test]
+async fn a_stopped_conversation_keeps_its_due_slots_until_the_queue_resumes() {
+    let fixture = periodic(None, 10).await;
+    waiting_since_first_slot(&fixture).await;
+    let mut session = fixture.session.clone();
+    session.main_stopped = true;
+    session.stopped_at = Some(session.control_revision);
+    save(&fixture, &session).await;
+    assert!(matches!(
+        fixture
+            .store
+            .claim_conversation_resume(claim(&fixture.queued))
+            .await,
+        Err(ScheduleStoreError::Conflict)
+    ));
+    let waiting = fixture
+        .store
+        .read(1, &fixture.queued.schedule_id)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .materialize_due(&waiting.schedule_id, waiting.revision)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        desk_agent_data_store::main_request::resume_queue_control(
+            &mut session,
+            fixture.session.control_revision,
+            "2026-12-05T00:00:00Z",
+        )
+        .unwrap()
+    );
+    save(&fixture, &session).await;
+    let claimed = fixture
+        .store
+        .claim_conversation_resume(claim(&fixture.queued))
+        .await
+        .unwrap();
+    assert_eq!(claimed.run.run_id, fixture.queued.run_id);
+    assert_eq!(claimed.run.missed_count, 2);
+    assert_eq!(
+        run::Entity::find()
+            .filter(run::Column::ScheduleId.eq(&fixture.queued.schedule_id))
+            .all(&fixture.store.db)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 /// A first claim passes an active goal only right after one of its
 /// segments; after any other turn it yields to the goal.
 #[tokio::test]
