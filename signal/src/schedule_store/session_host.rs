@@ -686,7 +686,7 @@ impl ScheduleHostStores<DatabaseTransaction> for SignalScheduleHost {
         txn: &DatabaseTransaction,
         spec: &desk_agent_protocol::schedule::ScheduleSpec,
         now_ms: i64,
-    ) -> Result<(), ScheduleStoreError> {
+    ) -> Result<desk_agent_protocol::schedule::ScheduleSpec, ScheduleStoreError> {
         super::check_resume_retention(txn, spec, now_ms).await
     }
 

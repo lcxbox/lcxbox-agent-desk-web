@@ -10,7 +10,8 @@ pub struct DueWindow {
     pub next_at: Option<i64>,
 }
 
-/// Counts theoretical slots in `(cursor_ms, now_ms]` without replaying a backlog.
+/// Counts theoretical slots in `(cursor_ms, now_ms]` without replaying a
+/// backlog. A bounded rule counts only slots before `until.end_at`.
 pub fn due_window(
     spec: &ScheduleSpec,
     cursor_ms: i64,
@@ -19,6 +20,8 @@ pub fn due_window(
     let normalized = normalize(spec)?;
     let future = next_after(&normalized, now_ms)?;
     let first = next_after(&normalized, cursor_ms)?;
+    // Catch-up never passes the last slot before the end.
+    let now_ms = end_ms(&normalized)?.map_or(now_ms, |end| now_ms.min(end - 1));
     if now_ms <= cursor_ms || first.is_none_or(|at| at > now_ms) {
         return Ok(DueWindow {
             latest_at: None,
@@ -64,6 +67,30 @@ pub fn due_window(
     })
 }
 
+/// `max_runs` counts runs that actually started.
+pub fn runs_exhausted(spec: &ScheduleSpec, started_runs: u64) -> bool {
+    spec.until
+        .as_ref()
+        .and_then(|until| until.max_runs)
+        .is_some_and(|max| started_runs >= u64::from(max))
+}
+
+/// No run starts at or after `until.end_at`. An unreadable end counts as passed.
+pub fn past_end(spec: &ScheduleSpec, now_ms: i64) -> bool {
+    end_ms(spec).map_or(true, |end| end.is_some_and(|end| now_ms >= end))
+}
+
+/// The next run of a bounded rule, or `None` once its runs are used up or its
+/// end has passed. Settlement, run cancellation and stop all decide with it.
+pub fn periodic_next(
+    spec: &ScheduleSpec,
+    next_run_at: Option<i64>,
+    started_runs: u64,
+    now_ms: i64,
+) -> Option<i64> {
+    next_run_at.filter(|_| !runs_exhausted(spec, started_runs) && !past_end(spec, now_ms))
+}
+
 /// The exclusive start deadline never extends when a scanner retries a slot.
 pub fn start_deadline(scheduled_at: i64, grace_seconds: u32) -> Result<i64, ScheduleError> {
     if grace_seconds == 0 {
@@ -87,6 +114,7 @@ mod tests {
         let until = ms("2026-03-01T05:59:59Z");
         for mask in 1..128 {
             let spec = ScheduleSpec {
+                until: None,
                 schema_version: 1,
                 rule: ScheduleRule::Weekly {
                     weekdays: (1..=7).filter(|d| mask & (1 << (d - 1)) != 0).collect(),
@@ -112,6 +140,7 @@ mod tests {
     #[test]
     fn centuries_of_interval_backlog_are_counted_without_iteration() {
         let spec = ScheduleSpec {
+            until: None,
             schema_version: 1,
             rule: ScheduleRule::Interval {
                 every_seconds: 60,
@@ -129,6 +158,7 @@ mod tests {
     fn rollback_and_exact_boundaries_do_not_repeat_slots() {
         let at = ms("2026-09-07T06:00:00Z");
         let spec = ScheduleSpec {
+            until: None,
             schema_version: 1,
             rule: ScheduleRule::Once {
                 at: "2026-09-07T06:00:00Z".into(),

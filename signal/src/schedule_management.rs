@@ -776,7 +776,10 @@ mod tests {
         .unwrap();
         let mut request = draft();
         request.kind = ScheduledTaskKind::ConversationResume;
-        request.spec.rule = ScheduleRule::AfterConfirmation { delay_seconds: 300 };
+        request.spec.rule = ScheduleRule::AfterConfirmation {
+            every_seconds: None,
+            delay_seconds: 300,
+        };
         request.source_conversation_id = Some(key.clone());
         request.creation_source = ScheduleCreationSource::AiProposal;
         request.requirement_revision = Some(1);
@@ -805,7 +808,10 @@ mod tests {
         assert!(reviewed.next_run_at.is_none());
         assert_eq!(
             reviewed.spec.rule,
-            ScheduleRule::AfterConfirmation { delay_seconds: 300 }
+            ScheduleRule::AfterConfirmation {
+                every_seconds: None,
+                delay_seconds: 300
+            }
         );
         let rejected = task(
             manage(
@@ -946,6 +952,7 @@ mod tests {
             locale: None,
             model_id: None,
             spec: ScheduleSpec {
+                until: None,
                 schema_version: 1,
                 rule: ScheduleRule::Daily {
                     utc_time: "06:00:00".into(),

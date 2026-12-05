@@ -47,6 +47,25 @@ pub enum ScheduleCreationSource {
 pub struct ScheduleSpec {
     pub schema_version: u16,
     pub rule: ScheduleRule,
+    /// Bounds a recurring conversation continuation. Only an interval rule, or
+    /// the creation-only `after_confirmation` draft with `every_seconds`,
+    /// carries it; a published continuation always has `end_at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<ScheduleUntil>,
+}
+
+/// Stops a recurring conversation continuation. At least one bound is set.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleUntil {
+    /// Exclusive end instant: no run starts at or after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_at: Option<String>,
+    /// Counts runs that actually started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs: Option<u32>,
 }
 
 #[derive(
@@ -54,9 +73,13 @@ pub struct ScheduleSpec {
 )]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScheduleRule {
-    /// Creation-only continuation delay. Activation replaces it with an absolute UTC once rule.
+    /// Creation-only continuation delay. Activation replaces it with an
+    /// absolute UTC once rule, or with an interval anchored at the first run
+    /// when `every_seconds` is set.
     AfterConfirmation {
         delay_seconds: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every_seconds: Option<u32>,
     },
     Once {
         at: String,

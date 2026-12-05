@@ -110,6 +110,7 @@ pub(in crate::capability_grant_store::tests) async fn claim_original(
         locale: None,
         model_id: None,
         spec: ScheduleSpec {
+            until: None,
             schema_version: 1,
             rule: ScheduleRule::Once {
                 at: at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),

@@ -273,8 +273,12 @@ async fn fresh_task_edit_rejects_confirmation_delay_without_changing_the_task() 
         .await
         .unwrap();
     let spec = desk_agent_protocol::schedule::ScheduleSpec {
+        until: None,
         schema_version: 1,
-        rule: ScheduleRule::AfterConfirmation { delay_seconds: 300 },
+        rule: ScheduleRule::AfterConfirmation {
+            every_seconds: None,
+            delay_seconds: 300,
+        },
     };
     assert!(
         store
@@ -704,7 +708,10 @@ async fn pending_proposals_are_listed_and_manual_creation_is_atomic() {
     draft.source_conversation_id = Some("source".into());
     draft.requirement_revision = Some(1);
     draft.client_create_key = "manual-live".into();
-    draft.spec.rule = ScheduleRule::AfterConfirmation { delay_seconds: 60 };
+    draft.spec.rule = ScheduleRule::AfterConfirmation {
+        every_seconds: None,
+        delay_seconds: 60,
+    };
     draft.creation_source = desk_agent_protocol::schedule::ScheduleCreationSource::Manual;
     let active = store.create_task(1, &draft).await.unwrap();
     assert_eq!(active.status, "active");
@@ -843,4 +850,203 @@ async fn activation_rejects_a_continuation_past_the_session_retention_window() {
             .status,
         "active"
     );
+}
+
+fn millis_of(instant: &str) -> i64 {
+    instant.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+}
+
+fn draft_spec(
+    rule: serde_json::Value,
+    until: Option<serde_json::Value>,
+) -> desk_agent_protocol::schedule::ScheduleSpec {
+    let mut spec = serde_json::json!({"schema_version":1,"rule":rule});
+    if let Some(until) = until {
+        spec["until"] = until;
+    }
+    serde_json::from_value(spec).unwrap()
+}
+
+#[tokio::test]
+async fn a_recurring_ai_timer_is_published_and_its_end_fixed_by_the_creation_clock() {
+    let (store, _, row, mut session) = fixture().await;
+    let mut config = crate::usage_retention::load(&store.db).await.unwrap();
+    config.agent_session_days = 1;
+    crate::usage_retention::save(&store.db, config)
+        .await
+        .unwrap();
+    // The requested end lies beyond the one-day window.
+    let far = desk_agent_data_store::datetime::utc_now()
+        + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_hours(120));
+    let call = begin_proposal_turn(
+        &store,
+        row,
+        &mut session,
+        serde_json::json!({"kind":"conversation_resume","title":"Sample","prompt":"Sample the service",
+            "rule":{"kind":"after_confirmation","delay_seconds":300,"every_seconds":600},
+            "until":{"max_runs":3,"end_at":far.format("%Y-%m-%dT%H:%M:%SZ").to_string()}}),
+    )
+    .await;
+    let start = store.database_time().await.unwrap();
+    store
+        .manage_from_session(
+            &mut session,
+            &call,
+            &desk_diagnose_core::model_observability::tool::ToolObservation::default(),
+        )
+        .await
+        .unwrap();
+    let end = store.database_time().await.unwrap();
+    let receipt: serde_json::Value =
+        serde_json::from_str(&session.conversation.last().unwrap().text).unwrap();
+    assert_eq!(receipt["state"], "active");
+    let task = store
+        .read(1, receipt["schedule_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(task.status, "active");
+    // Stored as the published interval, anchored at the creation clock.
+    let spec: desk_agent_protocol::schedule::ScheduleSpec =
+        serde_json::from_str(&task.spec_json).unwrap();
+    let ScheduleRule::Interval {
+        every_seconds,
+        anchor_at,
+    } = &spec.rule
+    else {
+        panic!("{spec:?}");
+    };
+    assert_eq!(*every_seconds, 600);
+    let anchor = millis_of(anchor_at);
+    assert!(anchor >= start + 300_000 && anchor <= end + 301_000);
+    assert_eq!(task.next_run_at, Some(anchor));
+    // The end is the window limit at creation, in whole seconds, not the
+    // requested later instant.
+    let until = spec.until.clone().unwrap();
+    assert_eq!(until.max_runs, Some(3));
+    let fixed = millis_of(until.end_at.as_deref().unwrap());
+    let max_delay = desk_diagnose_core::schedule::retention::max_resume_delay_ms(
+        desk_diagnose_core::schedule::retention::retention_ms_from_days(1),
+    );
+    assert_eq!(fixed % 1_000, 0);
+    assert!(fixed >= (start + max_delay) / 1_000 * 1_000 && fixed <= end + max_delay);
+    // The receipt shows the stored rule and bound.
+    assert_eq!(receipt["rule"], serde_json::to_value(&spec.rule).unwrap());
+    assert_eq!(receipt["until"], serde_json::to_value(&spec.until).unwrap());
+}
+
+#[tokio::test]
+async fn an_ai_one_time_timer_cannot_be_edited_into_a_recurring_one() {
+    let (store, _, row, mut session) = fixture().await;
+    let call = begin_proposal_turn(
+        &store,
+        row,
+        &mut session,
+        serde_json::json!({"kind":"conversation_resume","title":"Later","prompt":"Say hello",
+            "rule":{"kind":"after_confirmation","delay_seconds":60}}),
+    )
+    .await;
+    store
+        .manage_from_session(
+            &mut session,
+            &call,
+            &desk_diagnose_core::model_observability::tool::ToolObservation::default(),
+        )
+        .await
+        .unwrap();
+    let receipt: serde_json::Value =
+        serde_json::from_str(&session.conversation.last().unwrap().text).unwrap();
+    // A one-time receipt has no bound.
+    assert!(receipt.get("until").is_none());
+    assert_eq!(receipt["rule"]["kind"], "once");
+    let task = store
+        .read(1, receipt["schedule_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    for spec in recurring_edits() {
+        assert!(matches!(
+            store
+                .change_time(1, &task.schedule_id, task.revision, &spec)
+                .await,
+            Err(ScheduleStoreError::Invalid)
+        ));
+    }
+    assert_eq!(store.read(1, &task.schedule_id).await.unwrap(), task);
+}
+
+fn recurring_edits() -> Vec<desk_agent_protocol::schedule::ScheduleSpec> {
+    vec![
+        draft_spec(
+            serde_json::json!({"kind":"after_confirmation","delay_seconds":300,"every_seconds":600}),
+            Some(serde_json::json!({"max_runs":3})),
+        ),
+        draft_spec(
+            serde_json::json!({"kind":"interval","every_seconds":600,"anchor_at":"2099-01-01T00:00:00Z"}),
+            Some(serde_json::json!({"max_runs":3})),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn owner_edits_keep_tasks_unbounded_and_check_the_published_time() {
+    let (store, task, _, _) = fixture().await;
+    let task = activate(&store, 1, &task.schedule_id, task.revision)
+        .await
+        .unwrap();
+    for spec in recurring_edits() {
+        assert!(matches!(
+            store
+                .change_time(1, &task.schedule_id, task.revision, &spec)
+                .await,
+            Err(ScheduleStoreError::Invalid)
+        ));
+    }
+    assert_eq!(store.read(1, &task.schedule_id).await.unwrap(), task);
+    // A relative one-time edit is checked as the instant it publishes to.
+    let mut config = crate::usage_retention::load(&store.db).await.unwrap();
+    config.agent_session_days = 1;
+    crate::usage_retention::save(&store.db, config)
+        .await
+        .unwrap();
+    let too_late = draft_spec(
+        serde_json::json!({"kind":"after_confirmation","delay_seconds":2 * 86_400}),
+        None,
+    );
+    assert!(matches!(
+        store
+            .change_time(1, &task.schedule_id, task.revision, &too_late)
+            .await,
+        Err(ScheduleStoreError::ExceedsSessionRetention {
+            max_delay_seconds: 79_200
+        })
+    ));
+    let start = store.database_time().await.unwrap();
+    let edited = store
+        .change_time(
+            1,
+            &task.schedule_id,
+            task.revision,
+            &draft_spec(
+                serde_json::json!({"kind":"after_confirmation","delay_seconds":300}),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(edited.next_run_at.unwrap() >= start + 300_000);
+    // A fresh task never carries until.
+    let mut fresh = super::super::tests::draft();
+    fresh.client_create_key = "fresh-until-edit".into();
+    let fresh = store.create_task(1, &fresh).await.unwrap();
+    let mut bounded = recurring_edits().pop().unwrap();
+    assert!(matches!(
+        store
+            .change_time(1, &fresh.schedule_id, fresh.revision, &bounded)
+            .await,
+        Err(ScheduleStoreError::Invalid)
+    ));
+    bounded.until = None;
+    store
+        .change_time(1, &fresh.schedule_id, fresh.revision, &bounded)
+        .await
+        .unwrap();
 }

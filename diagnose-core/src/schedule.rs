@@ -1,7 +1,8 @@
 //! Deterministic UTC rule validation and strictly-future occurrence calculation.
 
 use desk_agent_protocol::schedule::{
-    MAX_SCHEDULE_SPEC_BYTES, SCHEDULE_SCHEMA_VERSION, ScheduleRule, ScheduleSpec,
+    MAX_SCHEDULE_SPEC_BYTES, SCHEDULE_SCHEMA_VERSION, ScheduleCreationSource, ScheduleRule,
+    ScheduleSpec,
 };
 use jiff::{
     SignedDuration,
@@ -51,6 +52,35 @@ pub enum ScheduleError {
     InvalidInterval,
     OutOfRange,
     InvalidCreation,
+    /// `until` is empty, has `max_runs = 0`, or bounds a rule that does not recur.
+    InvalidUntil,
+}
+
+/// A rule a recurring conversation continuation may use: an interval, or a
+/// relative first run followed by `every_seconds`. Only these carry `until`.
+pub fn bounded_recurrence(rule: &ScheduleRule) -> bool {
+    matches!(
+        rule,
+        ScheduleRule::Interval { .. }
+            | ScheduleRule::AfterConfirmation {
+                every_seconds: Some(_),
+                ..
+            }
+    )
+}
+
+/// A one-time conversation continuation: an absolute `once` or a single
+/// `after_confirmation` delay, without `until`. Owner edits accept only this.
+pub fn one_time_resume(spec: &ScheduleSpec) -> bool {
+    spec.until.is_none()
+        && matches!(
+            spec.rule,
+            ScheduleRule::Once { .. }
+                | ScheduleRule::AfterConfirmation {
+                    every_seconds: None,
+                    ..
+                }
+        )
 }
 
 pub fn normalize_creation(
@@ -84,15 +114,18 @@ pub fn normalize_creation(
                 || draft
                     .requirement_revision
                     .is_none_or(|r| r == 0 || r > i64::MAX as u64)
-                || !matches!(
-                    draft.spec.rule,
-                    ScheduleRule::Once { .. } | ScheduleRule::AfterConfirmation { .. }
-                ) =>
+                // Only the model proposal transaction stamps AI origin, so
+                // owner-created continuations stay one-time.
+                || !(one_time_resume(&draft.spec)
+                    || draft.creation_source == ScheduleCreationSource::AiProposal
+                        && draft.spec.until.is_some()
+                        && bounded_recurrence(&draft.spec.rule)) =>
         {
             return Err(ScheduleError::InvalidCreation);
         }
         ScheduledTaskKind::FreshTask
             if draft.requirement_revision.is_some()
+                || draft.spec.until.is_some()
                 || matches!(draft.spec.rule, ScheduleRule::AfterConfirmation { .. }) =>
         {
             return Err(ScheduleError::InvalidCreation);
@@ -176,8 +209,15 @@ pub fn normalize(spec: &ScheduleSpec) -> Result<ScheduleSpec, ScheduleError> {
     }
     let mut spec = spec.clone();
     match &mut spec.rule {
-        ScheduleRule::AfterConfirmation { delay_seconds } => {
-            if !(1..=MAX_INTERVAL_SECONDS).contains(delay_seconds) {
+        ScheduleRule::AfterConfirmation {
+            delay_seconds,
+            every_seconds,
+        } => {
+            if !(1..=MAX_INTERVAL_SECONDS).contains(delay_seconds)
+                || every_seconds.is_some_and(|every| {
+                    !(MIN_INTERVAL_SECONDS..=MAX_INTERVAL_SECONDS).contains(&every)
+                })
+            {
                 return Err(ScheduleError::InvalidInterval);
             }
         }
@@ -210,7 +250,28 @@ pub fn normalize(spec: &ScheduleSpec) -> Result<ScheduleSpec, ScheduleError> {
             }
         }
     }
+    let recurring = bounded_recurrence(&spec.rule);
+    if let Some(until) = &mut spec.until {
+        if !recurring
+            || until.end_at.is_none() && until.max_runs.is_none()
+            || until.max_runs == Some(0)
+        {
+            return Err(ScheduleError::InvalidUntil);
+        }
+        if let Some(end_at) = &mut until.end_at {
+            *end_at = format!("{}Z", absolute(end_at)?);
+        }
+    }
     Ok(spec)
+}
+
+/// The exclusive end of a bounded rule, in milliseconds.
+fn end_ms(spec: &ScheduleSpec) -> Result<Option<i64>, ScheduleError> {
+    spec.until
+        .as_ref()
+        .and_then(|until| until.end_at.as_deref())
+        .map(|end_at| absolute(end_at).map(millis))
+        .transpose()
 }
 
 pub fn parse_json(json: &str) -> Result<ScheduleSpec, ScheduleError> {
@@ -249,7 +310,11 @@ pub fn validate_publication(
     conversation_resume: bool,
 ) -> Result<ScheduleSpec, ScheduleError> {
     let mut normalized = normalize(spec)?;
-    if let ScheduleRule::AfterConfirmation { delay_seconds } = normalized.rule {
+    if let ScheduleRule::AfterConfirmation {
+        delay_seconds,
+        every_seconds,
+    } = normalized.rule
+    {
         if !conversation_resume {
             return Err(ScheduleError::InvalidTime);
         }
@@ -259,12 +324,24 @@ pub fn validate_publication(
             .map(|value| value / 1000 * 1000)
             .and_then(|ms| utc_at(ms).ok())
             .ok_or(ScheduleError::OutOfRange)?;
-        normalized.rule = ScheduleRule::Once {
-            at: format!("{at}Z"),
+        normalized.rule = match every_seconds {
+            None => ScheduleRule::Once {
+                at: format!("{at}Z"),
+            },
+            Some(every_seconds) => ScheduleRule::Interval {
+                every_seconds,
+                anchor_at: format!("{at}Z"),
+            },
         };
         normalized = normalize(&normalized)?;
     }
-    if conversation_resume && !matches!(normalized.rule, ScheduleRule::Once { .. }) {
+    // A published continuation is one `once` run or a bounded interval.
+    if conversation_resume
+        && !matches!(
+            (&normalized.rule, &normalized.until),
+            (ScheduleRule::Once { .. }, None) | (ScheduleRule::Interval { .. }, Some(_))
+        )
+    {
         return Err(ScheduleError::InvalidTime);
     }
     if next_after(&normalized, now_ms)?.is_none() {
@@ -273,9 +350,11 @@ pub fn validate_publication(
     Ok(normalized)
 }
 
-/// Returns a whole-second occurrence strictly after the millisecond reference.
+/// Returns a whole-second occurrence strictly after the millisecond reference
+/// and before `until.end_at`.
 pub fn next_after(spec: &ScheduleSpec, reference_ms: i64) -> Result<Option<i64>, ScheduleError> {
     let spec = normalize(spec)?;
+    let end = end_ms(&spec)?;
     let reference_date = utc_at(reference_ms)?.date();
     if !(1970..=9999).contains(&reference_date.year()) {
         return Err(ScheduleError::OutOfRange);
@@ -328,7 +407,7 @@ pub fn next_after(spec: &ScheduleSpec, reference_ms: i64) -> Result<Option<i64>,
     {
         return Err(ScheduleError::OutOfRange);
     }
-    Ok(result)
+    Ok(result.filter(|at| end.is_none_or(|end| *at < end)))
 }
 
 #[cfg(test)]
@@ -343,8 +422,12 @@ mod confirmation_delay_tests {
     #[test]
     fn delay_is_draft_only_and_resolves_from_each_confirmation_clock() {
         let draft = ScheduleSpec {
+            until: None,
             schema_version: 1,
-            rule: ScheduleRule::AfterConfirmation { delay_seconds: 300 },
+            rule: ScheduleRule::AfterConfirmation {
+                every_seconds: None,
+                delay_seconds: 300,
+            },
         };
         assert!(next_after(&draft, 1_000_000).is_err());
         assert!(validate_publication(&draft, 1_000_000, false).is_err());
@@ -357,8 +440,12 @@ mod confirmation_delay_tests {
         for delay_seconds in [0, MAX_INTERVAL_SECONDS + 1] {
             assert!(
                 normalize(&ScheduleSpec {
+                    until: None,
                     schema_version: 1,
-                    rule: ScheduleRule::AfterConfirmation { delay_seconds }
+                    rule: ScheduleRule::AfterConfirmation {
+                        every_seconds: None,
+                        delay_seconds
+                    }
                 })
                 .is_err()
             );

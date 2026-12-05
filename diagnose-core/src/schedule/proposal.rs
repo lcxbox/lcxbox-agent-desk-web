@@ -5,7 +5,7 @@ use crate::{
 };
 use desk_agent_protocol::schedule::{
     ScheduleCreation, ScheduleCreationSource, ScheduleRule, ScheduleSpec, ScheduleTimeConfirmation,
-    ScheduleTimeConversion, ScheduledTaskKind,
+    ScheduleTimeConversion, ScheduleUntil, ScheduledTaskKind,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -25,7 +25,7 @@ pub fn clock_prompt(session: &PersistedAgentSession, now_unix_ms: u64) -> String
         return String::new();
     };
     format!(
-        "\nSCHEDULE PROPOSAL TIME CONTEXT (server clock): current UTC time is {now:.0}. No user timezone has been supplied by this context. Do not derive a timezone from response language, device location, browser references, or provider output. If a user gives a local time without an explicit timezone or UTC offset in their instructions, ask them to specify it before proposing a schedule. For local date/time instructions, pass time_input to the server conversion; never compute UTC yourself. For absolute or recurring requests, use rule only when the user supplied an explicit UTC schedule or an absolute RFC3339 instant with an explicit offset; preserve that offset for server normalization. If their local date/time is ambiguous or nonexistent because of daylight saving, ask them to clarify the intended instant. Recurring rules are fixed UTC, so local display times may change when daylight saving changes. A conversation_resume timer continues this conversation once; the server creates and enables it immediately and the tool result is its receipt. A fresh_task starts a new conversation on every run; the tool waits until the AI reviewer or the owner decides in the application review dialog, and approval enables the task as proposed. Use the returned server decision. Do not ask the owner to confirm in chat; a chat reply such as confirm does not approve anything. Neither kind carries permissions: every run approves its device actions one at a time. Never claim a task is enabled without a server receipt or a current query result. after_confirmation is only for conversation_resume; a fresh_task needs time_input with the owner's explicit timezone, or an explicit UTC rule, so for a fresh_task asked only as a relative time ask the owner for the local time and timezone. For relative conversation_resume requests, use rule kind after_confirmation and convert the actual requested duration to delay_seconds: seconds unchanged, minutes multiplied by 60, hours multiplied by 3600. One minute is 60 seconds, not 300. Never copy an example duration; title, prompt and delay must agree. The server counts the delay from creation and no timezone is needed. Use list_scheduled_tasks to verify current state instead of guessing from receipts. You may cancel only AI-created tasks with cancel_scheduled_task, without additional approval; manual tasks are read-only. Enabled tasks survive subsequent ordinary chat; only explicit task pause or cancellation stops them.\n"
+        "\nSCHEDULE PROPOSAL TIME CONTEXT (server clock): current UTC time is {now:.0}. No user timezone has been supplied by this context. Do not derive a timezone from response language, device location, browser references, or provider output. If a user gives a local time without an explicit timezone or UTC offset in their instructions, ask them to specify it before proposing a schedule. For local date/time instructions, pass time_input to the server conversion; never compute UTC yourself. For absolute or recurring requests, use rule only when the user supplied an explicit UTC schedule or an absolute RFC3339 instant with an explicit offset; preserve that offset for server normalization. If their local date/time is ambiguous or nonexistent because of daylight saving, ask them to clarify the intended instant. Recurring rules are fixed UTC, so local display times may change when daylight saving changes. A conversation_resume timer continues this conversation once, or repeatedly at a fixed interval of at least 60 seconds when until sets max_runs, end_at or both; the server creates and enables it immediately and the tool result is its receipt, showing the normalized rule and until. The server ends a recurring timer no later than the conversation retention limit, max_runs counts only runs that actually start, and each scheduled run is told whether it is the last. After creation a recurring timer cannot be edited; the owner can only cancel its current run or delete it. A fresh_task starts a new conversation on every run; the tool waits until the AI reviewer or the owner decides in the application review dialog, and approval enables the task as proposed. Use the returned server decision. Do not ask the owner to confirm in chat; a chat reply such as confirm does not approve anything. Neither kind carries permissions: every run approves its device actions one at a time. Never claim a task is enabled without a server receipt or a current query result. after_confirmation is only for conversation_resume; a fresh_task needs time_input with the owner's explicit timezone, or an explicit UTC rule, so for a fresh_task asked only as a relative time ask the owner for the local time and timezone. For relative conversation_resume requests, use rule kind after_confirmation and convert the actual requested duration to delay_seconds: seconds unchanged, minutes multiplied by 60, hours multiplied by 3600. One minute is 60 seconds, not 300. Never copy an example duration; title, prompt and delay must agree. The server counts the delay from creation and no timezone is needed. For a relative recurring continuation, also set every_seconds for the interval after the first run and add until; for example, first in 5 minutes and then every 10 minutes for 3 runs is delay_seconds 300, every_seconds 600 and until max_runs 3. Use list_scheduled_tasks to verify current state instead of guessing from receipts. You may cancel only AI-created tasks with cancel_scheduled_task, without additional approval; manual tasks are read-only. Enabled tasks survive subsequent ordinary chat; only explicit task pause or cancellation stops them.\n"
     )
 }
 
@@ -47,16 +47,24 @@ pub fn registry() -> Vec<crate::registry::RegisteredTool> {
 pub fn spec() -> ToolSpec {
     ToolSpec {
         name: REQUEST_SCHEDULE.into(),
-        description: "Schedule a task. conversation_resume continues this conversation once and must run within the deployment's conversation retention window; the server rejects a later run and reports the current maximum delay in seconds. The server creates and enables a conversation_resume timer immediately and returns its receipt. fresh_task starts a new conversation on every run; after the call the turn ends, and when the AI reviewer or the owner decides, the server continues this requirement with the decision as this call's result; approval enables the task as proposed. Neither kind grants permissions: every run approves its device actions one at a time. For local times use time_input with the explicit user timezone and reference date; the server converts it. For relative conversation continuations use rule kind after_confirmation with delay_seconds; the server counts from creation. after_confirmation is only for conversation_resume; a fresh_task needs time_input or an explicit UTC rule. A chat reply does not approve a proposal. Use other rule kinds only for explicit UTC input or an absolute RFC3339 instant with an explicit offset; preserve the supplied offset. Supply exactly one of rule or time_input; never guess a timezone or compute UTC yourself. The server binds the current owner, device and conversation.".into(),
+        description: "Schedule a task. conversation_resume continues this conversation once, or repeatedly at an interval of at least 60 seconds bounded by until (max_runs, end_at or both), and must run within the deployment's conversation retention window: the server rejects a later one-time run and reports the current maximum delay in seconds, and ends a recurring timer no later than that limit. max_runs counts runs that actually start; each scheduled run is told whether it is the last. A recurring timer cannot be edited after creation; the owner can only cancel its current run or delete it. The server creates and enables a conversation_resume timer immediately and returns its receipt with the normalized rule and until. fresh_task starts a new conversation on every run; after the call the turn ends, and when the AI reviewer or the owner decides, the server continues this requirement with the decision as this call's result; approval enables the task as proposed. Neither kind grants permissions: every run approves its device actions one at a time. For local times use time_input with the explicit user timezone and reference date; the server converts it. For relative conversation continuations use rule kind after_confirmation with delay_seconds; the server counts from creation. Add every_seconds and until to repeat it after the first run. after_confirmation is only for conversation_resume, as is until; a fresh_task needs time_input or an explicit UTC rule. A chat reply does not approve a proposal. Use other rule kinds only for explicit UTC input or an absolute RFC3339 instant with an explicit offset; preserve the supplied offset. Supply exactly one of rule or time_input; never guess a timezone or compute UTC yourself. The server binds the current owner, device and conversation.".into(),
         parameters_schema: json!({"type":"object","additionalProperties":false,"required":["kind","title","prompt"],"oneOf":[{"required":["rule"],"not":{"required":["time_input"]}},{"required":["time_input"],"not":{"required":["rule"]}}],
             "if":{"properties":{"kind":{"const":"conversation_resume"}}},
             "then":{"properties":{
-                "rule":{"properties":{"kind":{"enum":["once","after_confirmation"]}}},
-                "time_input":{"properties":{"rule":{"properties":{"kind":{"const":"once"}}}}}
-            }},
+                "rule":{"properties":{"kind":{"enum":["once","after_confirmation","interval"]}}},
+                "time_input":{"properties":{"rule":{"properties":{"kind":{"enum":["once","interval"]}}}}}
+            },
+                // A rule with every_seconds recurs and needs until; a one-time rule has none.
+                "if":{"anyOf":[
+                    {"required":["rule"],"properties":{"rule":{"required":["every_seconds"]}}},
+                    {"required":["time_input"],"properties":{"time_input":{"properties":{"rule":{"required":["every_seconds"]}}}}}
+                ]},
+                "then":{"required":["until"]},
+                "else":{"not":{"required":["until"]}}
+            },
             "else":{"properties":{
                 "rule":{"properties":{"kind":{"not":{"const":"after_confirmation"}}}}
-            }},
+            },"not":{"required":["until"]}},
             "properties":{
                 "target_ref":{"type":"string","description":"One device reference admitted with this request. May be omitted only when the request has one device."},
                 "kind":{"type":"string","enum":["conversation_resume","fresh_task"]},
@@ -74,12 +82,18 @@ pub fn spec() -> ToolSpec {
                     ]}
                 }},
                 "rule":{"oneOf":[
-                    {"type":"object","additionalProperties":false,"required":["kind","delay_seconds"],"properties":{"kind":{"const":"after_confirmation"},"delay_seconds":{"type":"integer","minimum":1,"maximum":31536000}}},
+                    {"type":"object","additionalProperties":false,"required":["kind","delay_seconds"],"properties":{"kind":{"const":"after_confirmation"},"delay_seconds":{"type":"integer","minimum":1,"maximum":31536000,"description":"Seconds from creation to the first run"},"every_seconds":{"type":"integer","minimum":60,"maximum":31536000,"description":"Seconds between later runs of a recurring conversation_resume; requires until"}}},
                     {"type":"object","additionalProperties":false,"required":["kind","at"],"properties":{"kind":{"const":"once"},"at":{"type":"string","description":"RFC3339 absolute instant with Z or an explicit supplied offset"}}},
                     {"type":"object","additionalProperties":false,"required":["kind","every_seconds","anchor_at"],"properties":{"kind":{"const":"interval"},"every_seconds":{"type":"integer","minimum":60,"maximum":31536000},"anchor_at":{"type":"string","description":"RFC3339 absolute anchor with Z or an explicit supplied offset"}}},
                     {"type":"object","additionalProperties":false,"required":["kind","utc_time"],"properties":{"kind":{"const":"daily"},"utc_time":{"type":"string","description":"UTC time HH:mm:ss"}}},
                     {"type":"object","additionalProperties":false,"required":["kind","weekdays","utc_time"],"properties":{"kind":{"const":"weekly"},"weekdays":{"type":"array","items":{"type":"integer","minimum":1,"maximum":7},"minItems":1,"maxItems":7,"uniqueItems":true},"utc_time":{"type":"string","description":"UTC time HH:mm:ss; weekdays use Monday=1 through Sunday=7"}}}
-                ]}
+                ]},
+                "until":{"type":"object","additionalProperties":false,"anyOf":[{"required":["max_runs"]},{"required":["end_at"]}],
+                    "description":"Required for a recurring conversation_resume; no run starts after max_runs runs or at end_at, and the server ends it no later than the conversation retention limit",
+                    "properties":{
+                        "max_runs":{"type":"integer","minimum":1,"description":"Runs that actually start"},
+                        "end_at":{"type":"string","description":"RFC3339 absolute instant with Z or an explicit supplied offset"}
+                    }}
             }}),
     }
 }
@@ -93,6 +107,7 @@ struct Input {
     prompt: String,
     rule: Option<ScheduleRule>,
     time_input: Option<ScheduleTimeConversion>,
+    until: Option<ScheduleUntil>,
 }
 
 /// The caller must hold the original turn fence when persisting this creation
@@ -157,10 +172,11 @@ pub fn creation(
         observation.reject(Stage::Preflight, InputIssue::Semantic);
         return Err("invalid schedule proposal");
     }
-    let (spec, time_confirmation) =
+    let (mut spec, time_confirmation) =
         resolve_time(input.rule, input.time_input).inspect_err(|_| {
             observation.reject(Stage::Preflight, InputIssue::Combination);
         })?;
+    spec.until = input.until;
     let continuation = input.kind == ScheduledTaskKind::ConversationResume;
     // A timer resumes the conversation the owner sees; a subagent's would
     // resume only the subagent.
@@ -170,22 +186,9 @@ pub fn creation(
             "a subagent cannot propose conversation_resume; propose fresh_task, or use message_main so the main agent proposes the timer",
         );
     }
-    if !continuation && matches!(spec.rule, ScheduleRule::AfterConfirmation { .. }) {
+    if let Some(error) = timing_error(continuation, &spec) {
         observation.reject(Stage::Preflight, InputIssue::Combination);
-        return Err(
-            "after_confirmation is only for conversation_resume; a fresh_task needs time_input with the owner's explicit timezone or an explicit UTC rule, so ask the owner when it should run",
-        );
-    }
-    if continuation
-        && !matches!(
-            spec.rule,
-            ScheduleRule::Once { .. } | ScheduleRule::AfterConfirmation { .. }
-        )
-    {
-        observation.reject(Stage::Preflight, InputIssue::Combination);
-        return Err(
-            "conversation_resume requires a one-time rule (once or after_confirmation); use fresh_task for recurring tasks",
-        );
+        return Err(error);
     }
     let identity = serde_json::to_vec(&(
         &session.actor_id,
@@ -210,6 +213,49 @@ pub fn creation(
         requirement_revision: continuation.then_some(session.input_revision),
         creation_source: ScheduleCreationSource::AiProposal,
     })
+}
+
+/// A conversation timer runs once, or at a fixed interval bounded by `until`;
+/// only it carries `until`.
+fn timing_error(continuation: bool, spec: &ScheduleSpec) -> Option<&'static str> {
+    if !continuation {
+        return if matches!(spec.rule, ScheduleRule::AfterConfirmation { .. }) {
+            Some(
+                "after_confirmation is only for conversation_resume; a fresh_task needs time_input with the owner's explicit timezone or an explicit UTC rule, so ask the owner when it should run",
+            )
+        } else if spec.until.is_some() {
+            Some(
+                "until is only for a recurring conversation_resume; a fresh_task runs on its rule until the owner pauses or deletes it",
+            )
+        } else {
+            None
+        };
+    }
+    let recurring = super::bounded_recurrence(&spec.rule);
+    match &spec.until {
+        _ if !recurring
+            && !matches!(
+                spec.rule,
+                ScheduleRule::Once { .. } | ScheduleRule::AfterConfirmation { .. }
+            ) =>
+        {
+            Some(
+                "conversation_resume runs once (once or after_confirmation) or at a fixed interval (interval, or after_confirmation with every_seconds) bounded by until; use fresh_task for daily or weekly tasks",
+            )
+        }
+        None if recurring => {
+            Some("a recurring conversation_resume needs until with max_runs, end_at or both")
+        }
+        Some(_) if !recurring => Some(
+            "until is only for a recurring conversation_resume; add every_seconds to after_confirmation, or use an interval rule",
+        ),
+        Some(until)
+            if until.max_runs.is_none() && until.end_at.is_none() || until.max_runs == Some(0) =>
+        {
+            Some("until needs max_runs of at least 1, end_at, or both")
+        }
+        _ => None,
+    }
 }
 
 /// Hosts return this when the server clock finds no future run for a draft.
@@ -259,6 +305,7 @@ fn resolve_time(
     match (rule, time_input) {
         (Some(rule), None) => Ok((
             ScheduleSpec {
+                until: None,
                 schema_version: 1,
                 rule,
             },
@@ -344,6 +391,122 @@ mod tests {
                 &input,
             )
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_recurring_conversation_timer_needs_until_and_only_it_carries_until() {
+        let mut session =
+            crate::ai_agent::test_support::personal_session("owner", "chat", "device");
+        session.input_revision = 1;
+        session.bind_agent_input_targets(&[]).unwrap();
+        session.turn_state = crate::session::TurnState::Running;
+        let check = |input: &serde_json::Value| {
+            let schema = crate::model_input::validate_format_with_schema(
+                REQUEST_SCHEDULE,
+                &spec().parameters_schema,
+                input,
+            );
+            let call = ToolCall {
+                id: "call".into(),
+                name: REQUEST_SCHEDULE.into(),
+                arguments_json: input.to_string(),
+            };
+            (schema, creation(&session, &call, &Default::default()))
+        };
+        let with = |kind: &str, timing: serde_json::Value| {
+            let mut input = json!({"kind":kind,"title":"Sample","prompt":"Sample the service"});
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(timing.as_object().unwrap().clone());
+            input
+        };
+        for timing in [
+            json!({"rule":{"kind":"after_confirmation","delay_seconds":300,"every_seconds":600},"until":{"max_runs":3}}),
+            json!({"rule":{"kind":"interval","every_seconds":60,"anchor_at":"2099-01-01T00:00:00Z"},"until":{"end_at":"2099-01-02T00:00:00+08:00"}}),
+            json!({"time_input":{"timezone":"Asia/Shanghai","reference_date":"2099-01-01","local_time":"08:00:00","rule":{"kind":"interval","every_seconds":600}},"until":{"max_runs":2,"end_at":"2099-01-02T00:00:00Z"}}),
+        ] {
+            let (schema, created) = check(&with("conversation_resume", timing.clone()));
+            schema.unwrap();
+            let created = created.unwrap();
+            assert_eq!(
+                serde_json::to_value(&created.spec.until).unwrap(),
+                timing["until"]
+            );
+            assert_eq!(created.creation_source, ScheduleCreationSource::AiProposal);
+            // The local conversion is still confirmed when until is present.
+            if timing.get("time_input").is_some() {
+                super::super::timezone::verify_confirmation(
+                    &created.spec,
+                    created.time_confirmation.as_ref().unwrap(),
+                )
+                .unwrap();
+            }
+            // A fresh task never carries until.
+            let mut fresh = with("fresh_task", timing);
+            if fresh["rule"]["kind"] == "after_confirmation" {
+                continue;
+            }
+            let (schema, created) = check(&fresh);
+            schema.unwrap_err();
+            assert!(created.unwrap_err().contains("until is only for"));
+            fresh.as_object_mut().unwrap().remove("until");
+            let (schema, created) = check(&fresh);
+            schema.unwrap();
+            created.unwrap();
+        }
+        for (timing, message) in [
+            (
+                json!({"rule":{"kind":"after_confirmation","delay_seconds":300,"every_seconds":600}}),
+                "needs until",
+            ),
+            (
+                json!({"rule":{"kind":"interval","every_seconds":60,"anchor_at":"2099-01-01T00:00:00Z"}}),
+                "needs until",
+            ),
+            (
+                json!({"rule":{"kind":"after_confirmation","delay_seconds":300},"until":{"max_runs":3}}),
+                "until is only for a recurring",
+            ),
+            (
+                json!({"rule":{"kind":"once","at":"2099-01-01T00:00:00Z"},"until":{"max_runs":3}}),
+                "until is only for a recurring",
+            ),
+            (
+                json!({"rule":{"kind":"after_confirmation","delay_seconds":300,"every_seconds":600},"until":{}}),
+                "until needs",
+            ),
+            (
+                json!({"rule":{"kind":"after_confirmation","delay_seconds":300,"every_seconds":600},"until":{"max_runs":0}}),
+                "until needs",
+            ),
+        ] {
+            let (schema, created) = check(&with("conversation_resume", timing));
+            schema.unwrap_err();
+            let error = created.unwrap_err();
+            assert!(error.contains(message), "{error}");
+        }
+        // Explicit nulls are rejected by both checks.
+        let (schema, created) = check(&with(
+            "conversation_resume",
+            json!({"rule":{"kind":"after_confirmation","delay_seconds":300,"every_seconds":600},"until":{"max_runs":null,"end_at":null}}),
+        ));
+        schema.unwrap_err();
+        assert!(created.unwrap_err().contains("until needs"));
+        for text in [
+            clock_prompt(&session, 1_794_477_143_202),
+            spec().description,
+        ] {
+            for expected in [
+                "at least 60 seconds",
+                "max_runs",
+                "end_at",
+                "whether it is the last",
+                "cancel its current run or delete it",
+            ] {
+                assert!(text.contains(expected), "{expected}: {text}");
+            }
         }
     }
 

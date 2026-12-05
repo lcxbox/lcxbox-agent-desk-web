@@ -18795,6 +18795,11 @@ export type ScheduleRule = ({
     */
     delay_seconds: number;
     /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    every_seconds?: number | null;
+    /**
      * @type string
     */
     kind: ScheduleRuleKindEnumKey;
@@ -18845,6 +18850,23 @@ export type ScheduleRule = ({
     weekdays: number[];
 });
 
+/**
+ * @description Stops a recurring conversation continuation. At least one bound is set.
+*/
+export type ScheduleUntil = {
+    /**
+     * @description Exclusive end instant: no run starts at or after it.
+     * @type string,null
+    */
+    end_at?: string | null;
+    /**
+     * @description Counts runs that actually started.
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    max_runs?: number | null;
+};
+
 export type ScheduleSpec = {
     rule: ScheduleRule;
     /**
@@ -18852,6 +18874,7 @@ export type ScheduleSpec = {
      * @type integer, int32
     */
     schema_version: number;
+    until?: (null | ScheduleUntil);
 };
 
 export const scheduleTimeFoldEnum = {

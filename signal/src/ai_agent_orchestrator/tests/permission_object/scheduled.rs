@@ -46,6 +46,7 @@ pub(super) async fn wait_for_permission(
                 requirement_revision: Some(session.input_revision),
                 creation_source: ScheduleCreationSource::Manual,
                 spec: ScheduleSpec {
+                    until: None,
                     schema_version: 1,
                     rule: ScheduleRule::Once {
                         at: format!(

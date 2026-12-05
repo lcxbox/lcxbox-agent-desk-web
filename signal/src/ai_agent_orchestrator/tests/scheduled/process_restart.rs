@@ -162,6 +162,7 @@ async fn exercise_process(reconnect: bool) {
         locale: None,
         model_id: None,
         spec: ScheduleSpec {
+            until: None,
             schema_version: 1,
             rule: ScheduleRule::Once {
                 at: format!(

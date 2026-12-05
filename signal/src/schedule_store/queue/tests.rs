@@ -100,6 +100,7 @@ async fn past_once_cannot_resume_until_explicitly_rescheduled() {
         ))
     ));
     let spec = ScheduleSpec {
+        until: None,
         schema_version: 1,
         rule: ScheduleRule::Once {
             at: sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now + 600_000)

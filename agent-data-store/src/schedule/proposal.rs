@@ -132,7 +132,7 @@ async fn create_proposal_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     observation: &ToolObservation,
     now: i64,
 ) -> Result<crate::entity::agent_schedule::Model, ScheduleStoreError> {
-    desk_diagnose_core::schedule::validate_publication(
+    let published = desk_diagnose_core::schedule::validate_publication(
         &draft.spec,
         now,
         draft.kind == desk_agent_protocol::schedule::ScheduledTaskKind::ConversationResume,
@@ -141,8 +141,10 @@ async fn create_proposal_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         observation.reject(Stage::Preflight, InputIssue::Precondition);
         ScheduleStoreError::ToolInput(desk_diagnose_core::schedule::proposal::NO_FUTURE_OCCURRENCE)
     })?;
+    // Activation publishes and fits the stored draft again under its locks;
+    // this early check only reports a window violation as a preflight issue.
     if draft.kind == desk_agent_protocol::schedule::ScheduledTaskKind::ConversationResume {
-        host.check_resume_retention(txn, &draft.spec, now)
+        host.check_resume_retention(txn, &published, now)
             .await
             .inspect_err(|error| {
                 if matches!(error, ScheduleStoreError::ExceedsSessionRetention { .. }) {
@@ -197,12 +199,17 @@ async fn finish_created_proposal_on<C: ConnectionTrait, H: ScheduleHostStores<C>
         awaiting_review = Some(task.schedule_id.clone());
         "Submitted for a decision. This turn ends now; when the AI reviewer or the owner decides in the application, the server continues this requirement and this result shows the decision. Do not report success before it. No extra chat confirmation is needed. No tool permission is granted; every run approves device actions one at a time."
     };
-    // Ids, states and fixed text answering this call.
-    let text =
-        serde_json::json!({"schedule_id":task.schedule_id,"kind":task.kind,"state":task.status,
-                "next_run_at_utc_ms":task.next_run_at,"awaiting_decision":awaiting_review.is_some(),
-                "message":message})
-        .to_string();
+    // Ids, states, the normalized rule and bound, and fixed text answering
+    // this call.
+    let spec = desk_diagnose_core::schedule::parse_json(&task.spec_json)
+        .map_err(|_| ScheduleStoreError::Invalid)?;
+    let mut receipt = serde_json::json!({"schedule_id":task.schedule_id,"kind":task.kind,"state":task.status,
+                "rule":spec.rule,"next_run_at_utc_ms":task.next_run_at,
+                "awaiting_decision":awaiting_review.is_some(),"message":message});
+    if let Some(until) = spec.until {
+        receipt["until"] = serde_json::to_value(until).map_err(|_| ScheduleStoreError::Invalid)?;
+    }
+    let text = receipt.to_string();
     Ok((text, awaiting_review))
 }
 

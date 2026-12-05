@@ -272,31 +272,28 @@ pub async fn edit_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     }
     if let Some(spec) = new_spec {
         let normalized = normalize(spec).map_err(|_| ScheduleStoreError::Invalid)?;
-        if row.kind == "conversation_resume"
-            && !matches!(
-                normalized.rule,
-                desk_agent_protocol::schedule::ScheduleRule::Once { .. }
-                    | desk_agent_protocol::schedule::ScheduleRule::AfterConfirmation { .. }
-            )
+        let continuation = row.kind == "conversation_resume";
+        // An edit sets a one-time continuation time; it never makes a task
+        // recurring, and a fresh task never carries `until`.
+        if continuation && !desk_diagnose_core::schedule::one_time_resume(&normalized)
+            || !continuation
+                && (normalized.until.is_some()
+                    || matches!(
+                        normalized.rule,
+                        desk_agent_protocol::schedule::ScheduleRule::AfterConfirmation { .. }
+                    ))
         {
             return Err(ScheduleStoreError::Invalid);
         }
-        if row.kind != "conversation_resume"
-            && matches!(
-                normalized.rule,
-                desk_agent_protocol::schedule::ScheduleRule::AfterConfirmation { .. }
-            )
-        {
-            return Err(ScheduleStoreError::Invalid);
-        }
-        if row.kind == "conversation_resume" {
-            host.check_resume_retention(txn, &normalized, now).await?;
+        let published = validate_publication(&normalized, now, continuation);
+        // A paused continuation stores its draft and is published again on
+        // resume; only a time with a future run is checked against the window.
+        if continuation && let Ok(published) = &published {
+            host.check_resume_retention(txn, published, now).await?;
         }
         patch.spec_json = Set(json(&normalized)?);
         if matches!(row.status.as_str(), "active" | "triggered") {
-            let normalized =
-                validate_publication(&normalized, now, row.kind == "conversation_resume")
-                    .map_err(|_| ScheduleStoreError::Invalid)?;
+            let normalized = published.map_err(|_| ScheduleStoreError::Invalid)?;
             patch.spec_json = Set(json(&normalized)?);
             patch.next_run_at = Set(desk_diagnose_core::schedule::next_after(&normalized, now)
                 .map_err(|_| ScheduleStoreError::Invalid)?);

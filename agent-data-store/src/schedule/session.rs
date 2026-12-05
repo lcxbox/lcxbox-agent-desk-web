@@ -301,13 +301,15 @@ pub trait ScheduleHostStores<C: ConnectionTrait>: SessionRows<C> + ScheduleLocks
         session: &PersistedAgentSession,
         request_id: &str,
     ) -> Result<desk_diagnose_core::file_scope::transaction::FileScopeReceipt, ScheduleStoreError>;
-    /// A conversation timer must run before its source session can be reclaimed.
+    /// A conversation timer must run before its source session can be
+    /// reclaimed. Takes a published spec and returns it fitted to the current
+    /// window (`retention::fit_resume_retention`).
     async fn check_resume_retention(
         &self,
         txn: &C,
         spec: &desk_agent_protocol::schedule::ScheduleSpec,
         now_ms: i64,
-    ) -> Result<(), ScheduleStoreError>;
+    ) -> Result<desk_agent_protocol::schedule::ScheduleSpec, ScheduleStoreError>;
     /// Locks a delegated child's scheduled source before its session fence.
     async fn lock_child_source(
         &self,

@@ -153,11 +153,12 @@ pub async fn activate_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     // actual database clock after the locks, so an elapsed deadline rejects.
     let now = authority_now(txn).await?;
     let spec = parse_json(&task.spec_json).map_err(|_| ScheduleStoreError::Invalid)?;
-    let spec = validate_publication(&spec, now, continuation).map_err(|_| {
+    let mut spec = validate_publication(&spec, now, continuation).map_err(|_| {
         ScheduleStoreError::ToolInput(desk_diagnose_core::schedule::proposal::NO_FUTURE_OCCURRENCE)
     })?;
+    // A recurring continuation's end is fixed here, by this database clock.
     if continuation {
-        host.check_resume_retention(txn, &spec, now).await?;
+        spec = host.check_resume_retention(txn, &spec, now).await?;
     }
     let changed = entity::Entity::update_many()
         .set(entity::ActiveModel {

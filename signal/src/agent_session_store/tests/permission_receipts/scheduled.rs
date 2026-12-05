@@ -40,6 +40,7 @@ async fn scheduled_approval_claim_consumes_original_receipt_and_preserves_occurr
         locale: None,
         model_id: None,
         spec: ScheduleSpec {
+            until: None,
             schema_version: 1,
             rule: ScheduleRule::Once {
                 at: "2099-01-01T00:00:00Z".into(),
@@ -54,6 +55,7 @@ async fn scheduled_approval_claim_consumes_original_receipt_and_preserves_occurr
     active.status = Set("active".into());
     active.next_run_at = Set(Some(now - 1000));
     active.spec_json = Set(serde_json::to_string(&ScheduleSpec {
+        until: None,
         schema_version: 1,
         rule: ScheduleRule::Once {
             at: sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now - 1000)
