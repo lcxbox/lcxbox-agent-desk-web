@@ -61,13 +61,19 @@ class Reports(unittest.TestCase):
         fuse = '<futures_util::stream::stream::fuse::Fuse<' + iterator + '> as futures_core::stream::Stream>::poll_next'
         unpin = ('<futures_util::stream::stream::buffer_unordered::BufferUnordered<' + iterator +
                  '> as futures_util::stream::stream::StreamExt>::poll_next_unpin')
-        for name in (fuse, unpin):
+        buffered = 'futures_util::stream::stream::buffer_unordered::BufferUnordered<' + iterator + '>'
+        after = ('<futures_util::stream::stream::next::Next<' + buffered +
+                 '> as core::future::future::Future>::poll')
+        for name in (fuse, unpin, after):
             self.assertTrue(consumer.protected(name))
             self.assertEqual(report.check_ceiling({'frames': {name: 144}, 'execution_names': []},
                                                   report.HARD_FRAME_LIMIT, [pattern]), [])
         for wrong in (unpin.replace('wake::WakeCandidate', 'claim::MailboxCandidate'),
                       unpin.replace('run_subagent_waits', 'run_subagent_tasks'),
-                      'core::ptr::drop_glue::<' + unpin + '>'):
+                      'core::ptr::drop_glue::<' + unpin + '>',
+                      after.replace('wake::WakeCandidate', 'claim::MailboxCandidate'),
+                      '<futures_util::stream::stream::next::Next<' + buffered + '>>::new',
+                      'core::ptr::drop_glue::<futures_util::stream::stream::next::Next<' + buffered + '>>'):
             self.assertTrue(report.check_ceiling({'frames': {wrong: 32}, 'execution_names': []},
                                                 report.HARD_FRAME_LIMIT, [pattern]))
 

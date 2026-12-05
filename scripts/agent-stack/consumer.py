@@ -81,13 +81,18 @@ def stream_polls(host, scheduler, method, candidate):
 
 
 def optimized_stream_poll(host, scheduler, method, candidate):
-    # Optimized builds inline one of the two loops: the Fuse poll, or the
-    # BufferUnordered poll into its StreamExt::poll_next_unpin caller. Either
-    # remaining symbol is the concrete poll for this row and scheduler.
+    # Optimized builds inline the stream loops to different depths: the Fuse
+    # poll remains, the BufferUnordered poll is inlined into its
+    # StreamExt::poll_next_unpin caller, or both are inlined into the poll of
+    # the scan's `next()` future. Each remaining symbol is the concrete poll
+    # for this row and scheduler.
     fuse, buffered = stream_polls(host, scheduler, method, candidate)
     unpin = buffered.replace(r' as futures_core::stream::Stream>::poll_next$',
                              r' as futures_util::stream::stream::StreamExt>::poll_next_unpin$')
-    return '(?:' + fuse + '|' + unpin + ')'
+    stream = buffered[len('^physical: <'):-len(r' as futures_core::stream::Stream>::poll_next$')]
+    after = r'^physical: <futures_util::stream::stream::next::Next<' + stream
+    after += r'> as core::future::future::Future>::poll$'
+    return '(?:' + fuse + '|' + unpin + '|' + after + ')'
 
 
 def approval_store_polls(manager):

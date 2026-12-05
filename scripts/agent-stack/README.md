@@ -46,7 +46,7 @@ LADM_TEST_REDIS_URL=redis://127.0.0.1:6379/15 cargo test -p lcxbox-agent-desk-ma
 两边宿主库的 debug 和 release 都测量会话领取的 `claim_turn`、`claim_existing`、`claim_new` 以及共享定时任务 `manage_on`、`create_task_on` 的实际 poll。每份 JSON 标记 Cargo 目标种类、工具链、profile 和 workspace 锁文件。
 
 - OSS 的调度、子任务、恢复和主请求 poll 在启动信令的 `lcxbox-agent-desk-server --lib` 生成；另保留 `desk-signal --lib` 的宿主检查。server 的平台依赖见[开发指南](../../DEVELOPMENT_CN.md)。
-- Manager 库包含上述业务 poll。debug 二进制测量驱动库的 `run` 和 `serve`，运行器的 Tokio 启动实例在库中测量。release 二进制还生成五个运行器的具体 poll 和两种并发流的轮询实例；子智能体邮箱与主会话唤醒两条流按候选行类型和扫描方法辨认，优化内联后取剩余的 `Fuse` 或 `BufferUnordered` 具体轮询。优化内联时按具体 future 类型检查 `Instrumented<F>::poll`。
+- Manager 库包含上述业务 poll。debug 二进制测量驱动库的 `run` 和 `serve`，运行器的 Tokio 启动实例在库中测量。release 二进制还生成五个运行器的具体 poll 和两种并发流的轮询实例；子智能体邮箱与主会话唤醒两条流按候选行类型和扫描方法辨认，优化内联后取剩余的 `Fuse`、`BufferUnordered` 具体轮询，两者都内联时取扫描循环 `next()` future（`Next<BufferUnordered<…>>`）的具体 poll。优化内联时按具体 future 类型检查 `Instrumented<F>::poll`。
 
 权限审批的分派、批准备、领取、结算及拆分出的事务阶段分别检查。debug 在两边宿主库检查分派本体。release 的存储阶段仍在宿主库，OSS 分派由 server 的具体 boxed poll 驱动，Manager 分派由库中承载该 future 的 `ManagerDrain::admitted` 具体 poll 驱动。
 
