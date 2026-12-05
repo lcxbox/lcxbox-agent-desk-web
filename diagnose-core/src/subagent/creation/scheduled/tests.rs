@@ -113,6 +113,8 @@ fn occurrence_source_freezes_task_limits() {
         crate::schedule::published_input::PUBLISHED_INPUT_PROVIDER
     );
     let original = creation.new_group(None).unwrap();
+    // Model calls keep the group default; tool calls follow the run budget.
+    assert_eq!(original.limits.total.model_calls, 1000);
     assert_eq!(original.limits.total.tool_calls, 9);
     assert_eq!(original.limits.total.tokens, Some(500));
     // The same occurrence always opens the same group.

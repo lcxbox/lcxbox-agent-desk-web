@@ -19,8 +19,8 @@ use crate::{
 mod scheduled;
 pub use scheduled::ScheduledCreationSource;
 
-pub const DEFAULT_GROUP_MODEL_CALLS: u64 = 160;
-pub const DEFAULT_GROUP_TOOL_CALLS: u64 = 200;
+pub const DEFAULT_GROUP_MODEL_CALLS: u64 = 1000;
+pub const DEFAULT_GROUP_TOOL_CALLS: u64 = 2000;
 pub const MAX_CREATION_ENVELOPE_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,7 +354,10 @@ impl CreationEnvelope {
     }
 
     /// Native task intake supplies a frozen target independently from later
-    /// owner selections. Retain the original owner and model lineage.
+    /// owner selections. Retain the original owner and model lineage. The
+    /// run's group follows the conversation's current control revision: a
+    /// stop and a queue resume advance it without new owner input, and calls
+    /// from before the stop stay refused by their own turn fences.
     pub fn for_conversation_resume(
         &self,
         session: &PersistedAgentSession,
@@ -368,13 +371,13 @@ impl CreationEnvelope {
             || self.device_id != session.device_id
             || self.root_conversation_id != session.conversation_id
             || self.parent_input_revision != session.input_revision
-            || self.parent_control_revision != session.control_revision
         {
             return Err(super::invalid(
                 "native timer source differs from its original owner",
             ));
         }
         let mut creation = self.clone();
+        creation.parent_control_revision = session.control_revision;
         creation.source = DelegationSource::ConversationResume {
             schedule_id: binding.schedule_id.clone(),
             run_id: binding.run_id.clone(),
