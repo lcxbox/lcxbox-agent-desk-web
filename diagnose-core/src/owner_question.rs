@@ -764,6 +764,30 @@ mod tests {
         }
     }
 
+    /// A scheduled conversation run sees the list and cancel tools for its
+    /// own task, never the planning tool; without its binding it sees none.
+    #[test]
+    fn a_scheduled_run_sees_only_its_self_management_tools() {
+        let mut run = continued(&owner_turn(), TriggerOrigin::ScheduledContinuation);
+        run.scheduled_request = Some(Box::new(
+            crate::ai_agent::scheduled_retrieval::ScheduledRequestBinding {
+                schedule_id: "schedule".into(),
+                run_id: "turn-2".into(),
+                execution_target: crate::dynamic_run::AgentInputTarget::fixed("device".into()),
+                original_read_context: None,
+                recorded_at_unix_ms: 1,
+            },
+        ));
+        assert!(!run.owner_direct_planning());
+        assert_eq!(
+            owner_tool_names(&run),
+            [management_tools::LIST, management_tools::CANCEL]
+        );
+        assert!(proposal::creation(&run, &timer(), &Default::default()).is_err());
+        run.scheduled_request = None;
+        assert_no_planning(&run);
+    }
+
     #[test]
     fn the_turn_an_owner_answer_resumed_plans_as_the_owner_turn() {
         let session = answered();

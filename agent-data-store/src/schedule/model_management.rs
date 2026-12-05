@@ -32,6 +32,14 @@ fn scope(owner: i32, session: &PersistedAgentSession) -> Condition {
     if !session.device_id.is_empty() {
         subject = subject.add(entity::Column::TargetDeviceId.eq(&session.device_id));
     }
+    // A scheduled run manages only the task it runs for.
+    if let Some(binding) = session
+        .scheduled_request
+        .as_ref()
+        .filter(|_| session.scheduled_self_management())
+    {
+        subject = subject.add(entity::Column::ScheduleId.eq(&binding.schedule_id));
+    }
     subject
 }
 
@@ -84,18 +92,36 @@ desk_diagnose_core::model_receipt! {
         next_run_at_utc_ms: Option<i64>,
         active_run_id: Option<ServerId>,
         rule: Option<Stored<Value>>,
+        /// The bound of a periodic conversation timer, part of its rule.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        until: Option<Stored<Value>>,
+        /// Runs of a periodic conversation timer that actually started.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        runs_started: Option<u64>,
     }
 }
 
 /// The view of `task`, its stored text bound to `destinations`.
-pub fn view(
+pub async fn view<C: ConnectionTrait>(
+    txn: &C,
     task: &entity::Model,
     destinations: &[DestinationIdentity],
 ) -> Result<TaskView, ScheduleStoreError> {
     use super::field_sources::{RULE, TITLE, root};
-    let rule = serde_json::from_str::<Value>(&task.spec_json)
-        .ok()
-        .map(|spec| spec["rule"].clone());
+    let spec = serde_json::from_str::<Value>(&task.spec_json).ok();
+    let rule = spec.as_ref().map(|spec| spec["rule"].clone());
+    let until = spec
+        .as_ref()
+        .map(|spec| spec["until"].clone())
+        .filter(|until| !until.is_null());
+    let runs_started = match super::settlement::periodic_spec(task)? {
+        Some(_) => Some(super::started_runs_on(txn, &task.schedule_id).await?),
+        None => None,
+    };
+    let stored = |value: Value| {
+        let text = value.to_string();
+        root(task, RULE, &text, destinations.to_vec()).map(|root| Stored::new(value, root))
+    };
     Ok(TaskView {
         schedule_id: ServerId::new(&task.schedule_id),
         title: Stored::new(
@@ -110,12 +136,9 @@ pub fn view(
             && !matches!(task.status.as_str(), "deleted" | "completed" | "expired"),
         next_run_at_utc_ms: task.next_run_at,
         active_run_id: task.active_run_id.as_deref().map(ServerId::new),
-        rule: rule
-            .map(|rule| {
-                let text = rule.to_string();
-                root(task, RULE, &text, destinations.to_vec()).map(|root| Stored::new(rule, root))
-            })
-            .transpose()?,
+        rule: rule.map(stored).transpose()?,
+        until: until.map(stored).transpose()?,
+        runs_started,
     })
 }
 
@@ -194,21 +217,29 @@ pub async fn list<C: ConnectionTrait>(
     let next = more.then(|| rows.last().map(|row| row.id)).flatten();
     ModelContent::json(&TaskList {
         ok: true,
-        tasks: rows
-            .iter()
-            .map(|row| view(row, destinations))
-            .collect::<Result<_, _>>()?,
+        tasks: {
+            let mut tasks = Vec::with_capacity(rows.len());
+            for row in &rows {
+                tasks.push(view(txn, row, destinations).await?);
+            }
+            tasks
+        },
         next_after: next,
         observed_at_utc_ms: now,
     })
     .map_err(|_| ScheduleStoreError::Invalid)
 }
 
+/// Cancels an AI-created task. `own_run` is the run of the scheduled turn
+/// calling, if any: ending the task that run belongs to stops its future
+/// runs, and the run itself keeps its lease, approvals and settlement,
+/// which then completes the task.
 pub async fn cancel<C: ConnectionTrait>(
     txn: &C,
     task: Option<entity::Model>,
     expected: i64,
     now: i64,
+    own_run: Option<&str>,
     observation: &ToolObservation,
     destinations: &[DestinationIdentity],
 ) -> Result<ModelContent, ScheduleStoreError> {
@@ -221,7 +252,7 @@ pub async fn cancel<C: ConnectionTrait>(
         observation.permission(PermissionOutcome::PolicyRejected);
         return refused(
             "manual_task_cannot_be_cancelled_by_ai",
-            Some(view(&task, destinations)?),
+            Some(view(txn, &task, destinations).await?),
             Some(
                 "Only the user can cancel this manually created task in the task manager. Do not request permission to bypass this restriction.",
             ),
@@ -234,7 +265,7 @@ pub async fn cancel<C: ConnectionTrait>(
             ok: true,
             reason: None,
             state: Some("already_cancelled"),
-            task: Some(view(&task, destinations)?),
+            task: Some(view(txn, &task, destinations).await?),
             message: None,
         })
         .map_err(|_| ScheduleStoreError::Invalid);
@@ -243,7 +274,7 @@ pub async fn cancel<C: ConnectionTrait>(
         observation.reject(Stage::Reference, InputIssue::ReferenceUnavailable);
         return refused(
             "task_already_completed",
-            Some(view(&task, destinations)?),
+            Some(view(txn, &task, destinations).await?),
             None,
         );
     }
@@ -251,7 +282,7 @@ pub async fn cancel<C: ConnectionTrait>(
         observation.reject(Stage::Reference, InputIssue::ReferenceExpired);
         return refused(
             "task_expired_with_source_conversation",
-            Some(view(&task, destinations)?),
+            Some(view(txn, &task, destinations).await?),
             None,
         );
     }
@@ -259,7 +290,7 @@ pub async fn cancel<C: ConnectionTrait>(
         observation.reject(Stage::Reference, InputIssue::ReferenceExpired);
         return refused(
             "revision_changed_query_again",
-            Some(view(&task, destinations)?),
+            Some(view(txn, &task, destinations).await?),
             None,
         );
     }
@@ -278,8 +309,9 @@ pub async fn cancel<C: ConnectionTrait>(
     } else {
         None
     };
+    let self_cancel = own_run.is_some() && task.active_run_id.as_deref() == own_run;
     let mut unstarted = false;
-    if let Some(work) = &work {
+    if let Some(work) = work.as_ref().filter(|_| !self_cancel) {
         unstarted = super::edit::stop_pending(txn, work, now, true).await?;
     }
     let in_flight = work
@@ -291,7 +323,7 @@ pub async fn cancel<C: ConnectionTrait>(
                 .revision
                 .checked_add(1)
                 .ok_or(ScheduleStoreError::Invalid)?),
-            status: Set("deleted".into()),
+            status: Set(if self_cancel { "triggered" } else { "deleted" }.into()),
             next_run_at: Set(None),
             active_run_id: Set(if unstarted {
                 None
@@ -313,7 +345,9 @@ pub async fn cancel<C: ConnectionTrait>(
         ok: true,
         schedule_id: ServerId::new(&task.schedule_id),
         revision: expected + 1,
-        state: if in_flight {
+        state: if self_cancel {
+            "future_runs_stopped"
+        } else if in_flight {
             "cancellation_requested"
         } else {
             "cancelled"
@@ -328,7 +362,14 @@ pub async fn cancel<C: ConnectionTrait>(
                 work.status.as_str()
             })
         }),
-        message: "No additional approval was required. Completed external effects are not undone.",
+        message: if self_cancel {
+            "No later run starts; this run continues to its end, which completes the task. No additional approval was required. Completed external effects are not undone."
+        } else {
+            "No additional approval was required. Completed external effects are not undone."
+        },
     })
     .map_err(|_| ScheduleStoreError::Invalid)
 }
+
+#[cfg(test)]
+mod tests;

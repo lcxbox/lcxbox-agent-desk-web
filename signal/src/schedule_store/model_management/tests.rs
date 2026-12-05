@@ -46,9 +46,17 @@ async fn request(
         expected_revision: revision,
     };
     let task = lock_target(&txn, owner, session, &action).await.unwrap();
-    let reply = cancel(&txn, task, revision, now, &ToolObservation::default(), &[])
-        .await
-        .unwrap();
+    let reply = cancel(
+        &txn,
+        task,
+        revision,
+        now,
+        None,
+        &ToolObservation::default(),
+        &[],
+    )
+    .await
+    .unwrap();
     txn.commit().await.unwrap();
     serde_json::from_str(reply.text()).unwrap()
 }
@@ -246,7 +254,8 @@ async fn tool_turn_commits_cancellation_and_receipt_together_and_rejects_stale_s
                 arguments_json: call.arguments_json.clone(),
             });
         parent.turn_id = session.current_turn_id.clone();
-        let query_text = json!({"ok":true,"tasks":[view(&task, &[]).unwrap()]}).to_string();
+        let query_text =
+            json!({"ok":true,"tasks":[view(&store.db, &task, &[]).await.unwrap()]}).to_string();
         let mut query = desk_diagnose_core::chat::ChatMessage::tool_result(
             "schedule-query",
             "query-call",

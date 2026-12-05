@@ -67,7 +67,10 @@ pub use create::create_task_on;
 pub use device_wait::wait_for_device_on;
 pub use directory_receipt::verify_directory_receipt_on;
 pub use display::{periodic_display, periodic_view_on};
-pub use edit::{edit_on, rename, set_failure_threshold_on, stop_pending};
+pub use edit::{
+    edit_on, periodic_fixed_target, periodic_resume_allows, rename, set_failure_threshold_on,
+    stop_pending,
+};
 pub use fresh_children::claim_fresh_children_on;
 pub use fresh_children_settlement::{ChildrenWaitClosed, settle_fresh_children_wait_on};
 pub use fresh_recovery::recover_action_free_fresh_task_on;
@@ -129,6 +132,9 @@ pub enum ScheduleStoreError {
     /// The prompt carries a secret placeholder or a recognizable credential;
     /// a stored task prompt never holds one.
     CredentialInPrompt,
+    /// A periodic conversation timer accepts only cancelling its current
+    /// run and deletion.
+    PeriodicResumeFixed,
     Backend(DbErr),
 }
 

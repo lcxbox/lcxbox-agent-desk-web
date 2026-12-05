@@ -62,6 +62,15 @@ impl ScheduleManagementFailure {
             data: serde_json::to_value(ScheduleRetentionExceeded { max_delay_seconds }).ok(),
         }
     }
+
+    /// A change a periodic conversation timer does not accept.
+    pub fn periodic_resume_fixed() -> Self {
+        (
+            DeskErrorCode::PRECONDITION_FAILED,
+            "a periodic conversation timer can only cancel its current run or be deleted",
+        )
+            .into()
+    }
 }
 
 pub async fn reply(

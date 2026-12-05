@@ -239,7 +239,10 @@ pub fn exposure_block_reason(
         tool.effect,
         ToolEffect::SchedulePlanning | ToolEffect::SkillAuthoring
     ) {
-        return (!matches!(origin, TriggerOrigin::User | TriggerOrigin::SubAgentMailbox))
+        // A scheduled conversation run may end its own task, never plan one.
+        return (!matches!(origin, TriggerOrigin::User | TriggerOrigin::SubAgentMailbox)
+            && !(origin == TriggerOrigin::ScheduledContinuation
+                && tool.name() == crate::schedule::management_tools::CANCEL))
             .then_some("trigger_origin_disallows_planning");
     }
     if tool.effect == ToolEffect::ScheduleQuery {
@@ -250,6 +253,7 @@ pub fn exposure_block_reason(
                 | TriggerOrigin::PermissionDecision
                 | TriggerOrigin::ProposalDecision
                 | TriggerOrigin::SubAgentCompletion
+                | TriggerOrigin::ScheduledContinuation
         ))
         .then_some("trigger_origin_disallows_schedule_query");
     }
@@ -380,10 +384,13 @@ fn available_to_session(
         && (!matches!(
             tool.effect,
             ToolEffect::SchedulePlanning | ToolEffect::SkillAuthoring
-        ) || session.owner_direct_planning())
+        ) || session.owner_direct_planning()
+            || (tool.name() == crate::schedule::management_tools::CANCEL
+                && session.scheduled_self_management()))
         && (tool.effect != ToolEffect::ScheduleQuery
             || !session.agent_role.is_main()
-            || session.owner_direct_planning())
+            || session.owner_direct_planning()
+            || session.scheduled_self_management())
 }
 
 #[cfg(test)]

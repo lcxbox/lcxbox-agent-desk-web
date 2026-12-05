@@ -397,7 +397,7 @@ impl ScheduleHostStores<DatabaseConnection> for Recorder {
         _: &DatabaseConnection,
         _: &PersistedAgentSession,
     ) -> Result<(), DbErr> {
-        unreachable!()
+        Ok(())
     }
     async fn owns_device(&self, _: &DatabaseConnection, _: i32, _: &str) -> Result<bool, DbErr> {
         unreachable!()
@@ -513,7 +513,7 @@ impl ScheduleHostStores<DatabaseConnection> for Recorder {
         _: &PersistedAgentSession,
         _: &desk_diagnose_core::chat::ToolCall,
     ) -> Result<(), DbErr> {
-        unreachable!()
+        Ok(())
     }
     async fn open_for_proposal_review(
         &self,

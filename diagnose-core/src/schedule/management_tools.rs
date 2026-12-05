@@ -29,11 +29,11 @@ pub enum Action {
 pub fn specs() -> Vec<ToolSpec> {
     vec![ToolSpec {
         name: LIST.into(),
-        description: "Query current server state of scheduled tasks belonging to this conversation. Includes manual tasks (read-only) and AI proposals. Use this before reporting task status or cancelling; historical receipts are not current status. Returns source, can_cancel, actual time and a pagination cursor. No additional approval is required; the server binds owner, device and conversation.".into(),
+        description: "Query current server state of scheduled tasks belonging to this conversation. Includes manual tasks (read-only) and AI proposals. Use this before reporting task status or cancelling; historical receipts are not current status. Returns source, can_cancel, actual time and a pagination cursor. No additional approval is required; the server binds owner, device and conversation. A scheduled run sees only its own task.".into(),
         parameters_schema: json!({"type":"object","additionalProperties":false,"properties":{"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":20}}}),
     }, ToolSpec {
         name: CANCEL.into(),
-        description: "Cancel an AI-created scheduled task in the current conversation without an extra approval dialog. Use the schedule_id returned by list_scheduled_tasks in the current request; the server binds its observed revision. The server forbids cancellation of manual tasks and tasks from other conversations, devices or owners. Stops future scheduling and requests cancellation of any active occurrence; does not undo completed external effects. Report the returned state accurately, including cancellation_requested for a running occurrence.".into(),
+        description: "Cancel an AI-created scheduled task in the current conversation without an extra approval dialog. Use the schedule_id returned by list_scheduled_tasks in the current request; the server binds its observed revision. The server forbids cancellation of manual tasks and tasks from other conversations, devices or owners. Stops future scheduling and requests cancellation of any active occurrence; does not undo completed external effects. Report the returned state accurately, including cancellation_requested for a running occurrence. A scheduled run can end only its own task: future_runs_stopped means no later run starts and the current run continues to its end. Only the owner can end a manually created task.".into(),
         parameters_schema: json!({"type":"object","additionalProperties":false,"required":["schedule_id"],"properties":{"schedule_id":{"type":"string","minLength":3,"maxLength":16,"pattern":"^sc[1-9][0-9]{0,13}$"}}}),
     }]
 }
@@ -52,11 +52,15 @@ pub fn parse(
                 | TriggerOrigin::PermissionDecision
                 | TriggerOrigin::ProposalDecision
         );
-    let outside_scope = (!session.owner_direct_planning() && !delegated_inspection)
-        || session.surface != AgentSessionSurface::AiAgent
-        || !session.turn_state.is_active()
-        || session.input_revision == 0
-        || session.actor_id.is_empty();
+    // A scheduled conversation run lists and ends only its own task.
+    let self_management =
+        session.scheduled_self_management() && matches!(call.name.as_str(), LIST | CANCEL);
+    let outside_scope =
+        (!session.owner_direct_planning() && !delegated_inspection && !self_management)
+            || session.surface != AgentSessionSurface::AiAgent
+            || !session.turn_state.is_active()
+            || session.input_revision == 0
+            || session.actor_id.is_empty();
     if outside_scope
         || call.id.is_empty()
         || call.id.len() > 256
@@ -242,6 +246,61 @@ mod tests {
             .is_err()
         );
         assert_eq!(proposal::registry().len(), 3);
+    }
+
+    /// A scheduled run's turn lists and ends its own task but never plans
+    /// one; without its binding it manages nothing.
+    #[test]
+    fn a_scheduled_run_manages_only_through_its_binding() {
+        let mut session = session();
+        session.trigger_origin = TriggerOrigin::ScheduledContinuation;
+        session.scheduled_request = Some(Box::new(
+            crate::ai_agent::scheduled_retrieval::ScheduledRequestBinding {
+                schedule_id: "sc1".into(),
+                run_id: "run".into(),
+                execution_target: crate::dynamic_run::AgentInputTarget::fixed("device".into()),
+                original_read_context: None,
+                recorded_at_unix_ms: 1,
+            },
+        ));
+        assert!(session.scheduled_self_management());
+        let call = |name: &str, arguments: &str| ToolCall {
+            id: "call".into(),
+            name: name.into(),
+            arguments_json: arguments.into(),
+        };
+        let observation = crate::model_observability::tool::ToolObservation::default();
+        assert!(matches!(
+            parse(&session, &call(LIST, "{}"), &observation),
+            Ok(Action::List { .. })
+        ));
+        // Past the scope gate a cancellation resolves the listed reference.
+        assert_eq!(
+            parse(
+                &session,
+                &call(CANCEL, r#"{"schedule_id":"sc1"}"#),
+                &observation
+            )
+            .err(),
+            Some(
+                "The schedule ID is unavailable in this conversation. Call list_scheduled_tasks again; no cancellation was applied."
+            )
+        );
+        assert_eq!(
+            parse(
+                &session,
+                &call(proposal::REQUEST_SCHEDULE, "{}"),
+                &observation
+            )
+            .err(),
+            Some("schedule management is unavailable")
+        );
+        session.scheduled_request = None;
+        assert!(!session.scheduled_self_management());
+        assert_eq!(
+            parse(&session, &call(LIST, "{}"), &observation).err(),
+            Some("schedule management is unavailable")
+        );
     }
     #[test]
     fn user_text_and_unlabelled_tool_output_cannot_claim_creation_origin() {
