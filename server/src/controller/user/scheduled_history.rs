@@ -60,6 +60,7 @@ async fn scheduled_result_rest_owner_guard_and_original_subject() {
         locale: None,
         model_id: None,
         spec: ScheduleSpec {
+            until: None,
             schema_version: SCHEDULE_SCHEMA_VERSION,
             rule: ScheduleRule::Once {
                 at: format!("{:.0}", now + jiff::SignedDuration::from_hours(1)),

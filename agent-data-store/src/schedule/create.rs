@@ -418,6 +418,7 @@ mod tests {
                     locale: None,
                     model_id: None,
                     spec: ScheduleSpec {
+                        until: None,
                         schema_version: 1,
                         rule: ScheduleRule::Daily {
                             utc_time: "06:00:00".into(),
@@ -465,6 +466,7 @@ mod tests {
             locale: None,
             model_id: None,
             spec: ScheduleSpec {
+                until: None,
                 schema_version: 1,
                 rule: ScheduleRule::Daily {
                     utc_time: "06:00:00".into(),

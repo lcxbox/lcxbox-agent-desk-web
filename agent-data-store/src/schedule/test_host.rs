@@ -525,10 +525,14 @@ impl ScheduleHostStores<DatabaseConnection> for Recorder {
     async fn check_resume_retention(
         &self,
         _: &DatabaseConnection,
-        _: &desk_agent_protocol::schedule::ScheduleSpec,
-        _: i64,
-    ) -> Result<(), ScheduleStoreError> {
-        Ok(())
+        spec: &desk_agent_protocol::schedule::ScheduleSpec,
+        now_ms: i64,
+    ) -> Result<desk_agent_protocol::schedule::ScheduleSpec, ScheduleStoreError> {
+        use desk_diagnose_core::schedule::retention;
+        retention::fit_resume_retention(spec, now_ms, retention::retention_ms_from_days(30))
+            .map_err(|exceeded| ScheduleStoreError::ExceedsSessionRetention {
+                max_delay_seconds: exceeded.max_delay_seconds,
+            })
     }
     async fn owner_prompt_retention(
         &self,

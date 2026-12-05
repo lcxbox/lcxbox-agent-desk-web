@@ -66,14 +66,14 @@ mod resume_result;
 mod settlement;
 
 /// A conversation timer must run before its source session can be reclaimed.
-/// Checked under the caller's transaction against the current window.
+/// Fits a published spec under the caller's transaction to the current window.
 pub(super) async fn check_resume_retention(
     txn: &crate::config::connection::DatabaseTransaction,
     spec: &desk_agent_protocol::schedule::ScheduleSpec,
     now_ms: i64,
-) -> Result<(), ScheduleStoreError> {
+) -> Result<desk_agent_protocol::schedule::ScheduleSpec, ScheduleStoreError> {
     let days = crate::usage_retention::load(txn).await?.agent_session_days;
-    desk_diagnose_core::schedule::retention::conversation_resume_fits_retention(
+    desk_diagnose_core::schedule::retention::fit_resume_retention(
         spec,
         now_ms,
         desk_diagnose_core::schedule::retention::retention_ms_from_days(days),
@@ -228,6 +228,7 @@ pub(crate) mod tests {
             locale: Some("en".into()),
             model_id: None,
             spec: ScheduleSpec {
+                until: None,
                 schema_version: 1,
                 rule: ScheduleRule::Daily {
                     utc_time: "06:00:00".into(),

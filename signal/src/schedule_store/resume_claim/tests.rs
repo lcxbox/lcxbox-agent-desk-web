@@ -123,6 +123,7 @@ async fn materialize_fixture(
     active.status = Set("active".into());
     active.spec_json = Set(
         serde_json::to_string(&desk_agent_protocol::schedule::ScheduleSpec {
+            until: None,
             schema_version: 1,
             rule: ScheduleRule::Once {
                 at: sea_orm::prelude::DateTimeUtc::from_timestamp_millis(at)

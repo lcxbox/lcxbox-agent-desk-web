@@ -87,6 +87,7 @@ pub fn convert(input: &ScheduleTimeConversion) -> Result<ScheduleTimeConverted, 
         LocalScheduleRule::Weekly { weekdays } => {
             // Validate before shifting so invalid or duplicate source days cannot disappear.
             normalize(&ScheduleSpec {
+                until: None,
                 schema_version: 1,
                 rule: ScheduleRule::Weekly {
                     weekdays: weekdays.clone(),
@@ -109,6 +110,7 @@ pub fn convert(input: &ScheduleTimeConversion) -> Result<ScheduleTimeConverted, 
         }
     };
     let spec = normalize(&ScheduleSpec {
+        until: None,
         schema_version: SCHEDULE_SCHEMA_VERSION,
         rule,
     })
@@ -209,7 +211,9 @@ pub fn verify_confirmation(
 ) -> Result<(), ConversionError> {
     let current = convert(&confirmation.input)?;
     if current.conversion_version != confirmation.conversion_version
-        || current.spec != normalize(spec).map_err(ConversionError::InvalidRule)?
+        // `until` bounds a recurring continuation and is not part of the
+        // local-time conversion.
+        || current.spec.rule != normalize(spec).map_err(ConversionError::InvalidRule)?.rule
     {
         return Err(ConversionError::InvalidTime);
     }

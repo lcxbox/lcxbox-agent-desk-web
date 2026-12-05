@@ -182,6 +182,7 @@ async fn exercise_with_restart(
         locale: None,
         model_id: None,
         spec: ScheduleSpec {
+            until: None,
             schema_version: 1,
             rule: ScheduleRule::Once {
                 at: format!(

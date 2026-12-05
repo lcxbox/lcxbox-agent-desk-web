@@ -142,6 +142,7 @@ async fn selectable_timer_runs_on_original_device_after_owner_clears_selection()
                         locale: None,
                         model_id: None,
                         spec: ScheduleSpec {
+                            until: None,
                             schema_version: 1,
                             rule: ScheduleRule::Once {
                                 at: format!(
