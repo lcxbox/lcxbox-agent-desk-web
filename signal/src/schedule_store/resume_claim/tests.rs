@@ -10,7 +10,7 @@ use desk_agent_protocol::{
 use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession, TriggerOrigin};
 use sea_orm::{ActiveModelTrait, ConnectionTrait, Schema, TransactionTrait};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
-async fn base_fixture() -> (
+pub(super) async fn base_fixture() -> (
     ScheduleStore,
     entity::Model,
     session_row::Model,
@@ -143,7 +143,7 @@ async fn materialize_fixture(
         .unwrap();
     (store, queued, row, session)
 }
-fn claim(run: &run::Model) -> ContinuationClaim<'_> {
+pub(super) fn claim(run: &run::Model) -> ContinuationClaim<'_> {
     ContinuationClaim {
         owner: 1,
         run_id: &run.run_id,
@@ -587,14 +587,14 @@ async fn scheduled_retrieval_consent_cannot_change_between_task_and_occurrence()
     }
 }
 
-/// A first claim yields to the owner's pending continuation and to a wait
-/// on the owner's decision, leaving the occurrence queued for the next scan;
-/// a running background service keeps holding it as before. Once all clear,
-/// the same occurrence is claimed.
+/// A first claim yields to the owner's pending continuation, to a wait on
+/// the owner's decision, to another scheduled run bound to the conversation
+/// and to any awaited execution state, leaving the occurrence queued for the
+/// next scan. Once all clear, the same occurrence is claimed.
 #[tokio::test]
-async fn a_first_claim_yields_to_owner_triggers_native_waits_and_running_services() {
+async fn a_first_claim_yields_to_owner_triggers_waits_bindings_and_awaited_work() {
     use desk_diagnose_core::session::{ActionIdentity, ExecutionState, PendingWorkTrigger};
-    for blocker in ["trigger", "permission", "service"] {
+    for blocker in ["trigger", "permission", "bound", "command", "interrupted"] {
         let (store, queued, original, mut session) = fixture().await;
         let held = session.clone();
         match blocker {
@@ -622,10 +622,26 @@ async fn a_first_claim_yields_to_owner_triggers_native_waits_and_running_service
                 }))
                 .unwrap(),
             ),
-            _ => {
+            "bound" => {
+                let task = store.read(1, &queued.schedule_id).await.unwrap();
+                let consent = desk_agent_data_store::schedule::retrieval_consent(&task)
+                    .unwrap()
+                    .unwrap();
+                // Another run's turn saved its idle end and awaits settlement.
+                session.trigger_origin = TriggerOrigin::ScheduledContinuation;
+                session.current_request_id = Some("another-scheduled-run".into());
+                session.scheduled_request =
+                    Some(Box::new(consent.request_binding("another-scheduled-run")));
+            }
+            "command" => {
                 session.execution_state = ExecutionState::Executing {
-                    action: ActionIdentity::agent_exec(8, "ex_service", "gen-service"),
-                    run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+                    action: ActionIdentity::agent_exec(8, "ex_command", "gen-command"),
+                    run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+                }
+            }
+            _ => {
+                session.execution_state = ExecutionState::Interrupted {
+                    since: "2026-09-06T00:00:00Z".into(),
                 }
             }
         }

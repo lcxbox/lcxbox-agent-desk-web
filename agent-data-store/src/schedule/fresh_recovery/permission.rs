@@ -100,9 +100,11 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
     let timestamp = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now)
         .ok_or(ScheduleStoreError::Invalid)?;
     if unfinished.is_some() {
-        session.finish_turn(TurnState::Idle, timestamp.to_rfc3339());
-        session.handled_input_seq = session.latest_input_seq;
-        session.terminal_permission_request_id = Some(request_id);
+        desk_diagnose_core::schedule::permission_wait::commit_unfinished_pause(
+            &mut session,
+            request_id,
+            timestamp.to_rfc3339(),
+        );
     }
     let state_json = session
         .encode_json_for_storage()

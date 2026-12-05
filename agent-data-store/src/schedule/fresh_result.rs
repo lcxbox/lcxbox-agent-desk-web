@@ -2,7 +2,7 @@
 use super::{
     FreshTaskLease, ScheduleStoreError, lock_run_authority,
     session::{ActionClass, ActionFilter, Finish, OrgMode, ScheduleHostStores, SessionKey},
-    settlement::{Settlement, settle_on},
+    settlement::{Settlement, open_settlement_scope, settle_on},
 };
 use crate::entity::agent_schedule_run as run;
 use desk_agent_protocol::schedule::ScheduledRunStatus;
@@ -40,6 +40,7 @@ pub async fn finish_fresh_result_on<C: ConnectionTrait, H: ScheduleHostStores<C>
         }
         FreshResult::Failure(error) => (TurnState::Failed, Some(error)),
     };
+    let history = open_settlement_scope(host, txn, lease.run_id).await?;
     let initial = host
         .find_session(
             txn,
@@ -285,6 +286,7 @@ pub async fn finish_fresh_result_on<C: ConnectionTrait, H: ScheduleHostStores<C>
     settle_on(
         host,
         txn,
+        history.as_deref(),
         Settlement {
             work: current.run().clone(),
             now: current.verified_at(),

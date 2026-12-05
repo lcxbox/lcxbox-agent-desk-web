@@ -219,18 +219,20 @@ fn close(
 
 /// Recognize the exact pause checkpoint saved atomically with a permission event,
 /// before the outer loop persisted Idle. The store must still verify that original
-/// event; model prose or a request list alone is not a recovery receipt.
+/// event; model prose or a request list alone is not a recovery receipt. A
+/// running background service of the owner does not hide the pause.
 pub fn unfinished_pause(session: &PersistedAgentSession) -> Option<String> {
     use crate::{
         chat::ChatRole,
-        session::{ExecutionState, TriggerOrigin, TurnState},
+        session::{TriggerOrigin, TurnState},
     };
-    if session.trigger_origin != TriggerOrigin::ScheduledTask
-        || !matches!(
-            session.turn_state,
-            TurnState::Running | TurnState::AwaitingApproval
-        )
-        || session.execution_state != ExecutionState::None
+    if !matches!(
+        session.trigger_origin,
+        TriggerOrigin::ScheduledTask | TriggerOrigin::ScheduledContinuation
+    ) || !matches!(
+        session.turn_state,
+        TurnState::Running | TurnState::AwaitingApproval
+    ) || session.execution_state.awaits_work()
         || session.terminal_error.is_some()
         || session.terminal_permission_request_id.is_some()
         || !session.pending_auto_triggers.is_empty()
@@ -338,6 +340,18 @@ pub fn unfinished_pause(session: &PersistedAgentSession) -> Option<String> {
         }
     }
     matched
+}
+
+/// Saves the pause [`unfinished_pause`] recognized as the turn's committed
+/// end: the turn is idle on that request, as the outer loop would have saved.
+pub fn commit_unfinished_pause(
+    session: &mut PersistedAgentSession,
+    request_id: String,
+    at: String,
+) {
+    session.finish_turn(crate::session::TurnState::Idle, at);
+    session.handled_input_seq = session.latest_input_seq;
+    session.terminal_permission_request_id = Some(request_id);
 }
 
 /// Check the exact decision bound to a task wait. Directory consent is only a

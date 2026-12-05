@@ -817,8 +817,8 @@ async fn undispatched_step(db: &DatabaseConnection, calls: Vec<ToolCallRef>) -> 
 /// A scheduled turn refuses a `run_in_background` command before any
 /// authorization. The executor stops before or after that refusal was
 /// saved; recovery writes or keeps the same refusal, dispatches nothing and
-/// settles the occurrence. A foreground command without any record keeps
-/// failing recovery as before.
+/// settles the occurrence. A foreground command without any preparation
+/// record was never sent: recovery closes it as not executed.
 #[tokio::test]
 async fn scheduled_refused_service_recovers_before_and_after_its_refusal_was_saved() {
     let service = r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#;
@@ -842,25 +842,30 @@ async fn scheduled_refused_service_recovers_before_and_after_its_refusal_was_sav
         }
         expire_leases(&db).await;
         let store = ScheduleStore::new(db.clone());
-        let recovered = store.recover_committed_continuation(1, &run_id).await;
-        if case == "foreground" {
-            assert!(recovered.is_err());
-            continue;
-        }
-        let recovered = recovered.unwrap().unwrap();
+        let recovered = store
+            .recover_committed_continuation(1, &run_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_ne!(recovered.status, "running", "{case}");
         let projected = stored_session(&db).await;
         assert!(projected.unclosed_tool_call_ids().is_empty(), "{case}");
-        assert_eq!(
-            projected
-                .conversation
-                .iter()
-                .filter(|message| message.tool_call_id.as_deref() == Some("service"))
-                .map(|message| message.text.as_str())
-                .collect::<Vec<_>>(),
-            [desk_diagnose_core::exec_tools::SCHEDULED_SERVICE_REFUSED],
-            "{case}"
-        );
+        let results: Vec<_> = projected
+            .conversation
+            .iter()
+            .filter(|message| message.tool_call_id.as_deref() == Some("service"))
+            .map(|message| message.text.as_str())
+            .collect();
+        assert_eq!(results.len(), 1, "{case}");
+        if case == "foreground" {
+            assert!(results[0].starts_with("Not executed"));
+        } else {
+            assert_eq!(
+                results[0],
+                desk_diagnose_core::exec_tools::SCHEDULED_SERVICE_REFUSED,
+                "{case}"
+            );
+        }
         assert_eq!(projected.execution_state, ExecutionState::None);
         for count in [
             agent_action_item::Entity::find().count(&db).await.unwrap(),

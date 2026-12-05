@@ -6,11 +6,13 @@ use desk_agent_protocol::schedule::policy::ScheduleBudgetPolicy;
 use desk_diagnose_core::schedule::{
     SCHEDULE_CALC_VERSION,
     due::{due_window, start_deadline},
+    end_ms,
     lifecycle::FailureState,
     parse_json,
 };
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    ColumnTrait, Condition, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, Set,
     sea_query::{Alias, Expr, Query},
 };
 
@@ -156,9 +158,16 @@ pub async fn due_candidates<C: ConnectionTrait>(
         return Err(ScheduleStoreError::Invalid);
     }
     let now = database_now(db).await?;
+    // A conversation continuation with an active run keeps its due slot
+    // waiting; the slot is consumed when that run is claimed.
     Ok(entity::Entity::find()
         .filter(entity::Column::Status.eq("active"))
         .filter(entity::Column::NextRunAt.lte(now))
+        .filter(
+            Condition::any()
+                .add(entity::Column::Kind.ne("conversation_resume"))
+                .add(entity::Column::ActiveRunId.is_null()),
+        )
         .filter(entity::Column::Id.gt(after_id))
         .order_by_asc(entity::Column::Id)
         .limit(limit)
@@ -181,7 +190,12 @@ pub async fn materialize_due_on<C: ConnectionTrait>(
     if row.revision != expected_revision {
         return Err(ScheduleStoreError::Conflict);
     }
-    if row.status != "active" || row.next_run_at.is_none_or(|at| at > now) {
+    // A due slot of a conversation continuation waits for its active run:
+    // the first claim of that run consumes it, so nothing is written here.
+    if row.status != "active"
+        || row.next_run_at.is_none_or(|at| at > now)
+        || (row.kind == "conversation_resume" && row.active_run_id.is_some())
+    {
         return Ok(None);
     }
     if row.calc_version != SCHEDULE_CALC_VERSION {
@@ -203,8 +217,15 @@ pub async fn materialize_due_on<C: ConnectionTrait>(
     let Some(latest) = window.latest_at else {
         return Ok(None);
     };
-    let grace = u32::try_from(row.grace_seconds).map_err(|_| ScheduleStoreError::Invalid)?;
-    let deadline = start_deadline(latest, grace).map_err(|_| ScheduleStoreError::Invalid)?;
+    // A periodic run may wait for a busy conversation until the task ends.
+    let deadline = match end_ms(&spec).map_err(|_| ScheduleStoreError::Invalid)? {
+        Some(end) => end,
+        None => {
+            let grace =
+                u32::try_from(row.grace_seconds).map_err(|_| ScheduleStoreError::Invalid)?;
+            start_deadline(latest, grace).map_err(|_| ScheduleStoreError::Invalid)?
+        }
+    };
     let status = if row.active_run_id.is_some() {
         "skipped_overlap"
     } else if now >= deadline {
@@ -303,6 +324,43 @@ pub async fn materialize_due_on<C: ConnectionTrait>(
         .await?
         .ok_or(ScheduleStoreError::NotFound)?;
     Ok(Some(result))
+}
+
+/// Calendar slots a periodic task's waiting run absorbs when it starts.
+pub(crate) struct ConsumedSlots {
+    pub count: i64,
+    pub cursor: i64,
+    pub next: Option<i64>,
+}
+
+/// The slots of a periodic task due at `now`, merged into its current run:
+/// the newest due slot becomes the cursor and the calendar moves to the next
+/// slot before the task's end. `None` when the task is not periodic or no
+/// slot is due.
+pub(crate) fn consume_due_slots(
+    task: &entity::Model,
+    now: i64,
+) -> Result<Option<ConsumedSlots>, ScheduleStoreError> {
+    let Some(next_run_at) = task.next_run_at.filter(|at| *at <= now) else {
+        return Ok(None);
+    };
+    let spec = parse_json(&task.spec_json).map_err(|_| ScheduleStoreError::Invalid)?;
+    if spec.until.is_none() {
+        return Ok(None);
+    }
+    let window = due_window(
+        &spec,
+        next_run_at
+            .checked_sub(1)
+            .ok_or(ScheduleStoreError::Invalid)?,
+        now,
+    )
+    .map_err(|_| ScheduleStoreError::Invalid)?;
+    Ok(window.latest_at.map(|cursor| ConsumedSlots {
+        count: window.due_count as i64,
+        cursor,
+        next: window.next_at,
+    }))
 }
 
 /// The caller must roll back on any error and commit only after pairing the

@@ -1,6 +1,7 @@
 //! Owner cancellation intent and the expiry scan of unstarted occurrences.
 use super::{ScheduleStoreError, queue::database_now};
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
+use desk_diagnose_core::schedule::due::periodic_next;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
@@ -33,8 +34,26 @@ pub async fn record_run_cancellation_on<C: ConnectionTrait>(
         return Err(ScheduleStoreError::Conflict);
     }
     let unstarted = matches!(work.status.as_str(), "queued" | "waiting_device");
+    // The first cancellation of a periodic run drops the slots that fell due
+    // while it waited, and the task's next run is decided after that.
+    let consumed = if work.cancel_requested_at.is_none() {
+        super::queue::consume_due_slots(&task, now)?
+    } else {
+        None
+    };
+    let next_run_at = match super::settlement::periodic_spec(&task)? {
+        Some(spec) => periodic_next(
+            &spec,
+            consumed
+                .as_ref()
+                .map_or(task.next_run_at, |slots| slots.next),
+            super::settlement::started_runs_on(txn, &task.schedule_id).await?,
+            now,
+        ),
+        None => task.next_run_at,
+    };
     let next_status = if unstarted
-        && task.next_run_at.is_none()
+        && next_run_at.is_none()
         && matches!(task.status.as_str(), "triggered" | "active")
     {
         "completed"
@@ -44,6 +63,10 @@ pub async fn record_run_cancellation_on<C: ConnectionTrait>(
     let touched = entity::Entity::update_many()
         .set(entity::ActiveModel {
             status: Set(next_status.into()),
+            next_run_at: Set(next_run_at),
+            recurrence_cursor_at: Set(consumed
+                .as_ref()
+                .map_or(task.recurrence_cursor_at, |slots| Some(slots.cursor))),
             revision: Set(task
                 .revision
                 .checked_add(1)

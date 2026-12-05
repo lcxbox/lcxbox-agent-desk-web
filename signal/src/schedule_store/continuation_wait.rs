@@ -7,6 +7,12 @@ impl ScheduleStore {
         run_id: &str,
     ) -> Result<bool, ScheduleStoreError> {
         let txn = crate::db::begin_write(&self.db, entity::Entity).await?;
+        let history = desk_agent_data_store::schedule::open_settlement_scope(
+            &super::SignalScheduleHost,
+            &txn,
+            run_id,
+        )
+        .await?;
         let Some((work, now)) = desk_agent_data_store::schedule::cancel_continuation_wait_on(
             &super::SignalScheduleHost,
             &txn,
@@ -20,6 +26,7 @@ impl ScheduleStore {
         desk_agent_data_store::schedule::settle_on(
             &super::SignalScheduleHost,
             &txn,
+            history.as_deref(),
             desk_agent_data_store::schedule::Settlement {
                 work,
                 now,

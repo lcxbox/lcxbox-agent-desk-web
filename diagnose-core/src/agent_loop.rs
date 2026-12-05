@@ -833,6 +833,27 @@ async fn drive_claimed_inner(
         // CircuitBreak also return to Idle so a follow-up can be claimed.
         _ => TurnState::Idle,
     };
+    // A scheduled root turn that ends without its result (step limit,
+    // repeated action, context limit, truncation and the like) fails with
+    // that reason, so its run settles instead of waiting for an answer that
+    // never comes.
+    let scheduled_error = match &result {
+        Ok(outcome)
+            if terminal == TurnState::Idle
+                && matches!(
+                    session.trigger_origin,
+                    TriggerOrigin::ScheduledTask | TriggerOrigin::ScheduledContinuation
+                ) =>
+        {
+            crate::stream::terminal_error_for(outcome)
+        }
+        _ => None,
+    };
+    let terminal = if scheduled_error.is_some() {
+        TurnState::Failed
+    } else {
+        terminal
+    };
     // A successful control receipt identifies the following display copy and
     // keeps the issuing tool group visible to prefix protection before release.
     if session.trigger_origin == TriggerOrigin::GoalContinuation
@@ -891,7 +912,7 @@ async fn drive_claimed_inner(
     if let Ok(LoopOutcome::DecisionRequested { pause }) = &result {
         session.decision_pause = Some(pause.clone());
     }
-    session.terminal_error = settled_terminal_error(&result);
+    session.terminal_error = scheduled_error.or_else(|| settled_terminal_error(&result));
     if terminal == TurnState::Idle && !matches!(&result, Ok(LoopOutcome::Superseded { .. })) {
         session.handled_input_seq = session.latest_input_seq;
     }

@@ -6,7 +6,7 @@ use super::{
         ActionClass, ActionFilter, Finish, OrgMode, ScheduleHostStores, SessionGuard, SessionKey,
         SessionPatch,
     },
-    settlement::{Settlement, settle_on},
+    settlement::{Settlement, open_settlement_scope, settle_on},
 };
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
@@ -35,6 +35,7 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
     txn: &C,
     run_id: &str,
 ) -> Result<Finish<bool>, ScheduleStoreError> {
+    let history = open_settlement_scope(host, txn, run_id).await?;
     host.lock_conversation(txn, run_id).await?;
 
     let initial = run::Entity::find()
@@ -209,6 +210,7 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
     settle_on(
         host,
         txn,
+        history.as_deref(),
         Settlement {
             work,
             now,
