@@ -35,7 +35,11 @@ import { deskErrorCodeEnum, type LoginOutcomeDto } from "@/services/types"
 const LOGIN_ERROR_KEYS: ErrorCodeKeyMap = {
     [deskErrorCodeEnum.ILLEGAL_CREDENTIALS]: "pages.login.accountLogin.errorMessage",
     [deskErrorCodeEnum.ACCOUNT_LOCKED]: "pages.login.accountLogin.locked",
+    [deskErrorCodeEnum.DEVICE_NOT_FOUND]: "pages.login.deviceCode.offline",
 }
+
+/** Accept the full configurable device-code range (6–64 characters). */
+const DEVICE_CODE_MAX_LEN = 64
 
 const formSchema = z.object({
     username: z.string().optional(),
@@ -127,7 +131,8 @@ export default function LoginPage() {
             username: "",
             password: "",
             deviceCode: "",
-            type: "account",
+            // Follow the initial tab so a `?tab=device_code` link submits a redemption.
+            type: activeTab,
         },
     })
 
@@ -299,7 +304,7 @@ export default function LoginPage() {
                                                         <Input
                                                             placeholder={t('pages.login.deviceCode.placeholder')}
                                                             className="pl-9"
-                                                            maxLength={6}
+                                                            maxLength={DEVICE_CODE_MAX_LEN}
                                                             disabled={tauriAutoLoginPending}
                                                             {...field}
                                                             onChange={e => {
