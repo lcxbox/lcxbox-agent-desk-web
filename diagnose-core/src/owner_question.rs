@@ -837,4 +837,134 @@ mod tests {
         child.agent_role = crate::subagent::AgentRole::subagent_for_test("chat");
         assert_no_planning(&child);
     }
+
+    fn tool_step(session: &mut PersistedAgentSession, step: usize, turn_id: &str, bytes: usize) {
+        let call = format!("call-{step}");
+        session.conversation.push(
+            ChatMessage::agent_tool_calls(
+                format!("step-{step}"),
+                "",
+                vec![crate::chat::ToolCallRef {
+                    id: call.clone(),
+                    name: "read_text_file".into(),
+                    arguments_json: "{}".into(),
+                }],
+            )
+            .with_turn_id(turn_id),
+        );
+        session.conversation.push(
+            ChatMessage::tool_result(format!("result-{step}"), &call, &"x".repeat(bytes))
+                .with_turn_id(turn_id),
+        );
+    }
+
+    #[test]
+    fn an_answered_question_does_not_pin_history_through_permission_resumes() {
+        use crate::model_context::{
+            ContextBuildPlan, ModelContextError, ModelContextState, PinnedContextPolicy,
+            plan_model_context,
+        };
+        let source = crate::replay::SourceContextKey::derive(
+            crate::model_profile::WireProtocol::OpenAiChatCompletions,
+            "same",
+            "model:1",
+            "test",
+        );
+        let policy = PinnedContextPolicy::checkpoint_summary(
+            source.clone(),
+            1,
+            crate::MIN_MODEL_CONTEXT_BYTES * 4,
+            0,
+        )
+        .unwrap();
+        let step_bytes = policy.history_context_bytes() / 4;
+        let mut session = answered();
+        session
+            .conversation
+            .insert(0, ChatMessage::text("requirement", ChatRole::User, "Audit"));
+        // The resumed turn consumes the answer, then each permission decision
+        // resumes the same request with another large tool batch.
+        tool_step(&mut session, 0, "turn-2", step_bytes);
+        for step in 1..6 {
+            let turn = format!("turn-{}", step + 2);
+            session.adopt_trigger(TriggerOrigin::PermissionDecision, &turn);
+            session.current_turn_id = Some(turn.clone());
+            tool_step(&mut session, step, &turn, step_bytes);
+        }
+        assert!(session.owner_question.as_ref().is_some_and(|w| !w.open));
+        // Every model step was produced by the planning model itself.
+        for message in &mut session.conversation {
+            if message.role == ChatRole::Assistant {
+                message.replay_disposition = Some(crate::replay::ReplayDisposition::NotRequired {
+                    source_context_key: source.clone(),
+                });
+            }
+        }
+
+        let protection = session.context_protection_set();
+        assert!(!protection.protected_message_ids.contains("issuer"));
+        let plan = plan_model_context(
+            &session.conversation,
+            &ModelContextState::default(),
+            &policy,
+            &protection,
+            1,
+        )
+        .unwrap();
+        assert!(matches!(plan, ContextBuildPlan::NeedsCompression(_)));
+
+        // Pinning the question's prompt keeps every later batch verbatim.
+        let mut pinned = protection.clone();
+        pinned.protect_message("issuer");
+        assert!(matches!(
+            plan_model_context(
+                &session.conversation,
+                &ModelContextState::default(),
+                &policy,
+                &pinned,
+                1,
+            ),
+            Err(ModelContextError::ProtectedStateTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn a_question_prompt_stays_protected_while_open_or_unconsumed() {
+        let protects = |session: &PersistedAgentSession, id: &str| {
+            session
+                .context_protection_set()
+                .protected_message_ids
+                .contains(id)
+        };
+        // The resumed turn has not reached the model yet.
+        let mut session = answered();
+        assert!(protects(&session, "issuer"));
+        tool_step(&mut session, 0, "turn-2", 16);
+        assert!(!protects(&session, "issuer"));
+        session.owner_question.as_mut().unwrap().open = true;
+        assert!(protects(&session, "issuer"));
+
+        // A follow-up prompt carries no tool batch, so only the wait keeps it
+        // beside the owner's reply until the model reads both.
+        let mut follow_up = owner_turn();
+        follow_up.conversation.push(
+            ChatMessage::text("adjust", ChatRole::Assistant, "Which report?")
+                .with_turn_id("turn-1"),
+        );
+        follow_up.decision_pause =
+            Some(publish_follow_up(&mut follow_up, "turn-1", "wait".into(), 1, None).unwrap());
+        assert!(protects(&follow_up, "adjust"));
+        follow_up.conversation.push(ChatMessage::text(
+            "owner-response-wait",
+            ChatRole::User,
+            "The weekly one",
+        ));
+        follow_up.owner_question.as_mut().unwrap().open = false;
+        resume(&mut follow_up, "turn-2");
+        assert!(protects(&follow_up, "adjust"));
+        follow_up.conversation.push(
+            ChatMessage::text("ack", ChatRole::Assistant, "Preparing it").with_turn_id("turn-2"),
+        );
+        assert!(!protects(&follow_up, "adjust"));
+    }
 }
