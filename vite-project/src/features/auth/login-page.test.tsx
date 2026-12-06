@@ -19,8 +19,9 @@ const accountLogin = vi.hoisted(() => vi.fn())
 vi.mock("@/services/hooks/authController/useLoginAccount", () => ({
     useLoginAccount: () => ({ mutateAsync: accountLogin }),
 }))
+const redeemCode = vi.hoisted(() => vi.fn())
 vi.mock("@/services/hooks/authController/useRedeemCode", () => ({
-    useRedeemCode: () => ({ mutateAsync: vi.fn() }),
+    useRedeemCode: () => ({ mutateAsync: redeemCode }),
 }))
 vi.mock("@/services/hooks/userController/useGetCurrentUser", () => ({
     useGetCurrentUser: () => ({ refetch: fetchUserInfo }),
@@ -31,8 +32,9 @@ vi.mock("@/services/hooks/systemController/useQueryServerInfo", () => ({
         isLoading: false,
     }),
 }))
+const toast = vi.hoisted(() => vi.fn())
 vi.mock("@/hooks/use-toast", () => ({
-    useToast: () => ({ toast: vi.fn() }),
+    useToast: () => ({ toast }),
 }))
 
 import LoginPage from "./login-page"
@@ -43,6 +45,16 @@ function deferred<T>() {
         resolve = resolvePromise
     })
     return { promise, resolve }
+}
+
+/**
+ * Types into an input the way a browser does: characters beyond `maxLength` are
+ * dropped. jsdom does not enforce `maxlength` on programmatic value changes, so
+ * the cap is applied here to keep the attribute under test.
+ */
+function typeIntoInput(input: HTMLInputElement, text: string) {
+    const value = input.maxLength >= 0 ? text.slice(0, input.maxLength) : text
+    fireEvent.change(input, { target: { value } })
 }
 
 function LocationProbe() {
@@ -122,5 +134,57 @@ describe("LoginPage Tauri auto-login", () => {
         })
         expect(clearInterval).toHaveBeenCalled()
         clearInterval.mockRestore()
+    })
+})
+
+describe("LoginPage device code", () => {
+    beforeEach(() => {
+        redeemCode.mockReset()
+        toast.mockReset()
+    })
+
+    function submitDeviceCode(code: string) {
+        render(
+            <MemoryRouter initialEntries={["/user/login?tab=device_code"]}>
+                <LoginPage />
+            </MemoryRouter>,
+        )
+        typeIntoInput(
+            screen.getByPlaceholderText("Enter a device or support code") as HTMLInputElement,
+            code,
+        )
+        fireEvent.click(screen.getByRole("button", { name: "Connect" }))
+    }
+
+    it("redeems the full default-length code in uppercase", async () => {
+        redeemCode.mockResolvedValue({
+            data: { target_connection_id: "conn-1", grant_session_id: "grant-1", access_ceiling: null },
+        })
+        submitDeviceCode("abcd2345")
+
+        await waitFor(() => expect(redeemCode).toHaveBeenCalledTimes(1))
+        expect(redeemCode).toHaveBeenCalledWith({ data: { code: "ABCD2345" } })
+        await waitFor(() =>
+            expect(toast).toHaveBeenCalledWith({ title: "Connected to the device" }),
+        )
+    })
+
+    it("shows the localized message when the code matches no online device", async () => {
+        redeemCode.mockRejectedValue(
+            new RestResponseError(
+                "Code not found or device is offline",
+                deskErrorCodeEnum.DEVICE_NOT_FOUND,
+                null,
+            ),
+        )
+        submitDeviceCode("abcd2345")
+
+        await waitFor(() =>
+            expect(toast).toHaveBeenCalledWith({
+                variant: "destructive",
+                title: "Login failed, please try again!",
+                description: "Device is offline or device code is invalid",
+            }),
+        )
     })
 })
