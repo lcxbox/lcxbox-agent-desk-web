@@ -148,12 +148,14 @@ impl Enabled {
             conversation: &context.conversation_id,
             operation: &context.operation_id,
             generation: &context.generation,
+            command: None,
             executor: &self.executor,
             roots: directories
                 .iter()
                 .map(|directory| SnapshotRoot {
                     directory: &directory.handle,
                     directory_identity: &directory.identity,
+                    display_path: None,
                 })
                 .collect(),
             expected_epoch: context.execution_epoch,
@@ -237,6 +239,11 @@ impl Pending {
                                 });
                         taken(record.id, started, finished, roots, changes)
                     }
+                    SnapshotFinish::Unchanged {
+                        id,
+                        started_at_ms,
+                        finished_at_ms,
+                    } => taken(id, started_at_ms, finished_at_ms, roots, Vec::new()),
                     SnapshotFinish::Skipped(reason) => skipped(skip_reason(reason), started_at),
                     SnapshotFinish::Discarded => {
                         skipped(ExecSnapshotSkipReason::StorageUnavailable, started_at)

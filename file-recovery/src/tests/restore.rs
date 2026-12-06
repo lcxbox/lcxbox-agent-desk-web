@@ -94,7 +94,7 @@ fn command(vault: &Vault, executor: &Executor, tree: &Tree) -> Record {
     tree.write("a.txt", b"a 2\n");
     fs::remove_dir_all(tree.path("sub")).unwrap();
     tree.write("c.txt", b"c 2\n");
-    finish(vault, pending).0
+    finish(vault, pending).0.unwrap()
 }
 
 #[test]
@@ -219,10 +219,12 @@ fn skipped_writes_are_dropped_from_the_restore_record() {
         .finish_command_restore(&scope(), &record.id, &[false, true], 3001)
         .unwrap();
     assert_eq!(finished.change, ChangeState::Succeeded);
-    let page = v.query_entries(&scope(), "c", &record.id, 0).unwrap();
+    let page = v.query_entries(&scope(), "c", &record.id, 0, 3002).unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.entries[0].rel_path, "c.txt");
-    assert_eq!(page.entries[0].change, Some(ChangeKind::Deleted));
+    // Restore records list their files; per-file results are in the receipt.
+    assert_eq!(page.entries[0].change, None);
+    assert!(!page.entries[0].diff_available);
     // Nothing applied: the record is aborted.
     let other = v
         .begin_command_restore(

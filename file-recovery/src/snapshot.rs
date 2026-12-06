@@ -20,6 +20,13 @@
 //! post-run manifests, replaces the conversation's latest manifests and marks
 //! the record `Completed`.
 //!
+//! A run whose complete change list is empty publishes nothing more and
+//! removes its record. Its pre-run manifests equal the post-run state, so
+//! they become the latest manifests when the pointer growth is reserved and
+//! the ledger stays within its bound; otherwise the previous pointers stay
+//! and the next scan rereads more files. The objects of the removed record
+//! stay alive only through these pointers.
+//!
 //! When quota is insufficient, new objects are not stored: their files are
 //! recorded without an object, reread by the next scan, and reported as
 //! unprotected changes. Every quota request is made while the vault lock is
@@ -54,6 +61,10 @@ const RACY_NS: i64 = 2_000_000_000;
 const MAX_ROOTS: usize = 64;
 /// Ledger growth allowance of one record update.
 const RECORD_GROWTH: u64 = 512;
+/// Bytes of a command snapshot's command text, including any ellipsis.
+pub const MAX_COMMAND_BYTES: usize = 1024;
+/// Bytes of a snapshot root's display path.
+pub const MAX_ROOT_PATH_BYTES: usize = 4096;
 
 /// Per-scan bounds; exceeding one skips the snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +207,10 @@ pub struct SnapshotRootState {
 pub struct SnapshotRoot<'a> {
     pub directory: &'a File,
     pub directory_identity: &'a str,
+    /// The root's device path shown to the owner; stored in the entry table,
+    /// never in the ledger. At most `MAX_ROOT_PATH_BYTES`, no control
+    /// characters.
+    pub display_path: Option<&'a str>,
 }
 
 pub struct SnapshotRequest<'a> {
@@ -203,6 +218,8 @@ pub struct SnapshotRequest<'a> {
     pub conversation: &'a str,
     pub operation: &'a str,
     pub generation: &'a str,
+    /// The command as shown to the owner, at most `MAX_COMMAND_BYTES`.
+    pub command: Option<&'a str>,
     pub executor: &'a Executor,
     pub roots: Vec<SnapshotRoot<'a>>,
     pub expected_epoch: u64,
@@ -231,6 +248,13 @@ pub enum SnapshotFinish {
         /// Sorted by root and path.
         changes: Vec<FileChange>,
     },
+    /// Nothing under the roots changed: the record was removed. The caller
+    /// settles the operation by its identity.
+    Unchanged {
+        id: String,
+        started_at_ms: u64,
+        finished_at_ms: u64,
+    },
     Skipped(SkipReason),
     /// The conversation was deleted while the command ran; nothing was
     /// published.
@@ -240,6 +264,7 @@ pub enum SnapshotFinish {
 struct RootRun {
     directory: File,
     identity: String,
+    display_path: Option<String>,
     rules: Rules,
     manifest: Manifest,
 }
@@ -624,6 +649,13 @@ fn validate_roots(roots: &[SnapshotRoot<'_>]) -> io::Result<()> {
     }
     for (index, root) in roots.iter().enumerate() {
         identity(root.directory_identity)?;
+        if root.display_path.is_some_and(|path| {
+            path.is_empty()
+                || path.len() > MAX_ROOT_PATH_BYTES
+                || path.chars().any(char::is_control)
+        }) {
+            return Err(invalid("invalid snapshot root path"));
+        }
         if roots[..index]
             .iter()
             .any(|other| other.directory_identity == root.directory_identity)
@@ -652,6 +684,12 @@ impl Vault {
             identity(value)?;
         }
         validate_roots(&request.roots)?;
+        if request
+            .command
+            .is_some_and(|command| command.len() > MAX_COMMAND_BYTES)
+        {
+            return Err(invalid("snapshot command exceeds its bound"));
+        }
         let started = Instant::now();
         let scope = request.scope.clone();
         let id = record_id(&scope, request.conversation, request.operation)?;
@@ -712,6 +750,7 @@ impl Vault {
                 operation: request.operation.into(),
                 generation: request.generation.into(),
                 kind: RecordKind::CommandSnapshot,
+                command: request.command.map(str::to_owned),
                 directory_identity: hash(&serde_json::to_vec(&identities)?),
                 entries: Entries::PreRun { count: 0 },
                 sequence: locked.ledger.sequence + 1,
@@ -771,6 +810,7 @@ impl Vault {
                 runs.push(RootRun {
                     directory: root.directory.try_clone()?,
                     identity: root.directory_identity.to_owned(),
+                    display_path: root.display_path.map(str::to_owned),
                     rules,
                     manifest,
                 });
@@ -945,35 +985,65 @@ impl Run<'_> {
                 &manifest.files,
             ));
         }
+        if entries.is_empty() {
+            let locked = self.lock_pending()?;
+            return self.publish_unchanged(locked, roots, now_ms);
+        }
         if entries.len() > MAX_RECORD_ENTRIES {
             return Err(Stop::Skip(SkipReason::TooManyFiles));
         }
-        let (table, table_frame) = match LockedVault::table_storage(EntryTable {
+        // Display paths never make a recordable snapshot fail: a table that
+        // exceeds its bound with them, or that does not fit the quota, is
+        // published without them. Both fall back before anything is published.
+        let mut table = EntryTable {
             entries,
             published: std::mem::take(&mut self.published),
-        }) {
-            Ok((table, Some(frame))) => (table, frame),
+            root_paths: if roots.iter().any(|root| root.display_path.is_some()) {
+                roots.iter().map(|root| root.display_path.clone()).collect()
+            } else {
+                Vec::new()
+            },
+        };
+        let encode_table = |table: &EntryTable| match LockedVault::table_storage(table) {
+            Ok((table, Some(frame))) => Ok(Some((table, frame))),
             Ok((_, None)) => unreachable!("a table storage always has a frame"),
-            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
-                return Err(Stop::Skip(SkipReason::ManifestTooLarge));
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(None),
+            Err(error) => Err(Stop::Io(error)),
+        };
+        let (mut storage, mut table_frame) = match encode_table(&table)? {
+            Some(encoded) => encoded,
+            None if !table.root_paths.is_empty() => {
+                table.root_paths.clear();
+                encode_table(&table)?.ok_or(Stop::Skip(SkipReason::ManifestTooLarge))?
             }
-            Err(error) => return Err(error.into()),
+            None => return Err(Stop::Skip(SkipReason::ManifestTooLarge)),
         };
         let frames = after
             .iter()
             .map(manifest::encode)
             .collect::<Result<Vec<_>, Stop>>()?;
-        let growth = frames
-            .iter()
-            .chain(std::iter::once(&table_frame))
-            .map(|(_, frame)| round_block(frame.len() as u64))
-            .sum::<u64>()
-            + (RECORD_GROWTH + 256) * roots.len() as u64;
+        let growth = |table_frame: &backup::Frame| {
+            frames
+                .iter()
+                .chain(std::iter::once(table_frame))
+                .map(|(_, frame)| round_block(frame.len() as u64))
+                .sum::<u64>()
+                + (RECORD_GROWTH + 256) * roots.len() as u64
+        };
         // The tombstone check of `lock_pending` precedes any publication.
         let mut locked = self.lock_pending()?;
-        if !self.secure(&locked, growth)? {
-            return Err(Stop::Skip(SkipReason::StorageFull));
+        if !self.secure(&locked, growth(&table_frame))? {
+            if table.root_paths.is_empty() {
+                return Err(Stop::Skip(SkipReason::StorageFull));
+            }
+            table.root_paths.clear();
+            (storage, table_frame) =
+                encode_table(&table)?.ok_or(Stop::Skip(SkipReason::ManifestTooLarge))?;
+            if !self.secure(&locked, growth(&table_frame))? {
+                return Err(Stop::Skip(SkipReason::StorageFull));
+            }
         }
+        drop(table);
         let (table_sha, table_frame) = table_frame;
         self.put(&mut locked, &table_sha, &table_frame)?;
         let retention = u64::from(locked.ledger.policy.retention_days) * 86_400_000;
@@ -993,7 +1063,7 @@ impl Run<'_> {
             locked.ledger.manifests.insert(pointer.key(), pointer);
         }
         let record = locked.ledger.records.get_mut(self.id).unwrap();
-        record.entries = table;
+        record.entries = storage;
         record.change = ChangeState::Completed;
         record.revision += 1;
         let snapshot = record.snapshot.as_mut().unwrap();
@@ -1013,5 +1083,82 @@ impl Run<'_> {
             .filter_map(|(index, entry)| FileChange::from_entry(index as u64, entry))
             .collect();
         Ok((locked, SnapshotFinish::Taken { record, changes }))
+    }
+
+    /// Remove the record of a run without changes. Its pre-run manifests
+    /// become the latest manifests unless their ledger growth is not
+    /// reserved or the ledger would exceed its bound; the previous pointers
+    /// then stay. Nothing new is published.
+    fn publish_unchanged(
+        &mut self,
+        mut locked: LockedVault,
+        roots: &[RootRun],
+        now_ms: u64,
+    ) -> Result<(LockedVault, SnapshotFinish), Stop> {
+        let snapshot = locked.ledger.records[self.id].snapshot.clone().unwrap();
+        let retention = u64::from(locked.ledger.policy.retention_days) * 86_400_000;
+        let mut pointers = Vec::with_capacity(roots.len());
+        for (root, state) in roots.iter().zip(&snapshot.roots) {
+            let mut pointer = ManifestPointer {
+                scope: self.scope.clone(),
+                conversation: self.conversation.to_owned(),
+                directory_identity: root.identity.clone(),
+                sha256: state
+                    .manifest
+                    .clone()
+                    .expect("the pre-run manifest is published before the command"),
+                files: root.manifest.files.len() as u64,
+                updated_at_ms: now_ms,
+                expires_at_ms: now_ms.saturating_add(retention),
+                serialized_bytes: 0,
+            };
+            pointer.rebill()?;
+            pointers.push(pointer);
+        }
+        let growth: u64 = pointers
+            .iter()
+            .map(|pointer| {
+                let previous = locked.ledger.manifests.get(&pointer.key());
+                pointer
+                    .serialized_bytes
+                    .saturating_sub(previous.map_or(0, |previous| previous.serialized_bytes))
+            })
+            .sum();
+        // A refused or unconfirmed reservation only keeps the older baseline.
+        let replaced: Vec<(String, Option<ManifestPointer>)> =
+            if growth == 0 || matches!(self.secure(&locked, growth), Ok(true)) {
+                pointers
+                    .into_iter()
+                    .map(|pointer| {
+                        let key = pointer.key();
+                        let previous = locked.ledger.manifests.insert(key.clone(), pointer);
+                        (key, previous)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        locked.ledger.records.remove(self.id);
+        if let Err(error) = locked.persist() {
+            // Only the ledger bound is retried, without the new pointers.
+            if replaced.is_empty() || error.kind() != io::ErrorKind::InvalidInput {
+                return Err(error.into());
+            }
+            for (key, previous) in replaced {
+                match previous {
+                    Some(previous) => locked.ledger.manifests.insert(key, previous),
+                    None => locked.ledger.manifests.remove(&key),
+                };
+            }
+            locked.persist()?;
+        }
+        Ok((
+            locked,
+            SnapshotFinish::Unchanged {
+                id: self.id.to_owned(),
+                started_at_ms: snapshot.started_at_ms,
+                finished_at_ms: now_ms,
+            },
+        ))
     }
 }

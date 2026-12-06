@@ -56,6 +56,7 @@ pub(super) fn snapshot_request<'a>(
         conversation,
         operation,
         generation: "generation",
+        command: None,
         executor,
         roots,
         expected_epoch: 0,
@@ -77,6 +78,7 @@ pub(super) fn begin(
         vec![SnapshotRoot {
             directory: root,
             directory_identity: "root-1",
+            display_path: None,
         }],
         ScanLimits::default(),
     );
@@ -85,9 +87,11 @@ pub(super) fn begin(
         SnapshotBegin::Skipped(reason) => panic!("snapshot skipped: {reason:?}"),
     }
 }
-pub(super) fn finish(vault: &Vault, pending: PendingSnapshot) -> (Record, Vec<FileChange>) {
+/// The completed record and its changes; no record when nothing changed.
+pub(super) fn finish(vault: &Vault, pending: PendingSnapshot) -> (Option<Record>, Vec<FileChange>) {
     match vault.finish_snapshot(pending, 2000, no_quota).unwrap().1 {
-        SnapshotFinish::Taken { record, changes } => (record, changes),
+        SnapshotFinish::Taken { record, changes } => (Some(record), changes),
+        SnapshotFinish::Unchanged { .. } => (None, Vec::new()),
         SnapshotFinish::Skipped(reason) => panic!("snapshot skipped: {reason:?}"),
         SnapshotFinish::Discarded => panic!("snapshot discarded"),
     }
@@ -113,6 +117,7 @@ fn a_formatting_command_reports_modified_added_and_deleted_files() {
     fs::remove_file(tree.path("src/lib.rs")).unwrap();
     tree.write("src/new.rs", b"// new\n");
     let (record, changes) = finish(&vault, pending);
+    let record = record.unwrap();
     assert_eq!(record.change, ChangeState::Completed);
     assert_eq!(
         summary(&changes),
@@ -131,7 +136,7 @@ fn a_formatting_command_reports_modified_added_and_deleted_files() {
         .unwrap();
     assert_eq!(material.before.unwrap(), b"fn main(){}\n");
     assert_eq!(v.latest_manifest_files(&scope(), "c", "root-1"), Some(3));
-    let page = v.query_entries(&scope(), "c", &record.id, 0).unwrap();
+    let page = v.query_entries(&scope(), "c", &record.id, 0, 2001).unwrap();
     assert_eq!(page.entries[2].change, Some(ChangeKind::Added));
 }
 
@@ -318,6 +323,7 @@ fn scan_limits_skip_the_snapshot() {
         vec![SnapshotRoot {
             directory: &root,
             directory_identity: "root-1",
+            display_path: None,
         }]
     };
     let few = ScanLimits {
@@ -500,7 +506,7 @@ fn a_crashed_executor_leaves_an_exportable_unknown_outcome() {
     // The running command still completes.
     tree.write("a.txt", b"b\n");
     let (record, changes) = finish(&vault, running);
-    assert_eq!(record.change, ChangeState::Completed);
+    assert_eq!(record.unwrap().change, ChangeState::Completed);
     assert_eq!(changes.len(), 1);
 }
 
@@ -552,6 +558,7 @@ fn a_sweep_during_a_pending_snapshot_keeps_its_objects() {
     assert_eq!(objects(root_dir.path(), &scope()).len(), before - 1);
     tree.write("a.txt", b"changed a\n");
     let (record, changes) = finish(&vault, pending);
+    let record = record.unwrap();
     let mut v = vault.lock().unwrap();
     v.sweep(6000).unwrap();
     let material = v
@@ -580,6 +587,7 @@ fn overlapping_roots_run_concurrently_against_their_own_baselines() {
                 vec![SnapshotRoot {
                     directory: &root,
                     directory_identity: rel,
+                    display_path: None,
                 }],
                 ScanLimits::default(),
             );
@@ -630,6 +638,7 @@ fn deleting_the_conversation_during_a_pending_snapshot_publishes_nothing() {
         vec![SnapshotRoot {
             directory: &root,
             directory_identity: "root-1",
+            display_path: None,
         }],
         ScanLimits::default(),
     );
@@ -706,6 +715,7 @@ fn epoch_cleanup_waits_for_pending_snapshots() {
         vec![SnapshotRoot {
             directory: &root,
             directory_identity: "root-1",
+            display_path: None,
         }],
         ScanLimits::default(),
     );

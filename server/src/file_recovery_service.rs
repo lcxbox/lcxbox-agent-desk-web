@@ -1,6 +1,6 @@
 //! Worker-side backup management. Remote operations always retain their frozen Scope.
 use desk_agent_protocol::file_recovery::*;
-use desk_file_recovery::{ChangeState, LockedVault, MaterialState, Record, Scope};
+use desk_file_recovery::{ChangeState, LockedVault, MaterialState, Record, RecordKind, Scope};
 use std::{io, path::Path};
 #[path = "file_recovery_local.rs"]
 pub(crate) mod local;
@@ -40,8 +40,29 @@ fn open_device_quota_for(
     )
 }
 
+fn change_state(state: ChangeState) -> &'static str {
+    match state {
+        ChangeState::Preparing => "preparing",
+        ChangeState::BackupReady => "backup_ready",
+        ChangeState::CommitIntent | ChangeState::OutcomeUnknown => "outcome_unknown",
+        ChangeState::SnapshotPending => "snapshot_pending",
+        ChangeState::Succeeded | ChangeState::Completed => "succeeded",
+        ChangeState::Aborted => "aborted",
+    }
+}
+
 pub(crate) fn project_record(vault: &LockedVault, r: Record, now: u64) -> FileRecoveryRecordDto {
     FileRecoveryRecordDto {
+        kind: match r.kind {
+            RecordKind::TextEdit => "text_edit",
+            RecordKind::TextDelete => "text_delete",
+            RecordKind::TextRestore => "text_restore",
+            RecordKind::CommandSnapshot => "command_snapshot",
+            RecordKind::CommandRestore => "command_restore",
+        }
+        .into(),
+        command: r.command.clone(),
+        conversation_title: None,
         cleanup_reason: if r.transaction.is_some() && r.cleanup_error.is_some() {
             Some("temporary_file_pending".into())
         } else if r.cleanup_error.is_some() {
@@ -63,15 +84,7 @@ pub(crate) fn project_record(vault: &LockedVault, r: Record, now: u64) -> FileRe
         created_at_unix_ms: r.created_at_ms,
         expires_at_unix_ms: r.expires_at_ms,
         size_bytes: r.published_bytes,
-        change_state: match r.change {
-            ChangeState::Preparing => "preparing",
-            ChangeState::BackupReady => "backup_ready",
-            ChangeState::CommitIntent | ChangeState::OutcomeUnknown => "outcome_unknown",
-            ChangeState::SnapshotPending => "snapshot_pending",
-            ChangeState::Succeeded | ChangeState::Completed => "succeeded",
-            ChangeState::Aborted => "aborted",
-        }
-        .into(),
+        change_state: change_state(r.change).into(),
         material_state: match r.material {
             MaterialState::Saved => "saved",
             MaterialState::Purged => "purged",
@@ -464,7 +477,7 @@ fn execute_locked(
             offset,
         } => {
             let page = vault
-                .query_entries(scope, conversation_id, recovery_id, u64::from(*offset))
+                .query_entries(scope, conversation_id, recovery_id, u64::from(*offset), now)
                 .map_err(storage_failure)?;
             Ok(FileRecoveryOutcome::Entries {
                 page: FileRecoveryEntryPageDto {
@@ -473,16 +486,34 @@ fn execute_locked(
                         .into_iter()
                         .map(|entry| FileRecoveryEntryDto {
                             entry: u32::try_from(entry.index).unwrap_or(u32::MAX),
+                            root: entry.root,
                             path: entry.rel_path,
-                            export_available: entry.before_sha256.is_some(),
+                            change: entry.change.map(|kind| match kind {
+                                desk_file_recovery::ChangeKind::Added => {
+                                    FileRecoveryChangeKind::Added
+                                }
+                                desk_file_recovery::ChangeKind::Modified => {
+                                    FileRecoveryChangeKind::Modified
+                                }
+                                desk_file_recovery::ChangeKind::Deleted => {
+                                    FileRecoveryChangeKind::Deleted
+                                }
+                            }),
+                            protected: entry.protected,
+                            size_bytes: entry.size,
+                            diff_available: entry.diff_available,
+                            export_available: entry.export_available,
                         })
                         .collect(),
                     next_offset: page
                         .next_offset
                         .map(|next| u32::try_from(next).unwrap_or(u32::MAX)),
+                    root_paths: page.root_paths,
+                    record_state: change_state(page.record_state).into(),
                 },
             })
         }
+        FileRecoveryCommand::DiffEntry { .. } => Err(FileRecoveryFailure::Unsupported),
     }
 }
 

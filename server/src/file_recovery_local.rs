@@ -84,6 +84,11 @@ pub(crate) fn execute<Q: LocalQuota>(
             entry,
             offset,
         } => export(vault, &recovery_id, entry, offset).map(LocalFileRecoveryOutcome::ExportChunk),
+        LocalFileRecoveryCommand::QueryEntries { .. }
+        | LocalFileRecoveryCommand::DiffEntry { .. } => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "local recovery entries are not served yet",
+        )),
     })
 }
 

@@ -341,7 +341,8 @@ impl ExecFileChange {
 )]
 pub struct ExecFileChanges {
     pub snapshot: ExecSnapshotOutcome,
-    /// Recovery record holding the snapshot; present when it was taken.
+    /// Recovery record of the snapshot; present when it was taken. The
+    /// device keeps the record only when the snapshot directories changed.
     pub recovery_id: Option<String>,
     pub started_at_unix_ms: u64,
     pub finished_at_unix_ms: u64,

@@ -31,7 +31,8 @@ mod epoch_cleanup;
 pub use epoch_cleanup::{EpochCleanupState, EpochCoordinator};
 mod export;
 pub use export::{
-    EXPORT_CHUNK_BYTES, EntriesPage, EntryMaterial, EntrySummary, ExportCache, ExportChunk,
+    EXPORT_CHUNK_BYTES, EntriesPage, EntryMaterial, EntrySummary, EntryVersions, ExportCache,
+    ExportChunk,
 };
 mod executor;
 pub use executor::Executor;
@@ -51,8 +52,9 @@ mod scan_fs;
 pub use scan_fs::create_directories;
 mod snapshot;
 pub use snapshot::{
-    ChangeKind, FileChange, PendingSnapshot, RecordedChange, ScanLimits, SkipReason, SnapshotBegin,
-    SnapshotFinish, SnapshotRequest, SnapshotRoot, SnapshotRootState, SnapshotState,
+    ChangeKind, FileChange, MAX_COMMAND_BYTES, MAX_ROOT_PATH_BYTES, PendingSnapshot,
+    RecordedChange, ScanLimits, SkipReason, SnapshotBegin, SnapshotFinish, SnapshotRequest,
+    SnapshotRoot, SnapshotRootState, SnapshotState,
 };
 mod store;
 use store::EntryTable;
@@ -274,6 +276,10 @@ pub struct Record {
     pub operation: String,
     pub generation: String,
     pub kind: RecordKind,
+    /// The command of a command snapshot as shown to the owner; removed
+    /// when the record is purged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
     /// Filesystem identity of the original directory, opaque to this crate.
     /// The worker that resolved the directory compares it on restore.
     pub directory_identity: String,
@@ -612,13 +618,18 @@ impl LockedVault {
             .deleted_conversations
             .contains_key(&scope.key(conversation))
     }
-    /// A current connection cannot claim an old namespace's material was purged.
+    /// A current connection cannot claim an old namespace's material was
+    /// purged, whether a record or a latest manifest holds it.
     pub fn has_foreign_conversation(&self, scope: &Scope, conversation: &str) -> bool {
         self.ledger.records.values().any(|r| {
             r.conversation == conversation
                 && r.material != MaterialState::Purged
                 && &r.scope != scope
-        })
+        }) || self
+            .ledger
+            .manifests
+            .values()
+            .any(|manifest| manifest.conversation == conversation && &manifest.scope != scope)
     }
 }
 

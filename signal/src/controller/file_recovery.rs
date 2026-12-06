@@ -165,6 +165,10 @@ async fn manage(
     | FileRecoveryCommand::QueryEntries {
         conversation_id: id,
         ..
+    }
+    | FileRecoveryCommand::DiffEntry {
+        conversation_id: id,
+        ..
     } = &body.request.command
         && !live_conversations(db, &device, vec![id.clone()])
             .await
@@ -597,6 +601,9 @@ mod tests {
         let record = |conversation: &str| FileRecoveryRecordDto {
             recovery_id: RECORD.into(),
             conversation_id: conversation.into(),
+            kind: "text_edit".into(),
+            command: None,
+            conversation_title: None,
             file_name: format!("{conversation}-private.txt"),
             created_at_unix_ms: 1,
             expires_at_unix_ms: 2,
