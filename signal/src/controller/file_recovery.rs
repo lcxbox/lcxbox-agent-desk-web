@@ -55,19 +55,16 @@ pub async fn list_file_recovery_cleanup(
             next_cursor,
         })))
 }
-async fn audience(connections: &SharedConnectionMap, id: &str) -> Result<String, DeskSignalError> {
+/// The device id behind an authenticated device connection, if it is still connected.
+async fn audience(connections: &SharedConnectionMap, id: &str) -> Option<String> {
     let map = connections.read().await;
-    let target = map.get(id).ok_or_else(unavailable)?;
+    let target = map.get(id)?;
     if target.auth_context.auth_kind != AuthKind::TokenAuth
         || target.auth_context.remote_desk_type != RemoteDeskTypeEnum::Server
     {
-        return Err(unavailable());
+        return None;
     }
-    target
-        .client_id
-        .clone()
-        .filter(|v| !v.is_empty())
-        .ok_or_else(unavailable)
+    target.client_id.clone().filter(|v| !v.is_empty())
 }
 
 #[utoipa::path(tag = "FileRecovery", summary = "Retry pending backup cleanup",
@@ -123,20 +120,40 @@ async fn live_conversations(
         .collect())
 }
 #[utoipa::path(tag = "FileRecovery", summary = "Manage the owner's device file backups",
-    request_body = FileRecoveryManagementBody, responses((status = 200, body = RestResponse<FileRecoveryReply>)))]
+    request_body = FileRecoveryManagementBody, responses((status = 200, body = RestResponse<FileRecoveryManageData>)))]
 #[post("/my/device-file-recovery/manage")]
 pub async fn manage_device_file_recovery(
     connections: web::Data<SharedConnectionMap>,
     body: web::Json<FileRecoveryManagementBody>,
-) -> Result<HttpResponse, DeskSignalError> {
-    let body = body.into_inner();
+) -> HttpResponse {
+    manage_response(manage(crate::db::get_db(), &connections, body.into_inner()).await)
+}
+
+/// The conversation store could not be read; the request may be retried.
+fn store_failure(error: DeskSignalError) -> ManageFailure {
+    log::warn!("File recovery conversation check failed: {error}");
+    ManageFailure::new(DeskErrorCode::SYSTEM_ERROR, FileRecoveryFailure::Busy)
+}
+
+async fn manage(
+    db: &sea_orm::DatabaseConnection,
+    connections: &SharedConnectionMap,
+    body: FileRecoveryManagementBody,
+) -> Result<FileRecoveryReply, ManageFailure> {
     if matches!(
         body.request.command,
         FileRecoveryCommand::DeleteConversation { .. } | FileRecoveryCommand::Export { .. }
     ) {
-        return Err(unavailable());
+        return Err(ManageFailure::precondition(
+            FileRecoveryFailure::InvalidRequest,
+        ));
     }
-    let device = audience(&connections, &body.connection).await?;
+    let device =
+        audience(connections, &body.connection)
+            .await
+            .ok_or(ManageFailure::precondition(
+                FileRecoveryFailure::WorkerUnavailable,
+            ))?;
     if let FileRecoveryCommand::Query {
         conversation_id: Some(id),
         ..
@@ -149,24 +166,28 @@ pub async fn manage_device_file_recovery(
         conversation_id: id,
         ..
     } = &body.request.command
-        && !live_conversations(crate::db::get_db(), &device, vec![id.clone()])
-            .await?
+        && !live_conversations(db, &device, vec![id.clone()])
+            .await
+            .map_err(store_failure)?
             .contains(id)
     {
-        return Err(unavailable());
+        return Err(ManageFailure::precondition(
+            FileRecoveryFailure::MaterialUnavailable,
+        ));
     }
-    let mut reply = request_authorized(
-        &connections,
-        &body.connection,
-        SINGLE_ACCOUNT_USER_ID,
-        None,
-        body.request,
-    )
-    .await
-    .map_err(|_| unavailable())?;
+    let mut reply = ManageFailure::check_reply(
+        request_authorized(
+            connections,
+            &body.connection,
+            SINGLE_ACCOUNT_USER_ID,
+            None,
+            body.request,
+        )
+        .await?,
+    )?;
     if let FileRecoveryOutcome::Page { page } = &mut reply.outcome {
         let live = live_conversations(
-            crate::db::get_db(),
+            db,
             &device,
             page.records
                 .iter()
@@ -174,7 +195,8 @@ pub async fn manage_device_file_recovery(
                 .map(|r| r.conversation_id.clone())
                 .collect(),
         )
-        .await?;
+        .await
+        .map_err(store_failure)?;
         page.records.retain(|r| live.contains(&r.conversation_id));
         if page
             .oldest_pending_record
@@ -185,9 +207,7 @@ pub async fn manage_device_file_recovery(
             page.oldest_pending_at_unix_ms = None;
         }
     }
-    Ok(HttpResponse::Ok()
-        .insert_header((header::CACHE_CONTROL, "no-store"))
-        .json(RestResponse::succeed_with_data(reply)))
+    Ok(reply)
 }
 #[utoipa::path(tag = "FileRecovery", summary = "Export an existing conversation's file backup",
     request_body = FileRecoveryDownloadBody,
@@ -198,7 +218,9 @@ pub async fn export_device_file_recovery(
     body: web::Json<FileRecoveryDownloadBody>,
 ) -> Result<HttpResponse, DeskSignalError> {
     let body = body.into_inner();
-    let device = audience(&connections, &body.connection).await?;
+    let device = audience(&connections, &body.connection)
+        .await
+        .ok_or_else(unavailable)?;
     if !live_conversations(
         crate::db::get_db(),
         &device,
@@ -279,7 +301,397 @@ pub async fn export_device_file_recovery(
 mod tests {
     use super::*;
     use desk_agent_data_store::entity_table::EntityTableExt;
+    use desk_signal_facade::model::signal::{SignalingModel, SignalingType};
+    use futures_util::SinkExt as _;
     use sea_orm::{ActiveModelTrait, ConnectionTrait, Set};
+    use std::sync::Arc;
+
+    /// A store holding the owner's conversation `live` bound to `device`.
+    async fn store(with_sessions: bool) -> crate::config::connection::DatabaseConnection {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        if with_sessions {
+            let schema = sea_orm::Schema::new(db.get_database_backend());
+            db.execute(&schema.entity_table(agent_session::Entity).to_owned())
+                .await
+                .unwrap();
+            let now = desk_agent_data_store::datetime::utc_now();
+            agent_session::ActiveModel {
+                conversation_id: Set("live".into()),
+                actor_id: Set(SINGLE_ACCOUNT_USER_ID.to_string()),
+                device_id: Set("device".into()),
+                state_json: Set("{}".into()),
+                version: Set(1),
+                lease_token: Set(0),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        db
+    }
+
+    /// The device connection `connection` of `device`, its frames discarded.
+    async fn silent_device() -> SharedConnectionMap {
+        let connections = SharedConnectionMap::new();
+        let host =
+            crate::command_policy::tests::owner_host("connection", "device", &[], None).await;
+        connections.write().await.insert("connection".into(), host);
+        connections
+    }
+
+    /// The device connection `connection` of `device` over a real WebSocket:
+    /// requests arrive at the returned URL's client and its replies reach the
+    /// recovery hub.
+    async fn device_link() -> (
+        Arc<SharedConnectionMap>,
+        String,
+        actix_web::dev::ServerHandle,
+    ) {
+        let connections = Arc::new(SharedConnectionMap::new());
+        let map = connections.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/socket", listener.local_addr().unwrap());
+        let server = actix_web::HttpServer::new(move || {
+            let map = map.clone();
+            actix_web::App::new().route(
+                "/socket",
+                web::get().to(move |req: actix_web::HttpRequest, payload: web::Payload| {
+                    let map = map.clone();
+                    async move {
+                        let (response, socket, mut stream) = actix_ws::handle(&req, payload)?;
+                        let state = desk_signal_facade::model::connection::ConnectionState {
+                            session: Arc::new(tokio::sync::RwLock::new(socket)),
+                            ..crate::command_policy::tests::owner_host(
+                                "connection",
+                                "device",
+                                &[],
+                                None,
+                            )
+                            .await
+                        };
+                        map.write().await.insert("connection".into(), state.clone());
+                        actix_web::rt::spawn(async move {
+                            use desk_signal_facade::service::FileRecoveryObserver as _;
+                            while let Some(Ok(message)) = stream.next().await {
+                                if let actix_ws::Message::Text(text) = message {
+                                    let frame: SignalingModel =
+                                        serde_json::from_str(&text).unwrap();
+                                    desk_signal_facade::service::file_recovery::global_hub()
+                                        .on_file_recovery_reply(&state, &frame)
+                                        .await;
+                                }
+                            }
+                        });
+                        Ok::<_, actix_web::Error>(response)
+                    }
+                }),
+            )
+        })
+        .workers(1)
+        .disable_signals()
+        .listen(listener)
+        .unwrap()
+        .run();
+        let handle = server.handle();
+        actix_web::rt::spawn(server);
+        (connections, url, handle)
+    }
+
+    /// Answers the next management request on `socket` with `outcome`.
+    async fn answer<S>(socket: &mut S, outcome: FileRecoveryOutcome)
+    where
+        S: futures_util::Stream<Item = Result<awc::ws::Frame, awc::error::WsProtocolError>>
+            + futures_util::Sink<awc::ws::Message>
+            + Unpin,
+    {
+        let Some(Ok(awc::ws::Frame::Text(text))) = socket.next().await else {
+            panic!("expected a management request")
+        };
+        let request: SignalingModel = serde_json::from_slice(&text).unwrap();
+        assert_eq!(request.signaling_type, SignalingType::ManageFileRecovery);
+        let reply = FileRecoveryReply {
+            authority: "a".repeat(64),
+            os_user: "501".into(),
+            outcome,
+        };
+        let frame = SignalingModel::success_response(
+            &request.request_id,
+            SignalingType::FileRecoveryManaged,
+            None,
+            None,
+            Some(&reply),
+        )
+        .unwrap();
+        let _ = socket
+            .send(awc::ws::Message::Text(
+                serde_json::to_string(&frame).unwrap().into(),
+            ))
+            .await;
+    }
+
+    fn body(command: FileRecoveryCommand) -> FileRecoveryManagementBody {
+        FileRecoveryManagementBody {
+            connection: "connection".into(),
+            device_id: None,
+            request: FileRecoveryRequest {
+                expected_authority: None,
+                expected_os_user: None,
+                command,
+            },
+        }
+    }
+
+    /// The written HTTP response: status, Cache-Control and JSON body.
+    async fn respond(
+        db: &sea_orm::DatabaseConnection,
+        connections: &SharedConnectionMap,
+        command: FileRecoveryCommand,
+    ) -> (u16, String, String) {
+        let response = manage_response(manage(db, connections, body(command)).await);
+        let status = response.status().as_u16();
+        let cache = response
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = actix_web::body::to_bytes(response.into_body())
+            .await
+            .unwrap();
+        (status, cache, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    fn assert_failure(
+        (status, cache, text): &(u16, String, String),
+        code: DeskErrorCode,
+        reason: &str,
+    ) {
+        assert_eq!((*status, cache.as_str()), (200, "no-store"), "{text}");
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(value["success"], false, "{text}");
+        assert_eq!(value["code"], code.code(), "{text}");
+        assert_eq!(value["data"], reason, "{text}");
+        assert!(!text.contains("private.txt"), "{text}");
+    }
+
+    const RECORD: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn set_policy() -> FileRecoveryCommand {
+        FileRecoveryCommand::SetPolicy {
+            retention_days: 7,
+            max_bytes: 104_857_600,
+        }
+    }
+
+    fn discard(conversation: &str) -> FileRecoveryCommand {
+        FileRecoveryCommand::Discard {
+            recovery_id: RECORD.into(),
+            conversation_id: conversation.into(),
+            confirmed: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn host_refusals_before_dispatch_carry_their_reason() {
+        let db = store(true).await;
+        let connections = silent_device().await;
+        // Commands the manage route never forwards.
+        for command in [
+            FileRecoveryCommand::DeleteConversation {
+                conversation_id: "live".into(),
+            },
+            FileRecoveryCommand::Export {
+                recovery_id: RECORD.into(),
+                conversation_id: "live".into(),
+                entry: 0,
+                offset: 0,
+            },
+        ] {
+            assert_failure(
+                &respond(&db, &connections, command).await,
+                DeskErrorCode::PRECONDITION_FAILED,
+                "invalid_request",
+            );
+        }
+        // Malformed fields are refused before any frame is sent.
+        assert_failure(
+            &respond(
+                &db,
+                &connections,
+                FileRecoveryCommand::SetPolicy {
+                    retention_days: 0,
+                    max_bytes: 104_857_600,
+                },
+            )
+            .await,
+            DeskErrorCode::PRECONDITION_FAILED,
+            "invalid_request",
+        );
+        // A deleted conversation, for each command naming one.
+        for command in [
+            FileRecoveryCommand::Query {
+                conversation_id: Some("deleted".into()),
+                after: None,
+            },
+            discard("deleted"),
+            FileRecoveryCommand::QueryEntries {
+                recovery_id: RECORD.into(),
+                conversation_id: "deleted".into(),
+                offset: 0,
+            },
+        ] {
+            assert_failure(
+                &respond(&db, &connections, command).await,
+                DeskErrorCode::PRECONDITION_FAILED,
+                "material_unavailable",
+            );
+        }
+        // The device connection is gone.
+        let gone = SharedConnectionMap::new();
+        for command in [
+            FileRecoveryCommand::Query {
+                conversation_id: None,
+                after: None,
+            },
+            set_policy(),
+            discard("live"),
+        ] {
+            assert_failure(
+                &respond(&db, &gone, command).await,
+                DeskErrorCode::PRECONDITION_FAILED,
+                "worker_unavailable",
+            );
+        }
+        // The conversation store cannot be read.
+        assert_failure(
+            &respond(&*store(false).await, &connections, discard("live")).await,
+            DeskErrorCode::SYSTEM_ERROR,
+            "busy",
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_request_times_out_as_worker_unavailable() {
+        let db = store(false).await;
+        let connections = silent_device().await;
+        // The store connects on real time; the wait for the device does not.
+        tokio::time::pause();
+        assert_failure(
+            &respond(&db, &connections, set_policy()).await,
+            DeskErrorCode::PRECONDITION_FAILED,
+            "worker_unavailable",
+        );
+    }
+
+    #[actix_web::test]
+    async fn device_replies_succeed_or_fail_with_the_device_reason() {
+        let db = store(true).await;
+        let (connections, url, server) = device_link().await;
+        let (_, mut socket) = awc::Client::default().ws(&url).connect().await.unwrap();
+        let record = |conversation: &str| FileRecoveryRecordDto {
+            recovery_id: RECORD.into(),
+            conversation_id: conversation.into(),
+            file_name: format!("{conversation}-private.txt"),
+            created_at_unix_ms: 1,
+            expires_at_unix_ms: 2,
+            size_bytes: 3,
+            entry_count: 1,
+            change_state: "succeeded".into(),
+            material_state: "saved".into(),
+            cleanup_pending: false,
+            cleanup_reason: None,
+            export_available: true,
+        };
+        let page = FileRecoveryOutcome::Page {
+            page: FileRecoveryPageDto {
+                execution_epoch: 1,
+                policy: FileRecoveryPolicyDto {
+                    retention_days: 7,
+                    max_bytes: 104_857_600,
+                },
+                used_bytes: 3,
+                reserved_bytes: 0,
+                records: vec![record("live"), record("deleted")],
+                next_cursor: None,
+                cleanup_warning: None,
+                clock_confirmation_time_unix_ms: None,
+                oldest_pending_at_unix_ms: None,
+                oldest_pending_record: None,
+            },
+        };
+        let query = FileRecoveryCommand::Query {
+            conversation_id: None,
+            after: None,
+        };
+        let (response, ()) = tokio::join!(respond(&db, &connections, query.clone()), async {
+            answer(&mut socket, page).await
+        });
+        assert_eq!((response.0, response.1.as_str()), (200, "no-store"));
+        let value: serde_json::Value = serde_json::from_str(&response.2).unwrap();
+        assert_eq!(value["success"], true);
+        let records = value["data"]["outcome"]["page"]["records"]
+            .as_array()
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["conversation_id"], "live");
+        assert!(!response.2.contains("deleted-private.txt"));
+
+        let cleanup = || FileRecoveryOutcome::Cleanup {
+            report: FileRecoveryCleanupDto {
+                pending_files: 0,
+                unknown_outcomes: 0,
+            },
+        };
+        let policy = FileRecoveryOutcome::Policy {
+            policy: FileRecoveryPolicyDto {
+                retention_days: 7,
+                max_bytes: 104_857_600,
+            },
+        };
+        for (command, outcome, kind) in [
+            (discard("live"), cleanup(), "cleanup"),
+            (set_policy(), policy, "policy"),
+        ] {
+            let (response, ()) = tokio::join!(respond(&db, &connections, command), async {
+                answer(&mut socket, outcome).await
+            });
+            let value: serde_json::Value = serde_json::from_str(&response.2).unwrap();
+            assert_eq!((response.0, response.1.as_str()), (200, "no-store"));
+            assert_eq!(value["success"], true);
+            assert_eq!(value["data"]["outcome"]["kind"], kind);
+        }
+
+        for (command, reason, expected) in [
+            (
+                query,
+                FileRecoveryFailure::StorageUnavailable,
+                "storage_unavailable",
+            ),
+            (
+                discard("live"),
+                FileRecoveryFailure::MaterialCleaning,
+                "material_cleaning",
+            ),
+            (
+                set_policy(),
+                FileRecoveryFailure::WorkerUnavailable,
+                "worker_unavailable",
+            ),
+        ] {
+            let (response, ()) = tokio::join!(respond(&db, &connections, command), async {
+                answer(&mut socket, FileRecoveryOutcome::Unavailable { reason }).await
+            });
+            assert_failure(&response, DeskErrorCode::PRECONDITION_FAILED, expected);
+        }
+        drop(socket);
+        server.stop(false).await;
+    }
 
     #[tokio::test]
     async fn listed_conversations_include_multi_device_conversations_of_the_owner() {

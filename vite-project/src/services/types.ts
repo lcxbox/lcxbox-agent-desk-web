@@ -8234,36 +8234,6 @@ export type FileRecoveryFailureEnumKey = (typeof fileRecoveryFailureEnum)[keyof 
 
 export type FileRecoveryFailure = FileRecoveryFailureEnumKey;
 
-export type FileRecoveryRequest = {
-    command: FileRecoveryCommand;
-    /**
-     * @description Returned by the device; set on follow-ups to reject a changed connection domain.
-     * @type string,null
-    */
-    expected_authority?: string | null;
-    /**
-     * @description Returned by the worker; follow-ups must stay in the same OS user\'s vault.
-     * @type string,null
-    */
-    expected_os_user?: string | null;
-};
-
-export type FileRecoveryManagementBody = {
-    /**
-     * @type string
-    */
-    connection: string;
-    /**
-     * @description Manager public device handle. OSS resolves the authenticated connection.
-     * @type string,null
-    */
-    device_id?: string | null;
-    /**
-     * @type object
-    */
-    request: FileRecoveryRequest;
-};
-
 export type FileRecoveryRecordDto = {
     /**
      * @type string
@@ -8499,13 +8469,6 @@ export type FileRecoveryOutcome = ({
     reason: FileRecoveryFailure;
 });
 
-export type FileRecoveryPageBody = {
-    /**
-     * @type string,null
-    */
-    after?: string | null;
-};
-
 export type FileRecoveryReply = {
     /**
      * @type string
@@ -8516,6 +8479,48 @@ export type FileRecoveryReply = {
     */
     os_user: string;
     outcome: FileRecoveryOutcome;
+};
+
+/**
+ * @description The `data` of a manage response: the device reply on success, the failure\nreason otherwise.
+*/
+export type FileRecoveryManageData = (FileRecoveryReply | FileRecoveryFailure);
+
+export type FileRecoveryRequest = {
+    command: FileRecoveryCommand;
+    /**
+     * @description Returned by the device; set on follow-ups to reject a changed connection domain.
+     * @type string,null
+    */
+    expected_authority?: string | null;
+    /**
+     * @description Returned by the worker; follow-ups must stay in the same OS user\'s vault.
+     * @type string,null
+    */
+    expected_os_user?: string | null;
+};
+
+export type FileRecoveryManagementBody = {
+    /**
+     * @type string
+    */
+    connection: string;
+    /**
+     * @description Manager public device handle. OSS resolves the authenticated connection.
+     * @type string,null
+    */
+    device_id?: string | null;
+    /**
+     * @type object
+    */
+    request: FileRecoveryRequest;
+};
+
+export type FileRecoveryPageBody = {
+    /**
+     * @type string,null
+    */
+    after?: string | null;
 };
 
 export const uploadLocationEnum = {
@@ -14895,6 +14900,25 @@ export type RestResponseFileRecoveryCleanupRetryResult = {
     success: boolean;
 };
 
+export type RestResponseFileRecoveryManageData = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @description The `data` of a manage response: the device reply on success, the failure\nreason otherwise.
+    */
+    data?: (FileRecoveryReply | FileRecoveryFailure);
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseFileRecoveryPageDto = {
     /**
      * @type integer, int32
@@ -14974,35 +14998,6 @@ export type RestResponseFileRecoveryPolicyDto = {
          * @type integer, int32
         */
         retention_days: number;
-    };
-    /**
-     * @type string,null
-    */
-    message?: string | null;
-    /**
-     * @type boolean
-    */
-    success: boolean;
-};
-
-export type RestResponseFileRecoveryReply = {
-    /**
-     * @type integer, int32
-    */
-    code: number;
-    /**
-     * @type object | undefined
-    */
-    data?: {
-        /**
-         * @type string
-        */
-        authority: string;
-        /**
-         * @type string
-        */
-        os_user: string;
-        outcome: FileRecoveryOutcome;
     };
     /**
      * @type string,null
@@ -25118,7 +25113,7 @@ export type ExportDeviceFileRecoveryMutation = {
     Errors: any;
 };
 
-export type ManageDeviceFileRecovery200 = RestResponseFileRecoveryReply;
+export type ManageDeviceFileRecovery200 = RestResponseFileRecoveryManageData;
 
 export type ManageDeviceFileRecoveryMutationRequest = FileRecoveryManagementBody;
 

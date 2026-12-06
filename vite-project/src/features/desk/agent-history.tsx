@@ -36,10 +36,10 @@ export function AgentHistory({ deskId, deviceId, disabled, onSelect, onDeleted, 
         const abort = new AbortController();
         void manageDeviceFileRecovery({ connection: deskId, device_id: deviceId,
             request: { command: { operation: 'query', conversation_id: deleting.sessionId } } },
-        { signal: abort.signal }).then(response => {
-            if (abort.signal.aborted || response.data?.outcome.kind !== 'page') return;
-            setBackupCount(response.data.outcome.page.records.length);
-            setBackupSummary(response.data.outcome.page.records.length ? 'present' : 'empty');
+        { signal: abort.signal }).then(({ data }) => {
+            if (abort.signal.aborted || !data || typeof data !== 'object' || data.outcome.kind !== 'page') return;
+            setBackupCount(data.outcome.page.records.length);
+            setBackupSummary(data.outcome.page.records.length ? 'present' : 'empty');
         }).catch(() => { /* Unknown remains explicit when the device is unavailable. */ });
         return () => abort.abort();
     }, [deleting?.sessionId, deskId, deviceId]);

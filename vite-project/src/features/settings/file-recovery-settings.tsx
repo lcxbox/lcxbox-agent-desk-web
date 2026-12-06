@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Disclosure } from '@/components/ui/disclosure';
 import { Input } from '@/components/ui/input';
-import { RecoveryFailure, recoveryErrorKey, requireRecoveryZip } from '@/lib/file-recovery-error';
+import { recoveryErrorKey, requireRecoveryZip } from '@/lib/file-recovery-error';
 import { formatLocalTime } from '@/lib/local-time';
 import { queryLocalFileRecovery, updateLocalFileRecoveryPolicy, retryLocalFileRecoveryCleanup, exportLocalFileRecovery, discardLocalFileRecovery, confirmLocalFileRecoveryClock, manageDeviceFileRecovery, exportDeviceFileRecovery } from '@/services/clients';
 import type { FileRecoveryPageDto, FileRecoveryCommand } from '@/services/types';
@@ -54,12 +54,12 @@ function ScopedFileRecoverySettings({ target }: RecoverySettingsProps) {
     const available = !!target || local;
     const remote = async (command: FileRecoveryCommand) => {
         if (!target) throw new Error('Missing device');
-        const response = await current(() => manageDeviceFileRecovery({ ...target, request: { command, expected_authority: authority, expected_os_user: osUser } }));
-        if (!response.data) throw new Error('Device backup storage unavailable');
-        if (response.data.outcome.kind === 'unavailable') throw new RecoveryFailure(response.data.outcome.reason);
-        setAuthority(response.data.authority);
-        setOsUser(response.data.os_user);
-        return response.data.outcome;
+        // A failure rejects as `RestResponseError` carrying its reason as `data`.
+        const { data } = await current(() => manageDeviceFileRecovery({ ...target, request: { command, expected_authority: authority, expected_os_user: osUser } }));
+        if (!data || typeof data !== 'object') throw new Error('Device backup storage unavailable');
+        setAuthority(data.authority);
+        setOsUser(data.os_user);
+        return data.outcome;
     };
     const valid = Number.isInteger(Number(days)) && Number(days) >= 1 && Number(days) <= 3650
         && Number.isInteger(Number(capacity)) && Number(capacity) >= 1 && Number(capacity) <= 10240;

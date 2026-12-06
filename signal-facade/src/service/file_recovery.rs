@@ -30,6 +30,17 @@ pub enum RecoveryRequestError {
     Capacity,
     InvalidReply,
 }
+impl RecoveryRequestError {
+    /// The stable reason shown for a request that did not get a device answer.
+    pub fn reason(self) -> FileRecoveryFailure {
+        match self {
+            Self::Offline | Self::Timeout => FileRecoveryFailure::WorkerUnavailable,
+            Self::Capacity => FileRecoveryFailure::Busy,
+            Self::InvalidRequest => FileRecoveryFailure::InvalidRequest,
+            Self::InvalidReply => FileRecoveryFailure::StorageUnavailable,
+        }
+    }
+}
 struct Pending {
     connection: String,
     sender: oneshot::Sender<FileRecoveryReply>,
