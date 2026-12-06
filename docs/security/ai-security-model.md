@@ -128,6 +128,10 @@ Reading the output of a running command returns a bounded tail that the device
 redacts line by line before returning it, and the answer goes only to the
 upstream connection that asked.
 
+Results of the agent's device reads, and file-backup records and exports, also
+go only to the upstream connection that sent the request. A reply that arrives
+after that connection has closed is dropped.
+
 Reclamation has these limits:
 
 - On Linux and macOS, after the worker dies abnormally or the host crashes or is
