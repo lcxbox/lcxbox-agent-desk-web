@@ -2067,6 +2067,7 @@ impl WorkerManager {
         };
         let init_for_worker = init_payload;
         let hub = host_control_hub;
+        let reply_routes = self.reply_routes.clone();
         let inprocess_task = actix_web::rt::spawn(async move {
             let session = crate::worker::session::WorkerSession::new();
             if let Err(e) = session
@@ -2085,6 +2086,9 @@ impl WorkerManager {
                 error!("In-process worker exited with error: {e}");
             }
             info!("In-process worker task exited");
+            // Nothing announces this instance's end while the host keeps
+            // running; its unanswered central requests end here.
+            reply_routes.end_worker(None, incarnation);
         });
 
         // Pre-populate the file_sender slot for in-process mode: there
@@ -3347,11 +3351,8 @@ impl WorkerManager {
         }
         let inner = self.inner.lock().await;
         if let Some(worker) = &inner.active_worker {
-            self.bind_reply_route(&msg, None, worker.incarnation);
-            worker
-                .ipc_tx
-                .send(msg)
-                .map_err(|e| format!("Failed to send to worker: {e}"))
+            self.send_bound(None, worker, msg)
+                .map_err(|()| "Failed to send to worker: channel closed".to_string())
         } else {
             Err("No active worker".to_string())
         }
@@ -3467,8 +3468,7 @@ impl WorkerManager {
             self.resident_requests
                 .record(request_id, key.clone(), worker.incarnation, *expected);
         }
-        self.bind_reply_route(&msg, Some(key), worker.incarnation);
-        worker.ipc_tx.send(msg).map_err(|_| {
+        self.send_bound(Some(key), worker, msg).map_err(|_| {
             if let Some((request_id, _)) = &route {
                 self.resident_requests.forget(request_id);
             }
@@ -3484,22 +3484,31 @@ impl WorkerManager {
         &self.reply_routes
     }
 
-    /// Record which worker instance a requester-bound central dispatch is
-    /// handed to, so the end of that instance can end the dispatch.
-    fn bind_reply_route(
+    /// Send to `worker`, and record that a requester-bound central dispatch
+    /// is now held by this worker instance, so its end can end the dispatch
+    /// and only it may answer. Recorded only once the send succeeded: a
+    /// dispatch that falls through to another worker is bound to that one.
+    /// The manager lock the caller holds keeps the instance from being retired
+    /// between the send and the record.
+    fn send_bound(
         &self,
-        msg: &ServiceToWorker,
         key: Option<&WorkerKey>,
-        incarnation: WorkerIncarnation,
-    ) {
-        let dispatch_id = match msg {
+        worker: &WorkerHandle,
+        msg: ServiceToWorker,
+    ) -> Result<(), ()> {
+        let dispatch_id = match &msg {
             ServiceToWorker::ManageFileRecovery(payload) if payload.connection_id.is_none() => {
-                &payload.request_id
+                Some(payload.request_id.clone())
             }
-            ServiceToWorker::InvokeRemoteRead(payload) => &payload.request_id,
-            _ => return,
+            ServiceToWorker::InvokeRemoteRead(payload) => Some(payload.request_id.clone()),
+            _ => None,
         };
-        self.reply_routes.bind_worker(dispatch_id, key, incarnation);
+        worker.ipc_tx.send(msg).map_err(|_| ())?;
+        if let Some(dispatch_id) = dispatch_id {
+            self.reply_routes
+                .bind_worker(&dispatch_id, key, worker.incarnation);
+        }
+        Ok(())
     }
 
     /// Use the admitted worker identity rather than resolving a browser's current
@@ -3707,11 +3716,8 @@ impl WorkerManager {
                     .active_worker
                     .as_ref()
                     .ok_or_else(|| "No active worker".to_string())?;
-                self.bind_reply_route(&msg, None, worker.incarnation);
-                worker
-                    .ipc_tx
-                    .send(msg)
-                    .map_err(|e| format!("Failed to send to worker: {e}"))
+                self.send_bound(None, worker, msg)
+                    .map_err(|()| "Failed to send to worker: channel closed".to_string())
             }
             Err(SessionTargetSelectionError::SelectionRequired) => Err(
                 "the device has several desktop sessions; central reads and file operations are not supported yet"
@@ -4035,6 +4041,9 @@ impl WorkerManager {
         }
         if failed {
             self.shutdown_all().await;
+            // The host keeps running without announcing these workers, so
+            // their unanswered central requests end here.
+            self.reply_routes.end_all_workers();
             return Err("Local Computer Use policy was saved, but a worker did not acknowledge it. Workers were retired; restart the host before retrying.".into());
         }
         Ok(())

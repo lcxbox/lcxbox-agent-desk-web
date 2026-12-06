@@ -8,8 +8,10 @@ use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
 use std::time::{Duration, Instant};
 
-/// Far longer than a recovery, terminal-list or read request takes, and than a
-/// Computer Action is expected to run; an unanswered route only waits this long.
+/// Far longer than a terminal-list request takes, and than a Computer Action is
+/// expected to run; an unanswered route only waits this long. Recovery and read
+/// requests are admitted by their reply route instead
+/// (`crate::daemon::reply_routes`).
 const ROUTE_TTL: Duration = Duration::from_secs(600);
 /// Bound on remembered routes. A full table evicts its oldest route rather than
 /// refusing new requests.
@@ -53,10 +55,6 @@ pub(crate) struct ResidentRequestRoutes {
 pub(super) fn central_reply_route(message: &ServiceToWorker) -> Option<(&str, ExpectedReply)> {
     let single = |request_id, terminal| Some((request_id, ExpectedReply::single(terminal)));
     match message {
-        ServiceToWorker::ManageFileRecovery(payload) if payload.connection_id.is_none() => single(
-            payload.request_id.as_str(),
-            SignalingType::FileRecoveryManaged,
-        ),
         ServiceToWorker::ListTerminalCommands(payload) if payload.connection_id.is_none() => {
             single(
                 payload.request_id.as_str(),
@@ -72,10 +70,6 @@ pub(super) fn central_reply_route(message: &ServiceToWorker) -> Option<(&str, Ex
                 SignalingType::DisplaySettingsChanged,
             )
         }
-        ServiceToWorker::InvokeRemoteRead(payload) => single(
-            payload.request_id.as_str(),
-            SignalingType::RemoteToolOutputUpdated,
-        ),
         // A stop request is answered under its own id.
         ServiceToWorker::ComputerActionCancel(payload) if payload.connection_id.is_none() => {
             single(

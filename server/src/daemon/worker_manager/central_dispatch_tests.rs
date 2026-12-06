@@ -101,28 +101,23 @@ async fn the_single_ready_session_takes_central_work_and_only_its_worker_answers
     agent_ready(&manager, &only);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let incarnation = manager.install_resident_for_test(only.clone(), tx).await;
+    let (connection, _connection_rx) = mpsc::unbounded_channel();
+    let dispatch_id = manager
+        .reply_routes()
+        .register("central-read", &connection, "lost".into())
+        .unwrap();
 
     manager
-        .send_to_central_worker(read("read-1"))
+        .send_to_central_worker(read(&dispatch_id))
         .await
         .unwrap();
     assert!(matches!(
         rx.recv().await,
-        Some(ServiceToWorker::InvokeRemoteRead(payload)) if payload.request_id == "read-1"
+        Some(ServiceToWorker::InvokeRemoteRead(payload)) if payload.request_id == dispatch_id
     ));
-    let routes = manager.resident_requests();
-    assert!(!routes.admit_reply(
-        "read-1",
-        &key("other"),
-        incarnation,
-        SignalingType::RemoteToolOutputUpdated
-    ));
-    assert!(routes.admit_reply(
-        "read-1",
-        &only,
-        incarnation,
-        SignalingType::RemoteToolOutputUpdated
-    ));
+    let routes = manager.reply_routes();
+    assert!(!routes.is_bound_to(&dispatch_id, &key("other"), incarnation));
+    assert!(routes.is_bound_to(&dispatch_id, &only, incarnation));
 }
 
 /// A requester-bound dispatch records the resident worker instance it went
@@ -135,7 +130,7 @@ async fn a_resident_dispatch_is_bound_to_the_worker_instance_it_went_to() {
     agent_ready(&manager, &only);
     let (tx, _rx) = mpsc::unbounded_channel();
     let incarnation = manager.install_resident_for_test(only.clone(), tx).await;
-    let (connection, _connection_rx) = mpsc::unbounded_channel();
+    let (connection, mut connection_rx) = mpsc::unbounded_channel();
     let dispatch_id = manager
         .reply_routes()
         .register("central-read", &connection, "lost".into())
@@ -147,15 +142,42 @@ async fn a_resident_dispatch_is_bound_to_the_worker_instance_it_went_to() {
         .unwrap();
 
     let routes = manager.reply_routes();
-    assert!(routes.take_bound_to(None, incarnation).is_empty());
+    routes.end_worker(None, incarnation);
+    routes.end_worker(Some(&key("other")), incarnation);
+    assert!(connection_rx.try_recv().is_err());
+    routes.end_worker(Some(&only), incarnation);
+    assert_eq!(connection_rx.try_recv().unwrap(), "lost");
+    assert!(routes.take(&dispatch_id).is_none());
+}
+
+/// A dispatch whose send to the first candidate worker fails is bound only to
+/// the worker that actually took it, so the end of the first cannot end it.
+#[tokio::test]
+async fn a_failed_send_leaves_the_dispatch_unbound() {
+    let (manager, _messages) = test_manager();
+    manager.enable_session_targeting_for_test();
+    let only = key("only");
+    agent_ready(&manager, &only);
+    let (tx, rx) = mpsc::unbounded_channel();
+    let incarnation = manager.install_resident_for_test(only.clone(), tx).await;
+    drop(rx);
+    let (connection, mut connection_rx) = mpsc::unbounded_channel();
+    let dispatch_id = manager
+        .reply_routes()
+        .register("central-read", &connection, "lost".into())
+        .unwrap();
+
     assert!(
-        routes
-            .take_bound_to(Some(&key("other")), incarnation)
-            .is_empty()
+        manager
+            .send_to_central_worker(read(&dispatch_id))
+            .await
+            .is_err()
     );
-    let ended = routes.take_bound_to(Some(&only), incarnation);
-    assert_eq!(ended.len(), 1);
-    assert_eq!(ended[0].request_id, "central-read");
+    let routes = manager.reply_routes();
+    assert!(!routes.is_bound_to(&dispatch_id, &only, incarnation));
+    routes.end_worker(Some(&only), incarnation);
+    assert!(connection_rx.try_recv().is_err());
+    assert!(routes.take(&dispatch_id).is_some());
 }
 
 #[tokio::test]
@@ -177,13 +199,6 @@ async fn several_ready_sessions_are_refused_rather_than_guessed_between() {
     for mut rx in receivers {
         assert!(rx.try_recv().is_err());
     }
-    // Nothing was sent, so nothing may answer.
-    assert!(!manager.resident_requests().admit_reply(
-        "read-1",
-        &key("first"),
-        WorkerIncarnation(1),
-        SignalingType::RemoteToolOutputUpdated
-    ));
 }
 
 #[tokio::test]

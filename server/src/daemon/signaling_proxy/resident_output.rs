@@ -4,6 +4,7 @@
 //! same rules apply to Linux and Windows resident workers.
 use super::resident_global_control;
 use crate::daemon::exec_capacity::ExecCapacity;
+use crate::daemon::reply_routes::ReplyRoutes;
 use crate::daemon::worker_manager::WorkerIncarnation;
 use crate::daemon::worker_manager::resident_request_routes::ResidentRequestRoutes;
 use desk_ipc_protocol::message::{WorkerKey, WorkerToService};
@@ -16,6 +17,7 @@ use desk_signal_facade::model::signal::SignalingType;
 /// `AttachVirtualDisplay` and `SetVirtualDisplayExclusive`, so only its
 /// connection-less answers to them may drive the daemon's supervisor; a worker
 /// of another session runs as another user and must not.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn resident_output_admitted(
     message: &WorkerToService,
     key: &WorkerKey,
@@ -24,6 +26,7 @@ pub(super) fn resident_output_admitted(
     is_virtual_display_worker: bool,
     exec_capacity: &ExecCapacity,
     requests: &ResidentRequestRoutes,
+    reply_routes: &ReplyRoutes,
 ) -> bool {
     if resident_global_control(message) {
         return true;
@@ -63,9 +66,14 @@ pub(super) fn resident_output_admitted(
             ),
         _ => match message.connection_id() {
             Some(connection_id) => owns_connection(connection_id),
-            None => {
-                connection_less_reply_admitted(message, key, incarnation, exec_capacity, requests)
-            }
+            None => connection_less_reply_admitted(
+                message,
+                key,
+                incarnation,
+                exec_capacity,
+                requests,
+                reply_routes,
+            ),
         },
     }
 }
@@ -76,6 +84,7 @@ fn connection_less_reply_admitted(
     incarnation: WorkerIncarnation,
     exec_capacity: &ExecCapacity,
     requests: &ResidentRequestRoutes,
+    reply_routes: &ReplyRoutes,
 ) -> bool {
     match message {
         WorkerToService::ExecSpawnReport(payload) => {
@@ -93,24 +102,20 @@ fn connection_less_reply_admitted(
             key,
             incarnation,
         ),
-        WorkerToService::FileRecoveryManaged(payload) => requests.admit_reply(
-            &payload.request_id,
-            key,
-            incarnation,
-            SignalingType::FileRecoveryManaged,
-        ),
+        // Answered under the dispatch id, from the worker instance that took
+        // the dispatch; the route stays until that answer or the worker's end.
+        WorkerToService::FileRecoveryManaged(payload) => {
+            reply_routes.is_bound_to(&payload.request_id, key, incarnation)
+        }
         WorkerToService::TerminalCommandsListed(payload) => requests.admit_reply(
             &payload.request_id,
             key,
             incarnation,
             SignalingType::TerminalCommandsListed,
         ),
-        WorkerToService::RemoteReadCompleted(payload) => requests.admit_reply(
-            &payload.request_id,
-            key,
-            incarnation,
-            SignalingType::RemoteToolOutputUpdated,
-        ),
+        WorkerToService::RemoteReadCompleted(payload) => {
+            reply_routes.is_bound_to(&payload.request_id, key, incarnation)
+        }
         WorkerToService::ComputerActionStarted(payload) => requests.admit_reply(
             &payload.request_id,
             key,

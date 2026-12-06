@@ -323,6 +323,9 @@ pub fn encode_remote_output(output: &RemoteToolOutput) -> Result<Vec<u8>, AgentE
     Ok(bytes)
 }
 
+/// How many central reads one Default / DeskServer host runs at once.
+pub const MAX_CONCURRENT_EDGE_READS: usize = 8;
+
 /// Runs a single server-stamped read envelope against the in-process device agent
 /// (Default / DeskServer, where the daemon process itself reads). A ServiceDaemon
 /// gates the same way and has the session worker run [`read_redacted`].
@@ -330,6 +333,10 @@ pub struct EdgeReadInvoker {
     agent: Arc<LocalDeviceAgent>,
     redactor: Arc<dyn Redactor>,
     settings: Arc<SharedSettings>,
+    /// Reads running at once on this device. A read can block on the device
+    /// for as long as the OS holds it, so the number is bounded rather than
+    /// left to grow with every request and retry.
+    reads: Arc<tokio::sync::Semaphore>,
     /// Holds every read until a permit is added, standing in for a device
     /// call that blocks (a permission prompt holding an `open()`).
     #[cfg(test)]
@@ -346,9 +353,21 @@ impl EdgeReadInvoker {
             agent,
             redactor,
             settings,
+            reads: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_EDGE_READS)),
             #[cfg(test)]
             hold: None,
         }
+    }
+
+    /// Take a slot for one read, or `None` when as many reads as the device
+    /// permits are already running. The read keeps the slot until it ends.
+    pub fn try_begin_read(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.reads.clone().try_acquire_owned().ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reads_running(&self) -> usize {
+        MAX_CONCURRENT_EDGE_READS - self.reads.available_permits()
     }
 
     /// Gate, invoke and redact `envelope`. A gate or read error, or a redaction

@@ -963,6 +963,9 @@ impl WorkerSession {
                                 if let Some(session) = desk_session.as_mut() {
                                     reject_locked_file_write(session, &msg).await;
                                 }
+                                // A central's recovery or read waits for its
+                                // answer, and the daemon keeps a route for it.
+                                reject_locked_central_request(&writer_tx, &msg);
                                 // The daemon reserved a slot and a ledger entry
                                 // for a command; answer it as not started so
                                 // both are released.
@@ -3900,6 +3903,46 @@ impl WorkerSession {
 /// How long a stopping worker waits for its cancelled commands to report.
 /// Within the daemon's three-second wait for a worker process to exit.
 const EXEC_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Answer a central recovery or read request that arrived while remote access
+/// is locked with its typed refusal, under the id it was dispatched with.
+pub(super) fn reject_locked_central_request(
+    writer_tx: &mpsc::UnboundedSender<WorkerToService>,
+    msg: &ServiceToWorker,
+) {
+    let reply = match msg {
+        ServiceToWorker::ManageFileRecovery(payload) => WorkerToService::FileRecoveryManaged(
+            desk_ipc_protocol::message::FileRecoveryReplyPayload {
+                request_id: payload.request_id.clone(),
+                connection_id: payload.connection_id.clone(),
+                reply: desk_agent_protocol::file_recovery::FileRecoveryReply {
+                    authority: payload.authority.clone(),
+                    os_user: String::new(),
+                    outcome: desk_agent_protocol::file_recovery::FileRecoveryOutcome::Unavailable {
+                        reason:
+                            desk_agent_protocol::file_recovery::FileRecoveryFailure::Unauthorized,
+                    },
+                },
+            },
+        ),
+        ServiceToWorker::InvokeRemoteRead(payload) => WorkerToService::RemoteReadCompleted(
+            desk_ipc_protocol::message::RemoteReadCompletedPayload {
+                request_id: payload.request_id.clone(),
+                result: desk_ipc_protocol::message::RemoteReadResult::Error(
+                    desk_agent_protocol::AgentError {
+                        kind: desk_agent_protocol::AgentErrorKind::PermissionDenied,
+                        message: "Remote access is locked on the host".to_string(),
+                        retryable: false,
+                        safe_for_model: true,
+                        error_code: None,
+                    },
+                ),
+            },
+        ),
+        _ => return,
+    };
+    let _ = writer_tx.send(reply);
+}
 
 /// Answer a command that arrived while remote access is locked as not
 /// started, with the same two frames as any other refused start.

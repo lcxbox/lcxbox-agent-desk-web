@@ -1,5 +1,6 @@
 use super::*;
 use crate::daemon::exec_capacity::ExecBinding;
+use crate::daemon::reply_routes::ReplyRoutes;
 use crate::daemon::worker_manager::ExecWorkerTarget;
 use desk_ipc_protocol::message::{
     DesktopTarget, ExclusiveDirection, ExclusiveOutcome, ExclusiveResultPayload,
@@ -39,6 +40,7 @@ fn admitted(
         false,
         capacity,
         requests,
+        &ReplyRoutes::default(),
     )
 }
 
@@ -108,6 +110,7 @@ fn central_execution_output_comes_only_from_its_dispatched_worker() {
         false,
         &capacity,
         &requests,
+        &ReplyRoutes::default(),
     ));
     assert!(!admitted(
         &heartbeat("unbound"),
@@ -276,34 +279,46 @@ fn route(
     );
 }
 
+/// A central read or recovery is answered under its dispatch id, only by the
+/// worker instance the dispatch was handed to, for as long as it is pending.
 #[test]
 fn a_central_read_answer_needs_its_route_and_worker() {
     use desk_ipc_protocol::message::{RemoteReadCompletedPayload, RemoteReadResult};
     let capacity = ExecCapacity::new();
     let requests = ResidentRequestRoutes::default();
+    let reply_routes = ReplyRoutes::default();
+    let (connection, _connection_rx) = tokio::sync::mpsc::unbounded_channel();
+    let dispatch = reply_routes
+        .register("central-read", &connection, "lost".into())
+        .unwrap();
     let answer = WorkerToService::RemoteReadCompleted(RemoteReadCompletedPayload {
-        request_id: "read-1".into(),
+        request_id: dispatch.clone(),
         result: RemoteReadResult::Output(b"{}".to_vec()),
     });
-    assert!(!admitted(&answer, &key("a"), &capacity, &requests));
-    route(
-        &requests,
-        "read-1",
-        SignalingType::RemoteToolOutputUpdated,
-        None,
-    );
-    assert!(!resident_output_admitted(
-        &answer,
+    let from = |key: &WorkerKey, incarnation: WorkerIncarnation| {
+        resident_output_admitted(
+            &answer,
+            key,
+            incarnation,
+            |_| false,
+            false,
+            &capacity,
+            &requests,
+            &reply_routes,
+        )
+    };
+    // Not yet handed to a worker.
+    assert!(!from(&key("a"), incarnation()));
+    reply_routes.bind_worker(&dispatch, Some(&key("a")), incarnation());
+    assert!(!from(
         &key("a"),
-        WorkerIncarnation::for_test(INCARNATION + 1),
-        |_| false,
-        false,
-        &capacity,
-        &requests,
+        WorkerIncarnation::for_test(INCARNATION + 1)
     ));
-    assert!(!admitted(&answer, &key("b"), &capacity, &requests));
-    assert!(admitted(&answer, &key("a"), &capacity, &requests));
-    assert!(!admitted(&answer, &key("a"), &capacity, &requests));
+    assert!(!from(&key("b"), incarnation()));
+    assert!(from(&key("a"), incarnation()));
+    // Answered: the route is gone and a repeat is refused.
+    reply_routes.take(&dispatch);
+    assert!(!from(&key("a"), incarnation()));
 }
 
 #[test]
@@ -401,6 +416,7 @@ fn from_worker(message: &WorkerToService, is_virtual_display_worker: bool) -> bo
         is_virtual_display_worker,
         &ExecCapacity::new(),
         &ResidentRequestRoutes::default(),
+        &ReplyRoutes::default(),
     )
 }
 

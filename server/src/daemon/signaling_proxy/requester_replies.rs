@@ -60,13 +60,10 @@ pub(super) fn relay_remote_read_completed(
 /// End the dispatches a departed worker instance never answered, telling each
 /// requester whose connection is still up that the worker is gone.
 pub(super) fn end_for_retired_worker(router_ctx: &RouterContext, retired: &RetiredWorker) {
-    for route in router_ctx
+    router_ctx
         .worker_mgr
         .reply_routes()
-        .take_bound_to(retired.worker_key.as_ref(), retired.incarnation)
-    {
-        let _ = route.connection.send(route.worker_lost);
-    }
+        .end_worker(retired.worker_key.as_ref(), retired.incarnation);
 }
 
 #[cfg(test)]

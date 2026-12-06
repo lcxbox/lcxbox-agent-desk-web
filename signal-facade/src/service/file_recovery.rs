@@ -224,18 +224,38 @@ pub async fn request_authorized(
     if !connections.read().await.contains_key(connection_id) {
         return Err(RecoveryRequestError::Offline);
     }
-    if (expected_authority.is_some_and(|id| id != reply.authority)
-        || expected_os_user.is_some_and(|id| id != reply.os_user))
-        && !matches!(
-            reply.outcome,
-            FileRecoveryOutcome::Unavailable {
-                reason: FileRecoveryFailure::IdentityChanged
-            }
-        )
-    {
+    if !reply_matches_request(
+        expected_authority.as_deref(),
+        expected_os_user.as_deref(),
+        &reply,
+    ) {
         return Err(RecoveryRequestError::InvalidReply);
     }
     Ok(reply)
+}
+
+/// Whether a device reply answers the identity the request was bound to. A
+/// changed identity is itself the answer. A refusal the daemon made before any
+/// user's storage was opened (remote access locked, the worker gone) names no
+/// OS user; it is accepted under a matching authority so the caller learns the
+/// reason. Every other reply must name the expected user.
+fn reply_matches_request(
+    expected_authority: Option<&str>,
+    expected_os_user: Option<&str>,
+    reply: &FileRecoveryReply,
+) -> bool {
+    match &reply.outcome {
+        FileRecoveryOutcome::Unavailable {
+            reason: FileRecoveryFailure::IdentityChanged,
+        } => true,
+        FileRecoveryOutcome::Unavailable { .. } if reply.os_user.is_empty() => {
+            expected_authority.is_none_or(|id| id == reply.authority)
+        }
+        _ => {
+            expected_authority.is_none_or(|id| id == reply.authority)
+                && expected_os_user.is_none_or(|id| id == reply.os_user)
+        }
+    }
 }
 
 /// Why an export could not start or stopped.
@@ -481,6 +501,41 @@ mod tests {
                 Err(ExportError::Rejected)
             ));
         }
+    }
+
+    #[test]
+    fn a_reply_must_answer_the_bound_identity_except_a_daemon_refusal() {
+        let authority = "a".repeat(64);
+        let reply = |authority: &str, os_user: &str, outcome| FileRecoveryReply {
+            authority: authority.into(),
+            os_user: os_user.into(),
+            outcome,
+        };
+        let unavailable = |reason| FileRecoveryOutcome::Unavailable { reason };
+        let deleted = || FileRecoveryOutcome::Deleted { complete: true };
+        let bound = (Some(authority.as_str()), Some("501"));
+        let matches = |reply: &FileRecoveryReply| reply_matches_request(bound.0, bound.1, reply);
+
+        assert!(matches(&reply(&authority, "501", deleted())));
+        // Success must name the bound user and authority.
+        assert!(!matches(&reply(&authority, "502", deleted())));
+        assert!(!matches(&reply(&authority, "", deleted())));
+        assert!(!matches(&reply(&"b".repeat(64), "501", deleted())));
+        // A daemon refusal names no user and keeps its reason.
+        for reason in [
+            FileRecoveryFailure::Unauthorized,
+            FileRecoveryFailure::WorkerUnavailable,
+        ] {
+            assert!(matches(&reply(&authority, "", unavailable(reason))));
+            assert!(!matches(&reply(&"b".repeat(64), "", unavailable(reason))));
+            // A worker's own failure names its user and must match it.
+            assert!(!matches(&reply(&authority, "502", unavailable(reason))));
+        }
+        assert!(matches(&reply(
+            &"b".repeat(64),
+            "502",
+            unavailable(FileRecoveryFailure::IdentityChanged)
+        )));
     }
 
     #[tokio::test]

@@ -35,6 +35,15 @@ pub struct ReplyRoutes {
     pending: Mutex<HashMap<String, Route>>,
 }
 
+/// Why a request id could not be routed: a live connection already waits on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Duplicate {
+    /// The same connection sent the id again; its first request still answers.
+    SameConnection,
+    /// Another connection holds the id.
+    OtherConnection,
+}
+
 impl ReplyRoutes {
     /// Answer `request_id` on `connection`, returning the id to dispatch the
     /// work under. Refused while a live connection already waits on the same
@@ -45,11 +54,18 @@ impl ReplyRoutes {
         request_id: &str,
         connection: &UnboundedSender<String>,
         worker_lost: String,
-    ) -> Option<String> {
+    ) -> Result<String, Duplicate> {
         let mut pending = self.lock();
         pending.retain(|_, route| !route.connection.is_closed());
-        if pending.values().any(|route| route.request_id == request_id) {
-            return None;
+        if let Some(route) = pending
+            .values()
+            .find(|route| route.request_id == request_id)
+        {
+            return Err(if route.connection.same_channel(connection) {
+                Duplicate::SameConnection
+            } else {
+                Duplicate::OtherConnection
+            });
         }
         let dispatch_id = uuid::Uuid::new_v4().to_string();
         pending.insert(
@@ -61,7 +77,7 @@ impl ReplyRoutes {
                 worker: None,
             },
         );
-        Some(dispatch_id)
+        Ok(dispatch_id)
     }
 
     /// Record the worker instance a dispatch was handed to.
@@ -76,29 +92,56 @@ impl ReplyRoutes {
         }
     }
 
+    /// Whether `dispatch_id` is pending on exactly this worker instance, the
+    /// only one whose reply to it is admitted.
+    pub fn is_bound_to(
+        &self,
+        dispatch_id: &str,
+        key: &WorkerKey,
+        incarnation: WorkerIncarnation,
+    ) -> bool {
+        self.lock().get(dispatch_id).is_some_and(|route| {
+            route
+                .worker
+                .as_ref()
+                .is_some_and(|(k, i)| k.as_ref() == Some(key) && *i == incarnation)
+        })
+    }
+
     /// The route of `dispatch_id`; it is consumed.
     pub fn take(&self, dispatch_id: &str) -> Option<Route> {
         self.lock().remove(dispatch_id)
     }
 
-    /// The routes of dispatches the given worker instance never answered.
-    pub fn take_bound_to(
-        &self,
-        key: Option<&WorkerKey>,
-        incarnation: WorkerIncarnation,
-    ) -> Vec<Route> {
-        let mut pending = self.lock();
-        let ids: Vec<String> = pending
-            .iter()
-            .filter(|(_, route)| {
-                route
-                    .worker
-                    .as_ref()
-                    .is_some_and(|(k, i)| k.as_ref() == key && *i == incarnation)
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.iter().filter_map(|id| pending.remove(id)).collect()
+    /// End the dispatches the given worker instance never answered, sending
+    /// each requester whose connection is still up its recorded failure.
+    pub fn end_worker(&self, key: Option<&WorkerKey>, incarnation: WorkerIncarnation) {
+        self.end_where(|k, i| k == key && i == incarnation);
+    }
+
+    /// End every dispatch handed to a worker, for when all workers are removed.
+    pub fn end_all_workers(&self) {
+        self.end_where(|_, _| true);
+    }
+
+    fn end_where(&self, ended: impl Fn(Option<&WorkerKey>, WorkerIncarnation) -> bool) {
+        let routes: Vec<Route> = {
+            let mut pending = self.lock();
+            let ids: Vec<String> = pending
+                .iter()
+                .filter(|(_, route)| {
+                    route
+                        .worker
+                        .as_ref()
+                        .is_some_and(|(k, i)| ended(k.as_ref(), *i))
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.iter().filter_map(|id| pending.remove(id)).collect()
+        };
+        for route in routes {
+            let _ = route.connection.send(route.worker_lost);
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Route>> {
@@ -118,12 +161,19 @@ mod tests {
         let (second, _second_rx) = unbounded_channel();
         let dispatch = routes.register("r1", &first, "lost".into()).unwrap();
         assert_ne!(dispatch, "r1");
-        assert!(routes.register("r1", &second, "lost".into()).is_none());
+        assert_eq!(
+            routes.register("r1", &second, "lost".into()),
+            Err(Duplicate::OtherConnection)
+        );
+        assert_eq!(
+            routes.register("r1", &first, "lost".into()),
+            Err(Duplicate::SameConnection)
+        );
         let route = routes.take(&dispatch).unwrap();
         assert_eq!(route.request_id, "r1");
         assert!(route.connection.same_channel(&first));
         assert!(routes.take(&dispatch).is_none());
-        assert!(routes.register("r1", &second, "lost".into()).is_some());
+        assert!(routes.register("r1", &second, "lost".into()).is_ok());
     }
 
     #[test]
@@ -142,16 +192,36 @@ mod tests {
     #[test]
     fn only_the_departed_worker_instance_ends_its_routes() {
         let routes = ReplyRoutes::default();
-        let (connection, _rx) = unbounded_channel();
-        let old_worker = routes.register("a", &connection, "lost".into()).unwrap();
-        let new_worker = routes.register("b", &connection, "lost".into()).unwrap();
-        let unsent = routes.register("c", &connection, "lost".into()).unwrap();
+        let (connection, mut rx) = unbounded_channel();
+        let old_worker = routes.register("a", &connection, "lost-a".into()).unwrap();
+        let new_worker = routes.register("b", &connection, "lost-b".into()).unwrap();
+        let unsent = routes.register("c", &connection, "lost-c".into()).unwrap();
         routes.bind_worker(&old_worker, None, WorkerIncarnation::for_test(1));
         routes.bind_worker(&new_worker, None, WorkerIncarnation::for_test(2));
-        let ended = routes.take_bound_to(None, WorkerIncarnation::for_test(1));
-        assert_eq!(ended.len(), 1);
-        assert_eq!(ended[0].request_id, "a");
-        assert!(routes.take(&new_worker).is_some());
+        routes.end_worker(None, WorkerIncarnation::for_test(1));
+        assert_eq!(rx.try_recv().unwrap(), "lost-a");
+        assert!(rx.try_recv().is_err());
+        routes.end_all_workers();
+        assert_eq!(rx.try_recv().unwrap(), "lost-b");
+        assert!(rx.try_recv().is_err());
         assert!(routes.take(&unsent).is_some());
+    }
+
+    #[test]
+    fn only_the_bound_resident_instance_may_answer() {
+        let routes = ReplyRoutes::default();
+        let (connection, _rx) = unbounded_channel();
+        let dispatch = routes.register("a", &connection, "lost".into()).unwrap();
+        let key = WorkerKey {
+            session: desk_ipc_protocol::message::SessionKey {
+                platform_session_id: "s".into(),
+                session_generation: 1,
+            },
+            desktop: desk_ipc_protocol::message::DesktopTarget::LinuxSession,
+        };
+        assert!(!routes.is_bound_to(&dispatch, &key, WorkerIncarnation::for_test(1)));
+        routes.bind_worker(&dispatch, Some(&key), WorkerIncarnation::for_test(1));
+        assert!(routes.is_bound_to(&dispatch, &key, WorkerIncarnation::for_test(1)));
+        assert!(!routes.is_bound_to(&dispatch, &key, WorkerIncarnation::for_test(2)));
     }
 }
