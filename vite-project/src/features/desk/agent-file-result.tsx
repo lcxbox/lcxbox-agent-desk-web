@@ -4,7 +4,7 @@ import { formatLocalTime } from '@/lib/local-time';
 import { Disclosure } from '@/components/ui/disclosure';
 import { useTranslation } from 'react-i18next';
 import { useRef, useState } from 'react';
-import { Download, Loader2 } from 'lucide-react';
+import { Download, FileSearch, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { TextFileChangeView, validTextEdits, type TextEditReview } from './ai-agent-file-confirmation';
 
@@ -70,7 +70,7 @@ export function parseTextFileChange(argumentsJson: string): TextFileChange | nul
     } catch { return null; }
 }
 
-export function AgentFileResult({ receipt, text, change, onExportBackup }: { receipt: FileReceipt; text: string; change?: TextFileChange | null; onExportBackup?: (id: string) => Promise<void> }) {
+export function AgentFileResult({ receipt, text, change, onExportBackup, onViewChanges }: { receipt: FileReceipt; text: string; change?: TextFileChange | null; onExportBackup?: (id: string) => Promise<void>; onViewChanges?: (id: string) => void }) {
     const { t } = useTranslation();
     const busyRef = useRef(false);
     const [exporting, setExporting] = useState(false);
@@ -95,10 +95,14 @@ export function AgentFileResult({ receipt, text, change, onExportBackup }: { rec
             {receipt.recovery && <div><dt>{t('pages.aiAgent.fileReceipt.recovery')}</dt><dd>{t('pages.aiAgent.fileReceipt.backupUntil', { time: formatLocalTime(new Date(receipt.recovery.expiresAt).toISOString()) })}</dd><p className="mt-1 text-xs text-muted-foreground">{t('pages.aiAgent.fileReceipt.recoveryHint')}</p>{receipt.recovery.cleanupPending && <p className="text-amber-700 dark:text-amber-300">{t('pages.aiAgent.fileReceipt.cleanupPending')}</p>}</div>}
             {!receipt.verified && <p className="text-amber-700 dark:text-amber-300">{t('pages.aiAgent.fileReceipt.unknownHint')}</p>}
         </dl>
-        {receipt.recovery && onExportBackup && <div className="mt-3 space-y-2">
-            <Button type="button" size="sm" variant="outline" disabled={exporting} onClick={() => void download()}>
-                {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}{t('pages.fileRecovery.export')}
-            </Button>
+        {receipt.recovery && (onExportBackup || onViewChanges) && <div className="mt-3 space-y-2">
+            <div className="flex flex-wrap gap-2">
+                {onViewChanges && <Button type="button" size="sm" variant="outline" onClick={() => onViewChanges(receipt.recovery!.id)}>
+                    <FileSearch className="size-4" />{t('pages.fileRecovery.viewChanges')}</Button>}
+                {onExportBackup && <Button type="button" size="sm" variant="outline" disabled={exporting} onClick={() => void download()}>
+                    {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}{t('pages.fileRecovery.export')}
+                </Button>}
+            </div>
             {exportFailed && <p role="alert" className="text-sm text-destructive">{t(`pages.fileRecovery.${exportFailed}`)}</p>}
         </div>}
         <Disclosure className="mt-3" title={<>{t('pages.aiAgent.commandReceipt.raw')}</>} summaryClassName="cursor-pointer text-xs"><AgentCodeBlock text={text} /></Disclosure>

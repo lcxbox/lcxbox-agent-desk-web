@@ -17,13 +17,15 @@ import { AgentContextNotices, noticeMessageId, type ContextSummarySourceNavigati
 
 /** Main and delegated sessions share presentation, never their input authority. */
 /** Memoized: typing in the composer re-renders the page, not the transcript. */
-export const AgentTranscript = memo(function AgentTranscript({ sessionId, messages, tools, running, evidence = [], notices = [], displayNameForTool, exportBackup, focus: requestedFocus, readOnly = false, revealSource }: {
+export const AgentTranscript = memo(function AgentTranscript({ sessionId, messages, tools, running, evidence = [], notices = [], displayNameForTool, exportBackup, viewChanges, focus: requestedFocus, readOnly = false, revealSource }: {
     focus?: AgentMessageFocus; readOnly?: boolean;
     /** Loads earlier history until a summarized source is present. */
     revealSource?: (messageId: string) => Promise<boolean>;
     sessionId?: string; messages: AiAgentMessage[]; tools: AiAgentToolActivity[]; running: boolean;
     evidence?: ComponentProps<typeof AgentImages>['evidence']; notices?: ContextNoticeDto[]; displayNameForTool?: (name: string) => string;
     exportBackup?: (id: string) => Promise<void>;
+    /** Opens a device backup record of this session. */
+    viewChanges?: (id: string) => void;
 }) {
     const { t } = useTranslation();
     // A summary source jump temporarily takes over the requested focus.
@@ -75,7 +77,7 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
                 displayName={displayNameForCall(message.toolCallId)} initialOpen={message.id === focusedId} /> : message.role === 'tool_result' ? <>
                 {message.permissionReason && <p className="mb-2 text-sm">{t('pages.aiAgent.permissionReasonLabel', { reason: message.permissionReason })}</p>}
                 {isHistoricalPermissionSkip(message.text) && <p className="mb-2 text-sm text-amber-700 dark:text-amber-300">{t('pages.aiAgent.historicalPermissionSkip')}</p>}
-                <AgentCommandResult text={message.text} tool={tools.find(tool => tool.callId === message.toolCallId)} onLocateCall={message.toolCallId ? () => { const target = document.getElementById(callElementId(message.toolCallId!)); target?.scrollIntoView({ block: 'center', behavior: 'smooth' }); target?.focus({ preventScroll: true }); } : undefined} onExportBackup={exportBackup} />
+                <AgentCommandResult text={message.text} tool={tools.find(tool => tool.callId === message.toolCallId)} onLocateCall={message.toolCallId ? () => { const target = document.getElementById(callElementId(message.toolCallId!)); target?.scrollIntoView({ block: 'center', behavior: 'smooth' }); target?.focus({ preventScroll: true }); } : undefined} onExportBackup={exportBackup} onViewChanges={viewChanges} />
                 <AgentResultAttachments sessionId={sessionId} text={message.text} />
             </> : message.role === 'assistant'
                 ? <><AgentReasoning text={message.reasoning} />{message.text && <MarkdownContent disableLinks agentSources={agentCitations(message)}>{message.text}</MarkdownContent>}

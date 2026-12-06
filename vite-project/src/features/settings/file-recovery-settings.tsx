@@ -1,17 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Archive, Download, Loader2, RefreshCw, Trash2 } from 'lucide-react';
+import { Archive, Download, FileSearch, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Disclosure } from '@/components/ui/disclosure';
 import { Input } from '@/components/ui/input';
-import { recoveryErrorKey, requireRecoveryZip } from '@/lib/file-recovery-error';
+import { recoveryErrorKey } from '@/lib/file-recovery-error';
+import { SecretText } from '@/components/secret-placeholder';
 import { formatLocalTime } from '@/lib/local-time';
 import { queryLocalFileRecovery, updateLocalFileRecoveryPolicy, retryLocalFileRecoveryCleanup, exportLocalFileRecovery, discardLocalFileRecovery, confirmLocalFileRecoveryClock, manageDeviceFileRecovery, exportDeviceFileRecovery } from '@/services/clients';
-import type { FileRecoveryPageDto, FileRecoveryCommand } from '@/services/types';
+import type { FileRecoveryPageDto, FileRecoveryCommand, FileRecoveryRecordDto } from '@/services/types';
 import { AgentBackupCleanup } from '@/features/desk/agent-backup-cleanup';
+import { FileRecoveryRecordDetail, localRecordRequests, remoteRecordRequests, saveRecoveryPackage } from './file-recovery-record';
+
+const KINDS = ['text_edit', 'text_delete', 'text_restore', 'command_snapshot', 'command_restore'];
+
+/** What a record changed: its command's first line, or its file name. */
+function RecordSubject({ record }: { record: FileRecoveryRecordDto }) {
+    const { t } = useTranslation();
+    const command = record.command?.split(/\r?\n/).find(line => line.trim());
+    return <p className="break-all text-sm font-medium">
+        {KINDS.includes(record.kind) && <span className="mr-2 font-normal text-muted-foreground">{t(`pages.fileRecovery.kind.${record.kind}`)}</span>}
+        {command ? <span className="font-mono text-xs" title={record.command ?? undefined}><SecretText text={command} /></span> : record.file_name}
+    </p>;
+}
 
 type RecoverySettingsProps = { target?: { connection: string; device_id?: string | null } };
 
@@ -46,6 +60,7 @@ function ScopedFileRecoverySettings({ target }: RecoverySettingsProps) {
     const [clockTime, setClockTime] = useState<number | null>(null);
     const [authority, setAuthority] = useState<string | undefined>();
     const [osUser, setOsUser] = useState<string | undefined>();
+    const [opened, setOpened] = useState<string | null>(null);
     // Pin the oldest pending item even when it is outside the current cursor page.
     const records = page ? (page.oldest_pending_record
         ? [page.oldest_pending_record, ...page.records.filter(record => record.recovery_id !== page.oldest_pending_record?.recovery_id)]
@@ -108,12 +123,13 @@ function ScopedFileRecoverySettings({ target }: RecoverySettingsProps) {
         const data = await current(() => target ? exportDeviceFileRecovery({ ...target, recovery_id: id,
             conversation_id: record.conversation_id, expected_authority: authority, expected_os_user: osUser }, { responseType: 'blob' })
             : exportLocalFileRecovery({ recovery_id: id }, { responseType: 'blob' }));
-        const zip = await current(() => requireRecoveryZip(data));
-        const url = URL.createObjectURL(zip);
-        const anchor = document.createElement('a');
-        anchor.href = url; anchor.download = 'file-recovery.zip'; anchor.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+        await current(() => saveRecoveryPackage(data));
     });
+    // The record stopped being available while its files were shown.
+    const closeRecord = (reason: string) => {
+        setOpened(null);
+        void run(async () => { await load(); setStatus(reason); });
+    };
     const discard = (id: string) => run(async () => {
         const record = records.find(row => row.recovery_id === id);
         if (!record) throw new Error('Missing backup');
@@ -163,20 +179,28 @@ function ScopedFileRecoverySettings({ target }: RecoverySettingsProps) {
                         <p className="text-sm text-muted-foreground">{t(page.next_cursor ? 'pages.fileRecovery.loadedMore' : 'pages.fileRecovery.loaded', { count: records.length })}</p>
                         {records.length === 0 && <p className="text-sm text-muted-foreground">{t('pages.fileRecovery.empty')}</p>}
                         {records.map((record) => <div key={record.recovery_id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3">
-                            <div className="min-w-0">{record.recovery_id === page.oldest_pending_record?.recovery_id && <p className="text-xs text-amber-700 dark:text-amber-300">{t('pages.fileRecovery.oldestPending', { time: formatLocalTime(new Date(record.created_at_unix_ms).toISOString()) })}</p>}<p className="break-all text-sm font-medium">{record.file_name}</p>
+                            <div className="min-w-0">{record.recovery_id === page.oldest_pending_record?.recovery_id && <p className="text-xs text-amber-700 dark:text-amber-300">{t('pages.fileRecovery.oldestPending', { time: formatLocalTime(new Date(record.created_at_unix_ms).toISOString()) })}</p>}<RecordSubject record={record} />
+                                <p className="text-xs text-muted-foreground">{record.conversation_title ? `${record.conversation_title} · ` : ''}{formatLocalTime(new Date(record.created_at_unix_ms).toISOString())}</p>
                                 <p className="text-xs text-muted-foreground">{record.change_state === 'outcome_unknown'
                                     ? t('pages.fileRecovery.unknownRetained')
                                     : record.change_state === 'snapshot_pending' ? t('pages.fileRecovery.snapshotPending')
                                     : t('pages.fileRecovery.until', { time: formatLocalTime(new Date(record.expires_at_unix_ms).toISOString()) })}</p>
                                 {(record.cleanup_pending || record.cleanup_reason) && <p className="text-xs text-amber-700 dark:text-amber-300">{t(['temporary_file_pending', 'storage_unavailable', 'quota_pending', 'quota_settlement_pending'].includes(record.cleanup_reason ?? '') ? `pages.fileRecovery.error.${record.cleanup_reason}` : 'pages.fileRecovery.pending')}</p>}
                             </div>
-                            <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={busy || !record.export_available} onClick={() => void download(record.recovery_id)}><Download className="size-4" />{t('pages.fileRecovery.export')}</Button>
+                            <div className="flex flex-wrap gap-2">{record.material_state === 'saved' && <Button size="sm" variant="outline" aria-expanded={opened === record.recovery_id}
+                                onClick={() => setOpened(opened === record.recovery_id ? null : record.recovery_id)}><FileSearch className="size-4" />{t('pages.fileRecovery.viewChanges')}</Button>}
+                                <Button size="sm" variant="outline" disabled={busy || !record.export_available} onClick={() => void download(record.recovery_id)}><Download className="size-4" />{t('pages.fileRecovery.export')}</Button>
                                 <Button size="sm" variant="outline" disabled={busy || !['succeeded', 'aborted', 'outcome_unknown'].includes(record.change_state)} onClick={() => setDiscardId(record.recovery_id)}><Trash2 className="size-4" />{t('pages.fileRecovery.discard')}</Button></div>
+                            {opened === record.recovery_id && <div className="basis-full border-t pt-3">
+                                <FileRecoveryRecordDetail onUnavailable={closeRecord} requests={target
+                                    ? remoteRecordRequests(target, record.conversation_id, record.recovery_id, { authority, osUser })
+                                    : localRecordRequests(record.recovery_id)} />
+                            </div>}
                         </div>)}
                         {page.next_cursor && <Button variant="outline" disabled={busy} onClick={() => void run(() => load(true))}>{t('pages.fileRecovery.more')}</Button>}
                     </div>
                 </>}
-                {status && <p role="status" className="text-sm">{t(`pages.fileRecovery.${status}`)}</p>}
+                {status && <p role="status" className="text-sm">{t(!target && status === 'error.unauthorized' ? 'pages.fileRecovery.localUnauthorized' : `pages.fileRecovery.${status}`)}</p>}
             </div>
         </Disclosure><div className="mt-4"><AgentBackupCleanup /></div></CardContent>
         <AlertDialog open={confirm} onOpenChange={setConfirm}><AlertDialogContent>
@@ -184,7 +208,7 @@ function ScopedFileRecoverySettings({ target }: RecoverySettingsProps) {
             <AlertDialogFooter><AlertDialogCancel>{t('pages.fileRecovery.cancel')}</AlertDialogCancel><AlertDialogAction onClick={() => void save()}>{t('pages.fileRecovery.save')}</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent></AlertDialog>
         <AlertDialog open={discardId !== null} onOpenChange={(open) => { if (!open) setDiscardId(null); }}><AlertDialogContent>
-            <AlertDialogHeader><AlertDialogTitle>{t('pages.fileRecovery.discardTitle')}</AlertDialogTitle><AlertDialogDescription>{t('pages.fileRecovery.discardBody', { name: records.find(record => record.recovery_id === discardId)?.file_name })}</AlertDialogDescription></AlertDialogHeader>
+            <AlertDialogHeader><AlertDialogTitle>{t('pages.fileRecovery.discardTitle')}</AlertDialogTitle><AlertDialogDescription>{t('pages.fileRecovery.discardBody', { name: (() => { const record = records.find(row => row.recovery_id === discardId); return record?.command || record?.file_name; })() })}</AlertDialogDescription></AlertDialogHeader>
             <AlertDialogFooter><AlertDialogCancel>{t('pages.fileRecovery.cancel')}</AlertDialogCancel><AlertDialogAction onClick={() => { if (discardId) void discard(discardId); }}>{t('pages.fileRecovery.discard')}</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent></AlertDialog>
         <AlertDialog open={clockTime !== null} onOpenChange={(open) => { if (!open) setClockTime(null); }}><AlertDialogContent>

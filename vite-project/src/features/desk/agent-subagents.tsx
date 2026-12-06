@@ -96,11 +96,13 @@ function AgentSubagentTask({ task, disabled, onCancel }: {
     </li>;
 }
 
-export function AgentSubagents({ agents, connected, canDecide, interactive, exportBackup, panel: externalPanel,
+export function AgentSubagents({ agents, connected, canDecide, interactive, exportBackup, viewChanges, panel: externalPanel,
     onPanelChange, deskId, sessionTargetId, capabilityList, onDeviceSettings, onApprovalSettings, focusPermissionId }: {
     agents: ReturnType<typeof useAiAgentSubagents>; connected: boolean; canDecide: boolean;
     interactive?: Omit<InteractiveCommandContext, 'runId'>;
     exportBackup?: (session: string, id: string) => Promise<void>;
+    /** Opens a device backup record of the child's durable session. */
+    viewChanges?: (session: string, id: string) => void;
     panel?: AgentSubagentPanel | null; onPanelChange?: (panel: AgentSubagentPanel | null) => void;
     deskId?: string; sessionTargetId?: string | null;
     capabilityList?: ReactNode;
@@ -188,7 +190,8 @@ export function AgentSubagents({ agents, connected, canDecide, interactive, expo
                             onClick={() => void agents.loadOlderMessages()}>{t('pages.aiAgent.loadEarlierMessages')}</Button>}
                         <AgentTranscript sessionId={child.sessionId} messages={agents.childMessages} tools={agents.childTools}
                             running={child.active} evidence={child.visualEvidence ?? []} notices={child.contextNotices ?? []}
-                            exportBackup={exportBackup && child.sessionId ? id => exportBackup(child.sessionId!, id) : undefined} />
+                            exportBackup={exportBackup && child.sessionId ? id => exportBackup(child.sessionId!, id) : undefined}
+                            viewChanges={viewChanges && child.sessionId ? id => viewChanges(child.sessionId!, id) : undefined} />
                         {question && child.sessionId && <AgentOwnerQuestion key={question.waitId} session={child.sessionId}
                             wait={question} refresh={agents.refresh} />}
                         {pendingDirectories.map(directory => <div key={`${child.sessionId}:${directory.requestId}`} data-agent-pending tabIndex={-1}>

@@ -15,7 +15,6 @@ import { AgentConversationHistory } from './agent-conversation-history';
 import { AgentQueuedMessages } from './agent-queued-messages';
 import { AgentCapabilityGrants } from './agent-capability-grants';
 import { AgentAttachments } from './agent-attachments';
-import { requireRecoveryZip } from '@/lib/file-recovery-error';
 import { AgentComposerInput } from './agent-composer-input';
 import { AgentObservationResult } from './agent-observation-result';
 import { useFollowLatest } from '@/hooks/use-follow-latest';
@@ -43,6 +42,7 @@ import { AgentFileScope, type AgentDirectoryOperation } from './agent-file-scope
 import { AgentConnectionIcon } from './agent-connection-icon';
 import { exportDeviceFileRecovery } from '@/services/clients';
 import { FileRecoverySettings } from '@/features/settings/file-recovery-settings';
+import { FileRecoveryRecordDetail, remoteRecordRequests, saveRecoveryPackage } from '@/features/settings/file-recovery-record';
 import { AgentPermissionRequest } from './agent-permission-request';
 import { AgentPermissionRecords, permissionIsAutomaticallyReviewed } from './agent-permission-records';
 import { AgentHistory } from './agent-history';
@@ -314,16 +314,20 @@ export function AiAgentWorkspace({
         if (!conversation || !connection) throw new Error('Backup target unavailable');
         const data = await exportDeviceFileRecovery({ connection: deskId, device_id: connection.device_id,
             conversation_id: conversation, recovery_id: id }, { responseType: 'blob' });
-        const zip = await requireRecoveryZip(data);
-        const url = URL.createObjectURL(zip);
-        const anchor = document.createElement('a');
-        anchor.href = url; anchor.download = 'file-recovery.zip'; anchor.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+        await saveRecoveryPackage(data);
     }, [recoveryConnection, deskId]);
     const exportBackup = useCallback(
         (id: string) => exportSessionBackup(chat.sessionId, id),
         [exportSessionBackup, chat.sessionId],
     );
+    // A backup record of this device's session (or a child's), shown beside
+    // the transcript; the personal multi-device workspace has no device page.
+    const [changesView, setChangesView] = useState<{ session: string; id: string } | null>(null);
+    const canViewChanges = !!deskId && !!recoveryConnection;
+    const viewSessionChanges = useCallback((session: string, id: string) => setChangesView({ session, id }), []);
+    const viewChanges = useCallback((id: string) => {
+        if (chat.sessionId) setChangesView({ session: chat.sessionId, id });
+    }, [chat.sessionId]);
     const exec = useConfirmExec({
         deskId,
         deviceId: stableDeviceId,
@@ -905,6 +909,7 @@ export function AiAgentWorkspace({
                         running={chat.running} evidence={chat.visualEvidence} notices={chat.contextNotices}
                         revealSource={chat.revealMessage}
                         displayNameForTool={displayNameForTool} exportBackup={exportBackup}
+                        viewChanges={canViewChanges ? viewChanges : undefined}
                         loading={chat.hydrating} hasMore={chat.hasMoreMessages} loadingOlder={chat.loadingOlderMessages}
                         onOlder={() => void chat.loadOlderMessages()}
                         before={<AgentDocumentPreviews previews={chat.documentPreviews} requestPage={chat.requestDocumentPreviewPage} />}>
@@ -1181,6 +1186,7 @@ export function AiAgentWorkspace({
                             loading={capabilities.loading} error={Boolean(capabilities.error)}
                             refreshDisabled={!agentEnabled || !isConnected} onRefresh={capabilities.refresh} />}
                         exportBackup={exportSessionBackup}
+                        viewChanges={canViewChanges ? viewSessionChanges : undefined}
                         canDecide={agentEnabled && featureProfile.permission_decision}
                         interactive={featureProfile.exec_pty ? { browserConnectionId: chat.browserConnectionId, deviceId: stableDeviceId } : undefined} />
                     </div>
@@ -1272,6 +1278,16 @@ export function AiAgentWorkspace({
                                 <><AgentAutomaticApproval chat={chat} enabled={agentEnabled} connected={isConnected} initializeEmpty={!personalScope} />
                                 {approvalAccess.allowed && <Button type="button" variant="outline" className="mt-3" onClick={() => { setApprovalSettingsOpen(false); if (subagents.selected) setSelectedChildPanel('permissions'); else setPermissionHistorySession(permissionHistoryKey); }}><ListTree className="mr-2 size-4"/>{t('approval.records')}</Button>}</>
                             )}
+                        </SheetContent>
+                    </Sheet>
+                    <Sheet open={changesView !== null} onOpenChange={open => { if (!open) setChangesView(null); }}>
+                        <SheetContent className="w-full overflow-y-auto sm:max-w-2xl">
+                            <SheetHeader><SheetTitle>{t('pages.fileRecovery.viewChanges')}</SheetTitle></SheetHeader>
+                            {changesView && recoveryConnection && <div className="mt-4">
+                                <FileRecoveryRecordDetail key={`${changesView.session}:${changesView.id}`}
+                                    requests={remoteRecordRequests({ connection: deskId, device_id: recoveryConnection.device_id },
+                                        changesView.session, changesView.id)} />
+                            </div>}
                         </SheetContent>
                     </Sheet>
                     <Sheet open={deviceSettingsOpen} onOpenChange={setDeviceSettingsOpen}>

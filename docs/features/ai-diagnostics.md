@@ -375,6 +375,8 @@ The approval card lists the snapshot folders, the excluded names, the limits and
 
 After the command ends, including after a timeout or cancellation, its result lists the files added, modified and deleted under those folders and marks which ones are protected, meaning they can be restored. The list contains every change in those folders while the command ran, including changes made by other programs or by you. A process that detaches from the command and writes after the final scan is not included. A long list is shortened and marked as truncated; only listed files can be restored.
 
+When the final scan finds no change at all in the snapshot folders, the device keeps no snapshot: the result shows that no files changed, and backup management has no record of the command. When the list has files or is truncated, the command result on the Web device session page offers **View changes**, which opens the snapshot's [backup record details](#file-backup-record-details).
+
 | Content | Snapshot treatment |
 |---|---|
 | UTF-8 text files up to 16 MiB | Checked and protected |
@@ -921,7 +923,27 @@ AI inspects controls before choosing background clicks and prefers supported sem
 
 Text updates and deletions still check authorization, target identity and the complete content version before execution, and save a backup first; backup failure prevents the mutation. A successful filesystem commit is not followed by a file readback. Later external writes or reference-registration failures do not reclassify the completed action as failed. Query the file again if a later operation needs a missing reference; do not repeat the successful update.
 
-Backups made before text updates, deletions and restores live in the controlled device’s private recovery store, linked to their conversation and operation. They no longer remain as long-lived hidden directories beside the original file and are not automatically added to AI context. The File backups entry in a file operation record lists that conversation’s backups and exports recovery packages. Device backup management lists records the current user may access.
+Backups made before text updates, deletions and restores live in the controlled device’s private recovery store, linked to their conversation and operation. They no longer remain as long-lived hidden directories beside the original file and are not automatically added to AI context. The File backups entry in a file operation record exports that operation's recovery package; on the Web device session page, **View changes** also opens the record's details (subagent receipts included). Device backup management lists records the current user may access. Receipts in a personal multi-device conversation do not offer **View changes**; open the device's session page or backup management instead.
+
+#### Backup record details {#file-backup-record-details}
+
+Each record in the backup list shows its source (command, text edit, text deletion, text restore or command change restore), the command or file name and when it was made; remote management also shows the conversation title. **View changes** expands the record's files, grouped by snapshot folder, with the folder's path on the device and each file's relative path:
+
+- Completed text operations and command snapshots show whether each file was added, modified or deleted, and whether it is protected. For a protected text file, **Show diff** shows the line-by-line difference between the previous and the new version; a change of line endings (LF and CRLF) or of the final newline also shows as a difference, with the line ending marked. When the changed part exceeds 64 KiB or 2,048 lines on either side, or the diff is too large, only "The diff is too large to show here" appears, and the previous version can be exported.
+- A command change restore lists only the files it involved; the restore receipt has each file's result.
+- Operations whose outcome is unknown, unfinished or aborted can only export the previous version. While an operation is still running, its files cannot be listed; refresh later.
+- A file whose previous version is saved can be exported on its own (**Export previous version**). Added files have no previous version. Binary files, files over 16 MiB and files recorded only by digest because capacity ran out have no diff.
+- Command snapshots with an unknown outcome, text operations and command change restores show no folder paths; folder paths may also be left out when a record has so many files that it nears the storage limit.
+
+Files and diffs are returned only to the device owner, and the device must be online. Once the conversation is deleted, or the record is discarded, expired or cleaned up, they are no longer returned; open details close and the list refreshes. Managed secrets are handled differently in the three kinds of content:
+
+| Content | Managed secrets |
+|---|---|
+| Command | Saved from the plan before execution, with managed secrets shown as `<secret:REF>`; literals written into the command appear as written. At most 1 KiB is kept, and it is deleted when the record is cleaned up |
+| File diff | The file text on the device; if a command wrote a managed secret's real value into a file in a snapshot folder, the diff shows that value |
+| Folder path | The original path on the device |
+
+On the controlled computer, the settings page opened on localhost shows all backups of the system user running the device service, including records from before the central credential changed, with the same files and diffs; it shows no conversation titles. It opens only when the browser making the request runs as that same system user; other system users see a no-access message. When the device runs as a Windows system service, each system user sees only their own backups, while retention and capacity apply to the whole device. On Linux and macOS, the local page is unavailable when the device runs as a system service. Some macOS browsers may fail the identity check; use another browser or remote backup management.
 
 The list shows the number of loaded backup records and indicates when more pages are available. This is not a device-wide total; access scope and pagination still apply.
 

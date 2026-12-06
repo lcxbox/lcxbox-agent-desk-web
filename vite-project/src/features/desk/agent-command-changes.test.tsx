@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
     byteLimitLabel, CommandFileChangesView, CommandRestoreConfirmationCard, CommandSnapshotNotice, commandRestoreApprovalBlocked,
@@ -100,7 +100,7 @@ describe('command file change report', () => {
             roots: [{ kind: 'cwd', label: '/work/repo' }, { kind: 'grant', label: 'dir-req-1' }],
             changes: [{ path: 'src/a.rs', root: 0, kind: 'modified', protected: true }, { path: 'img.png', root: 0, kind: 'added', protected: false },
                 { path: 'old.txt', root: 1, kind: 'deleted', protected: true }],
-            truncated: true,
+            truncated: true, recoveryId: sha('a'),
         });
         expect(parseFileChanges(skipped)?.skipReason).toBe('protected_root');
     });
@@ -146,8 +146,30 @@ describe('command file change report', () => {
     });
 
     it('reports no changes when a taken snapshot found none', () => {
-        render(<CommandFileChangesView value={parseFileChanges({ ...taken, changes: [], truncated: false })!} />);
+        const view = vi.fn();
+        render(<CommandFileChangesView value={parseFileChanges({ ...taken, changes: [], truncated: false })!} onViewChanges={view} />);
         expect(screen.getByTestId('command-file-changes').textContent).toContain('commandChanges.none');
+        // The device keeps no record of it.
+        expect(screen.queryByRole('button', { name: 'pages.fileRecovery.viewChanges' })).not.toBeInTheDocument();
+    });
+
+    it('opens the backup record of a listed or truncated change report', () => {
+        const view = vi.fn();
+        const { unmount } = render(<CommandFileChangesView value={parseFileChanges(taken)!} onViewChanges={view} />);
+        fireEvent.click(screen.getByRole('button', { name: 'pages.fileRecovery.viewChanges' }));
+        expect(view).toHaveBeenCalledExactlyOnceWith(sha('a'));
+        unmount();
+        // Empty but truncated: the list is incomplete, not empty.
+        render(<CommandFileChangesView value={parseFileChanges({ ...taken, changes: [], truncated: true })!} onViewChanges={view} />);
+        const report = screen.getByTestId('command-file-changes').textContent;
+        expect(report).toContain('commandChanges.truncated');
+        expect(report).not.toContain('commandChanges.none');
+        expect(screen.getByRole('button', { name: 'pages.fileRecovery.viewChanges' })).toBeInTheDocument();
+    });
+
+    it('offers no backup record outside a device session page', () => {
+        render(<AgentCommandResult text={exec(taken)} />);
+        expect(screen.queryByRole('button', { name: 'pages.fileRecovery.viewChanges' })).not.toBeInTheDocument();
     });
 });
 

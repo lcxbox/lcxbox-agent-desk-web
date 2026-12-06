@@ -191,6 +191,7 @@ export type { UpdateDeviceCodeSettingsMutationKey } from "./deviceCodeSettingsCo
 export type { OpenExecPtyCarrierQueryKey } from "./execPTYController/useOpenExecPtyCarrier.ts";
 export type { OpenExecPtyCarrierSuspenseQueryKey } from "./execPTYController/useOpenExecPtyCarrierSuspense.ts";
 export type { ConfirmLocalFileRecoveryClockMutationKey } from "./fileRecoveryController/useConfirmLocalFileRecoveryClock.ts";
+export type { DiffLocalFileRecoveryEntryMutationKey } from "./fileRecoveryController/useDiffLocalFileRecoveryEntry.ts";
 export type { DiscardLocalFileRecoveryMutationKey } from "./fileRecoveryController/useDiscardLocalFileRecovery.ts";
 export type { ExportDeviceFileRecoveryMutationKey } from "./fileRecoveryController/useExportDeviceFileRecovery.ts";
 export type { ExportLocalFileRecoveryMutationKey } from "./fileRecoveryController/useExportLocalFileRecovery.ts";
@@ -198,6 +199,7 @@ export type { ListFileRecoveryCleanupQueryKey } from "./fileRecoveryController/u
 export type { ListFileRecoveryCleanupSuspenseQueryKey } from "./fileRecoveryController/useListFileRecoveryCleanupSuspense.ts";
 export type { ManageDeviceFileRecoveryMutationKey } from "./fileRecoveryController/useManageDeviceFileRecovery.ts";
 export type { QueryLocalFileRecoveryMutationKey } from "./fileRecoveryController/useQueryLocalFileRecovery.ts";
+export type { QueryLocalFileRecoveryEntriesMutationKey } from "./fileRecoveryController/useQueryLocalFileRecoveryEntries.ts";
 export type { RetryFileRecoveryCleanupMutationKey } from "./fileRecoveryController/useRetryFileRecoveryCleanup.ts";
 export type { RetryLocalFileRecoveryCleanupMutationKey } from "./fileRecoveryController/useRetryLocalFileRecoveryCleanup.ts";
 export type { UpdateLocalFileRecoveryPolicyMutationKey } from "./fileRecoveryController/useUpdateLocalFileRecoveryPolicy.ts";
@@ -905,6 +907,9 @@ export { useOpenExecPtyCarrierSuspense } from "./execPTYController/useOpenExecPt
 export { confirmLocalFileRecoveryClockMutationKey } from "./fileRecoveryController/useConfirmLocalFileRecoveryClock.ts";
 export { confirmLocalFileRecoveryClockMutationOptions } from "./fileRecoveryController/useConfirmLocalFileRecoveryClock.ts";
 export { useConfirmLocalFileRecoveryClock } from "./fileRecoveryController/useConfirmLocalFileRecoveryClock.ts";
+export { diffLocalFileRecoveryEntryMutationKey } from "./fileRecoveryController/useDiffLocalFileRecoveryEntry.ts";
+export { diffLocalFileRecoveryEntryMutationOptions } from "./fileRecoveryController/useDiffLocalFileRecoveryEntry.ts";
+export { useDiffLocalFileRecoveryEntry } from "./fileRecoveryController/useDiffLocalFileRecoveryEntry.ts";
 export { discardLocalFileRecoveryMutationKey } from "./fileRecoveryController/useDiscardLocalFileRecovery.ts";
 export { discardLocalFileRecoveryMutationOptions } from "./fileRecoveryController/useDiscardLocalFileRecovery.ts";
 export { useDiscardLocalFileRecovery } from "./fileRecoveryController/useDiscardLocalFileRecovery.ts";
@@ -926,6 +931,9 @@ export { useManageDeviceFileRecovery } from "./fileRecoveryController/useManageD
 export { queryLocalFileRecoveryMutationKey } from "./fileRecoveryController/useQueryLocalFileRecovery.ts";
 export { queryLocalFileRecoveryMutationOptions } from "./fileRecoveryController/useQueryLocalFileRecovery.ts";
 export { useQueryLocalFileRecovery } from "./fileRecoveryController/useQueryLocalFileRecovery.ts";
+export { queryLocalFileRecoveryEntriesMutationKey } from "./fileRecoveryController/useQueryLocalFileRecoveryEntries.ts";
+export { queryLocalFileRecoveryEntriesMutationOptions } from "./fileRecoveryController/useQueryLocalFileRecoveryEntries.ts";
+export { useQueryLocalFileRecoveryEntries } from "./fileRecoveryController/useQueryLocalFileRecoveryEntries.ts";
 export { retryFileRecoveryCleanupMutationKey } from "./fileRecoveryController/useRetryFileRecoveryCleanup.ts";
 export { retryFileRecoveryCleanupMutationOptions } from "./fileRecoveryController/useRetryFileRecoveryCleanup.ts";
 export { useRetryFileRecoveryCleanup } from "./fileRecoveryController/useRetryFileRecoveryCleanup.ts";

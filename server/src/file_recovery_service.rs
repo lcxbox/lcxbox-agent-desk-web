@@ -17,16 +17,18 @@ pub(crate) fn use_service_quota_ledger() {
     SERVICE_LEDGER.store(true, std::sync::atomic::Ordering::Release);
 }
 
+/// Whether this process is the system ServiceDaemon.
+pub(crate) fn runs_as_service() -> bool {
+    SERVICE_LEDGER.load(std::sync::atomic::Ordering::Acquire)
+}
+
 /// The device quota ledger of this process's mode. The ServiceDaemon and a
 /// daemon running as the user keep separate ledgers, so switching modes never
 /// needs one identity to open a private directory the other one owns.
 pub(crate) fn open_device_quota(
     data_root: &Path,
 ) -> io::Result<desk_file_recovery::quota::DeviceQuota> {
-    open_device_quota_for(
-        data_root,
-        SERVICE_LEDGER.load(std::sync::atomic::Ordering::Acquire),
-    )
+    open_device_quota_for(data_root, runs_as_service())
 }
 
 fn open_device_quota_for(
@@ -479,42 +481,169 @@ fn execute_locked(
             let page = vault
                 .query_entries(scope, conversation_id, recovery_id, u64::from(*offset), now)
                 .map_err(storage_failure)?;
-            Ok(FileRecoveryOutcome::Entries {
-                page: FileRecoveryEntryPageDto {
-                    entries: page
-                        .entries
+            let page = entry_page(page, u64::from(*offset));
+            vault
+                .ensure_unexpired(recovery_id, delivery_now())
+                .map_err(storage_failure)?;
+            Ok(FileRecoveryOutcome::Entries { page })
+        }
+        FileRecoveryCommand::DiffEntry {
+            recovery_id,
+            conversation_id,
+            entry,
+        } => {
+            let versions = vault
+                .entry_versions(scope, conversation_id, recovery_id, u64::from(*entry), now)
+                .map_err(storage_failure)?;
+            let diff = entry_diff(versions);
+            vault
+                .ensure_unexpired(recovery_id, delivery_now())
+                .map_err(storage_failure)?;
+            Ok(FileRecoveryOutcome::EntryDiff { diff })
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The delivery time `delivery_now` reports on this test thread.
+    static DELIVERY_NOW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Set the delivery time `delivery_now` reports on this test thread.
+#[cfg(test)]
+pub(crate) fn set_delivery_now(now: Option<u64>) {
+    DELIVERY_NOW.with(|cell| cell.set(now));
+}
+
+/// A fresh clock reading taken after entries or a diff were computed under
+/// the vault lock; their record must still be unexpired at this time.
+pub(crate) fn delivery_now() -> u64 {
+    #[cfg(test)]
+    if let Some(now) = DELIVERY_NOW.with(std::cell::Cell::get) {
+        return now;
+    }
+    jiff::Timestamp::now().as_millisecond().max(1) as u64
+}
+
+fn change_kind(kind: desk_file_recovery::ChangeKind) -> FileRecoveryChangeKind {
+    match kind {
+        desk_file_recovery::ChangeKind::Added => FileRecoveryChangeKind::Added,
+        desk_file_recovery::ChangeKind::Modified => FileRecoveryChangeKind::Modified,
+        desk_file_recovery::ChangeKind::Deleted => FileRecoveryChangeKind::Deleted,
+    }
+}
+
+fn encoded_len(value: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+/// Project entries read from `offset` under the vault lock into one page of
+/// at most `MAX_ENTRY_PAGE_BYTES` encoded bytes (at least one entry). Only
+/// the roots this page's entries use carry their path.
+pub(crate) fn entry_page(
+    page: desk_file_recovery::EntriesPage,
+    offset: u64,
+) -> FileRecoveryEntryPageDto {
+    let mut dto = FileRecoveryEntryPageDto {
+        entries: Vec::with_capacity(page.entries.len()),
+        // The longest value the final cursor can take.
+        next_offset: Some(u32::MAX),
+        root_paths: vec![None; page.root_paths.len()],
+        record_state: change_state(page.record_state).into(),
+    };
+    let mut used = encoded_len(&dto);
+    for entry in page.entries {
+        let entry = FileRecoveryEntryDto {
+            entry: u32::try_from(entry.index).unwrap_or(u32::MAX),
+            root: entry.root,
+            path: entry.rel_path,
+            change: entry.change.map(change_kind),
+            protected: entry.protected,
+            size_bytes: entry.size,
+            diff_available: entry.diff_available,
+            export_available: entry.export_available,
+        };
+        let root = entry.root as usize;
+        let path = page
+            .root_paths
+            .get(root)
+            .and_then(Option::as_ref)
+            .filter(|_| dto.root_paths[root].is_none());
+        // A separator before every entry but the first; a newly set path
+        // replaces its `null`.
+        let size = encoded_len(&entry)
+            + usize::from(!dto.entries.is_empty())
+            + path.map_or(0, |path| encoded_len(path) - "null".len());
+        if !dto.entries.is_empty() && used + size > MAX_ENTRY_PAGE_BYTES {
+            break;
+        }
+        used += size;
+        if let Some(path) = path {
+            dto.root_paths[root] = Some(path.clone());
+        }
+        dto.entries.push(entry);
+    }
+    let next = offset + dto.entries.len() as u64;
+    dto.next_offset = (next < page.total).then(|| u32::try_from(next).unwrap_or(u32::MAX));
+    dto
+}
+
+/// The complete diff of one entry, or `too_large` when it exceeds the
+/// comparison bounds or `MAX_ENTRY_DIFF_BYTES` encoded together with its
+/// entry fields. Computed under the vault lock that read both versions.
+pub(crate) fn entry_diff(versions: desk_file_recovery::EntryVersions) -> FileRecoveryEntryDiffDto {
+    let desk_file_recovery::EntryVersions {
+        index,
+        root,
+        rel_path,
+        change,
+        before,
+        after,
+    } = versions;
+    use desk_utils::line_diff::{DiffOp, LineEnding, bounded_text_diff};
+    let mut dto = FileRecoveryEntryDiffDto {
+        entry: u32::try_from(index).unwrap_or(u32::MAX),
+        root,
+        path: rel_path,
+        change: change_kind(change),
+        result: FileRecoveryDiffResult::Hunks { hunks: Vec::new() },
+    };
+    dto.result = match bounded_text_diff(
+        before.as_deref(),
+        after.as_deref(),
+        encoded_len(&dto),
+        MAX_ENTRY_DIFF_BYTES,
+    ) {
+        Ok(hunks) => FileRecoveryDiffResult::Hunks {
+            hunks: hunks
+                .into_iter()
+                .map(|hunk| FileRecoveryDiffHunk {
+                    old_start: hunk.old_start,
+                    new_start: hunk.new_start,
+                    lines: hunk
+                        .lines
                         .into_iter()
-                        .map(|entry| FileRecoveryEntryDto {
-                            entry: u32::try_from(entry.index).unwrap_or(u32::MAX),
-                            root: entry.root,
-                            path: entry.rel_path,
-                            change: entry.change.map(|kind| match kind {
-                                desk_file_recovery::ChangeKind::Added => {
-                                    FileRecoveryChangeKind::Added
-                                }
-                                desk_file_recovery::ChangeKind::Modified => {
-                                    FileRecoveryChangeKind::Modified
-                                }
-                                desk_file_recovery::ChangeKind::Deleted => {
-                                    FileRecoveryChangeKind::Deleted
-                                }
-                            }),
-                            protected: entry.protected,
-                            size_bytes: entry.size,
-                            diff_available: entry.diff_available,
-                            export_available: entry.export_available,
+                        .map(|line| FileRecoveryDiffLine {
+                            op: match line.op {
+                                DiffOp::Context => FileRecoveryDiffOp::Context,
+                                DiffOp::Add => FileRecoveryDiffOp::Add,
+                                DiffOp::Remove => FileRecoveryDiffOp::Remove,
+                            },
+                            text: line.text.to_owned(),
+                            ending: match line.ending {
+                                LineEnding::Lf => FileRecoveryLineEnding::Lf,
+                                LineEnding::Crlf => FileRecoveryLineEnding::Crlf,
+                                LineEnding::None => FileRecoveryLineEnding::None,
+                            },
                         })
                         .collect(),
-                    next_offset: page
-                        .next_offset
-                        .map(|next| u32::try_from(next).unwrap_or(u32::MAX)),
-                    root_paths: page.root_paths,
-                    record_state: change_state(page.record_state).into(),
-                },
-            })
-        }
-        FileRecoveryCommand::DiffEntry { .. } => Err(FileRecoveryFailure::Unsupported),
-    }
+                })
+                .collect(),
+        },
+        Err(_) => FileRecoveryDiffResult::TooLarge,
+    };
+    dto
 }
 
 #[cfg(test)]
@@ -1122,6 +1251,440 @@ mod tests {
             export(&mut v, &s, "conversation", &saved.id, 0, now + 4),
             Err(FileRecoveryFailure::MaterialUnavailable)
         ));
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod entry_tests {
+    use super::test_support::{backup, prepare};
+    use super::*;
+    use desk_file_recovery::{BackupRequest, EntriesPage, EntryInput, EntrySummary};
+
+    fn scope() -> Scope {
+        Scope {
+            authority: "a".repeat(64),
+            device: "device".into(),
+            os_user: "501".into(),
+            owner: "1".into(),
+        }
+    }
+    fn now() -> u64 {
+        jiff::Timestamp::now().as_millisecond().max(1) as u64
+    }
+    /// A succeeded text edit of `notes.txt` from `before` to `after`.
+    fn edit(
+        v: &mut LockedVault,
+        scope: &Scope,
+        operation: &str,
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+    ) -> Record {
+        let epoch = v.execution_epoch();
+        let record = v
+            .backup(
+                BackupRequest {
+                    scope: scope.clone(),
+                    conversation: "conversation",
+                    operation,
+                    generation: "generation",
+                    kind: RecordKind::TextEdit,
+                    directory_identity: "1:2",
+                    entries: vec![EntryInput {
+                        rel_path: "notes.txt",
+                        before,
+                        after,
+                        metadata: Some(b"{}"),
+                    }],
+                    transaction: None,
+                    now_ms: now(),
+                },
+                epoch,
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        v.transition(scope, &record.id, ChangeState::CommitIntent)
+            .unwrap();
+        v.finish(scope, &record.id, ChangeState::Succeeded).unwrap();
+        v.record(scope, &record.id).unwrap().clone()
+    }
+    fn entries(
+        v: &mut LockedVault,
+        scope: &Scope,
+        id: &str,
+        now: u64,
+    ) -> Result<FileRecoveryEntryPageDto, FileRecoveryFailure> {
+        match execute_locked(
+            v,
+            scope,
+            &FileRecoveryCommand::QueryEntries {
+                recovery_id: id.into(),
+                conversation_id: "conversation".into(),
+                offset: 0,
+            },
+            now,
+        )? {
+            FileRecoveryOutcome::Entries { page } => Ok(page),
+            _ => panic!("entries expected"),
+        }
+    }
+    fn diff(
+        v: &mut LockedVault,
+        scope: &Scope,
+        id: &str,
+        now: u64,
+    ) -> Result<FileRecoveryEntryDiffDto, FileRecoveryFailure> {
+        match execute_locked(
+            v,
+            scope,
+            &FileRecoveryCommand::DiffEntry {
+                recovery_id: id.into(),
+                conversation_id: "conversation".into(),
+                entry: 0,
+            },
+            now,
+        )? {
+            FileRecoveryOutcome::EntryDiff { diff } => Ok(diff),
+            _ => panic!("entry diff expected"),
+        }
+    }
+    fn hunks(
+        diff: &FileRecoveryEntryDiffDto,
+    ) -> Vec<(FileRecoveryDiffOp, &str, FileRecoveryLineEnding)> {
+        let FileRecoveryDiffResult::Hunks { hunks } = &diff.result else {
+            panic!("hunks expected")
+        };
+        hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .map(|line| (line.op, line.text.as_str(), line.ending))
+            .collect()
+    }
+
+    /// A path of `len` bytes made of characters JSON doubles when escaping.
+    fn quoted(prefix: &str, len: usize) -> String {
+        format!("{prefix}{}", "\"".repeat(len - prefix.len()))
+    }
+    fn summary(index: u64, root: u32) -> EntrySummary {
+        EntrySummary {
+            index,
+            root,
+            rel_path: quoted(&format!("{index:03}"), 4096),
+            change: Some(desk_file_recovery::ChangeKind::Modified),
+            protected: true,
+            size: Some(u64::MAX),
+            diff_available: true,
+            export_available: true,
+        }
+    }
+    /// The largest page a vault read can give: 100 entries with 4096-byte
+    /// quoted paths across 32 roots with 4096-byte quoted paths.
+    fn largest_read(offset: u64) -> EntriesPage {
+        EntriesPage {
+            total: offset + 250,
+            entries: (0..100)
+                .map(|i| summary(offset + i, (i % 32) as u32))
+                .collect(),
+            next_offset: Some(offset + 100),
+            record_state: ChangeState::Completed,
+            root_paths: (0..32)
+                .map(|root| Some(quoted(&format!("/{root:02}"), 4096)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn entry_pages_end_before_the_entry_that_exceeds_the_encoded_bound() {
+        let read = largest_read(100);
+        let page = entry_page(read.clone(), 100);
+        let encoded = serde_json::to_vec(&page).unwrap().len();
+        assert!(encoded <= MAX_ENTRY_PAGE_BYTES, "{encoded}");
+        let returned = page.entries.len();
+        assert!((1..100).contains(&returned));
+        assert_eq!(page.next_offset, Some(100 + returned as u32));
+        assert_eq!(page.record_state, "succeeded");
+        for (root, path) in page.root_paths.iter().enumerate() {
+            let used = page.entries.iter().any(|entry| entry.root == root as u32);
+            assert_eq!(
+                path.as_ref(),
+                used.then(|| read.root_paths[root].as_ref().unwrap())
+            );
+        }
+        // One more entry, with the path of its root, is over the bound.
+        let next = &read.entries[returned];
+        let mut longer = page.clone();
+        longer.entries.push(FileRecoveryEntryDto {
+            entry: next.index as u32,
+            root: next.root,
+            path: next.rel_path.clone(),
+            change: Some(FileRecoveryChangeKind::Modified),
+            protected: true,
+            size_bytes: next.size,
+            diff_available: true,
+            export_available: true,
+        });
+        longer.root_paths[next.root as usize] = read.root_paths[next.root as usize].clone();
+        assert!(serde_json::to_vec(&longer).unwrap().len() > MAX_ENTRY_PAGE_BYTES);
+
+        // The full device reply in its signaling envelope fits one frame.
+        let reply = FileRecoveryReply {
+            authority: "a".repeat(64),
+            os_user: "S-1-5-21-0000000000-0000000000-0000000000-1000".into(),
+            outcome: FileRecoveryOutcome::Entries { page },
+        };
+        let frame = desk_signal_facade::model::signal::SignalingModel::new(
+            &uuid::Uuid::new_v4().to_string(),
+            desk_signal_facade::model::signal::SignalingType::FileRecoveryManaged,
+            None,
+            Some(uuid::Uuid::new_v4().to_string()),
+            Some(serde_json::to_value(&reply).unwrap()),
+            None,
+        );
+        let frame = serde_json::to_string(&frame).unwrap();
+        assert!(frame.len() < desk_agent_protocol::remote_tool::SIGNALING_FRAME_LIMIT);
+    }
+
+    #[test]
+    fn later_pages_carry_only_the_root_paths_they_use() {
+        let read = |offset: u64, root: u32| EntriesPage {
+            total: 2,
+            entries: vec![EntrySummary {
+                rel_path: format!("file-{offset}"),
+                ..summary(offset, root)
+            }],
+            next_offset: None,
+            record_state: ChangeState::Completed,
+            root_paths: vec![Some("/a".into()), Some("/b".into()), None],
+        };
+        let first = entry_page(read(0, 0), 0);
+        assert_eq!(first.next_offset, Some(1));
+        assert_eq!(first.root_paths, [Some("/a".into()), None, None]);
+        let second = entry_page(read(1, 1), 1);
+        assert_eq!(second.next_offset, None);
+        assert_eq!(second.root_paths, [None, Some("/b".into()), None]);
+        // A root without a stored path, or a record without paths.
+        let third = entry_page(read(1, 2), 1);
+        assert_eq!(third.root_paths, [None, None, None]);
+        let bare = entry_page(
+            EntriesPage {
+                root_paths: Vec::new(),
+                ..read(0, 1)
+            },
+            0,
+        );
+        assert!(bare.root_paths.is_empty());
+        assert_eq!(bare.entries.len(), 1);
+    }
+
+    #[test]
+    fn entry_diffs_are_complete_or_too_large_and_fit_one_frame() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = desk_file_recovery::Vault::open(root.path()).unwrap();
+        let mut v = vault.lock().unwrap();
+        let s = scope();
+        let at = now();
+        let modified = edit(&mut v, &s, "edit", Some(b"a\nb\nc\n"), Some(b"a\nB\nc\n"));
+        let page = entries(&mut v, &s, &modified.id, at).unwrap();
+        assert_eq!(
+            page.entries[0].change,
+            Some(FileRecoveryChangeKind::Modified)
+        );
+        assert!(page.entries[0].diff_available);
+        let shown = diff(&mut v, &s, &modified.id, at).unwrap();
+        assert_eq!(
+            (shown.entry, shown.root, shown.path.as_str()),
+            (0, 0, "notes.txt")
+        );
+        let FileRecoveryDiffResult::Hunks { hunks: ref all } = shown.result else {
+            panic!("hunks expected")
+        };
+        assert_eq!((all.len(), all[0].old_start, all[0].new_start), (1, 1, 1));
+        use FileRecoveryDiffOp::{Add, Context, Remove};
+        use FileRecoveryLineEnding::{Crlf, Lf};
+        assert_eq!(
+            hunks(&shown),
+            [
+                (Context, "a", Lf),
+                (Remove, "b", Lf),
+                (Add, "B", Lf),
+                (Context, "c", Lf)
+            ]
+        );
+        // A deletion removes every line.
+        let deleted = backup(&mut v, &s, "conversation", "delete", b"one\ntwo\n");
+        let shown = diff(&mut v, &s, &deleted.id, at).unwrap();
+        assert_eq!(shown.change, FileRecoveryChangeKind::Deleted);
+        assert_eq!(hunks(&shown), [(Remove, "one", Lf), (Remove, "two", Lf)]);
+        // Only the line ending changed.
+        let endings = edit(&mut v, &s, "endings", Some(b"x\n"), Some(b"x\r\n"));
+        assert_eq!(
+            hunks(&diff(&mut v, &s, &endings.id, at).unwrap()),
+            [(Remove, "x", Lf), (Add, "x", Crlf)]
+        );
+        // A changed region above the comparison bound is too large; its
+        // previous version can still be exported.
+        let big_before = "x".repeat(70 * 1024);
+        let big = edit(&mut v, &s, "big", Some(big_before.as_bytes()), Some(b"y"));
+        assert_eq!(
+            diff(&mut v, &s, &big.id, at).unwrap().result,
+            FileRecoveryDiffResult::TooLarge
+        );
+        assert!(entries(&mut v, &s, &big.id, at).unwrap().entries[0].export_available);
+        // A diff close to its byte bound, with escaped text and the longest
+        // path, fits one signaling frame with its envelope.
+        let line = "\"\\\u{1}".repeat(30);
+        let before: String = (0..350).map(|i| format!("{line}{i}\n")).collect();
+        let near = edit(&mut v, &s, "near", Some(before.as_bytes()), Some(b""));
+        let mut shown = diff(&mut v, &s, &near.id, at).unwrap();
+        let encoded = serde_json::to_vec(&shown).unwrap().len();
+        assert!(
+            matches!(shown.result, FileRecoveryDiffResult::Hunks { .. })
+                && encoded > MAX_ENTRY_DIFF_BYTES * 3 / 4
+                && encoded <= MAX_ENTRY_DIFF_BYTES,
+            "{encoded}"
+        );
+        shown.path = quoted("dir/", 4096);
+        let frame = desk_signal_facade::model::signal::SignalingModel::new(
+            &uuid::Uuid::new_v4().to_string(),
+            desk_signal_facade::model::signal::SignalingType::FileRecoveryManaged,
+            None,
+            Some(uuid::Uuid::new_v4().to_string()),
+            Some(
+                serde_json::to_value(FileRecoveryReply {
+                    authority: "a".repeat(64),
+                    os_user: "501".into(),
+                    outcome: FileRecoveryOutcome::EntryDiff { diff: shown },
+                })
+                .unwrap(),
+            ),
+            None,
+        );
+        assert!(
+            serde_json::to_string(&frame).unwrap().len()
+                < desk_agent_protocol::remote_tool::SIGNALING_FRAME_LIMIT
+        );
+    }
+
+    #[test]
+    fn a_record_that_expires_while_it_is_read_is_not_delivered() {
+        let root = tempfile::tempdir().unwrap();
+        let vault = desk_file_recovery::Vault::open(root.path()).unwrap();
+        let mut v = vault.lock().unwrap();
+        let s = scope();
+        let record = edit(&mut v, &s, "edit", Some(b"secret-marker\n"), Some(b"b\n"));
+        let at = record.created_at_ms + 1;
+        // Read before the deadline, delivered at it.
+        set_delivery_now(Some(record.expires_at_ms));
+        let page = entries(&mut v, &s, &record.id, at);
+        let shown = diff(&mut v, &s, &record.id, at);
+        set_delivery_now(None);
+        assert!(matches!(page, Err(FileRecoveryFailure::MaterialExpired)));
+        assert!(matches!(shown, Err(FileRecoveryFailure::MaterialExpired)));
+        assert!(entries(&mut v, &s, &record.id, at).is_ok());
+        assert!(diff(&mut v, &s, &record.id, at).is_ok());
+        // An unknown outcome keeps its material past the deadline.
+        let unknown = prepare(&mut v, &s, "conversation", "unknown", b"before", at);
+        v.transition(&s, &unknown.id, ChangeState::CommitIntent)
+            .unwrap();
+        v.recover_interrupted(at).unwrap();
+        set_delivery_now(Some(unknown.expires_at_ms + 1));
+        let page = entries(&mut v, &s, &unknown.id, at);
+        set_delivery_now(None);
+        let page = page.unwrap();
+        assert_eq!(page.record_state, "outcome_unknown");
+        assert!(page.entries[0].export_available && page.entries[0].change.is_none());
+    }
+
+    #[test]
+    fn another_credential_domain_is_only_visible_locally() {
+        let root = tempfile::tempdir().unwrap();
+        let s = scope();
+        let other = Scope {
+            authority: "b".repeat(64),
+            ..scope()
+        };
+        let (record, at) = {
+            let vault = desk_file_recovery::Vault::open(root.path()).unwrap();
+            let mut v = vault.lock().unwrap();
+            let record = edit(&mut v, &other, "edit", Some(b"a\n"), Some(b"b\n"));
+            let at = record.created_at_ms + 1;
+            let FileRecoveryOutcome::Page { page } = execute_locked(
+                &mut v,
+                &s,
+                &FileRecoveryCommand::Query {
+                    conversation_id: None,
+                    after: None,
+                },
+                at,
+            )
+            .unwrap() else {
+                panic!("page expected")
+            };
+            assert!(page.records.is_empty());
+            assert!(matches!(
+                entries(&mut v, &s, &record.id, at),
+                Err(FileRecoveryFailure::MaterialUnavailable)
+            ));
+            assert!(matches!(
+                diff(&mut v, &s, &record.id, at),
+                Err(FileRecoveryFailure::MaterialUnavailable)
+            ));
+            (record, at)
+        };
+        let _ = at;
+        let quota = || open_device_quota(root.path())?.lock();
+        use desk_ipc_protocol::local_file_recovery::{
+            LocalFileRecoveryCommand as Command, LocalFileRecoveryOutcome as Outcome,
+        };
+        let Outcome::Entries(page) = local::execute(
+            root.path(),
+            quota,
+            Command::QueryEntries {
+                recovery_id: record.id.clone(),
+                offset: 0,
+            },
+        )
+        .unwrap() else {
+            panic!("entries expected")
+        };
+        assert_eq!(page.entries[0].path, "notes.txt");
+        let Outcome::EntryDiff(shown) = local::execute(
+            root.path(),
+            quota,
+            Command::DiffEntry {
+                recovery_id: record.id.clone(),
+                entry: 0,
+            },
+        )
+        .unwrap() else {
+            panic!("diff expected")
+        };
+        assert_eq!(
+            hunks(&shown),
+            [
+                (FileRecoveryDiffOp::Remove, "a", FileRecoveryLineEnding::Lf),
+                (FileRecoveryDiffOp::Add, "b", FileRecoveryLineEnding::Lf)
+            ]
+        );
+        // The local view rechecks the deadline at delivery as well.
+        set_delivery_now(Some(u64::MAX / 2));
+        let late = [
+            Command::QueryEntries {
+                recovery_id: record.id.clone(),
+                offset: 0,
+            },
+            Command::DiffEntry {
+                recovery_id: record.id.clone(),
+                entry: 0,
+            },
+        ]
+        .map(|command| local::execute(root.path(), quota, command).map(|_| ()));
+        set_delivery_now(None);
+        for result in late {
+            assert_eq!(
+                storage_failure(result.unwrap_err()),
+                FileRecoveryFailure::MaterialExpired
+            );
+        }
     }
 }
 

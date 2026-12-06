@@ -84,11 +84,21 @@ pub(crate) fn execute<Q: LocalQuota>(
             entry,
             offset,
         } => export(vault, &recovery_id, entry, offset).map(LocalFileRecoveryOutcome::ExportChunk),
-        LocalFileRecoveryCommand::QueryEntries { .. }
-        | LocalFileRecoveryCommand::DiffEntry { .. } => Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "local recovery entries are not served yet",
-        )),
+        LocalFileRecoveryCommand::QueryEntries {
+            recovery_id,
+            offset,
+        } => {
+            let page = vault.local_entries(&recovery_id, u64::from(offset), now_ms())?;
+            let page = crate::file_recovery_service::entry_page(page, u64::from(offset));
+            vault.ensure_unexpired(&recovery_id, crate::file_recovery_service::delivery_now())?;
+            Ok(LocalFileRecoveryOutcome::Entries(page))
+        }
+        LocalFileRecoveryCommand::DiffEntry { recovery_id, entry } => {
+            let versions = vault.local_entry_versions(&recovery_id, u64::from(entry), now_ms())?;
+            let diff = crate::file_recovery_service::entry_diff(versions);
+            vault.ensure_unexpired(&recovery_id, crate::file_recovery_service::delivery_now())?;
+            Ok(LocalFileRecoveryOutcome::EntryDiff(diff))
+        }
     })
 }
 

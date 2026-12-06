@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, FileSearch } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { formatLocalTime } from '@/lib/local-time';
 
 /** Tool that puts back the files a command changed under its snapshot roots. */
@@ -47,6 +48,8 @@ export type FileChanges = {
     roots: { kind: RootKind; label: string }[];
     changes: { path: string; root: number; kind: ChangeKind; protected: boolean }[];
     truncated: boolean;
+    /** The device backup record of a taken snapshot; it is kept only when files changed. */
+    recoveryId: string | null;
 };
 
 export type CommandRestoreReceipt = {
@@ -112,7 +115,7 @@ export function parseFileChanges(value: unknown): FileChanges | null {
     if (skipReason === null ? roots.length === 0 || !sha256(value.recovery_id)
         : value.recovery_id != null || roots.length > 0 || changes.length > 0 || value.truncated) return null;
     return { skipReason, startedAt: value.started_at_unix_ms as number, finishedAt: value.finished_at_unix_ms as number,
-        roots, changes, truncated: value.truncated };
+        roots, changes, truncated: value.truncated, recoveryId: skipReason === null ? value.recovery_id as string : null };
 }
 
 /** Device receipt of a `restore_command_changes` call. */
@@ -174,8 +177,12 @@ export function CommandSnapshotNotice({ value }: { value: SnapshotNotice }) {
 const rootLabel = (t: TFunction, root: FileChanges['roots'][number]) =>
     t(`pages.aiAgent.commandChanges.root.${root.kind}`, { value: root.label });
 
-/** What a command (or a restore) changed: grouped by root, or the reason nothing is protected. */
-export function CommandFileChangesView({ value }: { value: FileChanges }) {
+/**
+ * What a command (or a restore) changed: grouped by root, or the reason
+ * nothing is protected. `onViewChanges` opens the device backup record of a
+ * snapshot that changed files.
+ */
+export function CommandFileChangesView({ value, onViewChanges }: { value: FileChanges; onViewChanges?: (recoveryId: string) => void }) {
     const { t } = useTranslation();
     if (value.skipReason !== null) {
         return <div data-testid="command-file-changes" className="space-y-1">
@@ -188,7 +195,7 @@ export function CommandFileChangesView({ value }: { value: FileChanges }) {
     return <div data-testid="command-file-changes" className="space-y-2">
         <p className="font-medium">{t('pages.aiAgent.commandChanges.title')}</p>
         <p className="text-muted-foreground">{t('pages.aiAgent.commandChanges.window', { start: localTime(value.startedAt), end: localTime(value.finishedAt) })}</p>
-        {groups.length === 0 && <p>{t('pages.aiAgent.commandChanges.none')}</p>}
+        {groups.length === 0 && !value.truncated && <p>{t('pages.aiAgent.commandChanges.none')}</p>}
         {groups.map(({ root, changes }, index) => <div key={index} className="space-y-1">
             <p className="break-all font-mono text-xs">{rootLabel(t, root)}</p>
             <ul className="max-h-72 space-y-0.5 overflow-auto">
@@ -201,6 +208,8 @@ export function CommandFileChangesView({ value }: { value: FileChanges }) {
             </ul>
         </div>)}
         {value.truncated && <p className="text-amber-700 dark:text-amber-300">{t('pages.aiAgent.commandChanges.truncated')}</p>}
+        {onViewChanges && value.recoveryId && (groups.length > 0 || value.truncated) && <Button type="button" size="sm" variant="outline"
+            onClick={() => onViewChanges(value.recoveryId!)}><FileSearch className="size-4" />{t('pages.fileRecovery.viewChanges')}</Button>}
         <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
             {(['otherPrograms', 'excluded', 'detached'] as const).map(note => <li key={note}>{t(`pages.aiAgent.commandChanges.note.${note}`)}</li>)}
         </ul>

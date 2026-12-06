@@ -73,6 +73,18 @@ it("shows a subagent's tasks with results and cancels only unfinished ones", () 
     expect(screen.getByText('Original output a')).toBeVisible();
 });
 
+it("opens a child's backup record under the child's durable session", () => {
+    const agents = agentsFor(summary('a'));
+    const receipt = { result: 'verified', output: { kind: 'text_file_mutation', value: { operation: 'delete', original_file_name: 'notes.txt',
+        original_size_bytes: 3, original_sha256: 'a'.repeat(64), recovery: { recovery_id: 'b'.repeat(64), created_at_unix_ms: 1,
+            expires_at_unix_ms: 1000, cleanup_pending: false }, verified: true, updated_file: null } } };
+    agents.childMessages = [{ id: 'receipt', role: 'tool_result', text: JSON.stringify(receipt) }];
+    const viewChanges = vi.fn();
+    render(<AgentSubagents agents={agents} connected canDecide viewChanges={viewChanges} />);
+    fireEvent.click(screen.getByRole('button', { name: tMock('pages.fileRecovery.viewChanges') }));
+    expect(viewChanges).toHaveBeenCalledExactlyOnceWith('child-a', 'b'.repeat(64));
+});
+
 it('deletes a subagent only after confirmation', async () => {
     const agents = agentsFor(summary('a'));
     render(<AgentSubagents agents={agents} connected canDecide />);
