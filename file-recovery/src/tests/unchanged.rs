@@ -592,7 +592,7 @@ fn runs_that_cannot_tell_their_outcome_keep_their_records() {
     use std::os::unix::fs::PermissionsExt;
     let pending = begin(&vault, &executor, &root, "c", "unreadable");
     let id = pending.record_id().to_owned();
-    fs::set_permissions(tree.dir.path(), fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(tree.dir.path(), fs::Permissions::from_mode(0o000)).unwrap();
     let finished = vault.finish_snapshot(pending, 2002, no_quota);
     fs::set_permissions(tree.dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(finished.is_err());

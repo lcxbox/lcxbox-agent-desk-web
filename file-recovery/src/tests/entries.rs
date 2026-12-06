@@ -47,11 +47,20 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
         .any(|window| window == needle.as_bytes())
 }
 
+// Name, operation, content before and after, expected change.
+type TextCase = (
+    &'static str,
+    RecordKind,
+    Option<&'static [u8]>,
+    Option<&'static [u8]>,
+    ChangeKind,
+);
+
 #[test]
 fn settled_text_operations_report_their_change_and_diff() {
     let (_root, vault) = fixture();
     let mut v = vault.lock().unwrap();
-    let cases: [(&str, RecordKind, Option<&[u8]>, Option<&[u8]>, ChangeKind); 5] = [
+    let cases: [TextCase; 5] = [
         (
             "edit",
             RecordKind::TextEdit,
