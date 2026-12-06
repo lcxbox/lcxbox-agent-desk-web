@@ -160,6 +160,8 @@ pub(crate) fn configured() -> bool {
 }
 
 pub(crate) fn current_excel_document_hash() -> Option<String> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     let Ok(config) = BridgeConfig::load() else {
         return None;
     };
@@ -190,6 +192,8 @@ pub(crate) fn inspect_excel_selection(
     max_objects: u32,
     max_bytes: u32,
 ) -> Result<ExcelSelectionObservation, AgentError> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     if max_objects == 0 || max_objects as usize > MAX_EXCEL_CELLS {
         return Err(invalid("Excel selection max_objects must be within 1..=16"));
     }
@@ -263,15 +267,7 @@ pub(crate) fn inspect_excel_selection(
             match completion.result {
                 CompletionResult::Verified { value } => break value,
                 CompletionResult::Failed { error } => {
-                    return Err(match error.code.as_str() {
-                        "selection_too_large" => {
-                            invalid("the Excel selection is too large; select at most 16 cells")
-                        }
-                        "office_inspection_failed" => {
-                            transport("the Excel task pane could not inspect the current selection")
-                        }
-                        _ => transport("the Office bridge returned an unknown failure code"),
-                    });
+                    return Err(failure_error(&error.code));
                 }
             }
         }
@@ -290,6 +286,24 @@ pub(crate) fn inspect_excel_selection(
         column_count: raw.column_count,
         cells,
     })
+}
+
+/// Map a failure code the task pane completed an inspection with.
+fn failure_error(code: &str) -> AgentError {
+    match code {
+        "selection_too_large" => {
+            invalid("the Excel selection is too large; select at most 16 cells")
+        }
+        "office_inspection_failed" => {
+            transport("the Excel task pane could not inspect the current selection")
+        }
+        // The task pane saw another workbook than the paired one and revoked
+        // the pairing without reading the selection.
+        "document_changed" => unavailable(
+            "the paired Excel workbook changed; open the add-in task pane in the workbook to read and pair it again",
+        ),
+        _ => transport("the Office bridge returned an unknown failure code"),
+    }
 }
 
 fn bridge_agent(config: &BridgeConfig) -> Result<ureq::Agent, AgentError> {
@@ -532,6 +546,21 @@ mod tests {
         };
         assert!(validate_shape(&raw, 1).is_err());
         assert!(validate_shape(&raw, 2).is_ok());
+    }
+
+    #[test]
+    fn a_changed_workbook_asks_to_pair_again_and_unknown_codes_stay_transport_errors() {
+        let changed = failure_error("document_changed");
+        assert_eq!(changed.kind, AgentErrorKind::SessionUnavailable);
+        assert!(changed.message.contains("pair it again"));
+        assert_eq!(
+            failure_error("selection_too_large").kind,
+            AgentErrorKind::InvalidInput
+        );
+        assert_eq!(
+            failure_error("something_else").kind,
+            AgentErrorKind::TransportError
+        );
     }
 
     #[test]

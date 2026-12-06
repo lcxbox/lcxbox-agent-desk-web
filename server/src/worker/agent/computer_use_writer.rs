@@ -14,7 +14,7 @@ use desk_agent_protocol::{AgentError, AgentErrorKind};
 
 #[path = "computer_use_writer_scope.rs"]
 mod scope;
-pub(crate) use scope::scope_for_action;
+pub(crate) use scope::{InputMonitorNeed, plan_input_monitor_need, scope_for_action};
 #[path = "computer_use_writer_task.rs"]
 mod task;
 #[cfg(target_os = "linux")]

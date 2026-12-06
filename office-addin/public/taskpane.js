@@ -24,6 +24,17 @@ function officeIdentity() {
     };
 }
 
+// The workbook URL is read only when the user pairs and around each read the
+// paired session asked for, never while the pane is idle.
+function pairedDocumentUnchanged() {
+    try {
+        return Office.context.host === pairedIdentity.host &&
+            (Office.context.document.url ?? '') === pairedIdentity.documentUrl;
+    } catch {
+        return false;
+    }
+}
+
 async function readBody(response) {
     const body = await response.json();
     if (!response.ok) throw new Error(body.error ?? `bridge_http_${response.status}`);
@@ -126,6 +137,11 @@ async function complete(action, result) {
     await readBody(response);
 }
 
+async function failDocumentChanged(action) {
+    await complete(action, { status: 'Failed', error: { code: 'document_changed' } });
+    await disconnect('Document changed; pairing was revoked.');
+}
+
 function inspectionFailure(error) {
     const code = typeof error?.message === 'string' && error.message.startsWith('selection_too_large:')
         ? 'selection_too_large'
@@ -147,8 +163,16 @@ async function poll() {
                 continue;
             }
             const action = validateAction(await readBody(response));
+            if (!pairedDocumentUnchanged()) {
+                await failDocumentChanged(action);
+                return;
+            }
             try {
                 const result = await inspectExcelSelection();
+                if (!pairedDocumentUnchanged()) {
+                    await failDocumentChanged(action);
+                    return;
+                }
                 await complete(action, { status: 'Verified', value: result });
                 show({ paired: true, lastInspection: { address: result.address, cells: result.rowCount * result.columnCount } });
             } catch (error) {
@@ -167,18 +191,7 @@ async function poll() {
 }
 
 Office.onReady(() => {
-    show(officeIdentity());
+    show({ host: Office.context.host, platform: Office.context.platform });
     pairButton.addEventListener('click', () => pair().catch((error) => show({ error: error.message })));
     stopButton.addEventListener('click', () => void disconnect('Local session revoked.'));
-    setInterval(() => {
-        if (!session || !pairedIdentity) return;
-        try {
-            const current = officeIdentity();
-            if (current.host !== pairedIdentity.host || current.documentUrl !== pairedIdentity.documentUrl) {
-                void disconnect('Document changed; pairing was revoked.');
-            }
-        } catch {
-            void disconnect('Office identity became unavailable; pairing was revoked.');
-        }
-    }, 1000);
 });

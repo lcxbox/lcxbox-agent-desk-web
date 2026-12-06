@@ -75,10 +75,12 @@ impl ComputerUseSettings {
     }
 
     /// Whether this platform's input-ownership monitor (a global input hook)
-    /// must run: only while an interactive Computer Use capability that
-    /// depends on it is on. Generic UI and raw input need it to be ready;
+    /// may run: only while an interactive Computer Use capability that
+    /// depends on it is on. It then runs only inside the input windows that
+    /// approved reads and actions open. Generic UI and raw input require it;
     /// Office, iWork, browser and Outlook writers yield to local input through
-    /// it. Application launch and the file workspace do not need it.
+    /// it when it can start. Application launch and the file workspace do not
+    /// use it.
     #[must_use]
     pub const fn input_monitor_wanted(&self) -> bool {
         self.enabled
@@ -478,7 +480,7 @@ mod tests {
 
     #[test]
     fn the_input_monitor_runs_only_for_interactive_capabilities() {
-        // Generic UI is on by default, so a new device runs the monitor.
+        // Generic UI is on by default, so a new device allows the monitor.
         let mut settings = ComputerUseSettings::default();
         assert!(settings.input_monitor_wanted());
         settings.enabled = false;
