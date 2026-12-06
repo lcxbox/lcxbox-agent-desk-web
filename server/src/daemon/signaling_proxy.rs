@@ -59,18 +59,17 @@ async fn next_retired_worker(
     }
 }
 
-fn emit_typed_signaling<T: serde::Serialize>(
-    outbound_tx: &broadcast::Sender<String>,
+fn typed_signaling_text<T: serde::Serialize>(
     request_id: &str,
     signaling_type: SignalingType,
     to_connection_id: Option<String>,
     payload: &T,
-) {
+) -> Option<String> {
     let value = match serde_json::to_value(payload) {
         Ok(value) => value,
         Err(error) => {
             warn!("[SignalingProxy] Failed to serialise {signaling_type:?} payload: {error}");
-            return;
+            return None;
         }
     };
     let frame = SignalingModel::new(
@@ -81,19 +80,30 @@ fn emit_typed_signaling<T: serde::Serialize>(
         Some(value),
         None,
     );
-    match serde_json::to_string(&frame) {
-        Ok(text) => {
-            if outbound_tx.send(text).is_err()
-                && signaling_type == SignalingType::ComputerUseReadinessUpdated
-            {
-                warn!(
-                    "[SignalingProxy] Readiness report dropped: no signaling subscribers, request_id={request_id}"
-                );
-            }
-        }
-        Err(error) => {
+    serde_json::to_string(&frame)
+        .inspect_err(|error| {
             warn!("[SignalingProxy] Failed to serialise {signaling_type:?} frame: {error}");
-        }
+        })
+        .ok()
+}
+
+fn emit_typed_signaling<T: serde::Serialize>(
+    outbound_tx: &broadcast::Sender<String>,
+    request_id: &str,
+    signaling_type: SignalingType,
+    to_connection_id: Option<String>,
+    payload: &T,
+) {
+    let Some(text) = typed_signaling_text(request_id, signaling_type, to_connection_id, payload)
+    else {
+        return;
+    };
+    if outbound_tx.send(text).is_err()
+        && signaling_type == SignalingType::ComputerUseReadinessUpdated
+    {
+        warn!(
+            "[SignalingProxy] Readiness report dropped: no signaling subscribers, request_id={request_id}"
+        );
     }
 }
 
@@ -281,6 +291,7 @@ pub async fn run_signaling_proxy(
         exec_ledger: exec_ledger.clone(),
         exec_capacity: Arc::new(crate::daemon::exec_capacity::ExecCapacity::new()),
         exec_output_reads: Default::default(),
+        reply_routes: Default::default(),
         connection_tx: None,
         pc_registry: pc_registry.clone(),
         admission_origin: crate::daemon::pc_manager::AdmissionOrigin::Local,
@@ -1671,15 +1682,7 @@ pub async fn run_signaling_proxy(
             // A session worker's central read (ServiceDaemon): the result is
             // already redacted and encoded, so only chunking remains.
             WorkerToService::RemoteReadCompleted(payload) => {
-                let result = match payload.result {
-                    desk_ipc_protocol::message::RemoteReadResult::Output(bytes) => Ok(bytes),
-                    desk_ipc_protocol::message::RemoteReadResult::Error(error) => Err(error),
-                };
-                signaling_router::send_remote_read_result(
-                    &outbound_tx,
-                    &payload.request_id,
-                    result,
-                );
+                requester_replies::relay_remote_read_completed(&router_ctx, payload);
             }
             // AI exec result: rebuild the outbound `SignalingType::ExecutionCompleted`
             // as a notification-style frame (`response_state = None`) carrying
@@ -1851,13 +1854,7 @@ pub async fn run_signaling_proxy(
                 let _ = reply;
             }
             WorkerToService::FileRecoveryManaged(payload) => {
-                emit_typed_signaling(
-                    &outbound_tx,
-                    &payload.request_id,
-                    SignalingType::FileRecoveryManaged,
-                    payload.connection_id,
-                    &payload.reply,
-                );
+                requester_replies::relay_file_recovery_managed(&router_ctx, payload);
             }
             WorkerToService::ComputerActionStarted(payload) => {
                 emit_typed_signaling(
@@ -1969,6 +1966,8 @@ mod resident_output;
 use responses::*;
 
 mod exec_completion;
+
+mod requester_replies;
 
 mod connection_policy;
 use connection_policy::*;

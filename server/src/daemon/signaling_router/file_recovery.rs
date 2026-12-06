@@ -35,6 +35,12 @@ pub(super) async fn handle(ctx: &RouterContext, model: &SignalingModel) -> Resul
             return Ok(());
         }
     };
+    // The reply carries backup records and file text owed to this connection's
+    // central alone; the worker's answer is routed back to it.
+    if !ctx.route_worker_reply(&model.request_id) {
+        reject(FileRecoveryFailure::InvalidRequest);
+        return Ok(());
+    }
     let payload = desk_ipc_protocol::message::FileRecoveryRequestPayload {
         request_id: model.request_id.clone(),
         connection_id: None,
@@ -49,6 +55,7 @@ pub(super) async fn handle(ctx: &RouterContext, model: &SignalingModel) -> Resul
         .await
         .is_err()
     {
+        ctx.reply_routes.take(&model.request_id);
         reject(FileRecoveryFailure::WorkerUnavailable);
     }
     Ok(())
@@ -71,6 +78,6 @@ fn reply_failure(ctx: &RouterContext, model: &SignalingModel, reason: FileRecove
         Some(&reply),
     ) && let Ok(text) = serde_json::to_string(&frame)
     {
-        let _ = ctx.outbound_tx.send(text);
+        ctx.reply_to_requester(text);
     }
 }

@@ -572,6 +572,31 @@ pub struct RouterContext {
     /// than to the broadcast `outbound_tx`; it dies with the connection.
     /// `None` outside a connection.
     pub connection_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    /// The connection each worker-answered central request arrived on, so the
+    /// worker's reply returns to that connection alone. One per host.
+    pub reply_routes: Arc<crate::daemon::reply_routes::ReplyRoutes>,
+}
+
+impl RouterContext {
+    /// Send a reply to the upstream connection the current request arrived on,
+    /// and to no other upstream.
+    pub(crate) fn reply_to_requester(&self, text: String) {
+        match self.connection_tx.as_ref() {
+            Some(connection) => {
+                let _ = connection.send(text);
+            }
+            None => log::warn!("[router] dropping a reply to a request outside a connection"),
+        }
+    }
+
+    /// Route the worker's later reply to `request_id` back to the connection
+    /// the current request arrived on. False when another live request holds
+    /// the id or the request is outside a connection; nothing is then routed.
+    pub(crate) fn route_worker_reply(&self, request_id: &str) -> bool {
+        self.connection_tx
+            .as_ref()
+            .is_some_and(|connection| self.reply_routes.register(request_id, connection))
+    }
 }
 
 async fn current_exec_pty_capabilities(
