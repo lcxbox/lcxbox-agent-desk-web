@@ -91,6 +91,7 @@ mod download;
 mod download_directory;
 mod lifecycle;
 mod metrics;
+mod preview;
 mod upload;
 
 use metrics::*;
@@ -230,7 +231,7 @@ struct DispatcherInner {
     /// Downloads whose streaming loop is running and can therefore still act on
     /// a cancel. Registered by `serve_download` and released by it on the way
     /// out, whichever way it leaves.
-    live_downloads: HashSet<TransferKey>,
+    live_downloads: HashMap<TransferKey, tokio::task::AbortHandle>,
     /// Cancels a running download loop has not picked up yet.
     ///
     /// Bounded by [`DispatcherInner::live_downloads`]: only a download that is
@@ -239,6 +240,7 @@ struct DispatcherInner {
     /// and nothing to collect it — and a peer chooses the ids it cancels, so
     /// "anything else" is as much as it cares to send.
     cancelled_transfers: HashSet<TransferKey>,
+    previews: HashMap<String, preview::OpenRead>,
     active_connections: HashSet<String>,
     /// Per-connection cached `allow_file_transfer` decision. Mirrors the
     /// per-DC permission cache from the legacy
@@ -257,8 +259,9 @@ impl DispatcherInner {
         Self {
             upload_states: HashMap::new(),
             upload_destinations: HashSet::new(),
-            live_downloads: HashSet::new(),
+            live_downloads: HashMap::new(),
             cancelled_transfers: HashSet::new(),
+            previews: HashMap::new(),
             active_connections: HashSet::new(),
             permission_cache: HashMap::new(),
             activities: HashSet::new(),
@@ -273,7 +276,7 @@ impl DispatcherInner {
     /// else — an upload, a transfer that already ended, an id that named
     /// nothing — is recorded nowhere rather than kept forever.
     fn cancel_download(&mut self, key: &TransferKey) {
-        if self.live_downloads.contains(key) {
+        if self.live_downloads.contains_key(key) {
             self.cancelled_transfers.insert(key.clone());
         }
     }
@@ -348,6 +351,13 @@ pub struct FileTransferDispatcher {
 /// abort of every transfer on that PC.
 fn transfer_id_of(msg: &FileTransferMessage) -> Option<&str> {
     match msg {
+        FileTransferMessage::CloseFileTransfers => None,
+        FileTransferMessage::OpenFileRead(m) => Some(&m.transfer_id),
+        FileTransferMessage::FileReadOpened(m) => Some(&m.transfer_id),
+        FileTransferMessage::ReadFileRange(m) => Some(&m.transfer_id),
+        FileTransferMessage::CloseFileRead(m)
+        | FileTransferMessage::FileReadClosed(m)
+        | FileTransferMessage::FileReadStateChanged(m) => Some(&m.transfer_id),
         FileTransferMessage::DownloadRequest(m) => Some(&m.transfer_id),
         FileTransferMessage::DownloadResponse(m) => Some(&m.transfer_id),
         FileTransferMessage::UploadRequest(m) => Some(&m.transfer_id),

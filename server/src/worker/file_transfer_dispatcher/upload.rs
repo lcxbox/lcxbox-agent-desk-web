@@ -84,7 +84,7 @@ impl FileTransferDispatcher {
                     let mut inner = self.inner.lock().await;
                     let known = inner.upload_states.contains_key(&key)
                         || inner.pending_requests.contains_key(&key)
-                        || inner.live_downloads.contains(&key);
+                        || inner.live_downloads.contains_key(&key);
                     inner.cancel_download(&key);
                     (known, inner.take_upload(&key))
                 };

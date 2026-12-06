@@ -6,7 +6,7 @@ use desk_ipc_protocol::message::{
     ClipboardPayload, FileTransferPayload, InputPayload, OpaqueConnectionPayload, ServiceToWorker,
 };
 use desk_signal_facade::model::signal::SignalingState;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use webrtc::data_channel::RTCDataChannel;
 use webrtc::peer_connection::RTCPeerConnection;
 
@@ -166,6 +166,25 @@ pub(super) async fn route_is_permitted(
     }
 }
 
+/// Serialize retirement with inbound file frames on the same worker lane.
+async fn end_file_channel(manager: &WorkerManager, connection: &str) {
+    let frame = FileTransferPayload {
+        connection_id: connection.to_owned(),
+        data: serde_json::to_vec(
+            &crate::model::file_transfer::FileTransferMessage::CloseFileTransfers,
+        )
+        .expect("unit command serializes"),
+        is_text: true,
+        transfer_id: None,
+    };
+    if let Err(error) = manager
+        .send_file_to_connection_worker(connection, frame)
+        .await
+    {
+        log::debug!("File lane already closed for {connection}: {error}");
+    }
+}
+
 /// Shared output slots populated when browser channels arrive.
 pub struct BrowserChannelSlots {
     pub cursor: Arc<RwLock<Option<Arc<RTCDataChannel>>>>,
@@ -205,7 +224,9 @@ pub fn register_data_channel_router(
         file_transfer: file_transfer_data_channel,
         frame_stats,
     } = slots;
+    let file_input = Arc::new(Mutex::new(None));
     pc.on_data_channel(Box::new(move |dc: Arc<RTCDataChannel>| {
+        let file_input = file_input.clone();
         let label = dc.label().to_owned();
         let dc_id = dc.id();
         let connection_id = connection_id.clone();
@@ -280,8 +301,34 @@ pub fn register_data_channel_router(
                 // browser→host writes still flow as ClipboardWrite IPC.
             }
             if route == DcRoute::FileTransfer {
-                let mut slot = file_transfer_data_channel.write().await;
-                *slot = Some(Arc::clone(&dc));
+                let token = Arc::as_ptr(&dc) as usize;
+                let mut current = file_input.lock().await;
+                if current.replace(token).is_some() {
+                    file_transfer_data_channel.write().await.take();
+                    end_file_channel(&worker_mgr, &connection_id).await;
+                }
+                *file_transfer_data_channel.write().await = Some(dc.clone());
+                drop(current);
+                let input = file_input.clone();
+                let output = file_transfer_data_channel.clone();
+                let manager = worker_mgr.clone();
+                let connection = connection_id.clone();
+                dc.on_close(Box::new(move || {
+                    let (input, output, manager, connection) = (
+                        input.clone(),
+                        output.clone(),
+                        manager.clone(),
+                        connection.clone(),
+                    );
+                    Box::pin(async move {
+                        let mut current = input.lock().await;
+                        if *current == Some(token) {
+                            current.take();
+                            output.write().await.take();
+                            end_file_channel(&manager, &connection).await;
+                        }
+                    })
+                }));
                 log::info!(
                     "[DcRouter] {connection_id}: stashed file_transfer_event channel \
                      for worker→daemon file write-back"
@@ -341,6 +388,7 @@ pub fn register_data_channel_router(
                 signaling_state,
                 worker_mgr,
                 input_lifecycle,
+                file_input,
             );
         })
     }));
@@ -358,6 +406,7 @@ fn install_browser_dc_message_forwarder(
     signaling_state: Arc<RwLock<SignalingState>>,
     worker_mgr: WorkerManager,
     input_lifecycle: Arc<InputLifecycle>,
+    file_input: Arc<Mutex<Option<usize>>>,
 ) {
     let input_label = dc.label().to_owned();
     let input_token = Arc::as_ptr(&dc) as usize;
@@ -368,6 +417,7 @@ fn install_browser_dc_message_forwarder(
             let worker_mgr = worker_mgr.clone();
             let input_lifecycle = input_lifecycle.clone();
             let input_label = input_label.clone();
+            let file_input = file_input.clone();
             let daemon_rx_us = daemon_clock_us();
             let bytes = msg.data.to_vec();
             let is_text = msg.is_string;
@@ -414,6 +464,10 @@ fn install_browser_dc_message_forwarder(
                     // reverse direction (worker → daemon) sets the field,
                     // and only so the writer task can scope a `dc.send`
                     // failure when reporting `FileTransferSendFailed`.
+                    let current = file_input.lock().await;
+                    if *current != Some(input_token) {
+                        return;
+                    }
                     let payload = FileTransferPayload {
                         connection_id: connection_id.clone(),
                         data: bytes,

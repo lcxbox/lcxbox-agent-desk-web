@@ -1021,8 +1021,15 @@ mod inbound_reader {
         let settings = Arc::new(SharedSettings::from(Settings::default()));
         let (ack_tx, mut ack_rx) = mpsc::unbounded_channel();
         let (main_tx, mut main_rx) = mpsc::unbounded_channel();
-        let reader =
-            spawn_inbound_reader(worker_rx, mirror, settings.clone(), ack_tx, main_tx, None);
+        let reader = spawn_inbound_reader(
+            worker_rx,
+            mirror,
+            settings.clone(),
+            ack_tx,
+            main_tx,
+            None,
+            None,
+        );
         let lease = settings.read().await;
         let update = ComputerUseLocalPolicyPayload {
             allow_screen: false,
@@ -1128,6 +1135,7 @@ mod inbound_reader {
             ack_tx,
             main_tx,
             None,
+            None,
         );
 
         daemon_tx
@@ -1182,6 +1190,7 @@ mod inbound_reader {
             Arc::new(SharedSettings::from(Settings::default())),
             ack_tx,
             main_tx,
+            None,
             None,
         );
 

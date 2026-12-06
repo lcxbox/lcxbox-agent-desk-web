@@ -171,22 +171,41 @@ impl FileTransferDispatcher {
 
     /// Remove a connection and terminate every transfer it owns.
     pub async fn stop_connection(&self, payload: &StopMediaPayload) {
+        self.end_file_transfers(&payload.connection_id, true).await;
+    }
+
+    async fn end_file_transfers(&self, connection: &str, end_session: bool) {
         let (paths, finished) = {
             let mut inner = self.inner.lock().await;
-            inner.active_connections.remove(&payload.connection_id);
-            inner.permission_cache.remove(&payload.connection_id);
+            if end_session {
+                inner.active_connections.remove(connection);
+                inner.permission_cache.remove(connection);
+            }
+            inner.previews.remove(connection);
+
             for (key, flag) in &inner.pending_requests {
-                if key.connection_id == payload.connection_id {
+                if key.connection_id == connection {
                     flag.store(true, Ordering::SeqCst);
                 }
             }
-            if let Some(queue) = inner.approval_queues.get(&payload.connection_id) {
+            if let Some(queue) = inner.approval_queues.get(connection) {
                 queue.changed.notify_one();
             }
+            inner.live_downloads.retain(|key, task| {
+                if key.connection_id == connection {
+                    task.abort();
+                    false
+                } else {
+                    true
+                }
+            });
+            inner
+                .cancelled_transfers
+                .retain(|key| key.connection_id != connection);
             let transfer_keys: Vec<TransferKey> = inner
                 .activities
                 .iter()
-                .filter(|key| key.connection_id == payload.connection_id)
+                .filter(|key| key.connection_id == connection)
                 .cloned()
                 .collect();
             let mut paths = Vec::new();
@@ -194,8 +213,6 @@ impl FileTransferDispatcher {
             for key in transfer_keys {
                 if let Some(path) = inner.take_upload(&key) {
                     paths.push(path);
-                } else {
-                    inner.cancel_download(&key);
                 }
                 if inner.activities.remove(&key) {
                     finished.push(FileTransferFinishedPayload {
@@ -244,8 +261,11 @@ impl FileTransferDispatcher {
                     outcome: FileTransferOutcome::Cancelled,
                 })
                 .collect::<Vec<_>>();
+            inner.previews.clear();
             inner.active_connections.clear();
-            inner.live_downloads.clear();
+            for (_, task) in inner.live_downloads.drain() {
+                task.abort();
+            }
             inner.cancelled_transfers.clear();
             inner.permission_cache.clear();
             for flag in inner.pending_requests.values() {
@@ -306,7 +326,44 @@ impl FileTransferDispatcher {
             && let Ok(message) = serde_json::from_slice::<FileTransferMessage>(&payload.data)
         {
             match message {
-                FileTransferMessage::TransferCancel(_) => {
+                FileTransferMessage::CloseFileTransfers => {
+                    self.end_file_transfers(&payload.connection_id, false).await;
+                    return;
+                }
+                FileTransferMessage::OpenFileRead(req) => {
+                    self.queue_request(
+                        payload.connection_id,
+                        super::approval::TransferRequest::OpenRead(req),
+                    )
+                    .await;
+                    return;
+                }
+                FileTransferMessage::ReadFileRange(req) => {
+                    self.read_range(&payload.connection_id, req).await;
+                    return;
+                }
+                FileTransferMessage::CloseFileRead(req) => {
+                    self.close_read(
+                        &payload.connection_id,
+                        &req.transfer_id,
+                        FileTransferOutcome::Completed,
+                    )
+                    .await;
+                    let _ = self
+                        .emit_text(
+                            &payload.connection_id,
+                            FileTransferMessage::FileReadClosed(req),
+                        )
+                        .await;
+                    return;
+                }
+                FileTransferMessage::TransferCancel(req) => {
+                    self.abort_read(
+                        &payload.connection_id,
+                        &req.transfer_id,
+                        FileTransferOutcome::Cancelled,
+                    )
+                    .await;
                     self.handle_text(payload).await;
                     return;
                 }
@@ -493,6 +550,10 @@ impl FileTransferDispatcher {
             for key in &keys {
                 inner.cancel_download(key);
             }
+        }
+        for key in &keys {
+            self.abort_read(connection_id, &key.transfer_id, FileTransferOutcome::Failed)
+                .await;
         }
         // For uploads: release the file handle and remove the partial
         // file so it doesn't orphan on disk. Mirrors the cleanup the

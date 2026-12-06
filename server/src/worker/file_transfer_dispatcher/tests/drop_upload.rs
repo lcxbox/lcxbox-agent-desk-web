@@ -190,7 +190,7 @@ async fn pending_approval_shares_one_question_and_does_not_block_another_connect
         .lock()
         .await
         .live_downloads
-        .insert(download_key.clone());
+        .insert(download_key.clone(), tokio::spawn(async {}).abort_handle());
     lane.send(text(
         "a",
         FileTransferMessage::TransferCancel(TransferCancel {

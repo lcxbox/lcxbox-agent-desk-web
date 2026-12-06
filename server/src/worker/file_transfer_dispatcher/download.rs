@@ -28,19 +28,17 @@ impl FileTransferDispatcher {
         // and the whole file would go out to a peer that asked for it to
         // stop. The task releases this on its way out, whichever way it
         // leaves, so nothing accumulates.
+        let mut inner = self.inner.lock().await;
+        if cancellation
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+            || !inner.active_connections.contains(&connection_id)
         {
-            let mut inner = self.inner.lock().await;
-            if cancellation
-                .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::SeqCst))
-                || !inner.active_connections.contains(&connection_id)
-            {
-                return;
-            }
-            inner.pending_requests.remove(&key);
-            inner.live_downloads.insert(key.clone());
+            return;
         }
-        tokio::spawn(async move {
+        inner.pending_requests.remove(&key);
+        let task_key = key.clone();
+        let task = tokio::spawn(async move {
             let outcome = dispatcher.serve_download(connection_id.clone(), req).await;
             {
                 let mut inner = dispatcher.inner.lock().await;
@@ -54,6 +52,7 @@ impl FileTransferDispatcher {
                     .await;
             }
         });
+        inner.live_downloads.insert(task_key, task.abort_handle());
     }
 
     pub(super) async fn serve_download(
@@ -338,7 +337,7 @@ impl FileTransferDispatcher {
             .await
     }
 
-    async fn emit_binary(
+    pub(super) async fn emit_binary(
         &self,
         connection_id: &str,
         transfer_id: &str,

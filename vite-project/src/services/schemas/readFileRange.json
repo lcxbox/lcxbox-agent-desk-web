@@ -1,0 +1,1 @@
+{"type":"object","required":["transfer_id","read_id","offset","length"],"properties":{"length":{"type":"integer","minimum":0},"offset":{"type":"integer","format":"int64","minimum":0},"read_id":{"type":"string"},"transfer_id":{"type":"string"}},"x-readme-ref-name":"ReadFileRange"}
