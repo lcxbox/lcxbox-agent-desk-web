@@ -2067,7 +2067,7 @@ impl WorkerManager {
         };
         let init_for_worker = init_payload;
         let hub = host_control_hub;
-        let reply_routes = self.reply_routes.clone();
+        let manager = self.clone();
         let inprocess_task = actix_web::rt::spawn(async move {
             let session = crate::worker::session::WorkerSession::new();
             if let Err(e) = session
@@ -2086,9 +2086,7 @@ impl WorkerManager {
                 error!("In-process worker exited with error: {e}");
             }
             info!("In-process worker task exited");
-            // Nothing announces this instance's end while the host keeps
-            // running; its unanswered central requests end here.
-            reply_routes.end_worker(None, incarnation);
+            manager.settle_unannounced_end(Some((None, incarnation)));
         });
 
         // Pre-populate the file_sender slot for in-process mode: there
@@ -3484,6 +3482,18 @@ impl WorkerManager {
         &self.reply_routes
     }
 
+    /// Settle what a worker instance left unanswered when it ends while the
+    /// host keeps running without a [`RetiredWorker`] notice: an in-process
+    /// worker whose task returned, or (`None`) every worker retired after an
+    /// unacknowledged local policy. Requester-bound central requests end with
+    /// their recorded failure.
+    fn settle_unannounced_end(&self, worker: Option<(Option<&WorkerKey>, WorkerIncarnation)>) {
+        match worker {
+            Some((key, incarnation)) => self.reply_routes.end_worker(key, incarnation),
+            None => self.reply_routes.end_all_workers(),
+        }
+    }
+
     /// Send to `worker`, and record that a requester-bound central dispatch
     /// is now held by this worker instance, so its end can end the dispatch
     /// and only it may answer. Recorded only once the send succeeded: a
@@ -4041,9 +4051,7 @@ impl WorkerManager {
         }
         if failed {
             self.shutdown_all().await;
-            // The host keeps running without announcing these workers, so
-            // their unanswered central requests end here.
-            self.reply_routes.end_all_workers();
+            self.settle_unannounced_end(None);
             return Err("Local Computer Use policy was saved, but a worker did not acknowledge it. Workers were retired; restart the host before retrying.".into());
         }
         Ok(())
