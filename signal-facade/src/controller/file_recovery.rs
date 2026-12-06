@@ -88,7 +88,7 @@ pub fn manage_response(
 #[derive(Serialize, ToSchema)]
 #[serde(untagged)]
 pub enum FileRecoveryManageData {
-    Reply(FileRecoveryReply),
+    Reply(Box<FileRecoveryReply>),
     Failure(FileRecoveryFailure),
 }
 
