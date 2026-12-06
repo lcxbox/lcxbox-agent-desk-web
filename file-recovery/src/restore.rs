@@ -267,9 +267,9 @@ impl LockedVault {
             return Ok(self.ledger.records[id].clone());
         }
         if kept.len() != applied.len() {
-            let (table, frame) = Self::table_storage(EntryTable {
+            let (table, frame) = Self::table_storage(&EntryTable {
                 entries: kept,
-                published: Vec::new(),
+                ..EntryTable::default()
             })?;
             let (sha, frame) = frame.unwrap();
             let namespace = record.namespace();

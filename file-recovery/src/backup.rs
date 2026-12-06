@@ -89,6 +89,14 @@ impl Annotation {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The entry table bound of this thread; tests lower it instead of
+    /// writing tables of 16 MiB.
+    pub(crate) static TABLE_LIMIT: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(MAX_TEXT_BYTES) };
+}
+
 /// Objects referenced by live records of one namespace: sha -> base chain.
 pub(crate) type LiveObjects = HashMap<String, Vec<String>>;
 /// An object name and the frame to publish under it.
@@ -199,7 +207,8 @@ impl LockedVault {
     }
 
     /// Encoding rules, all bounded by the chain depth limit:
-    /// 1. an object the ledger already references is reused without writing;
+    /// 1. an object the ledger already references, or any complete stored
+    ///    object, is reused without writing;
     /// 2. a lineage base yields a delta only below half the full frame size;
     /// 3. `after` is a delta on its own `before`.
     fn plan_object(
@@ -220,6 +229,16 @@ impl LockedVault {
                 sha256: sha,
                 bases: bases.clone(),
             }));
+        }
+        // A complete object held only outside the records (by a latest
+        // manifest) is reused, as `finalize` keeps it: it is not billed again.
+        if let Some(bases) = self.stored_chain(namespace, &sha)? {
+            let object = ObjRef {
+                sha256: sha.clone(),
+                bases,
+            };
+            batch.insert(sha, object.clone());
+            return Ok(Planned::Reuse(object));
         }
         let mut planned = None;
         if let Some((base, source)) = base
@@ -427,6 +446,7 @@ impl LockedVault {
             operation: request.operation.into(),
             generation: request.generation.into(),
             kind: request.kind,
+            command: None,
             directory_identity: request.directory_identity.into(),
             entries: record_entries,
             sequence: self.ledger.sequence + 1,
@@ -550,16 +570,20 @@ impl LockedVault {
                 None,
             ));
         }
-        Self::table_storage(EntryTable {
+        Self::table_storage(&EntryTable {
             entries,
-            published: Vec::new(),
+            ..EntryTable::default()
         })
     }
 
-    pub(crate) fn table_storage(table: EntryTable) -> io::Result<(Entries, Option<Frame>)> {
+    pub(crate) fn table_storage(table: &EntryTable) -> io::Result<(Entries, Option<Frame>)> {
         let count = table.entries.len() as u64;
-        let raw = serde_json::to_vec(&table)?;
-        if raw.len() > MAX_TEXT_BYTES {
+        let raw = serde_json::to_vec(table)?;
+        #[cfg(not(test))]
+        let limit = MAX_TEXT_BYTES;
+        #[cfg(test)]
+        let limit = TABLE_LIMIT.with(std::cell::Cell::get);
+        if raw.len() > limit {
             return Err(invalid("recovery entry table exceeds its bound"));
         }
         let sha = hash(&raw);

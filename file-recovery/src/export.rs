@@ -1,7 +1,14 @@
-//! Deterministic per-entry export packages, chunked reads, entry paging and
-//! restore material. A package is identified by the record's revision, which
-//! changes with every state or retention change, so hosts can detect a
-//! package that changed between chunks.
+//! Deterministic per-entry export packages, chunked reads, entry paging,
+//! entry diff material and restore material. A package is identified by the
+//! record's revision, which changes with every state or retention change, so
+//! hosts can detect a package that changed between chunks.
+//!
+//! Visibility is decided before any entry table is read: a record is
+//! visible while its material is saved, not being discarded, not expired
+//! (unknown outcomes keep their material until discarded) and its
+//! conversation is not deleted. Export also serves records whose change is
+//! still being committed; entry pages and diffs need a settled record, whose
+//! entries no longer change.
 use super::*;
 use std::io::Write;
 
@@ -25,10 +32,17 @@ pub struct EntrySummary {
     /// Snapshot root of `rel_path`; 0 for text records.
     pub root: u32,
     pub rel_path: String,
-    /// The recorded change of command snapshot and restore entries.
+    /// The change that happened; only for succeeded text operations and
+    /// completed command snapshots.
     pub change: Option<ChangeKind>,
-    pub before_sha256: Option<String>,
-    pub after_sha256: Option<String>,
+    /// Text records always; command snapshot entries whose sides are saved.
+    pub protected: bool,
+    /// Size after the change (before it for a deletion); completed command
+    /// snapshots only.
+    pub size: Option<u64>,
+    pub diff_available: bool,
+    /// The previous version is saved and can be exported.
+    pub export_available: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +50,21 @@ pub struct EntriesPage {
     pub total: u64,
     pub entries: Vec<EntrySummary>,
     pub next_offset: Option<u64>,
+    pub record_state: ChangeState,
+    /// Display paths of the record's snapshot roots by root index; empty
+    /// when none was stored.
+    pub root_paths: Vec<Option<String>>,
+}
+
+/// Both versions of one diffable entry, decoded under the vault lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryVersions {
+    pub index: u64,
+    pub root: u32,
+    pub rel_path: String,
+    pub change: ChangeKind,
+    pub before: Option<String>,
+    pub after: Option<String>,
 }
 
 /// What a restore needs from one backed-up entry. `directory_identity` must
@@ -147,9 +176,14 @@ impl ExportCache {
     }
 }
 
+fn expired(record: &Record, now_ms: u64) -> bool {
+    record.expires_at_ms <= now_ms && record.change != ChangeState::OutcomeUnknown
+}
+
 impl LockedVault {
-    /// Exportable material of a record; failures carry no other scope's data.
-    pub(crate) fn exportable(
+    /// A record whose material the caller may see; failures carry no other
+    /// scope's data. `None` scope and conversation are the local owner's view.
+    pub(crate) fn visible_record(
         &self,
         scope: Option<&Scope>,
         conversation: Option<&str>,
@@ -175,16 +209,92 @@ impl LockedVault {
         if record.discard_requested {
             return Err(export_error(ExportError::Cleaning));
         }
+        if expired(record, now_ms) {
+            return Err(export_error(ExportError::Expired));
+        }
+        Ok(record)
+    }
+
+    /// Exportable material: a visible record whose backup was written. A
+    /// change still being committed keeps its previous versions exportable.
+    pub(crate) fn exportable(
+        &self,
+        scope: Option<&Scope>,
+        conversation: Option<&str>,
+        id: &str,
+        now_ms: u64,
+    ) -> io::Result<&Record> {
+        let record = self.visible_record(scope, conversation, id, now_ms)?;
         if matches!(
             record.change,
             ChangeState::Preparing | ChangeState::SnapshotPending
         ) {
             return Err(export_error(ExportError::Preparing));
         }
-        if record.expires_at_ms <= now_ms && record.change != ChangeState::OutcomeUnknown {
-            return Err(export_error(ExportError::Expired));
+        Ok(record)
+    }
+
+    /// A visible record that is no longer in flight, so its entries no
+    /// longer change.
+    fn stable_record(
+        &self,
+        scope: Option<&Scope>,
+        conversation: Option<&str>,
+        id: &str,
+        now_ms: u64,
+    ) -> io::Result<&Record> {
+        let record = self.visible_record(scope, conversation, id, now_ms)?;
+        if record.in_flight() {
+            return Err(export_error(ExportError::Preparing));
         }
         Ok(record)
+    }
+
+    /// The change an entry made: derived from the saved versions of a
+    /// succeeded text operation, recorded by a completed command snapshot,
+    /// unknown otherwise (command restores report per file elsewhere).
+    fn entry_change(record: &Record, entry: &Entry) -> Option<ChangeKind> {
+        match (record.kind, record.change) {
+            (kind, ChangeState::Succeeded) if kind.is_text() => {
+                match (&entry.before, &entry.after) {
+                    (Some(_), Some(_)) => Some(ChangeKind::Modified),
+                    (Some(_), None) => Some(ChangeKind::Deleted),
+                    (None, Some(_)) => Some(ChangeKind::Added),
+                    (None, None) => None,
+                }
+            }
+            (RecordKind::CommandSnapshot, ChangeState::Completed) => {
+                entry.change.as_ref().map(|change| change.kind)
+            }
+            _ => None,
+        }
+    }
+
+    /// A settled record's entry has a diff when its change is known and the
+    /// versions that change needs are saved.
+    fn diffable(record: &Record, entry: &Entry) -> Option<ChangeKind> {
+        let change = Self::entry_change(record, entry)?;
+        let saved = match change {
+            ChangeKind::Modified => entry.before.is_some() && entry.after.is_some(),
+            ChangeKind::Added => entry.after.is_some(),
+            ChangeKind::Deleted => entry.before.is_some(),
+        };
+        saved.then_some(change)
+    }
+
+    /// Fail with `Expired` when the record expired by `now_ms`; for hosts
+    /// that recheck a deadline before delivering what they read under this
+    /// lock.
+    pub fn ensure_unexpired(&self, id: &str, now_ms: u64) -> io::Result<()> {
+        let record = self
+            .ledger
+            .records
+            .get(id)
+            .ok_or_else(|| export_error(ExportError::Unavailable))?;
+        if expired(record, now_ms) {
+            return Err(export_error(ExportError::Expired));
+        }
+        Ok(())
     }
 
     /// Material of one entry for an in-place restore. Content is decoded from
@@ -218,30 +328,48 @@ impl LockedVault {
         })
     }
 
+    /// One page of a settled record's entries from `offset`.
     pub fn query_entries(
         &self,
         scope: &Scope,
         conversation: &str,
         id: &str,
         offset: u64,
+        now_ms: u64,
     ) -> io::Result<EntriesPage> {
-        let record = self
-            .ledger
-            .records
-            .get(id)
-            .filter(|r| {
-                &r.scope == scope
-                    && r.conversation == conversation
-                    && r.material == MaterialState::Saved
-                    && !self.is_deleted(scope, conversation)
-            })
-            .ok_or_else(|| export_error(ExportError::Unavailable))?;
+        self.entries_page(Some(scope), Some(conversation), id, offset, now_ms)
+    }
+
+    /// Original-OS-user view of `query_entries` across credential domains.
+    pub fn local_entries(&self, id: &str, offset: u64, now_ms: u64) -> io::Result<EntriesPage> {
+        self.entries_page(None, None, id, offset, now_ms)
+    }
+
+    fn entries_page(
+        &self,
+        scope: Option<&Scope>,
+        conversation: Option<&str>,
+        id: &str,
+        offset: u64,
+        now_ms: u64,
+    ) -> io::Result<EntriesPage> {
+        let record = self.stable_record(scope, conversation, id, now_ms)?;
         let total = record.entry_count();
         if offset > total {
             return Err(invalid("recovery entry offset exceeds the record"));
         }
-        let entries: Vec<EntrySummary> = self
-            .entry_table(record)?
+        let (entries, root_paths) = match &record.entries {
+            Entries::Table { .. } => {
+                let table = self.table(record)?;
+                (table.entries, table.root_paths)
+            }
+            Entries::Inline { .. } | Entries::PreRun { .. } => {
+                (self.entry_table(record)?, Vec::new())
+            }
+        };
+        let completed_snapshot =
+            record.kind == RecordKind::CommandSnapshot && record.change == ChangeState::Completed;
+        let entries: Vec<EntrySummary> = entries
             .into_iter()
             .enumerate()
             .skip(offset as usize)
@@ -249,15 +377,21 @@ impl LockedVault {
             .map(|(index, entry)| EntrySummary {
                 index: index as u64,
                 root: entry.root,
-                before_sha256: entry
-                    .before
-                    .map(|object| object.sha256)
-                    .or_else(|| entry.change.as_ref()?.before_sha256.clone()),
-                after_sha256: entry
-                    .after
-                    .map(|object| object.sha256)
-                    .or_else(|| entry.change.as_ref()?.after_sha256.clone()),
-                change: entry.change.map(|change| change.kind),
+                change: Self::entry_change(record, &entry),
+                protected: match record.kind {
+                    RecordKind::CommandSnapshot => {
+                        entry.change.as_ref().is_some_and(|change| change.protected)
+                    }
+                    RecordKind::CommandRestore => false,
+                    RecordKind::TextEdit | RecordKind::TextDelete | RecordKind::TextRestore => true,
+                },
+                size: entry
+                    .change
+                    .as_ref()
+                    .filter(|_| completed_snapshot)
+                    .map(|change| change.size),
+                diff_available: Self::diffable(record, &entry).is_some(),
+                export_available: entry.before.is_some(),
                 rel_path: entry.rel_path,
             })
             .collect();
@@ -266,6 +400,63 @@ impl LockedVault {
             total,
             entries,
             next_offset: (next < total).then_some(next),
+            record_state: record.change,
+            root_paths,
+        })
+    }
+
+    /// Both versions of a diffable entry of a settled record.
+    pub fn entry_versions(
+        &self,
+        scope: &Scope,
+        conversation: &str,
+        id: &str,
+        entry: u64,
+        now_ms: u64,
+    ) -> io::Result<EntryVersions> {
+        self.versions(Some(scope), Some(conversation), id, entry, now_ms)
+    }
+
+    /// Original-OS-user view of `entry_versions` across credential domains.
+    pub fn local_entry_versions(
+        &self,
+        id: &str,
+        entry: u64,
+        now_ms: u64,
+    ) -> io::Result<EntryVersions> {
+        self.versions(None, None, id, entry, now_ms)
+    }
+
+    fn versions(
+        &self,
+        scope: Option<&Scope>,
+        conversation: Option<&str>,
+        id: &str,
+        index: u64,
+        now_ms: u64,
+    ) -> io::Result<EntryVersions> {
+        let record = self.stable_record(scope, conversation, id, now_ms)?;
+        let entry = self.entry(record, index)?;
+        let change = Self::diffable(record, &entry).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::Unsupported, "recovery entry has no diff")
+        })?;
+        let namespace = record.namespace();
+        let text = |object: &Option<ObjRef>| {
+            object
+                .as_ref()
+                .map(|object| {
+                    String::from_utf8(self.read_object(&namespace, object)?)
+                        .map_err(|_| invalid("recovery text is corrupt"))
+                })
+                .transpose()
+        };
+        Ok(EntryVersions {
+            index,
+            root: entry.root,
+            change,
+            before: text(&entry.before)?,
+            after: text(&entry.after)?,
+            rel_path: entry.rel_path,
         })
     }
 

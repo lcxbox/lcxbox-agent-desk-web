@@ -1,8 +1,8 @@
 //! Local OS-user recovery is deliberately separate from remote scoped commands.
 //! Only a host-authenticated local user may access backups across authorities.
 use desk_agent_protocol::file_recovery::{
-    FileRecoveryCleanupDto, FileRecoveryCommand, FileRecoveryFailure, FileRecoveryPageDto,
-    MAX_EXPORT_PACKAGE_BYTES,
+    FileRecoveryCleanupDto, FileRecoveryCommand, FileRecoveryEntryDiffDto,
+    FileRecoveryEntryPageDto, FileRecoveryFailure, FileRecoveryPageDto, MAX_EXPORT_PACKAGE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use wincode::{SchemaRead, SchemaWrite};
@@ -55,12 +55,29 @@ pub enum LocalFileRecoveryCommand {
         entry: u32,
         offset: u64,
     },
+    /// One page of a record's entries, from entry index `offset`.
+    QueryEntries {
+        recovery_id: String,
+        offset: u32,
+    },
+    /// The line diff of one record entry.
+    DiffEntry {
+        recovery_id: String,
+        entry: u32,
+    },
 }
 
 impl LocalFileRecoveryCommand {
     pub fn validate(&self) -> Result<(), &'static str> {
+        // A cursor uses the same record ID format without requiring a
+        // conversation that local historical material does not have.
+        let record_id = |recovery_id: &String| FileRecoveryCommand::Query {
+            conversation_id: None,
+            after: Some(recovery_id.clone()),
+        };
         // Reuse the existing ID, cursor and explicit-confirmation contract.
-        // Export is the sole local operation without a conversation scope.
+        // Export, entry pages and diffs are local operations without a
+        // conversation scope.
         let equivalent = match self {
             Self::Query { after } => FileRecoveryCommand::Query {
                 conversation_id: None,
@@ -91,12 +108,10 @@ impl LocalFileRecoveryCommand {
                 if *offset >= MAX_EXPORT_PACKAGE_BYTES {
                     return Err("Invalid file recovery command fields");
                 }
-                // A cursor uses the same record ID format without requiring a
-                // conversation that local historical export does not have.
-                FileRecoveryCommand::Query {
-                    conversation_id: None,
-                    after: Some(recovery_id.clone()),
-                }
+                record_id(recovery_id)
+            }
+            Self::QueryEntries { recovery_id, .. } | Self::DiffEntry { recovery_id, .. } => {
+                record_id(recovery_id)
             }
         };
         equivalent.validate()
@@ -112,6 +127,8 @@ pub enum LocalFileRecoveryOutcome {
     Page(FileRecoveryPageDto),
     Cleanup(FileRecoveryCleanupDto),
     ExportChunk(LocalExportChunk),
+    Entries(FileRecoveryEntryPageDto),
+    EntryDiff(FileRecoveryEntryDiffDto),
 }
 
 /// One chunk of a local export package. Every chunk of one download carries
@@ -140,6 +157,18 @@ impl LocalFileRecoveryOutcome {
     pub fn into_export_chunk(self) -> Result<LocalExportChunk, &'static str> {
         match self {
             Self::ExportChunk(chunk) => Ok(chunk),
+            _ => Err("Unexpected local recovery response"),
+        }
+    }
+    pub fn into_entries(self) -> Result<FileRecoveryEntryPageDto, &'static str> {
+        match self {
+            Self::Entries(page) => Ok(page),
+            _ => Err("Unexpected local recovery response"),
+        }
+    }
+    pub fn into_entry_diff(self) -> Result<FileRecoveryEntryDiffDto, &'static str> {
+        match self {
+            Self::EntryDiff(diff) => Ok(diff),
             _ => Err("Unexpected local recovery response"),
         }
     }

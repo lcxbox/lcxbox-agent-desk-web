@@ -142,16 +142,30 @@ fn multi_entry_records_use_an_entry_table_and_page_their_entries() {
         .collect();
     let record = multi(&mut v, "c", "snapshot", entries);
     assert!(matches!(record.entries, Entries::Table { count: 150, .. }));
-    let first = v.query_entries(&scope(), "c", &record.id, 0).unwrap();
+    // Entry pages list settled records.
+    commit(&mut v, &record);
+    let first = v.query_entries(&scope(), "c", &record.id, 0, 1001).unwrap();
     assert_eq!(
         (first.total, first.entries.len(), first.next_offset),
         (150, 100, Some(100))
     );
-    let last = v.query_entries(&scope(), "c", &record.id, 100).unwrap();
+    let last = v
+        .query_entries(&scope(), "c", &record.id, 100, 1001)
+        .unwrap();
     assert_eq!((last.entries.len(), last.next_offset), (50, None));
     assert_eq!(last.entries[49].rel_path, "src/file-149.rs");
-    assert_eq!(last.entries[49].before_sha256, Some(hash(&contents[149])));
-    assert!(v.query_entries(&scope(), "c", &record.id, 151).is_err());
+    assert!(last.entries[49].export_available);
+    assert_eq!(
+        v.entry_material(&scope(), "c", &record.id, 149, 1001)
+            .unwrap()
+            .before
+            .unwrap(),
+        contents[149]
+    );
+    assert!(
+        v.query_entries(&scope(), "c", &record.id, 151, 1001)
+            .is_err()
+    );
     let material = v
         .entry_material(&scope(), "c", &record.id, 120, 1001)
         .unwrap();

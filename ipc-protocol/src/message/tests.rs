@@ -269,6 +269,85 @@ fn local_recovery_stays_in_user_worker_ipc_and_redacts_export_debug() {
 }
 
 #[test]
+fn local_entry_pages_and_diffs_need_no_conversation_and_round_trip() {
+    use crate::local_file_recovery::*;
+    use desk_agent_protocol::file_recovery::*;
+    let id = "b".repeat(64);
+    for command in [
+        LocalFileRecoveryCommand::QueryEntries {
+            recovery_id: id.clone(),
+            offset: 100,
+        },
+        LocalFileRecoveryCommand::DiffEntry {
+            recovery_id: id.clone(),
+            entry: 4,
+        },
+    ] {
+        assert!(command.validate().is_ok());
+        let request = ServiceToWorker::ManageLocalFileRecovery(LocalFileRecoveryRequest {
+            request_id: "r".into(),
+            os_user: "user".into(),
+            session_id: 1,
+            deadline_unix_ms: 30_000,
+            command,
+        });
+        let ServiceToWorker::ManageLocalFileRecovery(decoded) = wincode_round_trip(&request) else {
+            panic!("wrong request variant")
+        };
+        assert!(matches!(
+            decoded.command,
+            LocalFileRecoveryCommand::QueryEntries { offset: 100, .. }
+                | LocalFileRecoveryCommand::DiffEntry { entry: 4, .. }
+        ));
+    }
+    for invalid in [
+        LocalFileRecoveryCommand::QueryEntries {
+            recovery_id: "../index".into(),
+            offset: 0,
+        },
+        LocalFileRecoveryCommand::DiffEntry {
+            recovery_id: "B".repeat(64),
+            entry: 0,
+        },
+    ] {
+        assert!(invalid.validate().is_err());
+    }
+    let diff = FileRecoveryEntryDiffDto {
+        entry: 4,
+        root: 0,
+        path: "private-name.txt".into(),
+        change: FileRecoveryChangeKind::Deleted,
+        result: FileRecoveryDiffResult::TooLarge,
+    };
+    let reply = WorkerToService::LocalFileRecoveryManaged(LocalFileRecoveryReply {
+        request_id: "r".into(),
+        outcome: Ok(LocalFileRecoveryOutcome::EntryDiff(diff)),
+    });
+    assert!(!format!("{reply:?}").contains("private-name"));
+    let WorkerToService::LocalFileRecoveryManaged(decoded) = wincode_round_trip(&reply) else {
+        panic!("wrong reply variant")
+    };
+    let decoded = decoded.outcome.unwrap().into_entry_diff().unwrap();
+    assert_eq!(decoded.result, FileRecoveryDiffResult::TooLarge);
+    assert_eq!(decoded.path, "private-name.txt");
+    let page = FileRecoveryEntryPageDto {
+        entries: Vec::new(),
+        next_offset: None,
+        root_paths: vec![Some("/private/root".into())],
+        record_state: "succeeded".into(),
+    };
+    let reply = WorkerToService::LocalFileRecoveryManaged(LocalFileRecoveryReply {
+        request_id: "r".into(),
+        outcome: Ok(LocalFileRecoveryOutcome::Entries(page)),
+    });
+    let WorkerToService::LocalFileRecoveryManaged(decoded) = wincode_round_trip(&reply) else {
+        panic!("wrong reply variant")
+    };
+    let page = decoded.outcome.unwrap().into_entries().unwrap();
+    assert_eq!(page.root_paths, [Some("/private/root".to_owned())]);
+}
+
+#[test]
 fn application_policy_publication_and_exact_ack_round_trip() {
     let policy = ComputerUseLocalPolicyPayload {
         allow_screen: false,

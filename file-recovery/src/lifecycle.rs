@@ -221,7 +221,9 @@ impl LockedVault {
             }
             let record = self.ledger.records.get_mut(&id).unwrap();
             record.material = MaterialState::Purged;
+            record.command = None;
             record.revision += 1;
+            Self::rebill(record)?;
             purged = true;
             self.dirty = true;
         }

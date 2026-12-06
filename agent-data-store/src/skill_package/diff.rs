@@ -5,72 +5,14 @@ use super::SkillPackage;
 use desk_agent_protocol::ai_agent::skill::{
     SkillDiffHunk, SkillDiffLine, SkillDiffOp, SkillFileChange, SkillFileDiff,
 };
+use desk_utils::line_diff::{Edit, edit_script};
 
 const CONTEXT: usize = 2;
-/// Larger changed regions are shown as a whole replacement instead of an LCS.
-const MAX_LCS_CELLS: usize = 1_000_000;
-
-#[derive(Clone, Copy)]
-enum Edit {
-    Same(usize),
-    Remove(usize),
-    Add(usize),
-}
 
 fn lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n')
         .map(|line| line.trim_end_matches('\n').trim_end_matches('\r'))
         .collect()
-}
-
-fn script(old: &[&str], new: &[&str]) -> Vec<Edit> {
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let suffix = old[prefix..]
-        .iter()
-        .rev()
-        .zip(new[prefix..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let (a, b) = (
-        &old[prefix..old.len() - suffix],
-        &new[prefix..new.len() - suffix],
-    );
-    let mut edits: Vec<Edit> = (0..prefix).map(Edit::Same).collect();
-    if a.len().saturating_mul(b.len()) <= MAX_LCS_CELLS && a.len() < u16::MAX as usize {
-        // table[i][j] = LCS length of a[i..] and b[j..].
-        let width = b.len() + 1;
-        let mut table = vec![0u16; (a.len() + 1) * width];
-        for i in (0..a.len()).rev() {
-            for j in (0..b.len()).rev() {
-                table[i * width + j] = if a[i] == b[j] {
-                    table[(i + 1) * width + j + 1] + 1
-                } else {
-                    table[(i + 1) * width + j].max(table[i * width + j + 1])
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < a.len() || j < b.len() {
-            if i < a.len() && j < b.len() && a[i] == b[j] {
-                edits.push(Edit::Same(prefix + i));
-                i += 1;
-                j += 1;
-            } else if i < a.len()
-                && (j == b.len() || table[(i + 1) * width + j] >= table[i * width + j + 1])
-            {
-                edits.push(Edit::Remove(prefix + i));
-                i += 1;
-            } else {
-                edits.push(Edit::Add(prefix + j));
-                j += 1;
-            }
-        }
-    } else {
-        edits.extend((0..a.len()).map(|i| Edit::Remove(prefix + i)));
-        edits.extend((0..b.len()).map(|j| Edit::Add(prefix + j)));
-    }
-    edits.extend((0..suffix).map(|k| Edit::Same(old.len() - suffix + k)));
-    edits
 }
 
 struct Budget {
@@ -103,7 +45,7 @@ fn file_diff(
         (Some(_), Some(_)) => SkillFileChange::Modified,
     };
     let (old_lines, new_lines) = (lines(old.unwrap_or("")), lines(new.unwrap_or("")));
-    let edits = script(&old_lines, &new_lines);
+    let edits = edit_script(&old_lines, &new_lines);
     let changed: Vec<usize> = edits
         .iter()
         .enumerate()
@@ -281,7 +223,7 @@ mod tests {
     fn large_rewrites_fall_back_to_replacement() {
         let old: String = (0..1500).map(|i| format!("a{i}\n")).collect();
         let new: String = (0..1500).map(|i| format!("b{i}\n")).collect();
-        let edits = script(&lines(&old), &lines(&new));
+        let edits = edit_script(&lines(&old), &lines(&new));
         assert_eq!(edits.len(), 3000);
     }
 }

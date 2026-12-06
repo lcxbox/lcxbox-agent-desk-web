@@ -2,6 +2,7 @@ pub mod datetime;
 pub mod durable_file;
 pub mod error;
 pub mod host_data_paths;
+pub mod line_diff;
 pub mod linux_display;
 pub mod logs;
 pub mod network;

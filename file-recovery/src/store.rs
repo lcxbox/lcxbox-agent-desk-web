@@ -11,6 +11,10 @@ pub(crate) struct EntryTable {
     /// Objects the record published itself; they stay live with the record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub published: Vec<ObjRef>,
+    /// Device paths of a command snapshot's roots by root index, for
+    /// display only; empty when none was stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_paths: Vec<Option<String>>,
 }
 
 /// Frames are bounded by the largest raw object plus zstd's worst-case overhead.

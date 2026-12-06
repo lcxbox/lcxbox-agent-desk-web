@@ -3,6 +3,8 @@ use std::{fs, path::PathBuf};
 
 mod crash;
 mod encoding;
+#[cfg(unix)]
+mod entries;
 mod epoch;
 mod export;
 mod lifecycle;
@@ -11,6 +13,8 @@ mod restore;
 #[cfg(unix)]
 mod snapshot;
 mod sweep;
+#[cfg(unix)]
+mod unchanged;
 
 pub(super) fn scope() -> Scope {
     Scope {

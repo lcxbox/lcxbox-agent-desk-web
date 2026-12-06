@@ -32,10 +32,12 @@ fn a_sweep_between_batches_keeps_published_batch_objects() {
         conversation: "c",
         operation: "op",
         generation: "g",
+        command: None,
         executor: &executor,
         roots: vec![SnapshotRoot {
             directory: &root,
             directory_identity: "root",
+            display_path: None,
         }],
         expected_epoch: 0,
         now_ms: 1000,
