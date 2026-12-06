@@ -49,6 +49,12 @@ When the host finds that the current location may have no trash (for example a n
 
 Mount points, and folders that contain one, cannot be deleted. Deleting a symbolic link removes only the link; on Linux, a link that is not on the same device as the trash can only be deleted permanently.
 
+### Preview files in the browser
+
+Select a readable filename to preview it. Wrap long lines or copy the original text from logs, Markdown and source files. Small JSON files get indentation and syntax highlighting. Text files can be up to 1 MiB and must use UTF-8 or UTF-16 with a byte order mark. Images and PDFs can be up to 16 MiB. If the mobile preview shows only the first page of a PDF, select **Open PDF in browser** to view the remaining pages.
+
+Open the controller over HTTPS or localhost to play audio and video formats your browser can decode, such as MP4, WebM and MP3. Seeking reads from the selected position on the remote device. Preview uses the file transfer permission. If approval is required, wait for the host to approve. Choose **Download** if the file exceeds the limit or the browser cannot display it.
+
 ### Drop files onto the remote desktop
 
 On a Windows, Linux, or macOS host, drag ordinary files onto the remote picture and release to upload them to that session user's **Downloads** folder. You can drop several files; they upload one at a time. Folders are not supported. Android hosts do not currently support file transfer.

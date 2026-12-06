@@ -852,6 +852,7 @@ impl WorkerSession {
             writer_tx.clone(),
             service_msg_tx,
             input_monitor_target,
+            file_transfer_dispatcher.clone(),
         );
 
         // File-lane drain task: hands inbound `FileTransferPayload`
@@ -4035,6 +4036,7 @@ pub(super) fn spawn_inbound_reader(
     ack_tx: mpsc::UnboundedSender<WorkerToService>,
     service_msg_tx: mpsc::UnboundedSender<Option<ServiceToWorker>>,
     input_monitor_target: Option<tokio::sync::watch::Sender<bool>>,
+    file_dispatcher: Option<FileTransferDispatcher>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -4090,7 +4092,15 @@ pub(super) fn spawn_inbound_reader(
                     });
                 }
                 Some(ServiceToWorker::UpdateSecurityPolicy(payload)) => {
+                    let capability =
+                        crate::model::security_approval::SecurityPermissionType::FileTransfer;
+                    let before = policy_mirror.capability(capability).generation;
                     let outcome = policy_mirror.apply(payload.snapshot);
+                    if before != policy_mirror.capability(capability).generation
+                        && let Some(dispatcher) = file_dispatcher.clone()
+                    {
+                        tokio::spawn(async move { dispatcher.refresh_preview_policy().await });
+                    }
                     // An error means the writer queue is gone, i.e. the session
                     // is tearing down and nobody is waiting for the
                     // acknowledgement any more.

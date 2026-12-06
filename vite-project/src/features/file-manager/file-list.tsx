@@ -49,6 +49,8 @@ import { CONNECTION_FAILURE_KEYS, TransferUnavailableAlert } from "./transfer-un
 import { useToast } from "@/hooks/use-toast"
 import { deskErrorCodeEnum, startupModeEnum, type StartupMode } from "@/services/types"
 import { deskErrorMessage, errorCodeOf, type ErrorCodeKeyMap } from "@/lib/desk-error-i18n"
+import { FilePreview, type PreviewTarget } from './file-preview'
+import { previewFormat } from './preview-format'
 import { SessionTargetDialog } from "@/features/desk/session-target-selection"
 
 // File browse / delete rejections the host phrases as raw English. Only the
@@ -100,6 +102,7 @@ function FileListContent({ orgId }: { orgId?: number }) {
     const pageSize = 100
     const fileInputRef = useRef<HTMLInputElement>(null)
     const { toast } = useToast()
+    const [preview, setPreview] = useState<(PreviewTarget & { trigger: HTMLButtonElement }) | null>(null)
     // The host's startup mode, asked of the host itself rather than of the
     // server this browser is connected to: that server may be a manager or a
     // signaling server, and its own mode says nothing about the machine whose
@@ -116,6 +119,7 @@ function FileListContent({ orgId }: { orgId?: number }) {
     const [isPermanentDelete, setIsPermanentDelete] = useState(false)
     const {
         transfers,
+        preparePreview,
         downloadFile,
         uploadFile,
         cancelTransfer,
@@ -389,6 +393,8 @@ function FileListContent({ orgId }: { orgId?: number }) {
 
     return (
         <div className="space-y-4 h-full flex flex-col">
+            {preview && <FilePreview file={preview} prepare={preparePreview} trigger={preview.trigger}
+                close={() => setPreview(null)} download={() => void downloadFile(preview.path, preview.name)} />}
             <SessionTargetDialog
                 targets={sessionTargets}
                 onSelect={selectSessionTarget}
@@ -577,56 +583,66 @@ function FileListContent({ orgId }: { orgId?: number }) {
                                     </TableCell>
                                 </TableRow>
                             )}
-                            {files.map((file: any, index: number) => (
-                                <TableRow
-                                    key={`${index}:${file.path}`}
-                                    className={file.can_open ? "cursor-pointer hover:bg-muted/50" : "hover:bg-muted/50"}
-                                    onClick={() => handleOpen(file)}
-                                >
-                                    <TableCell>
-                                        {file.is_dir ? (
-                                            <FolderIcon className="h-4 w-4 text-blue-500" />
-                                        ) : (
-                                            <FileIcon className="h-4 w-4 text-gray-500" />
-                                        )}
-                                    </TableCell>
-                                    <TableCell className="font-medium">{file.name}</TableCell>
-                                    <TableCell>{file.is_dir ? '-' : formatBytes(file.size)}</TableCell>
-                                    <TableCell>{new Date(file.modified).toLocaleString()}</TableCell>
-                                    <TableCell>
-                                        {file.can_read && (
-                                            <Button
-                                                variant="ghost"
-                                                size="icon"
-                                                className="h-7 w-7"
-                                                onClick={(e) => handleDownload(e, file)}
-                                                disabled={transfersUnavailable}
-                                                title={transfersUnavailable
-                                                    ? t('pages.fileManager.transferUnavailable.title')
-                                                    : t('pages.fileManager.download')}
-                                            >
-                                                <Download className="h-3.5 w-3.5" />
-                                            </Button>
-                                        )}
-                                        {file.can_delete && (
-                                            <Button
-                                                variant="ghost"
-                                                size="icon"
-                                                className="h-7 w-7 text-red-500 hover:text-red-700 hover:bg-red-50"
-                                                onClick={(e) => handleDeleteClick(e, file)}
-                                                title={t('pages.fileManager.delete')}
-                                                disabled={isDeleting}
-                                            >
-                                                {isDeleting && fileToDelete?.path === file.path ? (
-                                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                                ) : (
-                                                    <Trash2 className="h-3.5 w-3.5" />
-                                                )}
-                                            </Button>
-                                        )}
-                                    </TableCell>
-                                </TableRow>
-                            ))}
+                            {files.map((file: any, index: number) => {
+                                const format = file.is_file && file.can_read ? previewFormat(file.name) : null
+                                return (
+                                    <TableRow
+                                        key={`${index}:${file.path}`}
+                                        className={file.can_open ? "cursor-pointer hover:bg-muted/50" : "hover:bg-muted/50"}
+                                        onClick={() => handleOpen(file)}
+                                    >
+                                        <TableCell>
+                                            {file.is_dir ? (
+                                                <FolderIcon className="h-4 w-4 text-blue-500" />
+                                            ) : (
+                                                <FileIcon className="h-4 w-4 text-gray-500" />
+                                            )}
+                                        </TableCell>
+                                        <TableCell className="font-medium">{format ? (
+                                            <button type="button" disabled={transfersUnavailable}
+                                                className="text-left text-primary underline-offset-4 hover:underline focus-visible:underline"
+                                                onClick={event => {
+                                                    event.stopPropagation()
+                                                    setPreview({ name: file.name, path: file.path, size: file.size, format, trigger: event.currentTarget })
+                                                }}>{file.name}</button>
+                                        ) : file.name}</TableCell>
+                                        <TableCell>{file.is_dir ? '-' : formatBytes(file.size)}</TableCell>
+                                        <TableCell>{new Date(file.modified).toLocaleString()}</TableCell>
+                                        <TableCell>
+                                            {file.can_read && (
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="h-7 w-7"
+                                                    onClick={(e) => handleDownload(e, file)}
+                                                    disabled={transfersUnavailable}
+                                                    title={transfersUnavailable
+                                                        ? t('pages.fileManager.transferUnavailable.title')
+                                                        : t('pages.fileManager.download')}
+                                                >
+                                                    <Download className="h-3.5 w-3.5" />
+                                                </Button>
+                                            )}
+                                            {file.can_delete && (
+                                                <Button
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    className="h-7 w-7 text-red-500 hover:text-red-700 hover:bg-red-50"
+                                                    onClick={(e) => handleDeleteClick(e, file)}
+                                                    title={t('pages.fileManager.delete')}
+                                                    disabled={isDeleting}
+                                                >
+                                                    {isDeleting && fileToDelete?.path === file.path ? (
+                                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                    ) : (
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    )}
+                                                </Button>
+                                            )}
+                                        </TableCell>
+                                    </TableRow>
+                                )
+                            })}
                         </TableBody>
                     </Table>
                 )}
