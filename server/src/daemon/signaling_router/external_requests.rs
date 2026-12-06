@@ -52,7 +52,12 @@ pub(super) async fn handle_remote_tool_request_inbound(
                 send_remote_tool_error(connection, &request_id, error.kind, &error.message);
                 return Ok(());
             }
-            if !ctx.route_worker_reply(&request_id) {
+            let worker_lost = remote_tool_error_text(
+                &request_id,
+                AgentErrorKind::SessionUnavailable,
+                "the session worker running this read exited",
+            );
+            let Some(dispatch_id) = ctx.route_worker_reply(&request_id, worker_lost) else {
                 send_remote_tool_error(
                     connection,
                     &request_id,
@@ -60,15 +65,15 @@ pub(super) async fn handle_remote_tool_request_inbound(
                     "a read with this request id is already pending",
                 );
                 return Ok(());
-            }
+            };
             let read = ServiceToWorker::InvokeRemoteRead(
                 desk_ipc_protocol::message::RemoteReadRequestPayload {
-                    request_id: request_id.clone(),
+                    request_id: dispatch_id.clone(),
                     envelope: request.envelope,
                 },
             );
             if let Err(error) = ctx.worker_mgr.send_to_central_worker(read).await {
-                ctx.reply_routes.take(&request_id);
+                ctx.worker_mgr.reply_routes().take(&dispatch_id);
                 send_remote_tool_error(
                     connection,
                     &request_id,
@@ -111,23 +116,23 @@ pub(crate) fn send_remote_read_result(
     }
 }
 
-/// Serialize and emit a [`RemoteToolResponse`](desk_agent_protocol::remote_tool::RemoteToolResponse)
+/// Send a [`RemoteToolResponse`](desk_agent_protocol::remote_tool::RemoteToolResponse)
 /// frame on the requesting central's connection (correlation rides the
-/// payload's `request_id`, consumed only by the manager's remote-tool observer).
+/// payload's `request_id`, consumed only by the central's remote-tool observer).
 pub(super) fn send_remote_tool_response(
     connection: &tokio::sync::mpsc::UnboundedSender<String>,
     response: &desk_agent_protocol::remote_tool::RemoteToolResponse,
 ) {
-    match SignalingModel::new_request(SignalingType::RemoteToolOutputUpdated, None, Some(response))
-    {
-        Ok(model) => match serde_json::to_string(&model) {
-            Ok(text) => {
-                let _ = connection.send(text);
-            }
-            Err(e) => log::warn!("[rtool] failed to serialize RemoteToolResponse: {e}"),
-        },
-        Err(e) => log::warn!("[rtool] failed to build RemoteToolResponse model: {e}"),
-    }
+    let _ = connection.send(remote_tool_response_text(response));
+}
+
+fn remote_tool_response_text(
+    response: &desk_agent_protocol::remote_tool::RemoteToolResponse,
+) -> String {
+    let model =
+        SignalingModel::new_request(SignalingType::RemoteToolOutputUpdated, None, Some(response))
+            .expect("a remote tool response is plain data");
+    serde_json::to_string(&model).expect("a remote tool response is plain data")
 }
 
 /// Emit a wholesale [`RemoteToolResponse::Error`](desk_agent_protocol::remote_tool::RemoteToolResponse)
@@ -139,20 +144,38 @@ pub(super) fn send_remote_tool_error(
     kind: AgentErrorKind,
     reason: &str,
 ) {
+    let _ = connection.send(remote_tool_error_text(request_id, kind, reason));
+}
+
+fn remote_tool_error_text(request_id: &str, kind: AgentErrorKind, reason: &str) -> String {
     use desk_agent_protocol::remote_tool::{RemoteToolResponse, RemoteToolResponseError};
-    send_remote_tool_response(
-        connection,
-        &RemoteToolResponse::Error(RemoteToolResponseError {
-            request_id: request_id.to_string(),
-            error: AgentError {
-                kind,
-                message: reason.to_string(),
-                retryable: false,
-                safe_for_model: true,
-                error_code: None,
-            },
-        }),
-    );
+    remote_tool_response_text(&RemoteToolResponse::Error(RemoteToolResponseError {
+        request_id: request_id.to_string(),
+        error: AgentError {
+            kind,
+            message: reason.to_string(),
+            retryable: false,
+            safe_for_model: true,
+            error_code: None,
+        },
+    }))
+}
+
+/// Refuse a central read before it is handled, answering only the connection
+/// it arrived on. A request without a readable id cannot be correlated and is
+/// dropped, as its handler does.
+pub(super) fn refuse_remote_tool_request(
+    ctx: &RouterContext,
+    model: &SignalingModel,
+    kind: AgentErrorKind,
+    reason: &str,
+) {
+    match model.get_data::<desk_agent_protocol::remote_tool::RemoteToolRequest>() {
+        Ok(request) => {
+            ctx.reply_to_requester(remote_tool_error_text(&request.request_id, kind, reason))
+        }
+        Err(e) => log::warn!("[router] dropping malformed RemoteToolRequest: {e}"),
+    }
 }
 
 /// Apply an inbound `CommandTemplateSync` from the manager: parse the payload,

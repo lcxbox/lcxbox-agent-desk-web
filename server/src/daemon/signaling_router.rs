@@ -572,9 +572,6 @@ pub struct RouterContext {
     /// than to the broadcast `outbound_tx`; it dies with the connection.
     /// `None` outside a connection.
     pub connection_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
-    /// The connection each worker-answered central request arrived on, so the
-    /// worker's reply returns to that connection alone. One per host.
-    pub reply_routes: Arc<crate::daemon::reply_routes::ReplyRoutes>,
 }
 
 impl RouterContext {
@@ -590,12 +587,20 @@ impl RouterContext {
     }
 
     /// Route the worker's later reply to `request_id` back to the connection
-    /// the current request arrived on. False when another live request holds
-    /// the id or the request is outside a connection; nothing is then routed.
-    pub(crate) fn route_worker_reply(&self, request_id: &str) -> bool {
-        self.connection_tx
-            .as_ref()
-            .is_some_and(|connection| self.reply_routes.register(request_id, connection))
+    /// the current request arrived on; `worker_lost` is sent there instead if
+    /// the worker leaves without answering. Returns the id to dispatch under,
+    /// or `None` when another live request holds the id or the request is
+    /// outside a connection; nothing is then routed.
+    pub(crate) fn route_worker_reply(
+        &self,
+        request_id: &str,
+        worker_lost: String,
+    ) -> Option<String> {
+        self.connection_tx.as_ref().and_then(|connection| {
+            self.worker_mgr
+                .reply_routes()
+                .register(request_id, connection, worker_lost)
+        })
     }
 }
 
@@ -805,12 +810,29 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
             "[router] remote access is locked: rejecting {:?} frame",
             model.signaling_type
         );
-        emit_error_response(
-            ctx,
-            model,
-            DeskErrorCode::REMOTE_ACCESS_LOCKED,
-            "Remote access is locked on the host",
-        );
+        // A central's recovery or read request is refused with its own typed
+        // failure, which its waiter consumes, and only to the asking connection.
+        if model.signaling_type == SignalingType::ManageFileRecovery {
+            file_recovery::reply_failure(
+                ctx,
+                model,
+                desk_agent_protocol::file_recovery::FileRecoveryFailure::Unauthorized,
+            );
+        } else if model.signaling_type == SignalingType::InvokeRemoteTool {
+            refuse_remote_tool_request(
+                ctx,
+                model,
+                AgentErrorKind::PermissionDenied,
+                "Remote access is locked on the host",
+            );
+        } else {
+            emit_error_response(
+                ctx,
+                model,
+                DeskErrorCode::REMOTE_ACCESS_LOCKED,
+                "Remote access is locked on the host",
+            );
+        }
         return Ok(());
     }
 

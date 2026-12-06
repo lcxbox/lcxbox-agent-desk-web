@@ -129,8 +129,11 @@ redacts line by line before returning it, and the answer goes only to the
 upstream connection that asked.
 
 Results of the agent's device reads, and file-backup records and exports, also
-go only to the upstream connection that sent the request. A reply that arrives
-after that connection has closed is dropped.
+go only to the upstream connection that sent the request, including when the
+request is refused. A reply that arrives after that connection has closed is
+dropped and never answers a later request, even one with the same ID. If the
+worker process handling the request exits first, that connection receives a
+failure instead.
 
 Reclamation has these limits:
 

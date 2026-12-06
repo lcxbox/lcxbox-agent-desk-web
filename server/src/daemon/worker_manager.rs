@@ -277,6 +277,9 @@ pub struct WorkerManager {
     exec_sandbox_revocations: exec_sandbox_labels::PendingRevocations,
     /// Which resident worker each connection-less central request went to.
     resident_requests: Arc<resident_request_routes::ResidentRequestRoutes>,
+    /// The upstream connection each requester-bound central dispatch answers
+    /// on, and the worker instance it was handed to.
+    reply_routes: Arc<crate::daemon::reply_routes::ReplyRoutes>,
     /// Worker instances taken out of service. The signaling proxy settles the
     /// central executions each one was running; the receiver waits here until
     /// the proxy takes it.
@@ -744,6 +747,7 @@ impl WorkerManager {
             #[cfg(windows)]
             exec_sandbox_revocations: exec_sandbox_labels::PendingRevocations::default(),
             resident_requests: Arc::default(),
+            reply_routes: Arc::default(),
             retired_workers_tx,
             retired_workers_rx: Arc::new(StdMutex::new(Some(retired_workers_rx))),
         };
@@ -3343,6 +3347,7 @@ impl WorkerManager {
         }
         let inner = self.inner.lock().await;
         if let Some(worker) = &inner.active_worker {
+            self.bind_reply_route(&msg, None, worker.incarnation);
             worker
                 .ipc_tx
                 .send(msg)
@@ -3462,6 +3467,7 @@ impl WorkerManager {
             self.resident_requests
                 .record(request_id, key.clone(), worker.incarnation, *expected);
         }
+        self.bind_reply_route(&msg, Some(key), worker.incarnation);
         worker.ipc_tx.send(msg).map_err(|_| {
             if let Some((request_id, _)) = &route {
                 self.resident_requests.forget(request_id);
@@ -3472,6 +3478,28 @@ impl WorkerManager {
     /// Routes of connection-less central requests, for admitting their replies.
     pub(crate) fn resident_requests(&self) -> &resident_request_routes::ResidentRequestRoutes {
         &self.resident_requests
+    }
+
+    pub(crate) fn reply_routes(&self) -> &crate::daemon::reply_routes::ReplyRoutes {
+        &self.reply_routes
+    }
+
+    /// Record which worker instance a requester-bound central dispatch is
+    /// handed to, so the end of that instance can end the dispatch.
+    fn bind_reply_route(
+        &self,
+        msg: &ServiceToWorker,
+        key: Option<&WorkerKey>,
+        incarnation: WorkerIncarnation,
+    ) {
+        let dispatch_id = match msg {
+            ServiceToWorker::ManageFileRecovery(payload) if payload.connection_id.is_none() => {
+                &payload.request_id
+            }
+            ServiceToWorker::InvokeRemoteRead(payload) => &payload.request_id,
+            _ => return,
+        };
+        self.reply_routes.bind_worker(dispatch_id, key, incarnation);
     }
 
     /// Use the admitted worker identity rather than resolving a browser's current
@@ -3679,6 +3707,7 @@ impl WorkerManager {
                     .active_worker
                     .as_ref()
                     .ok_or_else(|| "No active worker".to_string())?;
+                self.bind_reply_route(&msg, None, worker.incarnation);
                 worker
                     .ipc_tx
                     .send(msg)
