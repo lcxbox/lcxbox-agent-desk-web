@@ -7883,6 +7883,18 @@ export type ExecSandboxLabelsRevoked = {
     revoked: number;
 };
 
+export type FileReadOpened = {
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    file_size: number;
+    /**
+     * @type string
+    */
+    transfer_id: string;
+};
+
 export type FileRecoveryCleanupDto = {
     /**
      * @minLength 0
@@ -8647,6 +8659,27 @@ export type TransferCancel = {
     transfer_id: string;
 };
 
+export type ReadFileRange = {
+    /**
+     * @minLength 0
+     * @type integer
+    */
+    length: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    offset: number;
+    /**
+     * @type string
+    */
+    read_id: string;
+    /**
+     * @type string
+    */
+    transfer_id: string;
+};
+
 export const fileTransferMessageTypeEnum = {
     download_request: "download_request"
 } as const;
@@ -8695,6 +8728,48 @@ export const fileTransferMessageTypeEnum8 = {
 
 export type FileTransferMessageTypeEnum8Key = (typeof fileTransferMessageTypeEnum8)[keyof typeof fileTransferMessageTypeEnum8];
 
+export const fileTransferMessageTypeEnum9 = {
+    open_file_read: "open_file_read"
+} as const;
+
+export type FileTransferMessageTypeEnum9Key = (typeof fileTransferMessageTypeEnum9)[keyof typeof fileTransferMessageTypeEnum9];
+
+export const fileTransferMessageTypeEnum10 = {
+    file_read_opened: "file_read_opened"
+} as const;
+
+export type FileTransferMessageTypeEnum10Key = (typeof fileTransferMessageTypeEnum10)[keyof typeof fileTransferMessageTypeEnum10];
+
+export const fileTransferMessageTypeEnum11 = {
+    file_read_state_changed: "file_read_state_changed"
+} as const;
+
+export type FileTransferMessageTypeEnum11Key = (typeof fileTransferMessageTypeEnum11)[keyof typeof fileTransferMessageTypeEnum11];
+
+export const fileTransferMessageTypeEnum12 = {
+    read_file_range: "read_file_range"
+} as const;
+
+export type FileTransferMessageTypeEnum12Key = (typeof fileTransferMessageTypeEnum12)[keyof typeof fileTransferMessageTypeEnum12];
+
+export const fileTransferMessageTypeEnum13 = {
+    close_file_read: "close_file_read"
+} as const;
+
+export type FileTransferMessageTypeEnum13Key = (typeof fileTransferMessageTypeEnum13)[keyof typeof fileTransferMessageTypeEnum13];
+
+export const fileTransferMessageTypeEnum14 = {
+    file_read_closed: "file_read_closed"
+} as const;
+
+export type FileTransferMessageTypeEnum14Key = (typeof fileTransferMessageTypeEnum14)[keyof typeof fileTransferMessageTypeEnum14];
+
+export const fileTransferMessageTypeEnum15 = {
+    close_file_transfers: "close_file_transfers"
+} as const;
+
+export type FileTransferMessageTypeEnum15Key = (typeof fileTransferMessageTypeEnum15)[keyof typeof fileTransferMessageTypeEnum15];
+
 /**
  * @description File transfer message types (JSON text messages over DataChannel)
 */
@@ -8738,7 +8813,42 @@ export type FileTransferMessage = ((DownloadRequest & {
      * @type string
     */
     type: FileTransferMessageTypeEnum8Key;
-}));
+}) | (DownloadRequest & {
+    /**
+     * @type string
+    */
+    type: FileTransferMessageTypeEnum9Key;
+}) | (FileReadOpened & {
+    /**
+     * @type string
+    */
+    type: FileTransferMessageTypeEnum10Key;
+}) | (TransferCancel & {
+    /**
+     * @type string
+    */
+    type: FileTransferMessageTypeEnum11Key;
+}) | (ReadFileRange & {
+    /**
+     * @type string
+    */
+    type: FileTransferMessageTypeEnum12Key;
+}) | (TransferCancel & {
+    /**
+     * @type string
+    */
+    type: FileTransferMessageTypeEnum13Key;
+}) | (TransferCancel & {
+    /**
+     * @type string
+    */
+    type: FileTransferMessageTypeEnum14Key;
+}) | {
+    /**
+     * @type string
+    */
+    type: FileTransferMessageTypeEnum15Key;
+});
 
 /**
  * @description `None` disables only that goal budget. Transport, storage and permission\nsafety limits remain in force.

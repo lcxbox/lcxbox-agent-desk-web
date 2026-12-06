@@ -41,6 +41,7 @@ import {
     fallbackBlobSaver,
     openStreamingWritable,
 } from './file-save';
+import { PreviewClient } from './preview-client';
 import { TransferRegistry } from './transfer-registry';
 import {
     createDiagnosticsCollector,
@@ -267,6 +268,7 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
     const activeTransfers = useRef(new TransferRegistry());
     // Gate that holds an upload's chunk loop until the host accepts.
     const uploadController = useRef<UploadController | null>(null);
+    const previewClient = useRef<PreviewClient | null>(null);
     const uploadPreparations = useRef(new Map<string, { cancelled: boolean }>());
     // Track transfer speed state for EMA smoothing
     const transferSpeedState = useRef<Map<string, {
@@ -464,6 +466,9 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
     // Handle incoming DataChannel messages
     const setupDataChannelHandlers = useCallback((dc: RTCDataChannel) => {
         dc.binaryType = 'arraybuffer';
+        const preview = new PreviewClient(dc);
+        previewClient.current = preview;
+        dc.onclose = () => preview.dispose();
         uploadController.current?.dispose();
         uploadController.current = new UploadController(dc, row => {
             setTransfers(previous => previous.some(item => item.transferId === row.transferId)
@@ -483,13 +488,14 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
                 } catch {
                     return;
                 }
+                if (preview.accept(msg)) return;
                 void handleControlMessage(msg).catch((e) => {
                     console.error('File transfer control handler error:', e);
                 });
             } else {
                 // Binary data chunk
                 const parsed = parseBinaryChunk(event.data);
-                if (!parsed) return;
+                if (!parsed || preview.accept(parsed)) return;
 
                 if (!activeTransfers.current.touch(parsed.transferId)) return;
                 const meta = downloadMetas.current.get(parsed.transferId);
@@ -529,6 +535,7 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
         };
 
         dc.onerror = (event) => {
+            preview.dispose();
             console.error('File transfer data channel error:', event);
             uploadController.current?.dispose();
         };
@@ -554,6 +561,8 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
      * without this is how a failed attempt used to leave an orphan behind.
      */
     const closeDataPlane = useCallback(() => {
+        previewClient.current?.dispose();
+        previewClient.current = null;
         const dc = dcRef.current;
         dcRef.current = null;
         if (dc) {
@@ -1187,6 +1196,18 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
         setChannelFailure(null);
     }, [deskId, cleanupDownload, updateTransfer, removeTransferAfterDelay, rejectPendingRequests, closeDataPlane]);
 
+    const preparePreview = useCallback(async (signal: AbortSignal) => {
+        signal.throwIfAborted();
+        const dc = await ensureDataChannel();
+        signal.throwIfAborted();
+        if (!supportsFileTransfer(sessionRef.current?.init?.operation_system)) {
+            throw new SignalingError('Remote device does not support file transfer', deskErrorCodeEnum.NOT_IMPLEMENTED_YET);
+        }
+        const preview = previewClient.current;
+        if (!preview || preview.channel !== dc) throw new Error('File channel closed');
+        return preview;
+    }, [ensureDataChannel]);
+
     // Download a file
     const downloadFile = useCallback(async (filePath: string, fileName: string) => {
         const transferId = uuidv4();
@@ -1301,6 +1322,7 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
 
     return {
         transfers,
+        preparePreview,
         downloadFile,
         uploadFile,
         cancelTransfer,

@@ -2,12 +2,13 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'node:path'
+import { filePreviewWorker } from './build/file-preview-worker.ts'
 import { readClientBuild } from './build/client-build'
 
 // https://vitejs.dev/config/
 export default defineConfig({
     define: { __LCXBOX_CLIENT_BUILD__: JSON.stringify(readClientBuild(import.meta.dirname)) },
-    plugins: [react()],
+    plugins: [react(), filePreviewWorker(import.meta.dirname)],
     resolve: {
         alias: {
             "@": path.resolve(import.meta.dirname, "./src"),
