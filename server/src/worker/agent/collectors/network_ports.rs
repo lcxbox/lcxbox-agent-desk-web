@@ -183,7 +183,7 @@ fn parse_proc_net_line(line: &str, protocol: Protocol, is_v6: bool) -> Option<Ra
 /// little-endian 32-bit word; the IPv6 address is four little-endian 32-bit
 /// words (16 bytes). The port is plain big-endian hex.
 #[cfg(any(target_os = "linux", test))]
-fn parse_hex_addr_port(token: &str, is_v6: bool) -> Option<(IpAddr, u16)> {
+pub(crate) fn parse_hex_addr_port(token: &str, is_v6: bool) -> Option<(IpAddr, u16)> {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     let (ip_hex, port_hex) = token.split_once(':')?;

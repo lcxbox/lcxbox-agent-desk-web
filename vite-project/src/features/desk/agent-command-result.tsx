@@ -74,11 +74,13 @@ export function parseReadWindow(text: string): ReadWindow | null {
     }
 }
 
-export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup }: {
+export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup, onViewChanges }: {
     text: string;
     tool?: AiAgentToolActivity;
     onLocateCall?: () => void;
     onExportBackup?: (id: string) => Promise<void>;
+    /** Opens a device backup record of this session; absent outside a device session page. */
+    onViewChanges?: (id: string) => void;
 }) {
     const { t, i18n } = useTranslation();
     const command = useMemo(() => {
@@ -103,7 +105,7 @@ export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup }:
             <Disclosure title={<>{t('pages.aiAgent.commandReceipt.raw')}</>} summaryClassName="cursor-pointer text-xs"><AgentCodeBlock text={text} /></Disclosure>
         </div>
     </Disclosure>;
-    if (fileReceipt) return <AgentFileResult receipt={fileReceipt} text={text} change={fileChange} onExportBackup={onExportBackup} />;
+    if (fileReceipt) return <AgentFileResult receipt={fileReceipt} text={text} change={fileChange} onExportBackup={onExportBackup} onViewChanges={onViewChanges} />;
     const output = (label: string, content: string, truncated: boolean) => (
         <div className="min-w-0 space-y-1">
             <AgentCodeBlock label={label} text={content || t('pages.aiAgent.commandReceipt.empty')} format="text" />
@@ -140,7 +142,7 @@ export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup }:
                         </dl>
                         {receipt.failure && <p role="alert" className="whitespace-pre-wrap break-words text-destructive">{receipt.failure.message}</p>}
                         {receipt.sandboxNote && <CommandSandboxDiagnostic value={receipt.sandboxNote} />}
-                        {receipt.fileChanges && <CommandFileChangesView value={receipt.fileChanges} />}
+                        {receipt.fileChanges && <CommandFileChangesView value={receipt.fileChanges} onViewChanges={onViewChanges} />}
                         {receipt.streams.type === 'split' ? <>
                             {output(t('pages.aiAgent.commandReceipt.stdout'), receipt.streams.stdout, receipt.streams.stdout_truncated)}
                             {output(t('pages.aiAgent.commandReceipt.stderr'), receipt.streams.stderr, receipt.streams.stderr_truncated)}

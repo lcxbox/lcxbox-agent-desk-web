@@ -126,3 +126,16 @@ describe('native file receipts', () => {
         expect(screen.getByTestId('read-window').textContent).toContain('app.log · pages.aiAgent.readWindow.lines · pages.aiAgent.readWindow.truncated');
     });
 });
+
+describe('text file backup entry', () => {
+    it('opens the recorded backup of the receipt only where a device page offers it', () => {
+        const view = vi.fn();
+        const text = JSON.stringify(mutation(true, 'update'));
+        const { unmount } = render(<AgentFileResult receipt={parseFileReceipt(text)!} text={text} onViewChanges={view} />);
+        fireEvent.click(screen.getByRole('button', { name: 'pages.fileRecovery.viewChanges' }));
+        expect(view).toHaveBeenCalledExactlyOnceWith('b'.repeat(64));
+        unmount();
+        render(<AgentFileResult receipt={parseFileReceipt(text)!} text={text} />);
+        expect(screen.queryByRole('button', { name: 'pages.fileRecovery.viewChanges' })).not.toBeInTheDocument();
+    });
+});

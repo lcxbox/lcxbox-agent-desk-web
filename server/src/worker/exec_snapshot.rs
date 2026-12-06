@@ -268,6 +268,55 @@ fn skip_reason(reason: desk_file_recovery::SkipReason) -> ExecSnapshotSkipReason
     }
 }
 
+/// The command a snapshot record shows its owner, derived from the frozen
+/// plan before any secret is expanded, so a managed secret appears only as
+/// its placeholder. A shell plan shows its script (the last argument); a
+/// native plan its program and arguments, quoting those with whitespace or
+/// quotes. Cut at a character boundary to at most
+/// [`desk_file_recovery::MAX_COMMAND_BYTES`] including the ellipsis.
+pub(crate) fn command_display(plan: &ExecPlan) -> String {
+    use desk_agent_protocol::exec::ExecShellKind;
+    let text = match plan.shell {
+        ExecShellKind::Bash | ExecShellKind::Sh | ExecShellKind::Powershell => {
+            plan.argv.last().cloned().unwrap_or_default()
+        }
+        ExecShellKind::Native => std::iter::once(&plan.program)
+            .chain(&plan.argv)
+            .map(|word| {
+                if word.is_empty()
+                    || word.contains(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+                {
+                    format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\""))
+                } else {
+                    word.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    };
+    const ELLIPSIS: &str = "…";
+    let max = desk_file_recovery::MAX_COMMAND_BYTES;
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max - ELLIPSIS.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ELLIPSIS}", &text[..end])
+}
+
+/// The device path a snapshot root shows its owner: the opened directory's
+/// path, lossily as UTF-8; none when it is too long or has control
+/// characters.
+pub(crate) fn root_display_path(path: &std::path::Path) -> Option<String> {
+    let path = path.to_string_lossy();
+    (!path.is_empty()
+        && path.len() <= desk_file_recovery::MAX_ROOT_PATH_BYTES
+        && !path.chars().any(char::is_control))
+    .then(|| path.into_owned())
+}
+
 fn change_kind(kind: desk_file_recovery::ChangeKind) -> ExecFileChangeKind {
     match kind {
         desk_file_recovery::ChangeKind::Added => ExecFileChangeKind::Added,

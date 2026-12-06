@@ -48,12 +48,16 @@ pub struct SignalingModel {
     pub response_state: Option<SignalingResponseState>,
 }
 
-/// Frames whose data may carry owner secret values or owner input text; their
+/// Frames whose data may carry owner secret values, owner input text or
+/// device backup material (records, paths, file text); their
 /// `Debug` output leaves the data out.
 fn data_is_private(signaling_type: SignalingType) -> bool {
     matches!(
         signaling_type,
-        SignalingType::ExecuteEdgePlan | SignalingType::AskAiAgent
+        SignalingType::ExecuteEdgePlan
+            | SignalingType::AskAiAgent
+            | SignalingType::ManageFileRecovery
+            | SignalingType::FileRecoveryManaged
     )
 }
 
@@ -357,5 +361,95 @@ mod tests {
             None,
         );
         assert!(format!("{ordinary:?}").contains("visible"));
+    }
+
+    #[test]
+    fn debug_leaves_out_backup_management_data() {
+        use desk_agent_protocol::file_recovery::*;
+        let marker = "backup-private-marker";
+        let record = FileRecoveryRecordDto {
+            recovery_id: "a".repeat(64),
+            conversation_id: "conversation".into(),
+            conversation_title: Some(marker.into()),
+            kind: "command_snapshot".into(),
+            command: Some(format!("cat {marker}")),
+            file_name: String::new(),
+            entry_count: 1,
+            created_at_unix_ms: 1,
+            expires_at_unix_ms: 2,
+            size_bytes: 4096,
+            change_state: "succeeded".into(),
+            material_state: "saved".into(),
+            export_available: true,
+            cleanup_pending: false,
+            cleanup_reason: None,
+        };
+        let page = FileRecoveryOutcome::Page {
+            page: FileRecoveryPageDto {
+                execution_epoch: 0,
+                cleanup_warning: None,
+                clock_confirmation_time_unix_ms: None,
+                oldest_pending_at_unix_ms: None,
+                oldest_pending_record: None,
+                policy: FileRecoveryPolicyDto {
+                    retention_days: 7,
+                    max_bytes: 1,
+                },
+                used_bytes: 0,
+                reserved_bytes: 0,
+                next_cursor: None,
+                records: vec![record],
+            },
+        };
+        let diff = FileRecoveryOutcome::EntryDiff {
+            diff: FileRecoveryEntryDiffDto {
+                entry: 0,
+                root: 0,
+                path: format!("{marker}.txt"),
+                change: FileRecoveryChangeKind::Modified,
+                result: FileRecoveryDiffResult::Hunks {
+                    hunks: vec![FileRecoveryDiffHunk {
+                        old_start: 1,
+                        new_start: 1,
+                        lines: vec![FileRecoveryDiffLine {
+                            op: FileRecoveryDiffOp::Add,
+                            text: marker.into(),
+                            ending: FileRecoveryLineEnding::Lf,
+                        }],
+                    }],
+                },
+            },
+        };
+        let request = serde_json::json!({"inner": {"command": {
+            "operation": "diff_entry", "recovery_id": marker, "conversation_id": marker, "entry": 0
+        }}});
+        for (signaling_type, data) in [
+            (SignalingType::ManageFileRecovery, request),
+            (
+                SignalingType::FileRecoveryManaged,
+                serde_json::to_value(FileRecoveryReply {
+                    authority: "a".repeat(64),
+                    os_user: "501".into(),
+                    outcome: page,
+                })
+                .unwrap(),
+            ),
+            (
+                SignalingType::FileRecoveryManaged,
+                serde_json::to_value(FileRecoveryReply {
+                    authority: "a".repeat(64),
+                    os_user: "501".into(),
+                    outcome: diff,
+                })
+                .unwrap(),
+            ),
+        ] {
+            assert!(data.to_string().contains(marker));
+            let model =
+                SignalingModel::new("request", signaling_type, None, None, Some(data), None);
+            let printed = format!("{model:?}");
+            assert!(!printed.contains(marker), "{signaling_type}");
+            assert!(printed.contains("<omitted>"));
+        }
     }
 }

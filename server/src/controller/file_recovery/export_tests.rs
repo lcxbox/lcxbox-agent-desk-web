@@ -41,6 +41,7 @@ async fn cancelled_export_releases_locks_and_cleanup_does_not_rewrite_response()
                 Key::generate(),
             ))
             .app_data(web::Data::new(settings))
+            .app_data(web::Data::new(super::tests::same_user()))
             .route("/login", web::post().to(login))
             .service(
                 web::scope("/api/desk")
@@ -199,6 +200,7 @@ async fn large_exports_stream_every_chunk_under_the_declared_length() {
                 Key::generate(),
             ))
             .app_data(web::Data::new(settings))
+            .app_data(web::Data::new(super::tests::same_user()))
             .route("/login", web::post().to(login))
             .service(
                 web::scope("/api/desk")

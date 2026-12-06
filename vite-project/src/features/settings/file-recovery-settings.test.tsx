@@ -2,8 +2,8 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, expect, it, vi } from 'vitest';
 import { RestResponseError } from '@/lib/kubb-client';
 import { FileRecoverySettings } from './file-recovery-settings';
-const api = vi.hoisted(() => ({ query: vi.fn(), save: vi.fn(), cleanup: vi.fn(), download: vi.fn(), remote: vi.fn(), discard: vi.fn(), clock: vi.fn() }));
-vi.mock('@/services/clients', () => ({ queryLocalFileRecovery: api.query, updateLocalFileRecoveryPolicy: api.save, retryLocalFileRecoveryCleanup: api.cleanup, exportLocalFileRecovery: api.download, manageDeviceFileRecovery: api.remote, discardLocalFileRecovery: api.discard, confirmLocalFileRecoveryClock: api.clock }));
+const api = vi.hoisted(() => ({ query: vi.fn(), save: vi.fn(), cleanup: vi.fn(), download: vi.fn(), remote: vi.fn(), discard: vi.fn(), clock: vi.fn(), entries: vi.fn() }));
+vi.mock('@/services/clients', () => ({ queryLocalFileRecovery: api.query, updateLocalFileRecoveryPolicy: api.save, retryLocalFileRecoveryCleanup: api.cleanup, exportLocalFileRecovery: api.download, manageDeviceFileRecovery: api.remote, discardLocalFileRecovery: api.discard, confirmLocalFileRecoveryClock: api.clock, queryLocalFileRecoveryEntries: api.entries }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 beforeEach(() => {
     vi.clearAllMocks();
@@ -93,7 +93,7 @@ it('shows the reason of a failed remote save and keeps the queried authority', a
 });
 it('requires confirmation to discard and never repeats a successful discard when refreshing fails', async () => {
     api.query.mockResolvedValueOnce({ data: { policy: { retention_days: 7, max_bytes: 104857600 }, used_bytes: 100, reserved_bytes: 0,
-        records: [{ recovery_id: 'backup', conversation_id: 'conversation', file_name: 'notes.txt', change_state: 'outcome_unknown', export_available: true }], next_cursor: null } });
+        records: [{ recovery_id: 'backup', conversation_id: 'conversation', file_name: 'notes.txt', created_at_unix_ms: 1000, change_state: 'outcome_unknown', export_available: true }], next_cursor: null } });
     api.discard.mockResolvedValue({ data: { pending_files: 0, unknown_outcomes: 0 } });
     render(<FileRecoverySettings />);
     fireEvent.click(screen.getByText('pages.fileRecovery.manage'));
@@ -213,4 +213,59 @@ it('labels a command snapshot in progress and does not offer to discard it', asy
     expect(screen.queryByText('pages.fileRecovery.until')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'pages.fileRecovery.discard' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'pages.fileRecovery.export' })).toBeEnabled();
+});
+
+const row = (id: string, extra: Record<string, unknown> = {}) => ({ recovery_id: id, conversation_id: 'conversation', file_name: '',
+    created_at_unix_ms: 1000, expires_at_unix_ms: 2000, size_bytes: 100, material_state: 'saved', change_state: 'succeeded',
+    cleanup_pending: false, cleanup_reason: null, export_available: true, entry_count: 1, kind: 'text_edit', ...extra });
+const policy = { retention_days: 7, max_bytes: 104857600 };
+
+it('shows the source, command or file and conversation of remote records, the pinned one included', async () => {
+    api.remote.mockResolvedValueOnce({ data: { authority: 'authority', os_user: 'user', outcome: { kind: 'page', page: {
+        policy, used_bytes: 0, reserved_bytes: 0, next_cursor: null, oldest_pending_at_unix_ms: 500,
+        oldest_pending_record: row('pinned', { kind: 'command_snapshot', command: '\n  make build\nmake test', conversation_title: 'Build fix' }),
+        records: [row('text', { file_name: 'notes.txt', conversation_title: 'Notes' }), row('restore', { kind: 'command_restore' })],
+    } } } });
+    render(<FileRecoverySettings target={{ connection: 'desk', device_id: 'device' }} />);
+    fireEvent.click(screen.getByText('pages.fileRecovery.manage'));
+    fireEvent.click(screen.getByRole('button', { name: 'pages.fileRecovery.refresh' }));
+    await screen.findByText('make build');
+    expect(screen.queryByText(/make test/)).not.toBeInTheDocument();
+    expect(screen.getByText('pages.fileRecovery.kind.command_snapshot')).toBeInTheDocument();
+    expect(screen.getByText(/^Build fix · /)).toBeInTheDocument();
+    expect(screen.getByText('notes.txt')).toBeInTheDocument();
+    expect(screen.getByText(/^Notes · /)).toBeInTheDocument();
+    expect(screen.getByText('pages.fileRecovery.kind.text_edit')).toBeInTheDocument();
+    expect(screen.getByText('pages.fileRecovery.kind.command_restore')).toBeInTheDocument();
+    // Opening a record reads its files under the bound device identity.
+    api.remote.mockResolvedValueOnce({ data: { authority: 'authority', os_user: 'user', outcome: { kind: 'entries', page: {
+        entries: [{ entry: 0, root: 0, path: 'out/app', change: 'added', protected: false, size_bytes: 1, diff_available: false, export_available: false }],
+        next_offset: null, root_paths: ['/srv/app'], record_state: 'succeeded' } } } });
+    fireEvent.click(screen.getAllByRole('button', { name: 'pages.fileRecovery.viewChanges' })[0]);
+    await screen.findByText('out/app');
+    expect(api.remote).toHaveBeenLastCalledWith({ connection: 'desk', device_id: 'device', request: { expected_authority: 'authority',
+        expected_os_user: 'user', command: { operation: 'query_entries', recovery_id: 'pinned', conversation_id: 'conversation', offset: 0 } } });
+    expect(screen.getByText('/srv/app')).toBeInTheDocument();
+});
+
+it('closes a record that became unavailable and refreshes the list', async () => {
+    api.query.mockResolvedValue({ data: { policy, used_bytes: 0, reserved_bytes: 0, next_cursor: null,
+        records: [row('local', { kind: 'command_snapshot', command: 'touch a' })] } });
+    api.entries.mockRejectedValueOnce(new RestResponseError('gone', 0, 'material_cleaned'));
+    render(<FileRecoverySettings />);
+    fireEvent.click(screen.getByText('pages.fileRecovery.manage'));
+    fireEvent.click(screen.getByRole('button', { name: 'pages.fileRecovery.refresh' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'pages.fileRecovery.viewChanges' }));
+    expect(await screen.findByText('pages.fileRecovery.error.material_cleaned')).toBeInTheDocument();
+    expect(api.entries).toHaveBeenCalledWith({ recovery_id: 'local', offset: 0 });
+    await waitFor(() => expect(api.query).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('file-recovery-record')).not.toBeInTheDocument();
+});
+
+it('tells a local user without access how to reach their backups', async () => {
+    api.query.mockRejectedValueOnce(new RestResponseError('denied', 0, 'unauthorized'));
+    render(<FileRecoverySettings />);
+    fireEvent.click(screen.getByText('pages.fileRecovery.manage'));
+    fireEvent.click(screen.getByRole('button', { name: 'pages.fileRecovery.refresh' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('pages.fileRecovery.localUnauthorized');
 });

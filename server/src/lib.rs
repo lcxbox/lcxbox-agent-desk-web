@@ -16,6 +16,7 @@ pub mod exec_shells;
 pub(crate) mod file_recovery_service;
 pub mod host_activity;
 pub mod host_control;
+pub(crate) mod local_peer_user;
 pub mod locale;
 #[cfg(target_os = "macos")]
 pub mod macos_agent;
@@ -423,6 +424,8 @@ pub fn configure_api_surface(
                     .service(controller::file_recovery::export_local_file_recovery)
                     .service(controller::file_recovery::discard_local_file_recovery)
                     .service(controller::file_recovery::confirm_local_file_recovery_clock)
+                    .service(controller::file_recovery::query_local_file_recovery_entries)
+                    .service(controller::file_recovery::diff_local_file_recovery_entry)
                     .service(
                         controller::computer_use_policy::query_computer_use_communication_policy,
                     )
@@ -1244,10 +1247,8 @@ pub async fn run_with_hub(
                     })),
             )
     });
-    #[cfg(windows)]
-    {
-        http_server = http_server.on_connect(windows_local_user::on_connect);
-    }
+    // Local backup routes identify the OS user of each loopback connection.
+    http_server = http_server.on_connect(local_peer_user::on_connect);
     let ipv6_active = settings.system.enable_ipv6 && check_ipv6_available();
     for addr in resolve_bind_addrs(
         ipv6_active,

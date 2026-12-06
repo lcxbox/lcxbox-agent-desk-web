@@ -1003,3 +1003,160 @@ async fn a_sandboxed_command_receives_the_secret_value() {
         Some("sandboxed \"value\" $(id)")
     );
 }
+
+/// A command that changed nothing keeps its report, but the device keeps no
+/// backup record for it: it is not listed, and a restore naming it changes
+/// nothing.
+#[tokio::test]
+async fn an_unchanged_command_keeps_no_backup_record() {
+    let _lock = file_store_test_lock();
+    let fixture = Fixture::new();
+    fixture.write("a.txt", "a 1\n");
+    let plan = fixture.plan("true", 10_000);
+    let output = fixture.run(&plan, None).await;
+    let unchanged = changes_of(&output, &plan);
+    assert_eq!(unchanged.snapshot, ExecSnapshotOutcome::Taken);
+    assert!(unchanged.changes.is_empty() && !unchanged.truncated);
+    let unchanged_id = unchanged.recovery_id.clone().expect("a recovery id");
+    let vault = Vault::open(fixture.data.path()).unwrap();
+    assert!(
+        vault
+            .lock()
+            .unwrap()
+            .list(&Fixture::scope(), None)
+            .iter()
+            .all(|record| record.id != unchanged_id)
+    );
+    // A real change is kept; its restore aimed at the unchanged id fails.
+    let changed = fixture.plan("printf 'a 2\\n' > a.txt", 10_000);
+    let report = changes_of(&fixture.run(&changed, None).await, &changed);
+    let record = report.recovery_id.clone().unwrap();
+    assert!(
+        vault
+            .lock()
+            .unwrap()
+            .list(&Fixture::scope(), None)
+            .iter()
+            .any(|kept| kept.id == record)
+    );
+    let (mut action, target) = restore_action(&report);
+    let FilePatchAction::RestoreCommandChanges { recovery_id, .. } = &mut action else {
+        unreachable!()
+    };
+    *recovery_id = unchanged_id;
+    assert!(
+        command_changes::restore(&target, &action, &fixture.context("restore"), || Ok(())).is_err()
+    );
+    assert_eq!(fixture.read("a.txt").as_deref(), Some("a 2\n"));
+}
+
+/// The record shows the command as planned, with the secret placeholder and
+/// not its value, and each root's device path: the canonical working
+/// directory and the granted directory's registered path. The file the
+/// command wrote holds the value, and its diff shows it.
+#[tokio::test]
+async fn a_snapshot_record_shows_the_planned_command_and_its_root_paths() {
+    let _lock = file_store_test_lock();
+    let fixture = Fixture::new();
+    let granted =
+        crate::worker::agent::file_reference_store::issue(fixture.outside.path()).unwrap();
+    let granted_path = command_changes::open_reference(&granted).unwrap().path;
+    let script = "printf '%s' \"<secret:abcdefghijklmnop>\" > value.txt";
+    let mut plan = ExecPlan {
+        shell: ExecShellKind::Sh,
+        ..fixture.plan(script, 10_000)
+    };
+    plan.snapshot_roots.push(ExecSnapshotRoot::Grant {
+        directory_request_id: "grant".into(),
+        directory: granted,
+    });
+    let output = fixture
+        .run_with_secrets(&plan, &secret_values("synthetic-secret-value"))
+        .await;
+    assert!(output.failure.is_none(), "{output:?}");
+    let report = output.file_changes.expect("a change report");
+    let id = report.recovery_id.unwrap();
+    let vault = Vault::open(fixture.data.path()).unwrap();
+    let locked = vault.lock().unwrap();
+    let scope = Fixture::scope();
+    let record = locked.record(&scope, &id).unwrap();
+    assert_eq!(record.command.as_deref(), Some(script));
+    let page = locked
+        .query_entries(&scope, "conversation", &id, 0, now_ms())
+        .unwrap();
+    let work = std::fs::canonicalize(fixture.work.path()).unwrap();
+    assert_eq!(
+        page.root_paths,
+        [
+            Some(work.to_str().unwrap().to_owned()),
+            Some(granted_path.to_str().unwrap().to_owned())
+        ]
+    );
+    let versions = locked
+        .entry_versions(&scope, "conversation", &id, 0, now_ms())
+        .unwrap();
+    assert_eq!(versions.rel_path, "value.txt");
+    assert_eq!(versions.after.as_deref(), Some("synthetic-secret-value"));
+}
+
+#[test]
+fn the_command_display_is_the_script_or_the_quoted_argv_within_its_bound() {
+    let fixture = Fixture::new();
+    let shell = |shell, argv: &[&str]| ExecPlan {
+        shell,
+        program: "bash".into(),
+        argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
+        ..fixture.plan("unused", 1)
+    };
+    for kind in [
+        ExecShellKind::Bash,
+        ExecShellKind::Sh,
+        ExecShellKind::Powershell,
+    ] {
+        assert_eq!(
+            command_display(&shell(kind, &["-lc", "echo \"<secret:REF>\" > out"])),
+            "echo \"<secret:REF>\" > out"
+        );
+    }
+    let native = ExecPlan {
+        program: "git".into(),
+        argv: vec![
+            "commit".into(),
+            "-m".into(),
+            "two words".into(),
+            "say \"hi\"".into(),
+            String::new(),
+        ],
+        ..shell(ExecShellKind::Native, &[])
+    };
+    assert_eq!(
+        command_display(&native),
+        "git commit -m \"two words\" \"say \\\"hi\\\"\" \"\""
+    );
+    // Cut at a character boundary, ellipsis included.
+    let long = "é".repeat(1000);
+    let shown = command_display(&shell(ExecShellKind::Bash, &["-c", &long]));
+    assert!(shown.len() <= desk_file_recovery::MAX_COMMAND_BYTES);
+    assert!(shown.len() > desk_file_recovery::MAX_COMMAND_BYTES - 4);
+    assert!(shown.ends_with('…') && shown.starts_with("éé"));
+    let exact = "x".repeat(desk_file_recovery::MAX_COMMAND_BYTES);
+    assert_eq!(
+        command_display(&shell(ExecShellKind::Sh, &["-c", &exact])),
+        exact
+    );
+}
+
+#[test]
+fn root_display_paths_drop_long_or_control_character_paths() {
+    assert_eq!(
+        root_display_path(Path::new("/srv/project")).as_deref(),
+        Some("/srv/project")
+    );
+    assert_eq!(root_display_path(Path::new("/srv/a\u{1}b")), None);
+    let longest = format!(
+        "/{}",
+        "d".repeat(desk_file_recovery::MAX_ROOT_PATH_BYTES - 1)
+    );
+    assert!(root_display_path(Path::new(&longest)).is_some());
+    assert_eq!(root_display_path(Path::new(&format!("{longest}d"))), None);
+}

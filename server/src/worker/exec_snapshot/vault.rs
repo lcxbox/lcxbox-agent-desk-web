@@ -12,7 +12,9 @@ use desk_file_recovery::{
 };
 use desk_ipc_protocol::message::ExecFileRecoveryBinding;
 
-use super::{ProtectedRoots, now_ms, skip_reason, skipped, taken};
+use super::{
+    ProtectedRoots, command_display, now_ms, root_display_path, skip_reason, skipped, taken,
+};
 use crate::worker::agent::file_reference_store::command_changes::{
     CommandDirectory, open_snapshot_root,
 };
@@ -143,19 +145,25 @@ impl Enabled {
         );
         let vault =
             Vault::open(&self.data_root).map_err(|_| ExecSnapshotSkipReason::StorageUnavailable)?;
+        let command = command_display(plan);
+        let display_paths: Vec<Option<String>> = directories
+            .iter()
+            .map(|directory| root_display_path(&directory.path))
+            .collect();
         let request = SnapshotRequest {
             scope: context.scope.clone(),
             conversation: &context.conversation_id,
             operation: &context.operation_id,
             generation: &context.generation,
-            command: None,
+            command: Some(&command),
             executor: &self.executor,
             roots: directories
                 .iter()
-                .map(|directory| SnapshotRoot {
+                .zip(&display_paths)
+                .map(|(directory, display_path)| SnapshotRoot {
                     directory: &directory.handle,
                     directory_identity: &directory.identity,
-                    display_path: None,
+                    display_path: display_path.as_deref(),
                 })
                 .collect(),
             expected_epoch: context.execution_epoch,

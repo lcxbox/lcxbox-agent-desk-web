@@ -95,13 +95,14 @@ pub async fn retry_file_recovery_cleanup(
         )))
 }
 /// The owner's existing conversations among `ids` that may hold backups on
-/// `device`: the ones bound to it and multi-device conversations (no bound
-/// device), matching the conversations the recovery scope registration admits.
+/// `device`, with their titles: the ones bound to it and multi-device
+/// conversations (no bound device), matching the conversations the recovery
+/// scope registration admits.
 async fn live_conversations(
     db: &sea_orm::DatabaseConnection,
     device: &str,
     ids: Vec<String>,
-) -> Result<std::collections::HashSet<String>, DeskSignalError> {
+) -> Result<std::collections::HashMap<String, Option<String>>, DeskSignalError> {
     if ids.is_empty() {
         return Ok(Default::default());
     }
@@ -116,7 +117,7 @@ async fn live_conversations(
         .all(db)
         .await?
         .into_iter()
-        .map(|r| r.conversation_id)
+        .map(|r| (r.conversation_id, r.title))
         .collect())
 }
 #[utoipa::path(tag = "FileRecovery", summary = "Manage the owner's device file backups",
@@ -154,30 +155,9 @@ async fn manage(
             .ok_or(ManageFailure::precondition(
                 FileRecoveryFailure::WorkerUnavailable,
             ))?;
-    if let FileRecoveryCommand::Query {
-        conversation_id: Some(id),
-        ..
-    }
-    | FileRecoveryCommand::Discard {
-        conversation_id: id,
-        ..
-    }
-    | FileRecoveryCommand::QueryEntries {
-        conversation_id: id,
-        ..
-    }
-    | FileRecoveryCommand::DiffEntry {
-        conversation_id: id,
-        ..
-    } = &body.request.command
-        && !live_conversations(db, &device, vec![id.clone()])
-            .await
-            .map_err(store_failure)?
-            .contains(id)
-    {
-        return Err(ManageFailure::precondition(
-            FileRecoveryFailure::MaterialUnavailable,
-        ));
+    let conversation = body.request.command.conversation_id().map(str::to_owned);
+    if let Some(id) = &conversation {
+        ensure_live(db, &device, id).await?;
     }
     let mut reply = ManageFailure::check_reply(
         request_authorized(
@@ -189,29 +169,66 @@ async fn manage(
         )
         .await?,
     )?;
-    if let FileRecoveryOutcome::Page { page } = &mut reply.outcome {
-        let live = live_conversations(
-            db,
-            &device,
+    match &mut reply.outcome {
+        FileRecoveryOutcome::Page { page } => {
+            let live = live_conversations(
+                db,
+                &device,
+                page.records
+                    .iter()
+                    .chain(page.oldest_pending_record.iter())
+                    .map(|r| r.conversation_id.clone())
+                    .collect(),
+            )
+            .await
+            .map_err(store_failure)?;
             page.records
-                .iter()
-                .chain(page.oldest_pending_record.iter())
-                .map(|r| r.conversation_id.clone())
-                .collect(),
-        )
-        .await
-        .map_err(store_failure)?;
-        page.records.retain(|r| live.contains(&r.conversation_id));
-        if page
-            .oldest_pending_record
-            .as_ref()
-            .is_some_and(|record| !live.contains(&record.conversation_id))
-        {
-            page.oldest_pending_record = None;
-            page.oldest_pending_at_unix_ms = None;
+                .retain(|r| live.contains_key(&r.conversation_id));
+            if page
+                .oldest_pending_record
+                .as_ref()
+                .is_some_and(|record| !live.contains_key(&record.conversation_id))
+            {
+                page.oldest_pending_record = None;
+                page.oldest_pending_at_unix_ms = None;
+            }
+            for record in page
+                .records
+                .iter_mut()
+                .chain(page.oldest_pending_record.iter_mut())
+            {
+                record.conversation_title = live[&record.conversation_id].clone();
+            }
         }
+        // File lists and contents leave only while their conversation exists;
+        // it may have been deleted while the device read them.
+        FileRecoveryOutcome::Entries { .. } | FileRecoveryOutcome::EntryDiff { .. } => {
+            if let Some(id) = &conversation {
+                ensure_live(db, &device, id).await?;
+            }
+        }
+        _ => (),
     }
     Ok(reply)
+}
+
+/// Refuse a request or reply for a conversation that no longer exists.
+async fn ensure_live(
+    db: &sea_orm::DatabaseConnection,
+    device: &str,
+    conversation: &str,
+) -> Result<(), ManageFailure> {
+    if live_conversations(db, device, vec![conversation.to_owned()])
+        .await
+        .map_err(store_failure)?
+        .contains_key(conversation)
+    {
+        Ok(())
+    } else {
+        Err(ManageFailure::precondition(
+            FileRecoveryFailure::MaterialUnavailable,
+        ))
+    }
 }
 #[utoipa::path(tag = "FileRecovery", summary = "Export an existing conversation's file backup",
     request_body = FileRecoveryDownloadBody,
@@ -231,7 +248,7 @@ pub async fn export_device_file_recovery(
         vec![body.conversation_id.clone()],
     )
     .await?
-    .contains(&body.conversation_id)
+    .contains_key(&body.conversation_id)
     {
         return Err(unavailable());
     }
@@ -273,7 +290,7 @@ pub async fn export_device_file_recovery(
             Box::pin(async move {
                 live_conversations(crate::db::get_db(), &device, vec![conversation.clone()])
                     .await
-                    .is_ok_and(|live| live.contains(&conversation))
+                    .is_ok_and(|live| live.contains_key(&conversation))
             })
         })
     };
@@ -325,6 +342,7 @@ mod tests {
                 conversation_id: Set("live".into()),
                 actor_id: Set(SINGLE_ACCOUNT_USER_ID.to_string()),
                 device_id: Set("device".into()),
+                title: Set(Some("Live title".into())),
                 state_json: Set("{}".into()),
                 version: Set(1),
                 lease_token: Set(0),
@@ -413,11 +431,26 @@ mod tests {
             + futures_util::Sink<awc::ws::Message>
             + Unpin,
     {
+        answer_after(socket, outcome, async {}).await
+    }
+
+    /// Answers the next management request on `socket` with `outcome` once
+    /// `before` ran, after the request arrived.
+    async fn answer_after<S>(
+        socket: &mut S,
+        outcome: FileRecoveryOutcome,
+        before: impl std::future::Future<Output = ()>,
+    ) where
+        S: futures_util::Stream<Item = Result<awc::ws::Frame, awc::error::WsProtocolError>>
+            + futures_util::Sink<awc::ws::Message>
+            + Unpin,
+    {
         let Some(Ok(awc::ws::Frame::Text(text))) = socket.next().await else {
             panic!("expected a management request")
         };
         let request: SignalingModel = serde_json::from_slice(&text).unwrap();
         assert_eq!(request.signaling_type, SignalingType::ManageFileRecovery);
+        before.await;
         let reply = FileRecoveryReply {
             authority: "a".repeat(64),
             os_user: "501".into(),
@@ -493,6 +526,14 @@ mod tests {
         }
     }
 
+    fn diff_entry(conversation: &str) -> FileRecoveryCommand {
+        FileRecoveryCommand::DiffEntry {
+            recovery_id: RECORD.into(),
+            conversation_id: conversation.into(),
+            entry: 0,
+        }
+    }
+
     fn discard(conversation: &str) -> FileRecoveryCommand {
         FileRecoveryCommand::Discard {
             recovery_id: RECORD.into(),
@@ -549,6 +590,7 @@ mod tests {
                 conversation_id: "deleted".into(),
                 offset: 0,
             },
+            diff_entry("deleted"),
         ] {
             assert_failure(
                 &respond(&db, &connections, command).await,
@@ -628,8 +670,8 @@ mod tests {
                 next_cursor: None,
                 cleanup_warning: None,
                 clock_confirmation_time_unix_ms: None,
-                oldest_pending_at_unix_ms: None,
-                oldest_pending_record: None,
+                oldest_pending_at_unix_ms: Some(1),
+                oldest_pending_record: Some(record("live")),
             },
         };
         let query = FileRecoveryCommand::Query {
@@ -647,6 +689,11 @@ mod tests {
             .unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0]["conversation_id"], "live");
+        assert_eq!(records[0]["conversation_title"], "Live title");
+        assert_eq!(
+            value["data"]["outcome"]["page"]["oldest_pending_record"]["conversation_title"],
+            "Live title"
+        );
         assert!(!response.2.contains("deleted-private.txt"));
 
         let cleanup = || FileRecoveryOutcome::Cleanup {
@@ -700,6 +747,77 @@ mod tests {
         server.stop(false).await;
     }
 
+    #[actix_web::test]
+    async fn entries_and_diffs_leave_only_while_their_conversation_exists() {
+        let db = store(true).await;
+        let (connections, url, server) = device_link().await;
+        let (_, mut socket) = awc::Client::default().ws(&url).connect().await.unwrap();
+        let entries = || FileRecoveryOutcome::Entries {
+            page: FileRecoveryEntryPageDto {
+                entries: vec![FileRecoveryEntryDto {
+                    entry: 0,
+                    root: 0,
+                    path: "private.txt".into(),
+                    change: Some(FileRecoveryChangeKind::Modified),
+                    protected: true,
+                    size_bytes: None,
+                    diff_available: true,
+                    export_available: true,
+                }],
+                next_offset: None,
+                root_paths: vec![Some("/srv/private".into())],
+                record_state: "succeeded".into(),
+            },
+        };
+        let diff = || FileRecoveryOutcome::EntryDiff {
+            diff: FileRecoveryEntryDiffDto {
+                entry: 0,
+                root: 0,
+                path: "private.txt".into(),
+                change: FileRecoveryChangeKind::Modified,
+                result: FileRecoveryDiffResult::TooLarge,
+            },
+        };
+        let query_entries = || FileRecoveryCommand::QueryEntries {
+            recovery_id: RECORD.into(),
+            conversation_id: "live".into(),
+            offset: 0,
+        };
+        for (command, outcome, kind) in [
+            (query_entries(), entries(), "entries"),
+            (diff_entry("live"), diff(), "entry_diff"),
+        ] {
+            let (response, ()) = tokio::join!(respond(&db, &connections, command), async {
+                answer(&mut socket, outcome).await
+            });
+            let value: serde_json::Value = serde_json::from_str(&response.2).unwrap();
+            assert_eq!((response.0, response.1.as_str()), (200, "no-store"));
+            assert_eq!(value["success"], true);
+            assert_eq!(value["data"]["outcome"]["kind"], kind);
+            assert!(response.2.contains("private.txt"));
+        }
+        // The conversation is deleted while the device reads.
+        let delete = async {
+            agent_session::Entity::delete_many()
+                .filter(agent_session::Column::ConversationId.eq("live"))
+                .exec(&db)
+                .await
+                .unwrap();
+        };
+        let (response, ()) = tokio::join!(
+            respond(&db, &connections, query_entries()),
+            answer_after(&mut socket, entries(), delete)
+        );
+        assert_failure(
+            &response,
+            DeskErrorCode::PRECONDITION_FAILED,
+            "material_unavailable",
+        );
+        assert!(!response.2.contains("/srv/private"));
+        drop(socket);
+        server.stop(false).await;
+    }
+
     #[tokio::test]
     async fn listed_conversations_include_multi_device_conversations_of_the_owner() {
         let db = crate::config::test_support::Database::connect("sqlite::memory:")
@@ -736,12 +854,8 @@ mod tests {
             .map(String::from)
             .to_vec();
         let live = live_conversations(&db, "device", ids).await.unwrap();
-        assert_eq!(
-            live,
-            ["bound", "multi"]
-                .map(String::from)
-                .into_iter()
-                .collect::<std::collections::HashSet<_>>()
-        );
+        let mut found: Vec<_> = live.keys().map(String::as_str).collect();
+        found.sort();
+        assert_eq!(found, ["bound", "multi"]);
     }
 }

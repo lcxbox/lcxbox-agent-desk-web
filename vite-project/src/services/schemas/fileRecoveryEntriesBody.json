@@ -1,0 +1,1 @@
+{"type":"object","required":["recovery_id"],"properties":{"offset":{"type":"integer","format":"int32","description":"Entry index the page starts at; the previous page's `next_offset`.","minimum":0},"recovery_id":{"type":"string"}},"additionalProperties":false,"x-readme-ref-name":"FileRecoveryEntriesBody"}

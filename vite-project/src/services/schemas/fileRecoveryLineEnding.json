@@ -1,0 +1,1 @@
+{"type":"string","description":"The terminator a line had in the file.","enum":["lf","crlf","none"],"x-readme-ref-name":"FileRecoveryLineEnding"}

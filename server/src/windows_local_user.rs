@@ -1,11 +1,12 @@
 //! Bind local backup access to the OS process owning the accepted TCP connection.
 //! HTTP headers, forwarded addresses and requested SIDs are not identity sources.
+use crate::local_peer_user::normalize;
 use actix_web::{HttpRequest, dev::Extensions, rt::net::TcpStream};
 use std::{
     any::Any,
     io,
     mem::{offset_of, size_of},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
 };
 use windows::Win32::{
@@ -77,17 +78,6 @@ impl LocalUser {
 
 fn ticks(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
-}
-
-fn normalize(address: SocketAddr) -> SocketAddr {
-    match address {
-        SocketAddr::V6(v6) => v6
-            .ip()
-            .to_ipv4_mapped()
-            .map(|ip| SocketAddr::new(IpAddr::V4(ip), v6.port()))
-            .unwrap_or(address),
-        _ => address,
-    }
 }
 
 /// Called by HttpServer before requests are parsed. Unsupported transports have

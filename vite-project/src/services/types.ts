@@ -7895,6 +7895,16 @@ export type FileReadOpened = {
     transfer_id: string;
 };
 
+export const fileRecoveryChangeKindEnum = {
+    added: "added",
+    modified: "modified",
+    deleted: "deleted"
+} as const;
+
+export type FileRecoveryChangeKindEnumKey = (typeof fileRecoveryChangeKindEnum)[keyof typeof fileRecoveryChangeKindEnum];
+
+export type FileRecoveryChangeKind = FileRecoveryChangeKindEnumKey;
+
 export type FileRecoveryCleanupDto = {
     /**
      * @minLength 0
@@ -8018,6 +8028,12 @@ export const fileRecoveryCommandOperationEnum8 = {
 
 export type FileRecoveryCommandOperationEnum8Key = (typeof fileRecoveryCommandOperationEnum8)[keyof typeof fileRecoveryCommandOperationEnum8];
 
+export const fileRecoveryCommandOperationEnum9 = {
+    diff_entry: "diff_entry"
+} as const;
+
+export type FileRecoveryCommandOperationEnum9Key = (typeof fileRecoveryCommandOperationEnum9)[keyof typeof fileRecoveryCommandOperationEnum9];
+
 export type FileRecoveryCommand = ({
     /**
      * @type string,null
@@ -8132,6 +8148,127 @@ export type FileRecoveryCommand = ({
      * @type string
     */
     recovery_id: string;
+} | {
+    /**
+     * @type string
+    */
+    conversation_id: string;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    entry: number;
+    /**
+     * @type string
+    */
+    operation: FileRecoveryCommandOperationEnum9Key;
+    /**
+     * @type string
+    */
+    recovery_id: string;
+});
+
+export type FileRecoveryDiffBody = {
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    entry: number;
+    /**
+     * @type string
+    */
+    recovery_id: string;
+};
+
+export const fileRecoveryLineEndingEnum = {
+    lf: "lf",
+    crlf: "crlf",
+    none: "none"
+} as const;
+
+export type FileRecoveryLineEndingEnumKey = (typeof fileRecoveryLineEndingEnum)[keyof typeof fileRecoveryLineEndingEnum];
+
+/**
+ * @description The terminator a line had in the file.
+*/
+export type FileRecoveryLineEnding = FileRecoveryLineEndingEnumKey;
+
+export const fileRecoveryDiffOpEnum = {
+    context: "context",
+    add: "add",
+    remove: "remove"
+} as const;
+
+export type FileRecoveryDiffOpEnumKey = (typeof fileRecoveryDiffOpEnum)[keyof typeof fileRecoveryDiffOpEnum];
+
+export type FileRecoveryDiffOp = FileRecoveryDiffOpEnumKey;
+
+export type FileRecoveryDiffLine = {
+    /**
+     * @description The terminator a line had in the file.
+     * @type string
+    */
+    ending: FileRecoveryLineEnding;
+    /**
+     * @type string
+    */
+    op: FileRecoveryDiffOp;
+    /**
+     * @description The line without its terminator.
+     * @type string
+    */
+    text: string;
+};
+
+/**
+ * @description Line numbers are 1-based; a side that does not exist starts at 0.
+*/
+export type FileRecoveryDiffHunk = {
+    /**
+     * @type array
+    */
+    lines: FileRecoveryDiffLine[];
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    new_start: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    old_start: number;
+};
+
+export const fileRecoveryDiffResultKindEnum = {
+    hunks: "hunks"
+} as const;
+
+export type FileRecoveryDiffResultKindEnumKey = (typeof fileRecoveryDiffResultKindEnum)[keyof typeof fileRecoveryDiffResultKindEnum];
+
+export const fileRecoveryDiffResultKindEnum2 = {
+    too_large: "too_large"
+} as const;
+
+export type FileRecoveryDiffResultKindEnum2Key = (typeof fileRecoveryDiffResultKindEnum2)[keyof typeof fileRecoveryDiffResultKindEnum2];
+
+/**
+ * @description A complete diff, or none when it exceeds the comparison or size bounds.
+*/
+export type FileRecoveryDiffResult = ({
+    /**
+     * @type array
+    */
+    hunks: FileRecoveryDiffHunk[];
+    /**
+     * @type string
+    */
+    kind: FileRecoveryDiffResultKindEnumKey;
+} | {
+    /**
+     * @type string
+    */
+    kind: FileRecoveryDiffResultKindEnum2Key;
 });
 
 export type FileRecoveryDiscardBody = {
@@ -8182,24 +8319,86 @@ export type FileRecoveryDownloadBody = {
     recovery_id: string;
 };
 
-/**
- * @description One file of a record.
-*/
-export type FileRecoveryEntryDto = {
+export type FileRecoveryEntriesBody = {
+    /**
+     * @description Entry index the page starts at; the previous page\'s `next_offset`.
+     * @minLength 0
+     * @type integer | undefined, int32
+    */
+    offset?: number;
+    /**
+     * @type string
+    */
+    recovery_id: string;
+};
+
+export type FileRecoveryEntryDiffDto = {
+    /**
+     * @type string
+    */
+    change: FileRecoveryChangeKind;
     /**
      * @minLength 0
      * @type integer, int32
     */
     entry: number;
     /**
+     * @type string
+    */
+    path: string;
+    /**
+     * @description A complete diff, or none when it exceeds the comparison or size bounds.
+    */
+    result: FileRecoveryDiffResult;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    root: number;
+};
+
+/**
+ * @description One file of a record.
+*/
+export type FileRecoveryEntryDto = {
+    change?: (null | FileRecoveryChangeKind);
+    /**
+     * @type boolean
+    */
+    diff_available: boolean;
+    /**
+     * @description Index of the entry in the whole record, for diff and export requests.
+     * @minLength 0
+     * @type integer, int32
+    */
+    entry: number;
+    /**
+     * @description The previous version is saved and can be exported.
      * @type boolean
     */
     export_available: boolean;
     /**
-     * @description Path relative to the record\'s directory.
+     * @description Path relative to the root, or the file name of a text record.
      * @type string
     */
     path: string;
+    /**
+     * @description Both sides of a command snapshot change are saved text; always true\nfor text records.
+     * @type boolean
+    */
+    protected: boolean;
+    /**
+     * @description Snapshot root `path` is relative to; 0 for text records.
+     * @minLength 0
+     * @type integer, int32
+    */
+    root: number;
+    /**
+     * @description Size after the change (before it for a deletion); completed command\nsnapshots only.
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    size_bytes?: number | null;
 };
 
 export type FileRecoveryEntryPageDto = {
@@ -8212,6 +8411,16 @@ export type FileRecoveryEntryPageDto = {
      * @type integer,null, int32
     */
     next_offset?: number | null;
+    /**
+     * @description The record\'s `change_state`, as in `FileRecoveryRecordDto`.
+     * @type string
+    */
+    record_state: string;
+    /**
+     * @description Device paths of the snapshot roots by root index; only roots used by\nthis page\'s entries are set.
+     * @type array
+    */
+    root_paths: string[];
 };
 
 export type FileRecoveryExportBody = {
@@ -8260,9 +8469,19 @@ export type FileRecoveryRecordDto = {
     */
     cleanup_reason?: string | null;
     /**
+     * @description The command of a command snapshot, at most 1 KiB including an\nellipsis; managed secrets appear as their `<secret:REF>` placeholders.
+     * @type string,null
+    */
+    command?: string | null;
+    /**
      * @type string
     */
     conversation_id: string;
+    /**
+     * @description Set by the host for remote listings only.
+     * @type string,null
+    */
+    conversation_title?: string | null;
     /**
      * @minLength 0
      * @type integer, int64
@@ -8287,6 +8506,11 @@ export type FileRecoveryRecordDto = {
      * @type string
     */
     file_name: string;
+    /**
+     * @description `text_edit`, `text_delete`, `text_restore`, `command_snapshot` or\n`command_restore`.
+     * @type string
+    */
+    kind: string;
     /**
      * @type string
     */
@@ -8396,10 +8620,16 @@ export const fileRecoveryOutcomeKindEnum6 = {
 export type FileRecoveryOutcomeKindEnum6Key = (typeof fileRecoveryOutcomeKindEnum6)[keyof typeof fileRecoveryOutcomeKindEnum6];
 
 export const fileRecoveryOutcomeKindEnum7 = {
-    unavailable: "unavailable"
+    entry_diff: "entry_diff"
 } as const;
 
 export type FileRecoveryOutcomeKindEnum7Key = (typeof fileRecoveryOutcomeKindEnum7)[keyof typeof fileRecoveryOutcomeKindEnum7];
+
+export const fileRecoveryOutcomeKindEnum8 = {
+    unavailable: "unavailable"
+} as const;
+
+export type FileRecoveryOutcomeKindEnum8Key = (typeof fileRecoveryOutcomeKindEnum8)[keyof typeof fileRecoveryOutcomeKindEnum8];
 
 export type FileRecoveryOutcome = ({
     /**
@@ -8472,9 +8702,18 @@ export type FileRecoveryOutcome = ({
     page: FileRecoveryEntryPageDto;
 } | {
     /**
+     * @type object
+    */
+    diff: FileRecoveryEntryDiffDto;
+    /**
      * @type string
     */
     kind: FileRecoveryOutcomeKindEnum7Key;
+} | {
+    /**
+     * @type string
+    */
+    kind: FileRecoveryOutcomeKindEnum8Key;
     /**
      * @type string
     */
@@ -14999,6 +15238,87 @@ export type RestResponseFileRecoveryCleanupRetryResult = {
          * @type boolean
         */
         scheduled: boolean;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseFileRecoveryEntryDiffDto = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type string
+        */
+        change: FileRecoveryChangeKind;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        entry: number;
+        /**
+         * @type string
+        */
+        path: string;
+        /**
+         * @description A complete diff, or none when it exceeds the comparison or size bounds.
+        */
+        result: FileRecoveryDiffResult;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        root: number;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseFileRecoveryEntryPageDto = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type array
+        */
+        entries: FileRecoveryEntryDto[];
+        /**
+         * @minLength 0
+         * @type integer,null, int32
+        */
+        next_offset?: number | null;
+        /**
+         * @description The record\'s `change_state`, as in `FileRecoveryRecordDto`.
+         * @type string
+        */
+        record_state: string;
+        /**
+         * @description Device paths of the snapshot roots by root index; only roots used by\nthis page\'s entries are set.
+         * @type array
+        */
+        root_paths: string[];
     };
     /**
      * @type string,null
@@ -22218,6 +22538,18 @@ export type ConfirmLocalFileRecoveryClockMutation = {
     Errors: any;
 };
 
+export type DiffLocalFileRecoveryEntry200 = RestResponseFileRecoveryEntryDiffDto;
+
+export type DiffLocalFileRecoveryEntryMutationRequest = FileRecoveryDiffBody;
+
+export type DiffLocalFileRecoveryEntryMutationResponse = DiffLocalFileRecoveryEntry200;
+
+export type DiffLocalFileRecoveryEntryMutation = {
+    Response: DiffLocalFileRecoveryEntry200;
+    Request: DiffLocalFileRecoveryEntryMutationRequest;
+    Errors: any;
+};
+
 export type DiscardLocalFileRecovery200 = RestResponseFileRecoveryCleanupDto;
 
 export type DiscardLocalFileRecoveryMutationRequest = FileRecoveryDiscardBody;
@@ -22227,6 +22559,18 @@ export type DiscardLocalFileRecoveryMutationResponse = DiscardLocalFileRecovery2
 export type DiscardLocalFileRecoveryMutation = {
     Response: DiscardLocalFileRecovery200;
     Request: DiscardLocalFileRecoveryMutationRequest;
+    Errors: any;
+};
+
+export type QueryLocalFileRecoveryEntries200 = RestResponseFileRecoveryEntryPageDto;
+
+export type QueryLocalFileRecoveryEntriesMutationRequest = FileRecoveryEntriesBody;
+
+export type QueryLocalFileRecoveryEntriesMutationResponse = QueryLocalFileRecoveryEntries200;
+
+export type QueryLocalFileRecoveryEntriesMutation = {
+    Response: QueryLocalFileRecoveryEntries200;
+    Request: QueryLocalFileRecoveryEntriesMutationRequest;
     Errors: any;
 };
 

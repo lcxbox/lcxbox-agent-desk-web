@@ -43,7 +43,27 @@ impl RecoveryRequestError {
 }
 struct Pending {
     connection: String,
+    /// The command whose result completes this request.
+    command: FileRecoveryCommand,
     sender: oneshot::Sender<FileRecoveryReply>,
+}
+
+/// Whether `outcome` is the result of `command`: its own result variant (a
+/// diff of the same entry), or a refusal.
+fn answers(command: &FileRecoveryCommand, outcome: &FileRecoveryOutcome) -> bool {
+    use FileRecoveryCommand as C;
+    use FileRecoveryOutcome as O;
+    match (command, outcome) {
+        (_, O::Unavailable { .. })
+        | (C::Query { .. }, O::Page { .. })
+        | (C::SetPolicy { .. }, O::Policy { .. })
+        | (C::RetryCleanup | C::ConfirmClock { .. } | C::Discard { .. }, O::Cleanup { .. })
+        | (C::DeleteConversation { .. }, O::Deleted { .. })
+        | (C::Export { .. }, O::ExportChunk { .. })
+        | (C::QueryEntries { .. }, O::Entries { .. }) => true,
+        (C::DiffEntry { entry, .. }, O::EntryDiff { diff }) => diff.entry == *entry,
+        _ => false,
+    }
 }
 #[derive(Default)]
 pub struct FileRecoveryHub {
@@ -67,6 +87,7 @@ impl FileRecoveryHub {
     fn register(
         self: &Arc<Self>,
         connection: &str,
+        command: FileRecoveryCommand,
     ) -> Result<(Registration, oneshot::Receiver<FileRecoveryReply>), RecoveryRequestError> {
         let mut pending = self.pending.lock().unwrap();
         if pending.len() >= 256 {
@@ -78,6 +99,7 @@ impl FileRecoveryHub {
             id.clone(),
             Pending {
                 connection: connection.into(),
+                command,
                 sender,
             },
         );
@@ -89,15 +111,60 @@ impl FileRecoveryHub {
             receiver,
         ))
     }
+    /// Complete the request `id` sent on `connection` with its result. A
+    /// reply of another type or for another entry leaves it waiting.
     fn complete(&self, connection: &str, id: &str, reply: FileRecoveryReply) {
         let mut pending = self.pending.lock().unwrap();
-        if pending.get(id).is_none_or(|p| p.connection != connection) {
+        if pending
+            .get(id)
+            .is_none_or(|p| p.connection != connection || !answers(&p.command, &reply.outcome))
+        {
             return;
         }
         if let Some(p) = pending.remove(id) {
             let _ = p.sender.send(reply);
         }
     }
+}
+/// The device reply a `FileRecoveryManaged` frame carries, if its shape and
+/// size are within the protocol bounds.
+fn bounded_reply(model: &SignalingModel) -> Option<FileRecoveryReply> {
+    if model.signaling_type != SignalingType::FileRecoveryManaged
+        || model.to_connection_id.is_some()
+        || model
+            .response_state
+            .as_ref()
+            .is_some_and(|s| s.error_code != 0)
+    {
+        return None;
+    }
+    let reply = model.get_data::<FileRecoveryReply>().ok()?;
+    if reply.authority.len() != 64 || reply.os_user.len() > 128 {
+        return None;
+    }
+    match &reply.outcome {
+        FileRecoveryOutcome::ExportChunk { data_base64, .. } if data_base64.len() > 900_000 => {
+            return None;
+        }
+        FileRecoveryOutcome::Page { page } if page.records.len() > 100 => return None,
+        FileRecoveryOutcome::Entries { page } if page.entries.len() > MAX_ENTRY_PAGE => {
+            return None;
+        }
+        FileRecoveryOutcome::EntryDiff {
+            diff:
+                FileRecoveryEntryDiffDto {
+                    result: FileRecoveryDiffResult::Hunks { hunks },
+                    ..
+                },
+        } if hunks.iter().map(|hunk| hunk.lines.len()).sum::<usize>() > MAX_ENTRY_DIFF_LINES => {
+            return None;
+        }
+        FileRecoveryOutcome::Unavailable { reason } => {
+            log::warn!("File recovery device request unavailable: {:?}", reason);
+        }
+        _ => (),
+    }
+    Some(reply)
 }
 impl FileRecoveryObserver for FileRecoveryHub {
     fn on_file_recovery_reply<'a>(
@@ -109,37 +176,12 @@ impl FileRecoveryObserver for FileRecoveryHub {
             if source.auth_context.auth_kind != AuthKind::TokenAuth
                 || source.auth_context.remote_desk_type != RemoteDeskTypeEnum::Server
                 || source.model.peer.remote_desk_type != RemoteDeskTypeEnum::Server
-                || model.signaling_type != SignalingType::FileRecoveryManaged
-                || model.to_connection_id.is_some()
-                || model
-                    .response_state
-                    .as_ref()
-                    .is_some_and(|s| s.error_code != 0)
             {
                 return;
             }
-            let Ok(reply) = model.get_data::<FileRecoveryReply>() else {
-                return;
-            };
-            if reply.authority.len() != 64 || reply.os_user.len() > 128 {
-                return;
+            if let Some(reply) = bounded_reply(model) {
+                self.complete(&source.model.connection_id, &model.request_id, reply);
             }
-            match &reply.outcome {
-                FileRecoveryOutcome::ExportChunk { data_base64, .. }
-                    if data_base64.len() > 900_000 =>
-                {
-                    return;
-                }
-                FileRecoveryOutcome::Page { page } if page.records.len() > 100 => return,
-                FileRecoveryOutcome::Entries { page } if page.entries.len() > MAX_ENTRY_PAGE => {
-                    return;
-                }
-                FileRecoveryOutcome::Unavailable { reason } => {
-                    log::warn!("File recovery device request unavailable: {:?}", reason);
-                }
-                _ => (),
-            }
-            self.complete(&source.model.connection_id, &model.request_id, reply);
         })
     }
 }
@@ -183,7 +225,7 @@ pub async fn request_authorized(
         .as_deref()
         .filter(|v| !v.is_empty())
         .ok_or(RecoveryRequestError::Offline)?;
-    let (registration, receiver) = global_hub().register(connection_id)?;
+    let (registration, receiver) = global_hub().register(connection_id, request.command.clone())?;
     let expires =
         desk_utils::datetime::rfc3339(jiff::Timestamp::now() + jiff::SignedDuration::from_secs(30));
     let expected_authority = request.expected_authority.clone();
@@ -246,22 +288,17 @@ pub async fn request_authorized(
 }
 
 /// Whether a device reply answers the identity the request was bound to. A
-/// changed identity is itself the answer. A refusal the daemon made before any
-/// user's storage was opened (remote access locked, the worker gone) names no
-/// OS user; it is accepted under a matching authority so the caller learns the
-/// reason. Every other reply must name the expected user.
+/// refusal carries no record, path or content, and the daemon may make it
+/// before any user's storage was opened (remote access locked, the worker
+/// gone), naming no OS user; it is returned as the answer. Every result
+/// carrying material must name the expected authority and user.
 fn reply_matches_request(
     expected_authority: Option<&str>,
     expected_os_user: Option<&str>,
     reply: &FileRecoveryReply,
 ) -> bool {
     match &reply.outcome {
-        FileRecoveryOutcome::Unavailable {
-            reason: FileRecoveryFailure::IdentityChanged,
-        } => true,
-        FileRecoveryOutcome::Unavailable { .. } if reply.os_user.is_empty() => {
-            expected_authority.is_none_or(|id| id == reply.authority)
-        }
+        FileRecoveryOutcome::Unavailable { .. } => true,
         _ => {
             expected_authority.is_none_or(|id| id == reply.authority)
                 && expected_os_user.is_none_or(|id| id == reply.os_user)
@@ -515,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_must_answer_the_bound_identity_except_a_daemon_refusal() {
+    fn material_must_answer_the_bound_identity_and_a_refusal_never_has_to() {
         let authority = "a".repeat(64);
         let reply = |authority: &str, os_user: &str, outcome| FileRecoveryReply {
             authority: authority.into(),
@@ -523,36 +560,190 @@ mod tests {
             outcome,
         };
         let unavailable = |reason| FileRecoveryOutcome::Unavailable { reason };
-        let deleted = || FileRecoveryOutcome::Deleted { complete: true };
         let bound = (Some(authority.as_str()), Some("501"));
         let matches = |reply: &FileRecoveryReply| reply_matches_request(bound.0, bound.1, reply);
 
-        assert!(matches(&reply(&authority, "501", deleted())));
-        // Success must name the bound user and authority.
-        assert!(!matches(&reply(&authority, "502", deleted())));
-        assert!(!matches(&reply(&authority, "", deleted())));
-        assert!(!matches(&reply(&"b".repeat(64), "501", deleted())));
-        // A daemon refusal names no user and keeps its reason.
+        for result in [
+            FileRecoveryOutcome::Deleted { complete: true },
+            entries(),
+            entry_diff(0, 1),
+        ] {
+            assert!(matches(&reply(&authority, "501", result.clone())));
+            // Material must name the bound user and authority.
+            assert!(!matches(&reply(&authority, "502", result.clone())));
+            assert!(!matches(&reply(&authority, "", result.clone())));
+            assert!(!matches(&reply(&"b".repeat(64), "501", result)));
+        }
+        // A refusal carries no material: one the daemon made before finding a
+        // worker names no user, and any refusal is returned as it is.
         for reason in [
             FileRecoveryFailure::Unauthorized,
             FileRecoveryFailure::WorkerUnavailable,
+            FileRecoveryFailure::IdentityChanged,
         ] {
             assert!(matches(&reply(&authority, "", unavailable(reason))));
-            assert!(!matches(&reply(&"b".repeat(64), "", unavailable(reason))));
-            // A worker's own failure names its user and must match it.
-            assert!(!matches(&reply(&authority, "502", unavailable(reason))));
+            assert!(matches(&reply(&"b".repeat(64), "", unavailable(reason))));
+            assert!(matches(&reply(&authority, "502", unavailable(reason))));
         }
-        assert!(matches(&reply(
-            &"b".repeat(64),
-            "502",
-            unavailable(FileRecoveryFailure::IdentityChanged)
-        )));
+    }
+
+    fn entries() -> FileRecoveryOutcome {
+        FileRecoveryOutcome::Entries {
+            page: FileRecoveryEntryPageDto {
+                entries: Vec::new(),
+                next_offset: None,
+                root_paths: Vec::new(),
+                record_state: "succeeded".into(),
+            },
+        }
+    }
+    fn entry_diff(entry: u32, lines: usize) -> FileRecoveryOutcome {
+        FileRecoveryOutcome::EntryDiff {
+            diff: FileRecoveryEntryDiffDto {
+                entry,
+                root: 0,
+                path: "notes.txt".into(),
+                change: FileRecoveryChangeKind::Modified,
+                result: FileRecoveryDiffResult::Hunks {
+                    hunks: vec![FileRecoveryDiffHunk {
+                        old_start: 1,
+                        new_start: 1,
+                        lines: vec![
+                            FileRecoveryDiffLine {
+                                op: FileRecoveryDiffOp::Add,
+                                text: "x".into(),
+                                ending: FileRecoveryLineEnding::Lf,
+                            };
+                            lines
+                        ],
+                    }],
+                },
+            },
+        }
+    }
+    fn answer(outcome: FileRecoveryOutcome) -> FileRecoveryReply {
+        FileRecoveryReply {
+            authority: "a".repeat(64),
+            os_user: "501".into(),
+            outcome,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_expected_result_or_a_refusal_completes_a_waiter() {
+        let hub = Arc::new(FileRecoveryHub::default());
+        let diff_of = |entry| FileRecoveryCommand::DiffEntry {
+            recovery_id: "a".repeat(64),
+            conversation_id: "conversation".into(),
+            entry,
+        };
+        let (ticket, mut reply) = hub.register("device", diff_of(1)).unwrap();
+        // Another type, another entry and a stale id leave it waiting.
+        for (id, outcome) in [
+            (ticket.id.as_str(), entries()),
+            (
+                ticket.id.as_str(),
+                FileRecoveryOutcome::Deleted { complete: true },
+            ),
+            (ticket.id.as_str(), entry_diff(0, 1)),
+            ("stale", entry_diff(1, 1)),
+        ] {
+            hub.complete("device", id, answer(outcome));
+            assert!(matches!(
+                reply.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+        }
+        hub.complete("device", &ticket.id, answer(entry_diff(1, 2)));
+        let FileRecoveryOutcome::EntryDiff { diff } = reply.await.unwrap().outcome else {
+            panic!("entry diff expected")
+        };
+        assert_eq!(diff.entry, 1);
+        // Every command takes its own result, or a refusal.
+        let page = || FileRecoveryCommand::QueryEntries {
+            recovery_id: "a".repeat(64),
+            conversation_id: "conversation".into(),
+            offset: 0,
+        };
+        let (ticket, mut reply) = hub.register("device", page()).unwrap();
+        hub.complete("device", &ticket.id, answer(entry_diff(0, 1)));
+        assert!(reply.try_recv().is_err());
+        hub.complete("device", &ticket.id, answer(entries()));
+        assert!(reply.await.is_ok());
+        let (ticket, reply) = hub.register("device", page()).unwrap();
+        hub.complete(
+            "device",
+            &ticket.id,
+            answer(FileRecoveryOutcome::Unavailable {
+                reason: FileRecoveryFailure::Busy,
+            }),
+        );
+        assert!(reply.await.is_ok());
+        assert!(hub.pending.lock().unwrap().is_empty());
+        for (command, outcome) in [
+            (
+                FileRecoveryCommand::Query {
+                    conversation_id: None,
+                    after: None,
+                },
+                FileRecoveryOutcome::Deleted { complete: true },
+            ),
+            (
+                FileRecoveryCommand::RetryCleanup,
+                FileRecoveryOutcome::Policy {
+                    policy: FileRecoveryPolicyDto {
+                        retention_days: 7,
+                        max_bytes: 1,
+                    },
+                },
+            ),
+        ] {
+            assert!(!answers(&command, &outcome));
+        }
+        assert!(answers(
+            &FileRecoveryCommand::RetryCleanup,
+            &FileRecoveryOutcome::Cleanup {
+                report: FileRecoveryCleanupDto {
+                    pending_files: 0,
+                    unknown_outcomes: 0,
+                },
+            }
+        ));
+    }
+
+    #[test]
+    fn an_entry_diff_over_its_line_bound_is_dropped() {
+        let frame = |outcome| {
+            SignalingModel::new(
+                "request",
+                SignalingType::FileRecoveryManaged,
+                None,
+                None,
+                Some(serde_json::to_value(answer(outcome)).unwrap()),
+                None,
+            )
+        };
+        assert!(bounded_reply(&frame(entry_diff(0, MAX_ENTRY_DIFF_LINES))).is_some());
+        assert!(bounded_reply(&frame(entry_diff(0, MAX_ENTRY_DIFF_LINES + 1))).is_none());
+        let too_large = FileRecoveryOutcome::EntryDiff {
+            diff: FileRecoveryEntryDiffDto {
+                entry: 0,
+                root: 0,
+                path: "notes.txt".into(),
+                change: FileRecoveryChangeKind::Modified,
+                result: FileRecoveryDiffResult::TooLarge,
+            },
+        };
+        assert!(bounded_reply(&frame(too_large)).is_some());
     }
 
     #[tokio::test]
     async fn private_reply_requires_exact_connection_and_cancellation_removes_waiter() {
         let hub = Arc::new(FileRecoveryHub::default());
-        let (ticket, mut reply) = hub.register("device-connection").unwrap();
+        let delete = FileRecoveryCommand::DeleteConversation {
+            conversation_id: "conversation".into(),
+        };
+        let (ticket, mut reply) = hub.register("device-connection", delete).unwrap();
         let response = FileRecoveryReply {
             authority: "a".repeat(64),
             os_user: "501".into(),
@@ -566,7 +757,9 @@ mod tests {
         hub.complete("device-connection", &ticket.id, response);
         assert!(reply.await.is_ok());
         assert!(hub.pending.lock().unwrap().is_empty());
-        let (ticket, reply) = hub.register("device-connection").unwrap();
+        let (ticket, reply) = hub
+            .register("device-connection", FileRecoveryCommand::RetryCleanup)
+            .unwrap();
         drop(ticket);
         assert!(reply.await.is_err());
         assert!(hub.pending.lock().unwrap().is_empty());
