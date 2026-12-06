@@ -101,6 +101,23 @@ fn screen_capture_readiness(
     (ready, reason)
 }
 
+#[cfg(test)]
+thread_local! {
+    static USER_DOCUMENT_ACCESSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests count every entry point that reads or writes a user document, or
+/// asks the Office bridge which workbook is paired, on the calling thread.
+#[cfg(test)]
+pub(crate) fn note_user_document_access() {
+    USER_DOCUMENT_ACCESSES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(test)]
+pub(crate) fn user_document_accesses() -> usize {
+    USER_DOCUMENT_ACCESSES.with(std::cell::Cell::get)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ResolvedObject {
     #[cfg(target_os = "linux")]
@@ -161,6 +178,12 @@ pub(crate) enum ResolvedObject {
         document_url_hash: String,
         address: String,
     },
+    /// A live-document reference not yet bound to a document. Readiness
+    /// issues it; the first approved read replaces it with the document it
+    /// observed.
+    FrontDocument {
+        application: FrontDocumentApplication,
+    },
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     IworkNumbersCell {
         document_identity_sha256: String,
@@ -210,6 +233,25 @@ pub(crate) enum ResolvedObject {
         title_before_sha256: String,
         notes_before_sha256: String,
     },
+}
+
+/// The application whose document a placeholder reference stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrontDocumentApplication {
+    Excel,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Numbers,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Pages,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Keynote,
+}
+
+struct DocumentPlaceholders {
+    office: Option<ObjectRef>,
+    numbers: (Option<ObjectRef>, Option<AgentErrorKind>),
+    pages: (Option<ObjectRef>, Option<AgentErrorKind>),
+    keynote: (Option<ObjectRef>, Option<AgentErrorKind>),
 }
 
 #[derive(Clone)]
@@ -273,7 +315,10 @@ pub struct ComputerUseBroker {
     active_session_incarnation: Mutex<Option<String>>,
     screen_capture_gate: Mutex<ScreenCaptureGateState>,
     human_input_epoch: AtomicU64,
-    input_ownership_ready: AtomicBool,
+    /// Set only while the input-ownership monitor runs and observes input.
+    input_ownership_ready: Arc<AtomicBool>,
+    /// Opens the monitor's input window; installed by the session worker.
+    input_window: Mutex<Option<super::input_monitor_control::InputWindow>>,
     #[cfg(any(windows, target_os = "linux"))]
     file_recovery_ready: AtomicBool,
     objects: Mutex<HashMap<String, StoredObject>>,
@@ -328,7 +373,8 @@ impl ComputerUseBroker {
             active_session_incarnation: Mutex::new(None),
             screen_capture_gate: Mutex::new(ScreenCaptureGateState::default()),
             human_input_epoch: AtomicU64::new(0),
-            input_ownership_ready: AtomicBool::new(false),
+            input_ownership_ready: Arc::new(AtomicBool::new(false)),
+            input_window: Mutex::new(None),
             #[cfg(any(windows, target_os = "linux"))]
             file_recovery_ready: AtomicBool::new(false),
             objects: Mutex::new(HashMap::new()),
@@ -537,6 +583,54 @@ impl ComputerUseBroker {
 
     pub(crate) fn set_input_ownership_ready(&self, ready: bool) {
         self.input_ownership_ready.store(ready, Ordering::SeqCst);
+    }
+
+    /// The flag the monitor control task sets after a start and clears before
+    /// a stop; platform monitors clear it when their hook or tap dies.
+    pub(crate) fn input_ownership_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.input_ownership_ready)
+    }
+
+    /// Install or remove the input window of the current session worker.
+    pub(crate) fn install_input_window(
+        &self,
+        window: Option<super::input_monitor_control::InputWindow>,
+    ) {
+        *self
+            .input_window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = window;
+    }
+
+    pub(crate) fn input_window(&self) -> Option<super::input_monitor_control::InputWindow> {
+        self.input_window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Open the input window until `expires_at`, the expiry an approved read
+    /// carries, and wait until the monitor runs or cannot start.
+    pub(crate) async fn open_input_window(&self, expires_at: &str) -> Result<(), String> {
+        let window = self
+            .input_window()
+            .ok_or_else(|| "this worker has no input monitor".to_string())?;
+        let expires_at = desk_utils::datetime::parse_rfc3339(expires_at)
+            .map_err(|_| "the read authorization expiry is malformed".to_string())?;
+        window
+            .open_until(super::input_monitor_control::deadline_from_expiry(
+                expires_at,
+                jiff::Timestamp::now(),
+                tokio::time::Instant::now(),
+            ))
+            .await
+    }
+
+    /// A monitor that just started could not see input made before it.
+    /// References whose validity depends on unobserved input are dropped as if
+    /// a person had used the desktop; identity-checked ones are kept.
+    pub(crate) fn note_monitor_started(&self) {
+        self.note_user_input(InputPreemptionSource::LocalExternal, true);
     }
 
     pub(crate) fn input_ownership_is_ready(&self) -> bool {
@@ -1424,11 +1518,16 @@ impl ComputerUseBroker {
         let macos_input_permission_ready = macos_permissions.input_monitoring;
         #[cfg(not(target_os = "macos"))]
         let macos_input_permission_ready = false;
-        let input_ownership_ready = if cfg!(target_os = "macos") {
-            macos_input_permission_ready && self.input_ownership_is_ready()
-        } else {
-            self.input_ownership_is_ready()
-        };
+        // Windows and macOS start the monitor on demand, so readiness follows
+        // what a start needs rather than whether the monitor runs now:
+        // otherwise every start and stop would change the readiness revision
+        // and void pending approvals and issued grants.
+        #[cfg(target_os = "macos")]
+        let input_ownership_ready = macos_input_permission_ready;
+        #[cfg(windows)]
+        let input_ownership_ready = true;
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let input_ownership_ready = self.input_ownership_is_ready();
         let application_reason = application_readiness_reason(
             ceiling,
             observation
@@ -1461,68 +1560,18 @@ impl ComputerUseBroker {
         #[cfg(target_os = "linux")]
         let ui_ready = session_ready && super::linux_desktop::atspi::lifetime::ready();
         let office_configured = super::office_bridge_observer::configured();
-        let office_document_ref = (session_ready && ceiling.office_semantic && office_configured)
-            .then(super::office_bridge_observer::current_excel_document_hash)
-            .flatten()
-            .and_then(|document_url_hash| {
-                let snapshot_id = self.next_snapshot_id();
-                self.issue_ref(
-                    &snapshot_id,
-                    &interactive_session_incarnation,
-                    ObjectKind::OfficeDocument,
-                    ResolvedObject::OfficeDocument { document_url_hash },
-                )
-                .ok()
-            });
+        let DocumentPlaceholders {
+            office: office_document_ref,
+            numbers: (numbers_ref, numbers_error),
+            pages: (pages_ref, pages_error),
+            keynote: (keynote_ref, keynote_error),
+        } = self.document_placeholders(
+            ceiling,
+            session_ready,
+            &interactive_session_incarnation,
+            office_configured,
+        );
         let office_ready = office_document_ref.is_some();
-        #[cfg(target_os = "macos")]
-        let issue_iwork_ref = |application, object_kind| {
-            if !session_ready || !ceiling.iwork_semantic {
-                return Ok(None);
-            }
-            let observed = super::macos_iwork_adapter::observe(application)?;
-            let snapshot_id = self.next_snapshot_id();
-            self.issue_ref(
-                &snapshot_id,
-                &interactive_session_incarnation,
-                object_kind,
-                iwork_resolved_object(&observed),
-            )
-            .map(Some)
-        };
-        #[cfg(target_os = "macos")]
-        let numbers_result = issue_iwork_ref(
-            super::macos_iwork_adapter::IworkApplication::Numbers,
-            ObjectKind::Range,
-        );
-        #[cfg(target_os = "macos")]
-        let pages_result = issue_iwork_ref(
-            super::macos_iwork_adapter::IworkApplication::Pages,
-            ObjectKind::Document,
-        );
-        #[cfg(target_os = "macos")]
-        let keynote_result = issue_iwork_ref(
-            super::macos_iwork_adapter::IworkApplication::Keynote,
-            ObjectKind::Slide,
-        );
-        #[cfg(target_os = "macos")]
-        let (numbers_ref, numbers_error) = split_iwork_readiness(numbers_result);
-        #[cfg(target_os = "macos")]
-        let (pages_ref, pages_error) = split_iwork_readiness(pages_result);
-        #[cfg(target_os = "macos")]
-        let (keynote_ref, keynote_error) = split_iwork_readiness(keynote_result);
-        #[cfg(not(target_os = "macos"))]
-        let (numbers_ref, pages_ref, keynote_ref): (
-            Option<ObjectRef>,
-            Option<ObjectRef>,
-            Option<ObjectRef>,
-        ) = (None, None, None);
-        #[cfg(not(target_os = "macos"))]
-        let (numbers_error, pages_error, keynote_error): (
-            Option<AgentErrorKind>,
-            Option<AgentErrorKind>,
-            Option<AgentErrorKind>,
-        ) = (None, None, None);
         let iwork_reason = |ready: bool, failure: Option<AgentErrorKind>| {
             (!ready).then_some(
                 if !ceiling.observation_enabled() || !ceiling.iwork_semantic {
@@ -1972,10 +2021,8 @@ impl ComputerUseBroker {
                         } else if !session_ready {
                             session_reason
                                 .unwrap_or(ComputerUseReadinessReason::NoInteractiveSession)
-                        } else if !office_configured {
-                            ComputerUseReadinessReason::AdapterUnavailable
                         } else {
-                            ComputerUseReadinessReason::OfficeBridgeNotPaired
+                            ComputerUseReadinessReason::AdapterUnavailable
                         },
                     ),
                 },
@@ -2345,6 +2392,113 @@ impl ComputerUseBroker {
         readiness
     }
 
+    /// Issue the live-document context references without touching any
+    /// document. Each is a placeholder for the document the first approved
+    /// read binds: the front iWork document at that moment, or the paired
+    /// Excel workbook. Readiness checks only the switches, the session, the
+    /// product's bridge configuration and the iWork contract and Automation
+    /// permission.
+    fn document_placeholders(
+        &self,
+        ceiling: &ComputerUseSettings,
+        session_ready: bool,
+        incarnation: &str,
+        office_configured: bool,
+    ) -> DocumentPlaceholders {
+        let placeholder = |application, object_kind| {
+            let snapshot_id = self.next_snapshot_id();
+            self.issue_ref(
+                &snapshot_id,
+                incarnation,
+                object_kind,
+                ResolvedObject::FrontDocument { application },
+            )
+        };
+        let office = (cfg!(windows)
+            && session_ready
+            && ceiling.office_semantic
+            && office_configured)
+            .then(|| placeholder(FrontDocumentApplication::Excel, ObjectKind::OfficeDocument).ok())
+            .flatten();
+        #[cfg(target_os = "macos")]
+        let iwork = |application, object_kind| {
+            if !session_ready || !ceiling.iwork_semantic {
+                return (None, None);
+            }
+            split_iwork_readiness(
+                super::macos_iwork_adapter::available(application)
+                    .and_then(|()| {
+                        placeholder(front_document_application(application), object_kind)
+                    })
+                    .map(Some),
+            )
+        };
+        #[cfg(target_os = "macos")]
+        return DocumentPlaceholders {
+            office,
+            numbers: iwork(
+                super::macos_iwork_adapter::IworkApplication::Numbers,
+                ObjectKind::Range,
+            ),
+            pages: iwork(
+                super::macos_iwork_adapter::IworkApplication::Pages,
+                ObjectKind::Document,
+            ),
+            keynote: iwork(
+                super::macos_iwork_adapter::IworkApplication::Keynote,
+                ObjectKind::Slide,
+            ),
+        };
+        #[cfg(not(target_os = "macos"))]
+        DocumentPlaceholders {
+            office,
+            numbers: (None, None),
+            pages: (None, None),
+            keynote: (None, None),
+        }
+    }
+
+    /// Resolve a document reference for an approved read. A placeholder is
+    /// bound here, inside the read, to what `observe` finds; the same
+    /// reference then keeps that document. Writes never bind: they use
+    /// `resolve_ref`, which rejects an unread placeholder.
+    pub(crate) fn resolve_front_document(
+        &self,
+        reference: &ObjectRef,
+        observe: impl FnOnce(FrontDocumentApplication) -> Result<ResolvedObject, AgentError>,
+    ) -> Result<ResolvedObject, AgentError> {
+        let stored = self.resolve_stored(reference)?;
+        let ResolvedObject::FrontDocument { application } = stored else {
+            return Ok(stored);
+        };
+        let resolved = observe(application)?;
+        let mut objects = self.objects.lock().map_err(|_| {
+            error(
+                AgentErrorKind::Internal,
+                "Computer Use object store is unavailable",
+                true,
+            )
+        })?;
+        let stored = objects
+            .get_mut(&reference_storage_key(
+                &reference.token,
+                &reference.snapshot_id,
+            ))
+            .ok_or_else(|| {
+                error(
+                    AgentErrorKind::InvalidInput,
+                    "the document reference is no longer available; select the document again",
+                    false,
+                )
+            })?;
+        match &stored.resolved {
+            // Another read bound it first; keep that binding.
+            ResolvedObject::FrontDocument { .. } => stored.resolved = resolved.clone(),
+            bound => return Ok(bound.clone()),
+        }
+        Ok(resolved)
+    }
+
     /// A readiness revision is a material-state fence, not a heartbeat
     /// sequence. Reusing it across equivalent reports lets a freshly approved
     /// grant survive timestamp refreshes while still invalidating immediately
@@ -2442,7 +2596,17 @@ impl ComputerUseBroker {
             (observed, resolved, None)
         };
         if let Some(expected) = &params.target
-            && self.resolve_ref(expected)? != resolved
+            && self.resolve_front_document(expected, |bound| {
+                if bound == front_document_application(application) {
+                    Ok(resolved.clone())
+                } else {
+                    Err(error(
+                        AgentErrorKind::InvalidInput,
+                        "the selected document belongs to another application",
+                        false,
+                    ))
+                }
+            })? != resolved
         {
             return Err(error(
                 AgentErrorKind::InvalidInput,
@@ -3033,7 +3197,29 @@ impl ComputerUseBroker {
         match params.document.as_ref() {
             None => Ok(None),
             Some(reference) if reference.object_kind == ObjectKind::OfficeDocument => {
-                match self.resolve_ref(reference)? {
+                // The placeholder binds to the paired workbook, read through
+                // the local bridge only now.
+                let bound = self.resolve_front_document(reference, |application| {
+                    if application != FrontDocumentApplication::Excel {
+                        return Err(error(
+                            AgentErrorKind::InvalidInput,
+                            "Office document reference has an incompatible target",
+                            false,
+                        ));
+                    }
+                    super::office_bridge_observer::current_excel_document_hash()
+                        .map(|document_url_hash| ResolvedObject::OfficeDocument {
+                            document_url_hash,
+                        })
+                        .ok_or_else(|| {
+                            error(
+                                AgentErrorKind::SessionUnavailable,
+                                "no paired Excel workbook is available; open the add-in task pane in Excel and pair the workbook",
+                                true,
+                            )
+                        })
+                })?;
+                match bound {
                     ResolvedObject::OfficeDocument { document_url_hash } => {
                         Ok(Some(document_url_hash))
                     }
@@ -3458,11 +3644,11 @@ impl ComputerUseBroker {
     /// against the live Accessibility tree before each action. AI adapter input will use a
     /// separate marked path when mutation is implemented.
     pub fn note_browser_input(&self) {
-        self.note_user_input(InputPreemptionSource::Browser);
+        self.note_user_input(InputPreemptionSource::Browser, false);
     }
 
     pub fn note_external_input(&self) {
-        self.note_user_input(InputPreemptionSource::LocalExternal);
+        self.note_user_input(InputPreemptionSource::LocalExternal, false);
     }
 
     pub fn acquire_writer_lease(
@@ -3570,16 +3756,47 @@ impl ComputerUseBroker {
         released
     }
 
-    fn note_user_input(&self, source: InputPreemptionSource) {
+    /// `keep_identity_checked` also keeps references that verify their own
+    /// identity before use: the registered mail handler, which a handoff
+    /// re-resolves and compares, and Windows file batches, which recheck their
+    /// source hash and length before publishing. It is set when a monitor
+    /// starts, where no input was actually seen.
+    fn note_user_input(&self, source: InputPreemptionSource, keep_identity_checked: bool) {
         self.human_input_epoch.fetch_add(1, Ordering::SeqCst);
         self.writer_lease.preempt(source);
         if let Ok(mut objects) = self.objects.lock() {
             let before = objects.len();
             objects.retain(|_, object| {
+                // An unread document placeholder holds no content.
                 if matches!(
                     &object.resolved,
-                    ResolvedObject::OfficeDocument { .. } | ResolvedObject::LaunchTarget { .. }
+                    ResolvedObject::OfficeDocument { .. }
+                        | ResolvedObject::LaunchTarget { .. }
+                        | ResolvedObject::FrontDocument { .. }
                 ) {
+                    return true;
+                }
+                if keep_identity_checked
+                    && matches!(
+                        &object.resolved,
+                        ResolvedObject::Application {
+                            process_id: 0,
+                            process_started_at: None,
+                            ..
+                        }
+                    )
+                {
+                    return true;
+                }
+                #[cfg(windows)]
+                if keep_identity_checked
+                    && matches!(
+                        &object.resolved,
+                        ResolvedObject::ExcelBatch { .. }
+                            | ResolvedObject::WordBatch { .. }
+                            | ResolvedObject::PowerPointBatch { .. }
+                    )
+                {
                     return true;
                 }
                 // Native semantic targets are process-bound identities, not coordinates.
@@ -3944,7 +4161,42 @@ impl ComputerUseBroker {
         Ok(object_ref)
     }
 
+    #[cfg(test)]
+    pub(crate) fn issue_ref_for_tests(
+        &self,
+        object_kind: ObjectKind,
+        resolved: ResolvedObject,
+    ) -> ObjectRef {
+        self.issue_ref(
+            &self.next_snapshot_id(),
+            "test-incarnation",
+            object_kind,
+            resolved,
+        )
+        .unwrap()
+    }
+
+    /// Mark an interactive session live and return its incarnation, as a
+    /// readiness refresh does.
+    #[cfg(test)]
+    pub(crate) fn activate_session_for_tests(&self) -> String {
+        let incarnation = format!("test-session:{}", self.current_incarnation_nonce());
+        *self.active_session_incarnation.lock().unwrap() = Some(incarnation.clone());
+        incarnation
+    }
+
     pub(crate) fn resolve_ref(&self, object_ref: &ObjectRef) -> Result<ResolvedObject, AgentError> {
+        match self.resolve_stored(object_ref)? {
+            ResolvedObject::FrontDocument { .. } => Err(error(
+                AgentErrorKind::InvalidInput,
+                "read this document before changing it; the reference is bound to a document only by an approved read",
+                false,
+            )),
+            resolved => Ok(resolved),
+        }
+    }
+
+    fn resolve_stored(&self, object_ref: &ObjectRef) -> Result<ResolvedObject, AgentError> {
         let mut objects = self.objects.lock().map_err(|_| {
             error(
                 AgentErrorKind::Internal,
@@ -4220,6 +4472,17 @@ fn iwork_resolved_object(
         super::macos_iwork_adapter::IworkObservation::Keynote { locator, .. } => {
             iwork_keynote_resolved(locator)
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn front_document_application(
+    application: super::macos_iwork_adapter::IworkApplication,
+) -> FrontDocumentApplication {
+    match application {
+        super::macos_iwork_adapter::IworkApplication::Numbers => FrontDocumentApplication::Numbers,
+        super::macos_iwork_adapter::IworkApplication::Pages => FrontDocumentApplication::Pages,
+        super::macos_iwork_adapter::IworkApplication::Keynote => FrontDocumentApplication::Keynote,
     }
 }
 
@@ -4651,6 +4914,9 @@ fn first_readiness_revision_base() -> u64 {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         })
 }
+
+#[cfg(test)]
+mod document_binding_tests;
 
 #[cfg(test)]
 mod tests {

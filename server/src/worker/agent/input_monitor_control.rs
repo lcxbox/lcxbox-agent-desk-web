@@ -1,25 +1,28 @@
-//! Runs the Computer Use input-ownership monitor only while the local policy
-//! needs it.
+//! Runs the Computer Use input-ownership monitor only while Computer Use is
+//! being used.
 //!
 //! The monitor is a global keyboard and mouse hook on Windows and an event tap
 //! on macOS: it sees every key press. It exists so that interactive Computer
 //! Use writers yield to a person using the desktop, and so that generic UI and
-//! raw input can be offered at all. New devices turn generic UI on by default,
-//! so the monitor runs from worker start; a device with every interactive
-//! Computer Use capability turned off never installs it.
+//! raw input notice a person's input before they act. It runs only inside an
+//! input window: an approved read or action that depends on it opens or
+//! extends the window up to the expiry its dispatch carries, and the window
+//! closes on its own once the latest expiry has passed. Turning the policy off
+//! or shutting the worker down stops it at once.
 //!
-//! One task owns the monitor. Policy changes only update its target, so starts
-//! and stops never interleave, and both run on the blocking pool: a Windows
-//! start waits up to five seconds for the hook thread and a stop joins it,
-//! neither of which may hold up the policy acknowledgement.
+//! One task owns the monitor, so starts and stops never interleave, and both
+//! run on the blocking pool: a Windows start waits up to five seconds for the
+//! hook thread and a stop joins it. A failed start is reported to the request
+//! that asked for it and is not retried until the next request.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use log::{info, warn};
 use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
-const RETRY_INITIAL: Duration = Duration::from_secs(1);
-const RETRY_MAX: Duration = Duration::from_secs(30);
+use super::computer_use_broker::ComputerUseBroker;
 
 /// Starts the platform monitor. A started monitor stops when dropped.
 pub(crate) trait InputMonitorStarter: Send + Sync + 'static {
@@ -27,31 +30,138 @@ pub(crate) trait InputMonitorStarter: Send + Sync + 'static {
     fn start(&self) -> Result<Self::Monitor, String>;
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Target {
+    /// The local policy has a capability that uses the monitor.
+    allowed: bool,
+    /// The latest expiry of every window request so far.
+    deadline: Option<Instant>,
+    /// Bumped by every request that waits for the start outcome.
+    seq: u64,
+}
+
+#[derive(Clone, Debug)]
+struct Report {
+    seq: u64,
+    result: Result<(), String>,
+}
+
+/// Convert an absolute expiry from a dispatch into a monotonic deadline. An
+/// expiry in the past is due immediately.
+pub(crate) fn deadline_from_expiry(
+    expires_at: jiff::Timestamp,
+    now: jiff::Timestamp,
+    now_instant: Instant,
+) -> Instant {
+    let remaining = expires_at.duration_since(now);
+    if remaining.is_negative() {
+        return now_instant;
+    }
+    now_instant + remaining.unsigned_abs()
+}
+
+/// Cloneable handle that opens and extends the input window.
+#[derive(Clone)]
+pub(crate) struct InputWindow {
+    target: watch::Sender<Target>,
+    reports: watch::Receiver<Report>,
+    ready: Arc<AtomicBool>,
+}
+
+impl InputWindow {
+    /// Extend the window to at least `deadline` without waiting. Returns
+    /// whether the monitor is running and ready right now.
+    pub(crate) fn extend(&self, deadline: Instant) -> bool {
+        self.target.send_if_modified(|target| {
+            if target.allowed && target.deadline.is_none_or(|current| current < deadline) {
+                target.deadline = Some(deadline);
+                true
+            } else {
+                false
+            }
+        });
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    /// Extend the window to at least `deadline` and wait until the monitor
+    /// runs, or report why it cannot. Concurrent requests share one start.
+    pub(crate) async fn open_until(&self, deadline: Instant) -> Result<(), String> {
+        let mut seq = None;
+        self.target.send_if_modified(|target| {
+            if !target.allowed {
+                return false;
+            }
+            if target.deadline.is_none_or(|current| current < deadline) {
+                target.deadline = Some(deadline);
+            }
+            target.seq += 1;
+            seq = Some(target.seq);
+            true
+        });
+        let Some(seq) = seq else {
+            return Err("Computer Use input monitoring is turned off in local settings".into());
+        };
+        let mut reports = self.reports.clone();
+        let report = reports
+            .wait_for(|report| report.seq >= seq)
+            .await
+            .map_err(|_| "the Computer Use input monitor has stopped".to_string())?;
+        report.result.clone()
+    }
+
+    /// Apply the local policy: whether any capability uses the monitor.
+    pub(crate) fn set_allowed(&self, allowed: bool) {
+        self.target.send_if_modified(|target| {
+            let changed = target.allowed != allowed;
+            target.allowed = allowed;
+            changed
+        });
+    }
+}
+
 /// Handle to the control task. Dropping it without `shutdown` also stops the
 /// monitor, without waiting.
 pub(crate) struct InputMonitorControl {
-    target: watch::Sender<bool>,
+    window: InputWindow,
     stop: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl InputMonitorControl {
-    /// Start controlling the monitor; `wanted` is the current policy's need.
-    pub(crate) fn spawn<S: InputMonitorStarter>(starter: S, wanted: bool) -> Self {
-        let (target, target_rx) = watch::channel(wanted);
+    /// Start controlling the monitor; `allowed` is the current policy's need.
+    /// Nothing is installed until a request opens a window.
+    pub(crate) fn spawn<S: InputMonitorStarter>(
+        starter: S,
+        broker: Arc<ComputerUseBroker>,
+        allowed: bool,
+    ) -> Self {
+        let (target, target_rx) = watch::channel(Target {
+            allowed,
+            deadline: None,
+            seq: 0,
+        });
+        let (report_tx, reports) = watch::channel(Report {
+            seq: 0,
+            result: Ok(()),
+        });
         let (stop, stop_rx) = oneshot::channel();
-        let task = tokio::spawn(run(starter, target_rx, stop_rx));
-        Self { target, stop, task }
+        let window = InputWindow {
+            target,
+            reports,
+            ready: broker.input_ownership_flag(),
+        };
+        let task = tokio::spawn(run(starter, broker, target_rx, report_tx, stop_rx));
+        Self { window, stop, task }
     }
 
-    /// A sender the policy applier uses to update the target.
-    pub(crate) fn target(&self) -> watch::Sender<bool> {
-        self.target.clone()
+    /// The handle requests and the policy applier use.
+    pub(crate) fn window(&self) -> InputWindow {
+        self.window.clone()
     }
 
     /// Stop the monitor and wait until it is gone, so a replacement worker in
-    /// the same process can install its own. Clones of the target may still be
-    /// alive, so this uses its own signal rather than waiting for them.
+    /// the same process can install its own. Clones of the window may still
+    /// be alive, so this uses its own signal rather than waiting for them.
     pub(crate) async fn shutdown(self) {
         let Self { stop, task, .. } = self;
         let _ = stop.send(());
@@ -61,37 +171,65 @@ impl InputMonitorControl {
 
 async fn run<S: InputMonitorStarter>(
     starter: S,
-    mut target: watch::Receiver<bool>,
+    broker: Arc<ComputerUseBroker>,
+    mut target: watch::Receiver<Target>,
+    reports: watch::Sender<Report>,
     mut stop: oneshot::Receiver<()>,
 ) {
-    let starter = std::sync::Arc::new(starter);
+    let starter = Arc::new(starter);
+    let ready = broker.input_ownership_flag();
     let mut monitor: Option<S::Monitor> = None;
-    let mut retry = RETRY_INITIAL;
+    let mut handled = 0;
     loop {
-        let wanted = *target.borrow_and_update();
-        if wanted && monitor.is_none() {
-            let starting = std::sync::Arc::clone(&starter);
-            match tokio::task::spawn_blocking(move || starting.start()).await {
-                Ok(Ok(started)) => {
-                    info!("Computer Use input ownership monitor started");
-                    monitor = Some(started);
-                    retry = RETRY_INITIAL;
+        let current = *target.borrow_and_update();
+        let open = current.allowed
+            && current
+                .deadline
+                .is_some_and(|deadline| deadline > Instant::now());
+        if !open && let Some(stopping) = monitor.take() {
+            stop_monitor(&broker, stopping).await;
+        }
+        if current.seq != handled {
+            let result = if !current.allowed {
+                Err("Computer Use input monitoring is turned off in local settings".into())
+            } else if !open {
+                Err("the Computer Use authorization expired before input monitoring started".into())
+            } else if monitor.is_some() && ready.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                // A monitor whose hook or tap died is replaced.
+                if let Some(stopping) = monitor.take() {
+                    stop_monitor(&broker, stopping).await;
                 }
-                Ok(Err(error)) => {
-                    warn!(
-                        "Computer Use input ownership monitor is unavailable: {error}; retrying in {retry:?}"
-                    );
+                let starting = Arc::clone(&starter);
+                match tokio::task::spawn_blocking(move || starting.start()).await {
+                    Ok(Ok(started)) => {
+                        // Input before this point went unobserved.
+                        broker.note_monitor_started();
+                        broker.set_input_ownership_ready(true);
+                        monitor = Some(started);
+                        info!("Computer Use input ownership monitor started");
+                        Ok(())
+                    }
+                    Ok(Err(error)) => {
+                        warn!("Computer Use input ownership monitor is unavailable: {error}");
+                        Err(error)
+                    }
+                    Err(error) => {
+                        warn!("Computer Use input ownership monitor start failed: {error}");
+                        Err(format!("the input monitor start failed: {error}"))
+                    }
                 }
-                Err(error) => {
-                    warn!("Computer Use input ownership monitor start failed: {error}");
-                }
-            }
-        } else if !wanted && let Some(stopping) = monitor.take() {
-            let _ = tokio::task::spawn_blocking(move || drop(stopping)).await;
-            info!("Computer Use input ownership monitor stopped");
+            };
+            handled = current.seq;
+            reports.send_replace(Report {
+                seq: current.seq,
+                result,
+            });
+            continue;
         }
 
-        let needs_retry = *target.borrow() && monitor.is_none();
+        let deadline = current.deadline.filter(|_| monitor.is_some());
         tokio::select! {
             // A sent stop or a dropped handle both end the task.
             _ = &mut stop => break,
@@ -100,30 +238,37 @@ async fn run<S: InputMonitorStarter>(
                     break;
                 }
             }
-            () = tokio::time::sleep(retry), if needs_retry => {
-                retry = (retry * 2).min(RETRY_MAX);
-            }
+            () = sleep_until_some(deadline), if deadline.is_some() => {}
         }
     }
     if let Some(stopping) = monitor.take() {
-        let _ = tokio::task::spawn_blocking(move || drop(stopping)).await;
-        info!("Computer Use input ownership monitor stopped");
+        stop_monitor(&broker, stopping).await;
     }
+}
+
+async fn sleep_until_some(deadline: Option<Instant>) {
+    if let Some(deadline) = deadline {
+        tokio::time::sleep_until(deadline).await;
+    }
+}
+
+async fn stop_monitor<M: Send + 'static>(broker: &ComputerUseBroker, monitor: M) {
+    broker.set_input_ownership_ready(false);
+    let _ = tokio::task::spawn_blocking(move || drop(monitor)).await;
+    info!("Computer Use input ownership monitor stopped");
 }
 
 /// The real monitor of this platform.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct PlatformInputMonitor {
-    broker: std::sync::Arc<super::computer_use_broker::ComputerUseBroker>,
+    broker: Arc<ComputerUseBroker>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 impl PlatformInputMonitor {
-    pub(crate) fn new(
-        broker: &std::sync::Arc<super::computer_use_broker::ComputerUseBroker>,
-    ) -> Self {
+    pub(crate) fn new(broker: &Arc<ComputerUseBroker>) -> Self {
         Self {
-            broker: std::sync::Arc::clone(broker),
+            broker: Arc::clone(broker),
         }
     }
 }
@@ -145,113 +290,4 @@ impl InputMonitorStarter for PlatformInputMonitor {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    /// Counts live monitors; fails the first `failures` starts.
-    #[derive(Clone, Default)]
-    struct FakeStarter {
-        live: Arc<AtomicUsize>,
-        starts: Arc<AtomicUsize>,
-        failures: usize,
-    }
-
-    struct FakeMonitor(Arc<AtomicUsize>);
-
-    impl Drop for FakeMonitor {
-        fn drop(&mut self) {
-            self.0.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    impl InputMonitorStarter for FakeStarter {
-        type Monitor = FakeMonitor;
-        fn start(&self) -> Result<FakeMonitor, String> {
-            let attempt = self.starts.fetch_add(1, Ordering::SeqCst);
-            if attempt < self.failures {
-                return Err("not yet".into());
-            }
-            assert_eq!(
-                self.live.fetch_add(1, Ordering::SeqCst),
-                0,
-                "one monitor at a time"
-            );
-            Ok(FakeMonitor(Arc::clone(&self.live)))
-        }
-    }
-
-    async fn settle() {
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    }
-
-    #[tokio::test]
-    async fn the_monitor_follows_the_policy_and_is_gone_after_shutdown() {
-        let starter = FakeStarter::default();
-        let live = Arc::clone(&starter.live);
-        let control = InputMonitorControl::spawn(starter, false);
-        settle().await;
-        assert_eq!(live.load(Ordering::SeqCst), 0);
-
-        let target = control.target();
-        target.send(true).unwrap();
-        settle().await;
-        assert_eq!(live.load(Ordering::SeqCst), 1);
-
-        // Rapid toggles end in the state last asked for.
-        for wanted in [false, true, false, true, false] {
-            target.send(wanted).unwrap();
-        }
-        settle().await;
-        assert_eq!(live.load(Ordering::SeqCst), 0);
-
-        target.send(true).unwrap();
-        settle().await;
-        assert_eq!(live.load(Ordering::SeqCst), 1);
-        // The policy applier still holds `target`; shutdown must not wait for it.
-        tokio::time::timeout(Duration::from_secs(10), control.shutdown())
-            .await
-            .expect("shutdown does not wait for target clones");
-        assert_eq!(live.load(Ordering::SeqCst), 0);
-        drop(target);
-    }
-
-    #[tokio::test]
-    async fn dropping_the_handle_stops_the_monitor() {
-        let starter = FakeStarter::default();
-        let live = Arc::clone(&starter.live);
-        let control = InputMonitorControl::spawn(starter, true);
-        let target = control.target();
-        settle().await;
-        assert_eq!(live.load(Ordering::SeqCst), 1);
-        drop(control);
-        settle().await;
-        assert_eq!(live.load(Ordering::SeqCst), 0);
-        drop(target);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_start_is_retried_while_the_policy_still_wants_it() {
-        let starter = FakeStarter {
-            failures: 2,
-            ..FakeStarter::default()
-        };
-        let live = Arc::clone(&starter.live);
-        let starts = Arc::clone(&starter.starts);
-        let control = InputMonitorControl::spawn(starter, true);
-        for _ in 0..10 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            settle().await;
-        }
-        assert_eq!(live.load(Ordering::SeqCst), 1);
-        assert_eq!(starts.load(Ordering::SeqCst), 3);
-        control.shutdown().await;
-        assert_eq!(live.load(Ordering::SeqCst), 0);
-    }
-}
+mod tests;

@@ -232,33 +232,38 @@ impl WorkerSession {
                 );
             }
         }
-        // The input-ownership monitor runs only while the local policy has an
-        // interactive Computer Use capability that needs it; the session
-        // worker owns it and the policy applier retargets it.
+        // The input-ownership monitor runs only inside input windows that
+        // approved Computer Use reads and actions open, and only while the
+        // local policy has a capability that uses it. The session worker owns
+        // it, the broker hands its window to reads, and the policy applier
+        // allows or forbids it.
         #[cfg(any(windows, target_os = "macos"))]
         let computer_use_input_monitor = if worker_profile == WorkerProfile::SessionUser {
-            let wanted = shared_settings
+            let allowed = shared_settings
                 .read()
                 .await
                 .computer_use
                 .input_monitor_wanted();
-            Some(
-                crate::worker::agent::input_monitor_control::InputMonitorControl::spawn(
-                    crate::worker::agent::input_monitor_control::PlatformInputMonitor::new(
-                        &computer_use_broker,
-                    ),
-                    wanted,
+            let control = crate::worker::agent::input_monitor_control::InputMonitorControl::spawn(
+                crate::worker::agent::input_monitor_control::PlatformInputMonitor::new(
+                    &computer_use_broker,
                 ),
-            )
+                computer_use_broker.clone(),
+                allowed,
+            );
+            computer_use_broker.install_input_window(Some(control.window()));
+            Some(control)
         } else {
             None
         };
         #[cfg(any(windows, target_os = "macos"))]
-        let input_monitor_target = computer_use_input_monitor
+        let input_monitor_window = computer_use_input_monitor
             .as_ref()
-            .map(|control| control.target());
+            .map(|control| control.window());
         #[cfg(not(any(windows, target_os = "macos")))]
-        let input_monitor_target: Option<tokio::sync::watch::Sender<bool>> = None;
+        let input_monitor_window: Option<
+            crate::worker::agent::input_monitor_control::InputWindow,
+        > = None;
 
         #[cfg(target_os = "linux")]
         let portal_startup_restore = computer_use_broker.claim_portal_startup_restore();
@@ -845,13 +850,16 @@ impl WorkerSession {
         //
         let (service_msg_tx, mut service_msg_rx) =
             mpsc::unbounded_channel::<Option<ServiceToWorker>>();
+        // Computer Use actions parked for a monitor start re-enter the loop here.
+        let action_requeue_tx = service_msg_tx.clone();
+        let mut cold_start_waits = super::input_window_admission::ColdStartWaits::default();
         spawn_inbound_reader(
             event_rx,
             Arc::clone(&policy_mirror),
             shared_settings.clone(),
             writer_tx.clone(),
             service_msg_tx,
-            input_monitor_target,
+            input_monitor_window,
             file_transfer_dispatcher.clone(),
         );
 
@@ -2267,6 +2275,35 @@ impl WorkerSession {
                                         continue;
                                     }
 
+                                    // Every action that uses the input monitor extends
+                                    // its window to the plan's expiry. A cold monitor
+                                    // starts off the loop; the plan re-enters here.
+                                    let monitor_admission = match cold_start_waits.finish(&plan) {
+                                        Some(admission) => admission,
+                                        None => {
+                                            let need = crate::worker::agent::computer_use_writer::plan_input_monitor_need(&plan);
+                                            match computer_use_broker.input_window() {
+                                                Some(window)
+                                                    if need != crate::worker::agent::computer_use_writer::InputMonitorNeed::None
+                                                        && !window.extend(super::input_window_admission::plan_deadline(&plan)) =>
+                                                {
+                                                    let requeue_tx = action_requeue_tx.clone();
+                                                    let parked = desk_ipc_protocol::message::ComputerActionPlanPayload {
+                                                        request_id: payload.request_id,
+                                                        connection_id: payload.connection_id,
+                                                        plan: plan.clone(),
+                                                        file_recovery: payload.file_recovery,
+                                                        turn_authority: payload.turn_authority,
+                                                    };
+                                                    cold_start_waits.begin(&plan, need, window, move || {
+                                                        let _ = requeue_tx.send(Some(ServiceToWorker::ComputerActionPlan(parked)));
+                                                    });
+                                                    continue;
+                                                }
+                                                _ => Ok(()),
+                                            }
+                                        }
+                                    };
                                     let action_settings = shared_settings.read().await;
                                     let ceiling = action_settings.computer_use.clone();
                                     let selected_display = action_settings.desk.video_device_name.clone();
@@ -2283,7 +2320,7 @@ impl WorkerSession {
                                         expires_at: desk_utils::datetime::parse_rfc3339(&plan.expires_at)
                                             .unwrap_or_else(|_| jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
                                     };
-                                    let action_preflight = if crate::worker::agent::application_batch::supports(&plan.actions) { computer_use_broker.preflight_application_batch(&plan.actions,&ceiling).map_err(|e|e.message) } else { match &plan.actions[0].action {
+                                    let action_preflight = monitor_admission.and_then(|()| super::input_window_admission::admit_unexpired(&plan, jiff::Timestamp::now())).and_then(|()| if crate::worker::agent::application_batch::supports(&plan.actions) { computer_use_broker.preflight_application_batch(&plan.actions,&ceiling).map_err(|e|e.message) } else { match &plan.actions[0].action {
                                         ComputerActionKind::UiInApplication { application, action } => computer_use_broker
                                             .require_ui_application(&plan.actions[0].target, application)
                                             .and_then(|_| computer_use_broker.preflight_ui_action(&plan.actions[0].target, action, &ceiling))
@@ -2374,7 +2411,7 @@ impl WorkerSession {
                                         }
                                         _ => Err("this Computer Action adapter is not enabled".to_string()),
                                     }
-                                    };
+                                    });
                                     let preflight = action_preflight.and_then(|()| {
                                         computer_use_broker
                                             .acquire_writer_lease(lease)
@@ -3219,10 +3256,14 @@ impl WorkerSession {
                                     });
                                 }
                                 ServiceToWorker::ComputerActionCancel(payload) => {
-                                    let requested = computer_use_broker.cancel_writer_lease(
-                                        &payload.cancel,
-                                        &payload.approved_actor_id,
-                                    );
+                                    // An action still waiting for its monitor has no
+                                    // writer lease yet; it is cancelled where it waits.
+                                    let requested = cold_start_waits
+                                        .cancel(&payload.cancel, &payload.approved_actor_id)
+                                        || computer_use_broker.cancel_writer_lease(
+                                            &payload.cancel,
+                                            &payload.approved_actor_id,
+                                        );
                                     let state = ComputerActionStateReport {
                                         work_id: payload.cancel.work_id,
                                         action_request_id: payload.cancel.action_request_id,
@@ -3856,6 +3897,7 @@ impl WorkerSession {
         }
         #[cfg(any(windows, target_os = "macos"))]
         if let Some(control) = computer_use_input_monitor {
+            computer_use_broker.install_input_window(None);
             control.shutdown().await;
         }
         #[cfg(target_os = "linux")]
@@ -4035,7 +4077,7 @@ pub(super) fn spawn_inbound_reader(
     settings: Arc<SharedSettings>,
     ack_tx: mpsc::UnboundedSender<WorkerToService>,
     service_msg_tx: mpsc::UnboundedSender<Option<ServiceToWorker>>,
-    input_monitor_target: Option<tokio::sync::watch::Sender<bool>>,
+    input_monitor_window: Option<crate::worker::agent::input_monitor_control::InputWindow>,
     file_dispatcher: Option<FileTransferDispatcher>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -4044,7 +4086,7 @@ pub(super) fn spawn_inbound_reader(
                 Some(ServiceToWorker::UpdateComputerUseLocalPolicy(mut payload)) => {
                     let settings = settings.clone();
                     let ack_tx = ack_tx.clone();
-                    let input_monitor_target = input_monitor_target.clone();
+                    let input_monitor_window = input_monitor_window.clone();
                     // Native calls may hold a read lease. Do not let draining
                     // those leases strand Shutdown in the inbound reader.
                     tokio::spawn(async move {
@@ -4084,10 +4126,10 @@ pub(super) fn spawn_inbound_reader(
                         drop(settings);
                         let _ =
                             ack_tx.send(WorkerToService::ComputerUseLocalPolicyApplied(payload));
-                        // After the acknowledgement: starting the monitor can
+                        // After the acknowledgement: stopping the monitor can
                         // take seconds and runs on its own task.
-                        if let Some(target) = input_monitor_target {
-                            let _ = target.send(monitor_wanted);
+                        if let Some(window) = input_monitor_window {
+                            window.set_allowed(monitor_wanted);
                         }
                     });
                 }

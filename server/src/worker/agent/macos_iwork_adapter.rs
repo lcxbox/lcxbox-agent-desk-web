@@ -240,7 +240,18 @@ pub fn readiness() -> Vec<IworkAppReadiness> {
         .collect()
 }
 
+/// Whether the application can be automated: its frozen scripting contract
+/// and code identity match and Automation is granted. It sends no Apple Event
+/// to the application and reads no document.
+pub fn available(application: IworkApplication) -> Result<(), AgentError> {
+    let spec = spec(application);
+    verify_contract(spec)?;
+    ensure_automation_permission(spec)
+}
+
 pub fn observe(application: IworkApplication) -> Result<IworkObservation, AgentError> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     let spec = spec(application);
     verify_contract(spec)?;
     ensure_automation_permission(spec)?;
@@ -264,6 +275,8 @@ pub fn observe_batch(
     application: IworkApplication,
     source_path: &Path,
 ) -> Result<IworkObservation, AgentError> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     let spec = spec(application);
     verify_contract(spec)?;
     ensure_automation_permission(spec)?;
@@ -293,6 +306,8 @@ pub fn apply_numbers(
     action: &SpreadsheetLivePatchAction,
     before_write: &(dyn Fn() -> Result<(), AgentError> + Sync),
 ) -> Result<IworkMutationResult, AgentError> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     let spec = spec(IworkApplication::Numbers);
     verify_contract(spec)?;
     ensure_automation_permission(spec)?;
@@ -316,6 +331,8 @@ pub fn apply_pages(
     action: &DocumentLivePatchAction,
     before_write: &(dyn Fn() -> Result<(), AgentError> + Sync),
 ) -> Result<IworkMutationResult, AgentError> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     let spec = spec(IworkApplication::Pages);
     verify_contract(spec)?;
     ensure_automation_permission(spec)?;
@@ -339,6 +356,8 @@ pub fn apply_keynote(
     action: &PresentationLivePatchAction,
     before_write: &(dyn Fn() -> Result<(), AgentError> + Sync),
 ) -> Result<IworkMutationResult, AgentError> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     let spec = spec(IworkApplication::Keynote);
     verify_contract(spec)?;
     ensure_automation_permission(spec)?;
@@ -361,6 +380,8 @@ pub fn apply_numbers_batch(
     locator: &NumbersCellLocator,
     action: &SpreadsheetLivePatchAction,
 ) -> Result<IworkMutationResult, AgentError> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     apply_batch(
         IworkApplication::Numbers,
         source_path,
@@ -380,6 +401,8 @@ pub fn apply_pages_batch(
     locator: &PagesDocumentLocator,
     action: &DocumentLivePatchAction,
 ) -> Result<IworkMutationResult, AgentError> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     apply_batch(
         IworkApplication::Pages,
         source_path,
@@ -399,6 +422,8 @@ pub fn apply_keynote_batch(
     locator: &KeynoteSlideLocator,
     action: &PresentationLivePatchAction,
 ) -> Result<IworkMutationResult, AgentError> {
+    #[cfg(test)]
+    super::computer_use_broker::note_user_document_access();
     apply_batch(
         IworkApplication::Keynote,
         source_path,

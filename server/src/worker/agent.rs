@@ -22,7 +22,7 @@ pub mod computer_use_writer;
 pub(crate) mod document_conversion;
 pub mod eval;
 pub mod file_reference_store;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) mod input_monitor_control;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_desktop;
@@ -251,12 +251,28 @@ impl DeviceAgent for LocalDeviceAgent {
         let device_id = envelope.target.device_id.clone();
         let result = match envelope.operation.input.clone() {
             OperationInput::ReadContext(rc) => {
+                // An approved AI read carries the expiry of its grant. A read
+                // that hands out UI or document references opens the input
+                // window until then, so later actions find the monitor running
+                // and nothing a person does in between goes unnoticed. Reads
+                // without an expiry are not AI Computer Use.
+                let read_expiry = envelope.scope.expires_at.as_deref();
+                if uses_input_window(&rc.kind)
+                    && let Some(expires_at) = read_expiry
+                    && let Err(error) = self.computer_use_broker.open_input_window(expires_at).await
+                {
+                    log::debug!("Computer Use read continues without the input monitor: {error}");
+                }
                 dispatch_read_context(
                     rc.kind,
                     self.settings.as_ref(),
                     Arc::clone(&self.computer_use_broker),
                     actor_id,
                     device_id,
+                    read_expiry.map(|expires_at| {
+                        desk_utils::datetime::parse_rfc3339(expires_at)
+                            .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+                    }),
                 )
                 .await
             }
@@ -318,14 +334,47 @@ fn now_rfc3339() -> String {
     desk_utils::datetime::rfc3339(jiff::Timestamp::now())
 }
 
+/// Reads whose references later actions use, and which therefore open the
+/// input window.
+fn uses_input_window(kind: &ContextKind) -> bool {
+    matches!(
+        kind,
+        ContextKind::DesktopUiInspect(_)
+            | ContextKind::DesktopSessionInspect(_)
+            | ContextKind::ScreenCaptureCurrent(_)
+            | ContextKind::OfficeDocumentInspect(_)
+            | ContextKind::SpreadsheetLiveInspect(_)
+            | ContextKind::DocumentLiveInspect(_)
+            | ContextKind::PresentationLiveInspect(_)
+    )
+}
+
+/// Checked first inside each desktop and document read, after any wait for
+/// the input monitor, a read slot or the blocking pool: an expired read
+/// observes nothing. A malformed expiry is treated as expired.
+fn ensure_read_unexpired(read_expiry: Option<jiff::Timestamp>) -> Result<(), AgentError> {
+    match read_expiry {
+        Some(expires_at) if expires_at <= jiff::Timestamp::now() => Err(AgentError {
+            kind: AgentErrorKind::Timeout,
+            message: "the read authorization expired before the device started reading".into(),
+            retryable: false,
+            safe_for_model: true,
+            error_code: None,
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// Dispatch a single read kind to its collector. `settings` is only consumed
-/// by screen capture; the other collectors are self-contained.
+/// by screen capture; the other collectors are self-contained. `read_expiry`
+/// is the expiry of the approved read, when it has one.
 async fn dispatch_read_context(
     kind: ContextKind,
     settings: Option<&Arc<SharedSettings>>,
     computer_use_broker: Arc<computer_use_broker::ComputerUseBroker>,
     actor_id: String,
     device_id: String,
+    read_expiry: Option<jiff::Timestamp>,
 ) -> Result<OperationOutput, AgentError> {
     match kind {
         ContextKind::SystemInfo(params) => {
@@ -399,6 +448,7 @@ async fn dispatch_read_context(
             .await?;
             #[cfg(not(target_os = "linux"))]
             let output = run_blocking(move || {
+                ensure_read_unexpired(read_expiry)?;
                 let resolved =
                     collectors::screen_capture::display::resolve(&desk_settings, &params)?;
                 let capture_permit = computer_use_broker
@@ -424,6 +474,7 @@ async fn dispatch_read_context(
             };
             let settings = settings.clone();
             let output = run_blocking(move || {
+                ensure_read_unexpired(read_expiry)?;
                 let settings = settings.blocking_read();
                 let mut output = computer_use_broker.inspect_desktop_session(&params, &settings.computer_use)?;
                 match collectors::screen_capture::display::list(&settings.desk) {
@@ -502,6 +553,7 @@ async fn dispatch_read_context(
             };
             let settings = settings.clone();
             let output = run_blocking(move || {
+                ensure_read_unexpired(read_expiry)?;
                 let settings = settings.blocking_read();
                 computer_use_broker.inspect_desktop_ui(&params, &settings.computer_use)
             })
@@ -516,6 +568,7 @@ async fn dispatch_read_context(
             };
             let ceiling = settings.read().await.computer_use.clone();
             let output = run_blocking(move || {
+                ensure_read_unexpired(read_expiry)?;
                 let expected_document =
                     computer_use_broker.office_document_filter(&params, &ceiling)?;
                 let observed = office_bridge_observer::inspect_excel_selection(
@@ -540,6 +593,7 @@ async fn dispatch_read_context(
                 };
                 let ceiling = settings.read().await.computer_use.clone();
                 let output = run_blocking(move || {
+                    ensure_read_unexpired(read_expiry)?;
                     computer_use_broker.inspect_iwork(
                         macos_iwork_adapter::IworkApplication::Numbers,
                         &params,
@@ -569,6 +623,7 @@ async fn dispatch_read_context(
                 };
                 let ceiling = settings.read().await.computer_use.clone();
                 let output = run_blocking(move || {
+                    ensure_read_unexpired(read_expiry)?;
                     computer_use_broker.inspect_excel_batch(&params, &ceiling)
                 })
                 .await??;
@@ -593,9 +648,11 @@ async fn dispatch_read_context(
                     ));
                 };
                 let ceiling = settings.read().await.computer_use.clone();
-                let output =
-                    run_blocking(move || computer_use_broker.inspect_word_batch(&params, &ceiling))
-                        .await??;
+                let output = run_blocking(move || {
+                    ensure_read_unexpired(read_expiry)?;
+                    computer_use_broker.inspect_word_batch(&params, &ceiling)
+                })
+                .await??;
                 Ok(OperationOutput::ReadContext(
                     ReadContextOutput::DocumentLiveInspect(output),
                 ))
@@ -609,6 +666,7 @@ async fn dispatch_read_context(
                 };
                 let ceiling = settings.read().await.computer_use.clone();
                 let output = run_blocking(move || {
+                    ensure_read_unexpired(read_expiry)?;
                     computer_use_broker.inspect_iwork(
                         macos_iwork_adapter::IworkApplication::Pages,
                         &params,
@@ -638,6 +696,7 @@ async fn dispatch_read_context(
                 };
                 let ceiling = settings.read().await.computer_use.clone();
                 let output = run_blocking(move || {
+                    ensure_read_unexpired(read_expiry)?;
                     computer_use_broker.inspect_powerpoint_batch(&params, &ceiling)
                 })
                 .await??;
@@ -654,6 +713,7 @@ async fn dispatch_read_context(
                 };
                 let ceiling = settings.read().await.computer_use.clone();
                 let output = run_blocking(move || {
+                    ensure_read_unexpired(read_expiry)?;
                     computer_use_broker.inspect_iwork(
                         macos_iwork_adapter::IworkApplication::Keynote,
                         &params,
@@ -813,6 +873,197 @@ mod tests {
                 approval_id: None,
                 reason: None,
             },
+        }
+    }
+
+    /// Counts monitor starts; the gate holds a start until it opens.
+    struct CountingStarter {
+        starts: Arc<std::sync::atomic::AtomicUsize>,
+        fail: bool,
+        gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl input_monitor_control::InputMonitorStarter for CountingStarter {
+        type Monitor = ();
+        fn start(&self) -> Result<(), String> {
+            let (open, changed) = &*self.gate;
+            let mut open = open.lock().unwrap();
+            while !*open {
+                open = changed.wait(open).unwrap();
+            }
+            self.starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail {
+                Err("tap refused".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct WindowedAgent {
+        agent: Arc<LocalDeviceAgent>,
+        broker: Arc<computer_use_broker::ComputerUseBroker>,
+        control: input_monitor_control::InputMonitorControl,
+        starts: Arc<std::sync::atomic::AtomicUsize>,
+        gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl WindowedAgent {
+        fn new(settings: Settings, fail: bool, gate_open: bool) -> Self {
+            let broker = Arc::new(computer_use_broker::ComputerUseBroker::new());
+            let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let gate = Arc::new((std::sync::Mutex::new(gate_open), std::sync::Condvar::new()));
+            let control = input_monitor_control::InputMonitorControl::spawn(
+                CountingStarter {
+                    starts: Arc::clone(&starts),
+                    fail,
+                    gate: Arc::clone(&gate),
+                },
+                Arc::clone(&broker),
+                true,
+            );
+            broker.install_input_window(Some(control.window()));
+            let agent = Arc::new(LocalDeviceAgent::with_settings_and_broker(
+                Arc::new(SharedSettings::from(settings)),
+                Arc::clone(&broker),
+            ));
+            Self {
+                agent,
+                broker,
+                control,
+                starts,
+                gate,
+            }
+        }
+
+        fn starts(&self) -> usize {
+            self.starts.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn open_gate(&self) {
+            *self.gate.0.lock().unwrap() = true;
+            self.gate.1.notify_all();
+        }
+
+        async fn shutdown(self) {
+            self.broker.install_input_window(None);
+            self.control.shutdown().await;
+        }
+    }
+
+    fn expiring(input: OperationInput, expires_in: jiff::SignedDuration) -> AgentEnvelope {
+        let mut envelope = envelope_for(input);
+        envelope.scope.expires_at = Some(desk_utils::datetime::rfc3339(
+            jiff::Timestamp::now() + expires_in,
+        ));
+        envelope
+    }
+
+    fn desktop_session() -> OperationInput {
+        OperationInput::ReadContext(ReadContextInput {
+            kind: ContextKind::DesktopSessionInspect(DesktopSessionInspectParams {
+                include_active_application: false,
+            }),
+        })
+    }
+
+    fn observation_off() -> Settings {
+        let mut settings = Settings::default();
+        settings.computer_use.observe = false;
+        settings
+    }
+
+    #[tokio::test]
+    async fn only_an_approved_desktop_read_opens_the_input_window_until_its_expiry() {
+        let windowed = WindowedAgent::new(observation_off(), false, true);
+        // Reads that are not Computer Use, or carry no grant expiry, leave the
+        // monitor off.
+        let system_info = expiring(
+            OperationInput::ReadContext(ReadContextInput {
+                kind: ContextKind::SystemInfo(SystemInfoParams::default()),
+            }),
+            jiff::SignedDuration::from_secs(60),
+        );
+        windowed.agent.invoke(system_info).await.unwrap();
+        let _ = windowed.agent.invoke(envelope_for(desktop_session())).await;
+        assert_eq!(windowed.starts(), 0);
+
+        let error = windowed
+            .agent
+            .invoke(expiring(
+                desktop_session(),
+                jiff::SignedDuration::from_secs(1),
+            ))
+            .await
+            .expect_err("the observe switch is still off");
+        assert_eq!(error.kind, AgentErrorKind::PermissionDenied);
+        assert_eq!(windowed.starts(), 1);
+        let ready = windowed.broker.input_ownership_flag();
+        assert!(ready.load(std::sync::atomic::Ordering::SeqCst));
+        tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+        assert!(
+            !ready.load(std::sync::atomic::Ordering::SeqCst),
+            "the window closes at the read's expiry"
+        );
+        windowed.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_read_continues_when_the_monitor_cannot_start() {
+        let windowed = WindowedAgent::new(observation_off(), true, true);
+        let error = windowed
+            .agent
+            .invoke(expiring(
+                desktop_session(),
+                jiff::SignedDuration::from_secs(60),
+            ))
+            .await
+            .expect_err("the observe switch is off");
+        assert_eq!(error.kind, AgentErrorKind::PermissionDenied);
+        assert_eq!(windowed.starts(), 1);
+        windowed.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_read_that_expires_while_queued_observes_nothing() {
+        let mut settings = Settings::default();
+        settings.computer_use.enabled = true;
+        settings.computer_use.observe = true;
+        settings.computer_use.office_semantic = true;
+        settings.computer_use.iwork_semantic = true;
+        let mut reads = vec![OperationInput::ReadContext(ReadContextInput {
+            kind: ContextKind::OfficeDocumentInspect(
+                desk_agent_protocol::computer_use::OfficeInspectParams {
+                    document: None,
+                    selection_only: true,
+                    max_objects: 4,
+                    max_bytes: 4096,
+                },
+            ),
+        })];
+        if cfg!(target_os = "macos") {
+            reads.push(OperationInput::ReadContext(ReadContextInput {
+                kind: ContextKind::SpreadsheetLiveInspect(
+                    desk_agent_protocol::computer_use::LiveDocumentInspectParams {
+                        target: None,
+                        batch_file: None,
+                        max_bytes: 4096,
+                    },
+                ),
+            }));
+        }
+        for read in reads {
+            let windowed = WindowedAgent::new(settings.clone(), false, false);
+            let envelope = expiring(read, jiff::SignedDuration::from_millis(300));
+            let agent = windowed.agent.clone();
+            let pending = tokio::spawn(async move { agent.invoke(envelope).await });
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(!pending.is_finished(), "the read waits for the monitor");
+            windowed.open_gate();
+            let error = pending.await.unwrap().expect_err("the read expired");
+            assert_eq!(error.kind, AgentErrorKind::Timeout, "{}", error.message);
+            windowed.shutdown().await;
         }
     }
 
