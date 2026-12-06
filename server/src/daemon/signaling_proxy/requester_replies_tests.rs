@@ -513,6 +513,44 @@ fn remote_read_frame(request_id: &str) -> String {
     .unwrap()
 }
 
+/// A Default / DeskServer read executor reading in this process; `hold`
+/// keeps every read waiting until it is given a permit.
+fn in_process_reads(base: &mut RouterContext, hold: Option<Arc<tokio::sync::Semaphore>>) {
+    let agent = Arc::new(LocalDeviceAgent::with_settings(
+        base.settings.clone().into_inner(),
+    ));
+    let mut invoker = crate::agent_adapter::remote_read::EdgeReadInvoker::new(
+        agent,
+        Arc::new(RegexRedactor::new()),
+        base.settings.clone().into_inner(),
+    );
+    invoker.hold = hold;
+    base.remote_read = Some(signaling_router::RemoteReadExecutor::InProcess(Arc::new(
+        invoker,
+    )));
+}
+
+/// The responses to an in-process read, which arrive from the read's own task:
+/// everything up to and including the last chunk or an error.
+async fn await_read_responses(upstream: &mut Upstream) -> Vec<RemoteToolResponse> {
+    let mut responses = Vec::new();
+    loop {
+        let text = tokio::time::timeout(Duration::from_secs(30), upstream.connection_rx.recv())
+            .await
+            .expect("the read is answered")
+            .expect("the connection is open");
+        let response: RemoteToolResponse = parse(&text).get_data().unwrap();
+        let done = match &response {
+            RemoteToolResponse::Chunk(chunk) => chunk.last,
+            RemoteToolResponse::Error(_) => true,
+        };
+        responses.push(response);
+        if done {
+            return responses;
+        }
+    }
+}
+
 /// The id the worker received a read under.
 fn dispatched_read(worker_rx: &mut mpsc::UnboundedReceiver<ServiceToWorker>) -> String {
     match worker_rx.try_recv() {
@@ -614,16 +652,7 @@ async fn a_late_session_worker_read_for_an_ended_connection_is_dropped() {
 async fn an_in_process_read_reaches_only_the_upstream_that_asked() {
     let (mut base, outbound_tx, _worker_rx, _) = host().await;
     base.settings.write().await.ai_agent.enabled = true;
-    let agent = Arc::new(LocalDeviceAgent::with_settings(
-        base.settings.clone().into_inner(),
-    ));
-    base.remote_read = Some(signaling_router::RemoteReadExecutor::InProcess(Arc::new(
-        crate::agent_adapter::remote_read::EdgeReadInvoker::new(
-            agent,
-            Arc::new(RegexRedactor::new()),
-            base.settings.clone().into_inner(),
-        ),
-    )));
+    in_process_reads(&mut base, None);
     let mut upstreams = upstreams(&base, &outbound_tx).await;
     for requester in 0..upstreams.len() {
         let request_id = uuid::Uuid::new_v4().to_string();
@@ -633,30 +662,103 @@ async fn an_in_process_read_reaches_only_the_upstream_that_asked() {
             false,
         )
         .await;
+        let responses = await_read_responses(&mut upstreams[requester]).await;
+        assert!(
+            responses
+                .iter()
+                .all(|response| response.request_id() == request_id)
+        );
+        assert!(
+            matches!(responses.last(), Some(RemoteToolResponse::Chunk(c)) if c.last),
+            "{responses:?}"
+        );
         for (index, upstream) in upstreams.iter_mut().enumerate() {
-            let written = upstream.written();
-            if index == requester {
-                let responses = read_responses(&written);
-                assert!(!responses.is_empty());
-                assert_eq!(responses.len(), written.len());
-                assert!(
-                    responses
-                        .iter()
-                        .all(|response| response.request_id() == request_id)
-                );
-                assert!(
-                    responses
-                        .iter()
-                        .any(|response| matches!(response, RemoteToolResponse::Chunk(c) if c.last)),
-                    "{responses:?}"
-                );
-            } else {
-                assert!(
-                    written.is_empty(),
-                    "upstream {index} received a read for {requester}"
-                );
-            }
+            assert!(
+                upstream.written().is_empty(),
+                "upstream {index} received a read for {requester}"
+            );
         }
+    }
+}
+
+/// Default / DeskServer: a read that blocks on the device does not hold up the
+/// connection it arrived on. The handler returns at once, so the connection
+/// loop keeps taking frames and writing replies; later requests on the same
+/// connection are handled, and each read answers only its requester when it
+/// finishes.
+#[tokio::test]
+async fn a_blocked_in_process_read_does_not_hold_up_its_connection() {
+    let (mut base, outbound_tx, mut worker_rx, audience) = host().await;
+    base.settings.write().await.ai_agent.enabled = true;
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    in_process_reads(&mut base, Some(hold.clone()));
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    // The local signaling link of Default, then a remote link of DeskServer.
+    for requester in [0, 1] {
+        let first = uuid::Uuid::new_v4().to_string();
+        let second = uuid::Uuid::new_v4().to_string();
+        for request_id in [&first, &second] {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                handle_inbound_signaling_text(
+                    remote_read_frame(request_id),
+                    &upstreams[requester].ctx,
+                    false,
+                ),
+            )
+            .await
+            .expect("a blocked read must not hold up the connection loop");
+        }
+        // Other work on the same connection is still answered meanwhile.
+        let recovery = uuid::Uuid::new_v4().to_string();
+        let delivered =
+            ask_recovery(&upstreams[requester], &mut worker_rx, &recovery, &audience).await;
+        relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, "other-work"));
+        let written = upstreams[requester].written();
+        assert_eq!(written.len(), 1);
+        assert_eq!(parse(&written[0]).request_id, recovery);
+        assert!(written[0].contains("other-work"));
+
+        hold.add_permits(2);
+        let mut answered = Vec::new();
+        for _ in 0..2 {
+            let responses = await_read_responses(&mut upstreams[requester]).await;
+            let id = responses[0].request_id().to_string();
+            assert!(responses.iter().all(|response| response.request_id() == id));
+            answered.push(id);
+        }
+        answered.sort();
+        let mut expected = vec![first, second];
+        expected.sort();
+        assert_eq!(answered, expected);
+        for (index, upstream) in upstreams.iter_mut().enumerate() {
+            assert!(upstream.written().is_empty(), "upstream {index}");
+        }
+    }
+}
+
+/// A blocked in-process read whose connection ends before it finishes is
+/// dropped; no other upstream receives it.
+#[tokio::test]
+async fn a_blocked_in_process_read_for_an_ended_connection_is_dropped() {
+    let (mut base, outbound_tx, _worker_rx, _) = host().await;
+    base.settings.write().await.ai_agent.enabled = true;
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    in_process_reads(&mut base, Some(hold.clone()));
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false),
+    )
+    .await
+    .expect("a blocked read must not hold up the connection loop");
+    drop(upstreams.remove(0));
+    hold.add_permits(1);
+    // Give the read task time to finish and try to answer.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for upstream in &mut upstreams {
+        assert!(upstream.written().is_empty());
     }
 }
 
