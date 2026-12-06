@@ -299,6 +299,16 @@ describe("FileList actions follow the host's flags", () => {
         expect(h.uploadFile).toHaveBeenCalledWith("/home/user", file)
     })
 
+    it("keeps the compact toolbar actions named when their labels are visually hidden", async () => {
+        h.listFiles.mockResolvedValue({ path: "/home/user", file_info_list: [], total_count: 0, can_write: true })
+        renderList()
+        for (const name of ["New folder", "Upload"]) {
+            const button = await screen.findByRole("button", { name })
+            expect(button.querySelector("svg")).toBeInTheDocument()
+            expect(screen.getByText(name, { selector: "button span" })).toHaveClass("sr-only", "sm:not-sr-only")
+        }
+    })
+
     it("creates a folder in the listed directory and refreshes", async () => {
         h.listFiles.mockResolvedValue({ path: "/home/user", file_info_list: [], total_count: 0, can_write: true })
         h.createDirectory.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("exists"))
