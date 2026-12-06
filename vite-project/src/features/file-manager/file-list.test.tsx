@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
     querySystemInfo: vi.fn().mockResolvedValue(null),
     closeConnection: vi.fn(),
     prepareTransfers: vi.fn(),
+    preparePreview: vi.fn(),
 }))
 vi.mock("@/services/hooks/connectionController/useListConnections", () => ({
     useListConnections: () => ({
@@ -44,6 +45,7 @@ vi.mock("./use-file-transfer", async (importOriginal) => ({
         querySystemInfo: h.querySystemInfo,
         closeConnection: h.closeConnection,
         prepareTransfers: h.prepareTransfers,
+        preparePreview: h.preparePreview,
         channelStatus: 'ready' as const,
         channelFailure: null,
         sessionTargets: [],
@@ -259,6 +261,36 @@ describe("FileList actions follow the host's flags", () => {
         modified: "2026-01-01T00:00:00Z", can_open: false, can_read: false, can_delete: false, ...flags,
     })
 
+    it("opens readable JSON, preserves literal content and returns focus to its filename", async () => {
+        const raw = '{"id":9007199254740993,"id":"<secret:abcdefghijklmnop>"}'
+        const data = new TextEncoder().encode(raw)
+        const blob = vi.fn().mockResolvedValue({ arrayBuffer: async () => data.buffer })
+        h.preparePreview.mockResolvedValue({ blob })
+        const writeText = vi.fn().mockResolvedValue(undefined)
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+        h.listFiles.mockResolvedValue({
+            path: "/home/user", file_info_list: [entry("sample.json", { can_read: true }), entry("locked.json", {})],
+            total_count: 2, can_write: false,
+        })
+        renderList()
+        const filename = await screen.findByRole("button", { name: "sample.json" })
+        expect(screen.queryByRole("button", { name: "locked.json" })).toBeNull()
+        fireEvent.click(filename)
+        const dialog = await screen.findByRole("dialog")
+        await waitFor(() => expect(dialog.querySelector("code")?.textContent).toContain('  "id": 9007199254740993'))
+        expect(dialog.querySelector("code")?.textContent).toContain("<secret:abcdefghijklmnop>")
+        expect(dialog.querySelector("[data-secret-placeholder]")).toBeNull()
+        fireEvent.click(screen.getByRole("button", { name: "Copy original" }))
+        expect(writeText).toHaveBeenCalledWith(raw)
+        const wrap = screen.getByRole("button", { name: "Wrap lines" })
+        fireEvent.click(wrap)
+        expect(wrap).toHaveAttribute("aria-pressed", "true")
+        const signal = h.preparePreview.mock.lastCall![0] as AbortSignal
+        fireEvent.click(screen.getByRole("button", { name: "Close" }))
+        await waitFor(() => expect(filename).toHaveFocus())
+        expect(signal.aborted).toBe(true)
+    })
+
     it("offers only the actions the host allows", async () => {
         h.listFiles.mockResolvedValue({
             path: "/home/user",
@@ -297,6 +329,16 @@ describe("FileList actions follow the host's flags", () => {
         const file = new File(["text"], "file.txt", { type: "text/plain" })
         fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } })
         expect(h.uploadFile).toHaveBeenCalledWith("/home/user", file)
+    })
+
+    it("keeps the compact toolbar actions named when their labels are visually hidden", async () => {
+        h.listFiles.mockResolvedValue({ path: "/home/user", file_info_list: [], total_count: 0, can_write: true })
+        renderList()
+        for (const name of ["New folder", "Upload"]) {
+            const button = await screen.findByRole("button", { name })
+            expect(button.querySelector("svg")).toBeInTheDocument()
+            expect(screen.getByText(name, { selector: "button span" })).toHaveClass("sr-only", "sm:not-sr-only")
+        }
     })
 
     it("creates a folder in the listed directory and refreshes", async () => {

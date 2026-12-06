@@ -6,6 +6,7 @@ use desk_signal_facade::model::security_settings::SecuritySettings;
 use tempfile::TempDir;
 
 mod drop_upload;
+mod preview;
 
 // ============== ft-metrics helpers ==============
 
@@ -2418,7 +2419,10 @@ async fn handle_send_failed_for_download_sets_cancel_flag() {
     // for exactly as long as it can still act on a cancel.
     {
         let mut inner = d.inner.lock().await;
-        inner.live_downloads.insert(TransferKey::new("c1", &tid));
+        inner.live_downloads.insert(
+            TransferKey::new("c1", &tid),
+            tokio::spawn(async {}).abort_handle(),
+        );
     }
     d.handle_send_failed(FileTransferSendFailedPayload {
         connection_id: "c1".into(),

@@ -10,13 +10,14 @@ struct PendingRequest {
 pub(super) enum TransferRequest {
     Upload(UploadRequest),
     Download(DownloadRequest),
+    OpenRead(DownloadRequest),
 }
 
 impl TransferRequest {
     fn id(&self) -> &str {
         match self {
             Self::Upload(request) => &request.transfer_id,
-            Self::Download(request) => &request.transfer_id,
+            Self::OpenRead(request) | Self::Download(request) => &request.transfer_id,
         }
     }
 }
@@ -34,6 +35,7 @@ impl FileTransferDispatcher {
         let start = {
             let mut inner = self.inner.lock().await;
             if inner.pending_requests.contains_key(&key)
+                || inner.live_downloads.contains_key(&key)
                 || inner.activities.contains(&key)
                 || inner
                     .approval_queues
@@ -74,39 +76,35 @@ impl FileTransferDispatcher {
         }
     }
 
-    async fn pending_upload_states(&self, connection: &str, phase: UploadPhase) {
-        let ids = {
+    async fn pending_request_states(&self, connection: &str, phase: UploadPhase) {
+        let messages = {
             let inner = self.inner.lock().await;
             inner
                 .approval_queues
                 .get(connection)
-                .map(|queue| {
-                    queue
-                        .requests
-                        .iter()
-                        .filter_map(|request| {
-                            if request.cancelled.load(Ordering::SeqCst) {
-                                return None;
-                            }
-                            match &request.request {
-                                TransferRequest::Upload(req) => Some(req.transfer_id.clone()),
-                                _ => None,
-                            }
-                        })
-                        .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|queue| &queue.requests)
+                .filter(|pending| !pending.cancelled.load(Ordering::SeqCst))
+                .map(|pending| {
+                    let transfer_id = pending.request.id().to_owned();
+                    match pending.request {
+                        TransferRequest::Upload(_) => {
+                            FileTransferMessage::UploadStateChanged(UploadStateChanged {
+                                transfer_id,
+                                phase,
+                            })
+                        }
+                        TransferRequest::Download(_) | TransferRequest::OpenRead(_) => {
+                            FileTransferMessage::FileReadStateChanged(TransferCancel {
+                                transfer_id,
+                            })
+                        }
+                    }
                 })
-                .unwrap_or_default()
+                .collect::<Vec<_>>()
         };
-        for id in ids {
-            let _ = self
-                .emit_text(
-                    connection,
-                    FileTransferMessage::UploadStateChanged(UploadStateChanged {
-                        transfer_id: id,
-                        phase,
-                    }),
-                )
-                .await;
+        for message in messages {
+            let _ = self.emit_text(connection, message).await;
         }
     }
 
@@ -143,11 +141,11 @@ impl FileTransferDispatcher {
             }
             drop(inner);
             waited = true;
-            self.pending_upload_states(&connection, UploadPhase::AwaitingApproval)
+            self.pending_request_states(&connection, UploadPhase::AwaitingApproval)
                 .await;
         };
         if approved && waited {
-            self.pending_upload_states(&connection, UploadPhase::Preparing)
+            self.pending_request_states(&connection, UploadPhase::Preparing)
                 .await;
         }
         loop {
@@ -181,6 +179,9 @@ impl FileTransferDispatcher {
                             let _ = self
                                 .accept_upload(connection.clone(), req, Some(request.cancelled))
                                 .await;
+                        }
+                        TransferRequest::OpenRead(req) => {
+                            self.open_read(&connection, req, &token).await;
                         }
                         TransferRequest::Download(req) => {
                             self.start_download(connection.clone(), req, Some(request.cancelled))

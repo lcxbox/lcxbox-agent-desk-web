@@ -21,6 +21,13 @@ pub enum FileTransferMessage {
     TransferError(TransferError),
     /// Either direction: Cancel an active transfer
     TransferCancel(TransferCancel),
+    OpenFileRead(DownloadRequest),
+    FileReadOpened(FileReadOpened),
+    FileReadStateChanged(TransferCancel),
+    ReadFileRange(ReadFileRange),
+    CloseFileRead(TransferCancel),
+    FileReadClosed(TransferCancel),
+    CloseFileTransfers,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -36,6 +43,20 @@ pub struct DownloadResponse {
     pub file_size: u64,
     pub chunk_size: usize,
     pub total_chunks: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct FileReadOpened {
+    pub transfer_id: String,
+    pub file_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ReadFileRange {
+    pub transfer_id: String,
+    pub read_id: String,
+    pub offset: u64,
+    pub length: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

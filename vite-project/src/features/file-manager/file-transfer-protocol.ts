@@ -1,3 +1,5 @@
+import type { FileTransferMessage as WireFileTransferMessage } from '@/services/types';
+
 // Per-chunk DC payload size for uploads (browser → host). Must stay in
 // sync with `FILE_TRANSFER_CHUNK_SIZE_TX` in the Rust dispatcher.
 // 240 KiB leaves room for the 40-byte protocol header below Chrome's
@@ -82,7 +84,11 @@ export type FileTransferMessage =
     | UploadStateChanged
     | TransferComplete
     | TransferError
-    | TransferCancel;
+    | TransferCancel
+    | Extract<WireFileTransferMessage, { type:
+        'open_file_read' | 'file_read_opened' | 'read_file_range' |
+        'file_read_state_changed' | 'close_file_read' | 'file_read_closed'
+    }>;
 
 export interface BinaryChunk {
     transferId: string;
