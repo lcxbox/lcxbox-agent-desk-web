@@ -330,6 +330,10 @@ pub struct EdgeReadInvoker {
     agent: Arc<LocalDeviceAgent>,
     redactor: Arc<dyn Redactor>,
     settings: Arc<SharedSettings>,
+    /// Holds every read until a permit is added, standing in for a device
+    /// call that blocks (a permission prompt holding an `open()`).
+    #[cfg(test)]
+    pub(crate) hold: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl EdgeReadInvoker {
@@ -342,6 +346,8 @@ impl EdgeReadInvoker {
             agent,
             redactor,
             settings,
+            #[cfg(test)]
+            hold: None,
         }
     }
 
@@ -352,6 +358,13 @@ impl EdgeReadInvoker {
         &self,
         envelope: AgentEnvelope,
     ) -> Result<RemoteToolOutput, AgentError> {
+        #[cfg(test)]
+        if let Some(hold) = &self.hold {
+            hold.acquire()
+                .await
+                .expect("the hold is never closed")
+                .forget();
+        }
         let policy = self.settings.read().await.collection_policy;
         let cap = gate_remote_read(&envelope, &policy)?;
         read_redacted(&self.agent, self.redactor.as_ref(), envelope, cap).await

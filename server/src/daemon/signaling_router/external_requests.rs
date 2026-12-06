@@ -5,8 +5,8 @@ use super::*;
 /// runs in this process (Default / DeskServer) or in the session user's worker
 /// (ServiceDaemon), and its redacted result streams back as a chunked
 /// `RemoteToolResponse`. Always replies (a chunk stream or an error frame), so
-/// the central's pending entry never hangs; a worker's reply is sent from the
-/// worker message loop.
+/// the central's pending entry never hangs; an in-process read replies from its
+/// own task and a worker's reply is sent from the worker message loop.
 pub(super) async fn handle_remote_tool_request_inbound(
     ctx: &RouterContext,
     model: &SignalingModel,
@@ -40,11 +40,19 @@ pub(super) async fn handle_remote_tool_request_inbound(
 
     match ctx.remote_read.clone() {
         Some(RemoteReadExecutor::InProcess(invoker)) => {
-            let result = invoker
-                .invoke_redacted(request.envelope.into())
-                .await
-                .and_then(|output| encode_remote_output(&output));
-            send_remote_read_result(connection, &request_id, result);
+            // A device read can block for as long as the OS holds it (a
+            // permission prompt holding an `open()`), so it runs beside the
+            // connection loop, which keeps reading and writing meanwhile. Its
+            // result goes back on this connection alone, and is dropped if the
+            // connection has ended.
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                let result = invoker
+                    .invoke_redacted(request.envelope.into())
+                    .await
+                    .and_then(|output| encode_remote_output(&output));
+                send_remote_read_result(&connection, &request_id, result);
+            });
         }
         Some(RemoteReadExecutor::SessionWorker) => {
             let policy = ctx.settings.read().await.collection_policy;
