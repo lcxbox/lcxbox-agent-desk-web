@@ -22,10 +22,15 @@ pub(super) async fn handle_remote_tool_request_inbound(
         }
     };
     let request_id = request.request_id.clone();
+    // Reads return device data owed to this connection's central alone.
+    let Some(connection) = ctx.connection_tx.as_ref() else {
+        log::warn!("[router] dropping a remote read outside a connection");
+        return Ok(());
+    };
 
     if !ctx.settings.read().await.ai_agent.enabled {
         send_remote_tool_error(
-            &ctx.outbound_tx,
+            connection,
             &request_id,
             AgentErrorKind::UnsupportedCapability,
             "AI Agent is disabled on this device",
@@ -39,12 +44,21 @@ pub(super) async fn handle_remote_tool_request_inbound(
                 .invoke_redacted(request.envelope.into())
                 .await
                 .and_then(|output| encode_remote_output(&output));
-            send_remote_read_result(&ctx.outbound_tx, &request_id, result);
+            send_remote_read_result(connection, &request_id, result);
         }
         Some(RemoteReadExecutor::SessionWorker) => {
             let policy = ctx.settings.read().await.collection_policy;
             if let Err(error) = gate_remote_read(&request.envelope.clone().into(), &policy) {
-                send_remote_tool_error(&ctx.outbound_tx, &request_id, error.kind, &error.message);
+                send_remote_tool_error(connection, &request_id, error.kind, &error.message);
+                return Ok(());
+            }
+            if !ctx.route_worker_reply(&request_id) {
+                send_remote_tool_error(
+                    connection,
+                    &request_id,
+                    AgentErrorKind::InvalidInput,
+                    "a read with this request id is already pending",
+                );
                 return Ok(());
             }
             let read = ServiceToWorker::InvokeRemoteRead(
@@ -54,8 +68,9 @@ pub(super) async fn handle_remote_tool_request_inbound(
                 },
             );
             if let Err(error) = ctx.worker_mgr.send_to_central_worker(read).await {
+                ctx.reply_routes.take(&request_id);
                 send_remote_tool_error(
-                    &ctx.outbound_tx,
+                    connection,
                     &request_id,
                     AgentErrorKind::SessionUnavailable,
                     &error,
@@ -63,7 +78,7 @@ pub(super) async fn handle_remote_tool_request_inbound(
             }
         }
         None => send_remote_tool_error(
-            &ctx.outbound_tx,
+            connection,
             &request_id,
             AgentErrorKind::SessionUnavailable,
             "remote read is not available on this host",
@@ -77,7 +92,7 @@ pub(super) async fn handle_remote_tool_request_inbound(
 /// `RedactionFailed` or a gate `PermissionDenied`), so the central loop reports
 /// it safely.
 pub(crate) fn send_remote_read_result(
-    outbound_tx: &broadcast::Sender<String>,
+    connection: &tokio::sync::mpsc::UnboundedSender<String>,
     request_id: &str,
     result: Result<Vec<u8>, AgentError>,
 ) {
@@ -89,25 +104,25 @@ pub(crate) fn send_remote_read_result(
                 &bytes,
                 REMOTE_TOOL_CHUNK_PAYLOAD_LIMIT,
             ) {
-                send_remote_tool_response(outbound_tx, &RemoteToolResponse::Chunk(chunk));
+                send_remote_tool_response(connection, &RemoteToolResponse::Chunk(chunk));
             }
         }
-        Err(error) => send_remote_tool_error(outbound_tx, request_id, error.kind, &error.message),
+        Err(error) => send_remote_tool_error(connection, request_id, error.kind, &error.message),
     }
 }
 
 /// Serialize and emit a [`RemoteToolResponse`](desk_agent_protocol::remote_tool::RemoteToolResponse)
-/// frame toward the manager over the outbound lane (correlation rides the
+/// frame on the requesting central's connection (correlation rides the
 /// payload's `request_id`, consumed only by the manager's remote-tool observer).
 pub(super) fn send_remote_tool_response(
-    outbound_tx: &broadcast::Sender<String>,
+    connection: &tokio::sync::mpsc::UnboundedSender<String>,
     response: &desk_agent_protocol::remote_tool::RemoteToolResponse,
 ) {
     match SignalingModel::new_request(SignalingType::RemoteToolOutputUpdated, None, Some(response))
     {
         Ok(model) => match serde_json::to_string(&model) {
             Ok(text) => {
-                let _ = outbound_tx.send(text);
+                let _ = connection.send(text);
             }
             Err(e) => log::warn!("[rtool] failed to serialize RemoteToolResponse: {e}"),
         },
@@ -119,14 +134,14 @@ pub(super) fn send_remote_tool_response(
 /// for `request_id`, tagged with the model-safe failure so the central loop turns
 /// it into an error tool-result.
 pub(super) fn send_remote_tool_error(
-    outbound_tx: &broadcast::Sender<String>,
+    connection: &tokio::sync::mpsc::UnboundedSender<String>,
     request_id: &str,
     kind: AgentErrorKind,
     reason: &str,
 ) {
     use desk_agent_protocol::remote_tool::{RemoteToolResponse, RemoteToolResponseError};
     send_remote_tool_response(
-        outbound_tx,
+        connection,
         &RemoteToolResponse::Error(RemoteToolResponseError {
             request_id: request_id.to_string(),
             error: AgentError {

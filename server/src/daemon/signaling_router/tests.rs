@@ -69,6 +69,7 @@ async fn make_ctx() -> RouterContext {
     RouterContext {
         exec_capacity: Arc::new(crate::daemon::exec_capacity::ExecCapacity::new()),
         exec_output_reads: Default::default(),
+        reply_routes: Default::default(),
         connection_tx: None,
         exec_ledger: Arc::new(
             crate::daemon::exec_ledger::ExecLedger::open_in_memory()

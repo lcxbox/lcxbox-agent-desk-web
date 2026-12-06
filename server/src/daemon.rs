@@ -24,6 +24,7 @@ pub mod physical_display;
 #[cfg(target_os = "windows")]
 pub mod pipe_security;
 pub mod remote_access;
+pub mod reply_routes;
 pub mod resident_pool;
 pub mod session_monitor;
 pub mod session_target;
