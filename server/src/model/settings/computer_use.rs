@@ -1,14 +1,15 @@
 //! Device-local Computer Use capability ceiling.
 //!
-//! The master switch defaults on and every narrower capability defaults off,
-//! so a new install offers only confirmed application launch until the owner
-//! opts into more. The file workspace (directory approval, text files,
-//! generated documents) is not Computer Use and is not governed here. A
-//! config file keeps whatever it states: settings are written out in full,
-//! so an existing install's explicit `enabled = false` stays off. Central
-//! policy and remote clients may narrow
-//! these values when computing readiness, but no signaling or manager path may
-//! persist a wider value. Only the owner signed in to this device's own web
+//! The master switch and the desktop and application capabilities (observe,
+//! Office, iWork, generic UI and raw input fallback) default on; the browser
+//! extension and communication switches default off until the owner opts in.
+//! Every action still needs its own authorization. The file workspace
+//! (directory approval, text files, generated documents) is not Computer Use
+//! and is not governed here. A config file keeps whatever it states: settings
+//! are written out in full, so an existing install's explicit `false` stays
+//! off. Central policy and remote clients may narrow these values when
+//! computing readiness, but no signaling or manager path may persist a wider
+//! value. Only the owner signed in to this device's own web
 //! console (any address, same-origin request; see
 //! `controller/computer_use_policy.rs`) writes the capability switches and the
 //! optional static application restriction; an empty list enables nothing.
@@ -54,14 +55,14 @@ impl Default for ComputerUseSettings {
         Self {
             revision: 0,
             enabled: true,
-            observe: false,
-            office_semantic: false,
-            iwork_semantic: false,
+            observe: true,
+            office_semantic: true,
+            iwork_semantic: true,
             browser_semantic: false,
             communication_handoff: false,
             communication_send: false,
-            generic_semantic_ui: false,
-            raw_input_fallback: false,
+            generic_semantic_ui: true,
+            raw_input_fallback: true,
             allowed_application_paths: Vec::new(),
         }
     }
@@ -416,20 +417,30 @@ mod tests {
     }
 
     #[test]
-    fn defaults_enable_only_the_master_switch() {
+    fn defaults_enable_the_desktop_capabilities_but_not_browser_or_communication() {
         let settings = ComputerUseSettings::default();
         assert!(settings.enabled);
-        assert!(!settings.observe);
-        assert!(!settings.observation_enabled());
+        assert!(settings.observe);
+        assert!(settings.observation_enabled());
         assert_eq!(settings.revision, 0);
-        assert!(!settings.office_semantic);
-        assert!(!settings.iwork_semantic);
+        assert!(settings.office_semantic);
+        assert!(settings.iwork_semantic);
+        assert!(settings.generic_semantic_ui);
+        assert!(settings.raw_input_fallback);
         assert!(!settings.browser_semantic);
         assert!(!settings.communication_handoff);
+        assert!(!settings.communication_send);
         assert!(!settings.communication_send_enabled());
-        assert!(!settings.generic_semantic_ui);
-        assert!(!settings.raw_input_fallback);
         assert!(settings.allowed_application_paths.is_empty());
+        let switches = settings.switches();
+        assert!(
+            switches.enabled
+                && switches.observe
+                && switches.office_semantic
+                && switches.iwork_semantic
+                && switches.generic_semantic_ui
+                && switches.raw_input_fallback
+        );
         assert_eq!(
             serde_json::from_str::<ComputerUseSettings>("{}").unwrap(),
             settings
@@ -467,16 +478,32 @@ mod tests {
 
     #[test]
     fn the_input_monitor_runs_only_for_interactive_capabilities() {
+        // Generic UI is on by default, so a new device runs the monitor.
         let mut settings = ComputerUseSettings::default();
-        // The default master switch alone offers application launch only.
-        assert!(!settings.input_monitor_wanted());
-        settings.generic_semantic_ui = true;
         assert!(settings.input_monitor_wanted());
         settings.enabled = false;
         assert!(!settings.input_monitor_wanted());
 
+        // With only the master switch on, application launch needs no monitor.
+        let master_only = || ComputerUseSettings {
+            enabled: true,
+            observe: false,
+            office_semantic: false,
+            iwork_semantic: false,
+            browser_semantic: false,
+            communication_handoff: false,
+            communication_send: false,
+            generic_semantic_ui: false,
+            raw_input_fallback: false,
+            ..Default::default()
+        };
+        settings = master_only();
+        assert!(!settings.input_monitor_wanted());
+        settings.generic_semantic_ui = true;
+        assert!(settings.input_monitor_wanted());
+
         let platform = |change: fn(&mut ComputerUseSettings)| {
-            let mut settings = ComputerUseSettings::default();
+            let mut settings = master_only();
             change(&mut settings);
             settings.input_monitor_wanted()
         };
@@ -515,6 +542,17 @@ mod tests {
             !toml::from_str::<ComputerUseSettings>(&written)
                 .unwrap()
                 .enabled
+        );
+        // The same holds for each capability: a saved `false` stays off while
+        // missing keys take the default-on value.
+        let observe_off: ComputerUseSettings = toml::from_str("observe = false").unwrap();
+        assert!(!observe_off.observe && observe_off.generic_semantic_ui);
+        let written = toml::to_string(&observe_off).unwrap();
+        assert!(written.contains("observe = false"));
+        assert!(
+            !toml::from_str::<ComputerUseSettings>(&written)
+                .unwrap()
+                .observe
         );
     }
 
@@ -562,7 +600,8 @@ mod tests {
             })
             .unwrap();
         assert!(!settings.application_allowed(&path));
-        assert!(!settings.observation_enabled());
+        // The application restriction never changes the capability switches.
+        assert!(settings.observation_enabled());
         assert!(
             settings
                 .update_application_policy(ComputerUseApplicationPolicyUpdate {

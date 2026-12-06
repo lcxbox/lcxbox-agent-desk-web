@@ -874,9 +874,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_observation_is_denied_by_default_local_ceiling() {
-        let settings = Arc::new(SharedSettings::from(Settings::default()));
-        let agent = LocalDeviceAgent::with_settings(settings);
+    async fn desktop_observation_is_denied_when_the_local_observe_switch_is_off() {
+        let mut settings = Settings::default();
+        settings.computer_use.observe = false;
+        let agent = LocalDeviceAgent::with_settings(Arc::new(SharedSettings::from(settings)));
         let env = envelope_for(OperationInput::ReadContext(ReadContextInput {
             kind: ContextKind::DesktopSessionInspect(DesktopSessionInspectParams {
                 include_active_application: false,
@@ -885,7 +886,7 @@ mod tests {
         let error = agent
             .invoke(env)
             .await
-            .expect_err("default local ceiling must deny desktop observation");
+            .expect_err("the local ceiling must deny desktop observation");
         assert_eq!(error.kind, AgentErrorKind::PermissionDenied);
     }
 

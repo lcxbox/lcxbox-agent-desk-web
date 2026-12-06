@@ -234,7 +234,7 @@ mod tests {
                 "browser_semantic":true,"communication_handoff":true,"communication_send":true}),
                 "switches" => serde_json::json!({"expected_revision":0,"enabled":false,
                 "observe":true,"office_semantic":false,"iwork_semantic":false,
-                "generic_semantic_ui":true,"raw_input_fallback":false}),
+                "generic_semantic_ui":false,"raw_input_fallback":false}),
                 _ => serde_json::json!({"expected_revision":0,"allowed_application_paths":[]}),
             };
             let anonymous = test::try_call_service(
@@ -313,10 +313,11 @@ mod tests {
             }
             assert_eq!(shared.read().await.computer_use.revision, 1);
             let saved = shared.read().await.computer_use.clone();
-            // The master switch defaults on; only the switches update turns it off.
+            // The master switch and generic UI default on; only the switches
+            // update turns them off.
             assert_eq!(saved.communication_send_enabled(), communication);
             assert_eq!(saved.enabled, kind != "switches");
-            assert_eq!(saved.generic_semantic_ui, kind == "switches");
+            assert_eq!(saved.generic_semantic_ui, kind != "switches");
         }
     }
 
