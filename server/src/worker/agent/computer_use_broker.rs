@@ -4881,15 +4881,22 @@ mod tests {
         }
     }
 
+    fn observation_off() -> ComputerUseSettings {
+        ComputerUseSettings {
+            observe: false,
+            ..Default::default()
+        }
+    }
+
     #[test]
-    fn observation_is_disabled_by_default() {
+    fn observation_is_denied_when_the_observe_switch_is_off() {
         let broker = ComputerUseBroker::new();
         let error = broker
             .inspect_desktop_session(
                 &DesktopSessionInspectParams {
                     include_active_application: false,
                 },
-                &ComputerUseSettings::default(),
+                &observation_off(),
             )
             .unwrap_err();
         assert_eq!(error.kind, AgentErrorKind::PermissionDenied);
@@ -4994,7 +5001,7 @@ mod tests {
         };
         assert_eq!(
             broker
-                .inspect_desktop_ui(&params, &ComputerUseSettings::default())
+                .inspect_desktop_ui(&params, &observation_off())
                 .unwrap_err()
                 .kind,
             AgentErrorKind::PermissionDenied
@@ -5020,7 +5027,7 @@ mod tests {
             max_nodes: 20,
             max_bytes: 4096,
         };
-        let disabled = ComputerUseSettings::default();
+        let disabled = observation_off();
         let error = broker.inspect_desktop_ui(&params, &disabled).unwrap_err();
         assert_eq!(error.kind, AgentErrorKind::InvalidInput);
         assert!(error.message.contains("allow_unfiltered"));

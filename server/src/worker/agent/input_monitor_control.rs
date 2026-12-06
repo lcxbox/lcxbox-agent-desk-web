@@ -4,8 +4,9 @@
 //! The monitor is a global keyboard and mouse hook on Windows and an event tap
 //! on macOS: it sees every key press. It exists so that interactive Computer
 //! Use writers yield to a person using the desktop, and so that generic UI and
-//! raw input can be offered at all. A device with no interactive Computer Use
-//! capability turned on, which is the default, never installs it.
+//! raw input can be offered at all. New devices turn generic UI on by default,
+//! so the monitor runs from worker start; a device with every interactive
+//! Computer Use capability turned off never installs it.
 //!
 //! One task owns the monitor. Policy changes only update its target, so starts
 //! and stops never interleave, and both run on the blocking pool: a Windows
