@@ -71,11 +71,25 @@ it('only confirms the displayed device time after explicit approval and does not
     expect(api.clock).toHaveBeenCalledExactlyOnceWith({ displayed_time_unix_ms: 1234, confirmed: true });
 });
 it('preserves a typed cleanup failure instead of replacing it with a generic error', async () => {
-    api.remote.mockResolvedValue({ data: { authority: 'authority', os_user: '501', outcome: { kind: 'unavailable', reason: 'clock_changed' } } });
+    api.remote.mockRejectedValue(new RestResponseError('raw host message', 1002, 'clock_changed'));
     render(<FileRecoverySettings target={{ connection: 'connection' }} />);
     fireEvent.click(screen.getByText('pages.fileRecovery.manage'));
     fireEvent.click(screen.getByRole('button', { name: 'pages.fileRecovery.refresh' }));
     expect(await screen.findByRole('status')).toHaveTextContent('pages.fileRecovery.error.clock_changed');
+    expect(screen.queryByText('raw host message')).not.toBeInTheDocument();
+});
+it('shows the reason of a failed remote save and keeps the queried authority', async () => {
+    api.remote.mockImplementation(async (body) => {
+        if (body.request.command.operation === 'set_policy') throw new RestResponseError('raw host message', 1002, 'worker_unavailable');
+        return { data: { authority: 'authority', os_user: '501', outcome: { kind: 'page', page: { policy: { retention_days: 7, max_bytes: 104857600 }, used_bytes: 0, reserved_bytes: 0, records: [], next_cursor: null } } } };
+    });
+    render(<FileRecoverySettings target={{ connection: 'connection', device_id: 'public-device' }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'pages.fileRecovery.refresh' }));
+    fireEvent.change(await screen.findByLabelText('pages.fileRecovery.days'), { target: { value: '10' } });
+    fireEvent.click(screen.getByRole('button', { name: 'pages.fileRecovery.save' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('pages.fileRecovery.error.worker_unavailable');
+    expect(api.remote).toHaveBeenLastCalledWith({ connection: 'connection', device_id: 'public-device',
+        request: { expected_authority: 'authority', expected_os_user: '501', command: { operation: 'set_policy', retention_days: 10, max_bytes: 104857600 } } });
 });
 it('requires confirmation to discard and never repeats a successful discard when refreshing fails', async () => {
     api.query.mockResolvedValueOnce({ data: { policy: { retention_days: 7, max_bytes: 104857600 }, used_bytes: 100, reserved_bytes: 0,
