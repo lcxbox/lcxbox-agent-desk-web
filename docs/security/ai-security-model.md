@@ -133,7 +133,8 @@ go only to the upstream connection that sent the request, including when the
 request is refused. A reply that arrives after that connection has closed is
 dropped and never answers a later request, even one with the same ID. If the
 worker process handling the request exits first, that connection receives a
-failure instead.
+failure instead. A host in Default or DeskServer mode runs at most eight device
+reads at once; a read beyond that is refused at once with a retryable error.
 
 Reclamation has these limits:
 

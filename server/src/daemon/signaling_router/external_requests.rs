@@ -1,4 +1,5 @@
 use super::*;
+use crate::daemon::reply_routes::Duplicate;
 
 /// Handle an inbound central read-tool request (§8.3). The daemon gates the one
 /// server-stamped capability call against its authoritative settings; the read
@@ -38,42 +39,74 @@ pub(super) async fn handle_remote_tool_request_inbound(
         return Ok(());
     }
 
-    match ctx.remote_read.clone() {
-        Some(RemoteReadExecutor::InProcess(invoker)) => {
+    let Some(executor) = ctx.remote_read.clone() else {
+        send_remote_tool_error(
+            connection,
+            &request_id,
+            AgentErrorKind::SessionUnavailable,
+            "remote read is not available on this host",
+        );
+        return Ok(());
+    };
+    if matches!(executor, RemoteReadExecutor::SessionWorker) {
+        let policy = ctx.settings.read().await.collection_policy;
+        if let Err(error) = gate_remote_read(&request.envelope.clone().into(), &policy) {
+            send_remote_tool_error(connection, &request_id, error.kind, &error.message);
+            return Ok(());
+        }
+    }
+    let worker_lost = remote_tool_error_text(
+        &request_id,
+        AgentErrorKind::SessionUnavailable,
+        "the session worker running this read exited",
+    );
+    let routes = ctx.worker_mgr.reply_routes();
+    let dispatch_id = match routes.register(&request_id, connection, worker_lost) {
+        Ok(dispatch_id) => dispatch_id,
+        // A repeated frame: the read it repeats still answers.
+        Err(Duplicate::SameConnection) => return Ok(()),
+        Err(Duplicate::OtherConnection) => {
+            send_remote_tool_error(
+                connection,
+                &request_id,
+                AgentErrorKind::InvalidInput,
+                "a read with this request id is already pending",
+            );
+            return Ok(());
+        }
+    };
+
+    match executor {
+        RemoteReadExecutor::InProcess(invoker) => {
             // A device read can block for as long as the OS holds it (a
             // permission prompt holding an `open()`), so it runs beside the
-            // connection loop, which keeps reading and writing meanwhile. Its
-            // result goes back on this connection alone, and is dropped if the
-            // connection has ended.
-            let connection = connection.clone();
+            // connection loop, which keeps reading and writing meanwhile. A
+            // bounded number run at once; the slot is held until the read
+            // ends. The result goes back on this connection alone, and is
+            // dropped if the connection has ended.
+            let Some(slot) = invoker.try_begin_read() else {
+                routes.take(&dispatch_id);
+                send_remote_tool_error(
+                    connection,
+                    &request_id,
+                    AgentErrorKind::HostAtCapacity,
+                    "the device is already running as many reads as it permits",
+                );
+                return Ok(());
+            };
+            let worker_mgr = ctx.worker_mgr.clone();
             tokio::spawn(async move {
                 let result = invoker
                     .invoke_redacted(request.envelope.into())
                     .await
                     .and_then(|output| encode_remote_output(&output));
-                send_remote_read_result(&connection, &request_id, result);
+                if let Some(route) = worker_mgr.reply_routes().take(&dispatch_id) {
+                    send_remote_read_result(&route.connection, &route.request_id, result);
+                }
+                drop(slot);
             });
         }
-        Some(RemoteReadExecutor::SessionWorker) => {
-            let policy = ctx.settings.read().await.collection_policy;
-            if let Err(error) = gate_remote_read(&request.envelope.clone().into(), &policy) {
-                send_remote_tool_error(connection, &request_id, error.kind, &error.message);
-                return Ok(());
-            }
-            let worker_lost = remote_tool_error_text(
-                &request_id,
-                AgentErrorKind::SessionUnavailable,
-                "the session worker running this read exited",
-            );
-            let Some(dispatch_id) = ctx.route_worker_reply(&request_id, worker_lost) else {
-                send_remote_tool_error(
-                    connection,
-                    &request_id,
-                    AgentErrorKind::InvalidInput,
-                    "a read with this request id is already pending",
-                );
-                return Ok(());
-            };
+        RemoteReadExecutor::SessionWorker => {
             let read = ServiceToWorker::InvokeRemoteRead(
                 desk_ipc_protocol::message::RemoteReadRequestPayload {
                     request_id: dispatch_id.clone(),
@@ -81,7 +114,7 @@ pub(super) async fn handle_remote_tool_request_inbound(
                 },
             );
             if let Err(error) = ctx.worker_mgr.send_to_central_worker(read).await {
-                ctx.worker_mgr.reply_routes().take(&dispatch_id);
+                routes.take(&dispatch_id);
                 send_remote_tool_error(
                     connection,
                     &request_id,
@@ -90,12 +123,6 @@ pub(super) async fn handle_remote_tool_request_inbound(
                 );
             }
         }
-        None => send_remote_tool_error(
-            connection,
-            &request_id,
-            AgentErrorKind::SessionUnavailable,
-            "remote read is not available on this host",
-        ),
     }
     Ok(())
 }
@@ -162,7 +189,8 @@ fn remote_tool_error_text(request_id: &str, kind: AgentErrorKind, reason: &str) 
         error: AgentError {
             kind,
             message: reason.to_string(),
-            retryable: false,
+            // A full host is transient: the same read can be asked again.
+            retryable: kind == AgentErrorKind::HostAtCapacity,
             safe_for_model: true,
             error_code: None,
         },

@@ -766,6 +766,7 @@ pub async fn run_signaling_proxy(
                 worker_mgr.is_virtual_display_worker(key),
                 &router_ctx.exec_capacity,
                 worker_mgr.resident_requests(),
+                worker_mgr.reply_routes(),
             ) {
                 warn!(
                     "[SignalingProxy] dropping unbound or cross-session {} from resident worker {:?}",

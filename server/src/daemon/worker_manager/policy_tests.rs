@@ -69,6 +69,68 @@ async fn application_policy_timeout_or_inexact_ack_retires_the_worker() {
         );
     }
 }
+
+/// Workers retired because one did not acknowledge a local policy are not
+/// announced as retired, so the central requests they held end here: each
+/// requester still connected receives its recorded failure once.
+#[tokio::test]
+async fn retiring_workers_on_an_unacknowledged_policy_ends_their_central_requests() {
+    let (manager, _worker_rx) = test_manager();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    manager.install_active_for_test(tx).await;
+    let (connection, mut connection_rx) = tokio::sync::mpsc::unbounded_channel();
+    let dispatch_id = manager
+        .reply_routes()
+        .register("central-request", &connection, "worker-lost".into())
+        .unwrap();
+    manager
+        .send_to_worker(ServiceToWorker::ManageFileRecovery(
+            desk_ipc_protocol::message::FileRecoveryRequestPayload {
+                request_id: dispatch_id.clone(),
+                connection_id: None,
+                authority: "a".repeat(64),
+                actor_id: "7".into(),
+                device_id: "device".into(),
+                request: desk_agent_protocol::file_recovery::FileRecoveryRequest {
+                    expected_authority: None,
+                    expected_os_user: None,
+                    command: desk_agent_protocol::file_recovery::FileRecoveryCommand::RetryCleanup,
+                },
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx.recv().await,
+        Some(ServiceToWorker::ManageFileRecovery(_))
+    ));
+    let policy = desk_ipc_protocol::message::ComputerUseLocalPolicyPayload {
+        allow_screen: false,
+        allow_logs: true,
+        enabled: false,
+        browser_semantic: false,
+        communication_handoff: false,
+        communication_send: false,
+        observe: false,
+        office_semantic: false,
+        iwork_semantic: false,
+        generic_semantic_ui: false,
+        raw_input_fallback: false,
+        operation_id: String::new(),
+        revision: 1,
+        allowed_application_paths: vec![],
+    };
+    assert!(
+        manager
+            .publish_local_policy(policy, Duration::from_millis(20))
+            .await
+            .is_err()
+    );
+    assert_eq!(connection_rx.try_recv().unwrap(), "worker-lost");
+    assert!(connection_rx.try_recv().is_err());
+    assert!(manager.reply_routes().take(&dispatch_id).is_none());
+}
+
 use desk_signal_facade::model::policy_snapshot::PolicyGenerations;
 
 /// A bare manager, with no worker installed. Nothing here publishes; these

@@ -585,23 +585,6 @@ impl RouterContext {
             None => log::warn!("[router] dropping a reply to a request outside a connection"),
         }
     }
-
-    /// Route the worker's later reply to `request_id` back to the connection
-    /// the current request arrived on; `worker_lost` is sent there instead if
-    /// the worker leaves without answering. Returns the id to dispatch under,
-    /// or `None` when another live request holds the id or the request is
-    /// outside a connection; nothing is then routed.
-    pub(crate) fn route_worker_reply(
-        &self,
-        request_id: &str,
-        worker_lost: String,
-    ) -> Option<String> {
-        self.connection_tx.as_ref().and_then(|connection| {
-            self.worker_mgr
-                .reply_routes()
-                .register(request_id, connection, worker_lost)
-        })
-    }
 }
 
 async fn current_exec_pty_capabilities(
@@ -794,7 +777,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
             "[router] host-terminated connection {connection_id}: rejecting {:?} frame",
             model.signaling_type
         );
-        emit_error_response(
+        refuse_request(
             ctx,
             model,
             DeskErrorCode::INVALID_STATE,
@@ -810,29 +793,12 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
             "[router] remote access is locked: rejecting {:?} frame",
             model.signaling_type
         );
-        // A central's recovery or read request is refused with its own typed
-        // failure, which its waiter consumes, and only to the asking connection.
-        if model.signaling_type == SignalingType::ManageFileRecovery {
-            file_recovery::reply_failure(
-                ctx,
-                model,
-                desk_agent_protocol::file_recovery::FileRecoveryFailure::Unauthorized,
-            );
-        } else if model.signaling_type == SignalingType::InvokeRemoteTool {
-            refuse_remote_tool_request(
-                ctx,
-                model,
-                AgentErrorKind::PermissionDenied,
-                "Remote access is locked on the host",
-            );
-        } else {
-            emit_error_response(
-                ctx,
-                model,
-                DeskErrorCode::REMOTE_ACCESS_LOCKED,
-                "Remote access is locked on the host",
-            );
-        }
+        refuse_request(
+            ctx,
+            model,
+            DeskErrorCode::REMOTE_ACCESS_LOCKED,
+            "Remote access is locked on the host",
+        );
         return Ok(());
     }
 
@@ -1824,6 +1790,23 @@ fn allowed_for_tombstoned_connection(signaling_type: SignalingType) -> bool {
             | SignalingType::ConnectionRemoved
             | SignalingType::CloseTerminal
     )
+}
+
+/// Refuse a frame before it is handled. A central's recovery or read request is
+/// refused with its own typed failure, which its waiter consumes, and only to
+/// the asking connection; anything else gets the generic error response.
+fn refuse_request(ctx: &RouterContext, model: &SignalingModel, code: DeskErrorCode, message: &str) {
+    if model.signaling_type == SignalingType::ManageFileRecovery {
+        file_recovery::reply_failure(
+            ctx,
+            model,
+            desk_agent_protocol::file_recovery::FileRecoveryFailure::Unauthorized,
+        );
+    } else if model.signaling_type == SignalingType::InvokeRemoteTool {
+        refuse_remote_tool_request(ctx, model, AgentErrorKind::PermissionDenied, message);
+    } else {
+        emit_error_response(ctx, model, code, message);
+    }
 }
 
 fn allowed_while_remote_access_locked(signaling_type: SignalingType) -> bool {

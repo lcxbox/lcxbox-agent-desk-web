@@ -879,6 +879,106 @@ fn a_locked_host_answers_a_dropped_command_as_not_started() {
     assert!(rx.try_recv().is_err());
 }
 
+/// A central recovery or read that the daemon let through but that reaches
+/// the worker after it has seen the lock is answered with its typed refusal,
+/// under the id it was dispatched with, rather than dropped.
+#[test]
+fn a_locked_worker_refuses_central_recovery_and_reads_with_their_typed_answers() {
+    use desk_agent_protocol::file_recovery::{
+        FileRecoveryCommand, FileRecoveryFailure, FileRecoveryOutcome, FileRecoveryRequest,
+    };
+    let recovery = ServiceToWorker::ManageFileRecovery(
+        desk_ipc_protocol::message::FileRecoveryRequestPayload {
+            request_id: "dispatch-1".into(),
+            connection_id: None,
+            authority: "a".repeat(64),
+            actor_id: "7".into(),
+            device_id: "device".into(),
+            request: FileRecoveryRequest {
+                expected_authority: None,
+                expected_os_user: None,
+                command: FileRecoveryCommand::RetryCleanup,
+            },
+        },
+    );
+    assert!(!crate::worker::session::survives_remote_access_lock(
+        &recovery
+    ));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    super::runtime::reject_locked_central_request(&tx, &recovery);
+    match rx.try_recv().unwrap() {
+        WorkerToService::FileRecoveryManaged(reply) => {
+            assert_eq!(reply.request_id, "dispatch-1");
+            assert_eq!(reply.reply.authority, "a".repeat(64));
+            assert!(matches!(
+                reply.reply.outcome,
+                FileRecoveryOutcome::Unavailable {
+                    reason: FileRecoveryFailure::Unauthorized
+                }
+            ));
+        }
+        other => panic!("expected a recovery refusal, got {other:?}"),
+    }
+
+    let read =
+        ServiceToWorker::InvokeRemoteRead(desk_ipc_protocol::message::RemoteReadRequestPayload {
+            request_id: "dispatch-2".into(),
+            envelope: remote_read_envelope(),
+        });
+    assert!(!crate::worker::session::survives_remote_access_lock(&read));
+    super::runtime::reject_locked_central_request(&tx, &read);
+    match rx.try_recv().unwrap() {
+        WorkerToService::RemoteReadCompleted(reply) => {
+            assert_eq!(reply.request_id, "dispatch-2");
+            assert!(matches!(
+                reply.result,
+                desk_ipc_protocol::message::RemoteReadResult::Error(ref error)
+                    if error.kind == desk_agent_protocol::AgentErrorKind::PermissionDenied
+            ));
+        }
+        other => panic!("expected a read refusal, got {other:?}"),
+    }
+    super::runtime::reject_locked_central_request(&tx, &ServiceToWorker::Shutdown);
+    assert!(rx.try_recv().is_err());
+}
+
+fn remote_read_envelope() -> desk_agent_protocol::ReadonlyAgentEnvelope {
+    use desk_agent_protocol::*;
+    AgentEnvelope {
+        protocol_version: ProtocolVersion::default(),
+        request_id: RequestId("read".into()),
+        parent_task_id: None,
+        target: TargetRef::default(),
+        actor: ActorRef {
+            actor_type: ActorType::System,
+            actor_id: "central".into(),
+        },
+        caller: CallerRef {
+            caller_type: CallerType::AiModel,
+            model_provider: None,
+            model_name: None,
+            adapter: None,
+        },
+        scope: AgentScope {
+            granted: vec![Capability::SystemInfo],
+            expires_at: None,
+            policy_name: None,
+        },
+        operation: AgentOperation {
+            risk_hint: None,
+            input: OperationInput::ReadContext(ReadContextInput {
+                kind: ContextKind::SystemInfo(SystemInfoParams::default()),
+            }),
+        },
+        audit: AuditMeta {
+            approval_id: None,
+            reason: None,
+        },
+    }
+    .try_into()
+    .unwrap()
+}
+
 /// The one task that drains the daemon→worker transport.
 ///
 /// Everything the daemon sends arrives through here, `Shutdown` included, so it

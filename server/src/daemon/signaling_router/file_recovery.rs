@@ -1,4 +1,5 @@
 use super::*;
+use crate::daemon::reply_routes::Duplicate;
 use desk_agent_protocol::file_recovery::{
     FileRecoveryFailure, FileRecoveryOutcome, FileRecoveryReply, FileRecoveryRequest,
     MANAGEMENT_GRANT,
@@ -37,11 +38,25 @@ pub(super) async fn handle(ctx: &RouterContext, model: &SignalingModel) -> Resul
     };
     // The reply carries backup records and file text owed to this connection's
     // central alone; the worker's answer is routed back to it.
-    let worker_lost = failure_text(ctx, model, FileRecoveryFailure::WorkerUnavailable);
-    let Some(dispatch_id) = ctx.route_worker_reply(&model.request_id, worker_lost) else {
-        reject(FileRecoveryFailure::InvalidRequest);
+    let Some(connection) = ctx.connection_tx.as_ref() else {
+        log::warn!("[router] dropping a recovery request outside a connection");
         return Ok(());
     };
+    let worker_lost = failure_text(ctx, model, FileRecoveryFailure::WorkerUnavailable);
+    let dispatch_id =
+        match ctx
+            .worker_mgr
+            .reply_routes()
+            .register(&model.request_id, connection, worker_lost)
+        {
+            Ok(dispatch_id) => dispatch_id,
+            // A repeated frame: the request it repeats still answers.
+            Err(Duplicate::SameConnection) => return Ok(()),
+            Err(Duplicate::OtherConnection) => {
+                reject(FileRecoveryFailure::InvalidRequest);
+                return Ok(());
+            }
+        };
     let payload = desk_ipc_protocol::message::FileRecoveryRequestPayload {
         request_id: dispatch_id.clone(),
         connection_id: None,

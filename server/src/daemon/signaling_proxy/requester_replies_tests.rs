@@ -515,7 +515,10 @@ fn remote_read_frame(request_id: &str) -> String {
 
 /// A Default / DeskServer read executor reading in this process; `hold`
 /// keeps every read waiting until it is given a permit.
-fn in_process_reads(base: &mut RouterContext, hold: Option<Arc<tokio::sync::Semaphore>>) {
+fn in_process_reads(
+    base: &mut RouterContext,
+    hold: Option<Arc<tokio::sync::Semaphore>>,
+) -> Arc<crate::agent_adapter::remote_read::EdgeReadInvoker> {
     let agent = Arc::new(LocalDeviceAgent::with_settings(
         base.settings.clone().into_inner(),
     ));
@@ -525,9 +528,22 @@ fn in_process_reads(base: &mut RouterContext, hold: Option<Arc<tokio::sync::Sema
         base.settings.clone().into_inner(),
     );
     invoker.hold = hold;
-    base.remote_read = Some(signaling_router::RemoteReadExecutor::InProcess(Arc::new(
-        invoker,
-    )));
+    let invoker = Arc::new(invoker);
+    base.remote_read = Some(signaling_router::RemoteReadExecutor::InProcess(
+        invoker.clone(),
+    ));
+    invoker
+}
+
+/// Wait until every in-process read task has ended.
+async fn reads_finished(invoker: &crate::agent_adapter::remote_read::EdgeReadInvoker) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while invoker.reads_running() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the reads finish");
 }
 
 /// The responses to an in-process read, which arrive from the read's own task:
@@ -744,7 +760,7 @@ async fn a_blocked_in_process_read_for_an_ended_connection_is_dropped() {
     let (mut base, outbound_tx, _worker_rx, _) = host().await;
     base.settings.write().await.ai_agent.enabled = true;
     let hold = Arc::new(tokio::sync::Semaphore::new(0));
-    in_process_reads(&mut base, Some(hold.clone()));
+    let invoker = in_process_reads(&mut base, Some(hold.clone()));
     let mut upstreams = upstreams(&base, &outbound_tx).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     tokio::time::timeout(
@@ -755,8 +771,7 @@ async fn a_blocked_in_process_read_for_an_ended_connection_is_dropped() {
     .expect("a blocked read must not hold up the connection loop");
     drop(upstreams.remove(0));
     hold.add_permits(1);
-    // Give the read task time to finish and try to answer.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    reads_finished(&invoker).await;
     for upstream in &mut upstreams {
         assert!(upstream.written().is_empty());
     }
@@ -868,4 +883,154 @@ async fn a_locked_host_refuses_a_read_only_to_the_upstream_that_asked() {
     ));
     assert!(upstreams[0].written().is_empty());
     assert!(upstreams[1].written().is_empty());
+}
+
+/// Default / DeskServer: only so many device reads run at once. A read beyond
+/// that is refused at once with a retryable error, to its requester only, while
+/// other requests on the connection are still handled; once the reads end, a
+/// new read runs.
+#[tokio::test]
+async fn in_process_reads_beyond_the_device_limit_are_refused_as_retryable() {
+    use crate::agent_adapter::remote_read::MAX_CONCURRENT_EDGE_READS;
+    let (mut base, outbound_tx, mut worker_rx, audience) = host().await;
+    base.settings.write().await.ai_agent.enabled = true;
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    let invoker = in_process_reads(&mut base, Some(hold.clone()));
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    for _ in 0..MAX_CONCURRENT_EDGE_READS {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false)
+            .await;
+    }
+    assert_eq!(invoker.reads_running(), MAX_CONCURRENT_EDGE_READS);
+
+    let refused = uuid::Uuid::new_v4().to_string();
+    handle_inbound_signaling_text(remote_read_frame(&refused), &upstreams[1].ctx, false).await;
+    let responses = read_responses(&upstreams[1].written());
+    assert!(matches!(
+        responses.as_slice(),
+        [RemoteToolResponse::Error(error)]
+            if error.request_id == refused
+                && error.error.kind == desk_agent_protocol::AgentErrorKind::HostAtCapacity
+                && error.error.retryable
+    ));
+    assert!(upstreams[0].written().is_empty());
+    assert!(upstreams[2].written().is_empty());
+    // The refused id is free again, and other work is still answered.
+    let recovery = uuid::Uuid::new_v4().to_string();
+    let delivered = ask_recovery(&upstreams[1], &mut worker_rx, &recovery, &audience).await;
+    relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, "other-work"));
+    assert!(upstreams[1].written()[0].contains("other-work"));
+
+    hold.add_permits(MAX_CONCURRENT_EDGE_READS);
+    reads_finished(&invoker).await;
+    for _ in 0..MAX_CONCURRENT_EDGE_READS {
+        await_read_responses(&mut upstreams[0]).await;
+    }
+    hold.add_permits(1);
+    handle_inbound_signaling_text(remote_read_frame(&refused), &upstreams[1].ctx, false).await;
+    let responses = await_read_responses(&mut upstreams[1]).await;
+    assert!(
+        matches!(responses.last(), Some(RemoteToolResponse::Chunk(c)) if c.last && c.request_id == refused),
+        "{responses:?}"
+    );
+}
+
+/// Default / DeskServer: an in-process read holds its id while it runs. Another
+/// upstream reusing it is refused, a repeated frame on the same connection is
+/// ignored, and the original read answers once.
+#[tokio::test]
+async fn an_in_process_read_holds_its_id_until_it_answers() {
+    let (mut base, outbound_tx, _worker_rx, _) = host().await;
+    base.settings.write().await.ai_agent.enabled = true;
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    let invoker = in_process_reads(&mut base, Some(hold.clone()));
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false).await;
+
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx, false).await;
+    let responses = read_responses(&upstreams[2].written());
+    assert!(matches!(
+        responses.as_slice(),
+        [RemoteToolResponse::Error(error)]
+            if error.request_id == request_id
+                && error.error.kind == desk_agent_protocol::AgentErrorKind::InvalidInput
+    ));
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false).await;
+    assert!(upstreams[0].written().is_empty());
+    assert_eq!(invoker.reads_running(), 1);
+
+    hold.add_permits(1);
+    let responses = await_read_responses(&mut upstreams[0]).await;
+    assert!(
+        responses
+            .iter()
+            .all(|response| response.request_id() == request_id)
+    );
+    reads_finished(&invoker).await;
+    assert!(
+        upstreams
+            .iter_mut()
+            .all(|upstream| upstream.written().is_empty())
+    );
+}
+
+fn terminated_frame(frame: String, connection_id: &str) -> String {
+    let mut model: serde_json::Value = serde_json::from_str(&frame).unwrap();
+    model["from_connection_id"] = serde_json::Value::String(connection_id.to_string());
+    model.to_string()
+}
+
+/// A recovery or read request naming a browser connection the host terminated
+/// is refused with its typed failure, to the asking upstream only.
+#[tokio::test]
+async fn a_request_from_a_terminated_connection_is_refused_only_to_its_upstream() {
+    let (mut base, outbound_tx, mut worker_rx, audience) = host().await;
+    base.settings.write().await.ai_agent.enabled = true;
+    in_process_reads(&mut base, None);
+    base.pc_registry
+        .tombstone_connection("terminated-browser")
+        .await;
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+
+    let recovery = uuid::Uuid::new_v4().to_string();
+    handle_inbound_signaling_text(
+        terminated_frame(
+            manage_recovery(&recovery, &audience, &[MANAGEMENT_GRANT]),
+            "terminated-browser",
+        ),
+        &upstreams[1].ctx,
+        false,
+    )
+    .await;
+    assert!(worker_rx.try_recv().is_err());
+    let written = upstreams[1].written();
+    assert_eq!(written.len(), 1);
+    let reply = parse(&written[0]);
+    assert_eq!(reply.request_id, recovery);
+    let reply: FileRecoveryReply = reply.get_data().unwrap();
+    assert!(matches!(
+        reply.outcome,
+        FileRecoveryOutcome::Unavailable {
+            reason: FileRecoveryFailure::Unauthorized
+        }
+    ));
+
+    let read = uuid::Uuid::new_v4().to_string();
+    handle_inbound_signaling_text(
+        terminated_frame(remote_read_frame(&read), "terminated-browser"),
+        &upstreams[1].ctx,
+        false,
+    )
+    .await;
+    let responses = read_responses(&upstreams[1].written());
+    assert!(matches!(
+        responses.as_slice(),
+        [RemoteToolResponse::Error(error)]
+            if error.request_id == read
+                && error.error.kind == desk_agent_protocol::AgentErrorKind::PermissionDenied
+    ));
+    assert!(upstreams[0].written().is_empty());
+    assert!(upstreams[2].written().is_empty());
 }
