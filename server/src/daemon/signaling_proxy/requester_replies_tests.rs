@@ -4,6 +4,7 @@
 //! of which the loop writes to its WebSocket.
 use super::super::tests::make_router_ctx;
 use super::*;
+use crate::daemon::worker_manager::WorkerIncarnation;
 use desk_agent_protocol::file_recovery::{
     FileRecoveryCommand, FileRecoveryFailure, FileRecoveryOutcome, FileRecoveryReply,
     FileRecoveryRequest, MANAGEMENT_GRANT,
@@ -83,16 +84,29 @@ async fn upstreams(base: &RouterContext, outbound_tx: &broadcast::Sender<String>
     .collect()
 }
 
+/// A host whose remote access is unlocked, with one active worker.
 async fn host() -> (
     RouterContext,
     broadcast::Sender<String>,
     mpsc::UnboundedReceiver<ServiceToWorker>,
     String,
 ) {
-    let (base, outbound_tx) = make_router_ctx().await;
-    base.host_control_hub
+    let host = locked_host().await;
+    host.0
+        .host_control_hub
         .remote_access_gate()
         .initialize_from_store(crate::daemon::remote_access::RemoteAccessState::unlocked(1));
+    host
+}
+
+/// A host as it starts: remote access is locked until its stored state is read.
+async fn locked_host() -> (
+    RouterContext,
+    broadcast::Sender<String>,
+    mpsc::UnboundedReceiver<ServiceToWorker>,
+    String,
+) {
+    let (base, outbound_tx) = make_router_ctx().await;
     let (worker_tx, worker_rx) = mpsc::unbounded_channel();
     base.worker_mgr.install_active_for_test(worker_tx).await;
     let audience = base
@@ -147,6 +161,7 @@ fn manage_recovery(request_id: &str, audience: &str, grants: &[&str]) -> String 
 }
 
 /// The worker's reply to a recovery request, carrying `marker` as package text.
+/// `request_id` is the dispatch id the worker received.
 fn recovery_reply(
     request_id: &str,
     marker: &str,
@@ -208,8 +223,12 @@ async fn a_recovery_reply_reaches_only_the_upstream_that_asked() {
             Some(delivered.authority.as_str()),
             upstreams[requester].ctx.file_recovery_authority.as_deref()
         );
+        assert_ne!(
+            delivered.request_id, request_id,
+            "dispatched under its own id"
+        );
 
-        relay_file_recovery_managed(&base, recovery_reply(&request_id, &marker));
+        relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, &marker));
 
         for (index, upstream) in upstreams.iter_mut().enumerate() {
             let written = upstream.written();
@@ -228,7 +247,7 @@ async fn a_recovery_reply_reaches_only_the_upstream_that_asked() {
             }
         }
         // The route was consumed: a repeated reply goes nowhere.
-        relay_file_recovery_managed(&base, recovery_reply(&request_id, &marker));
+        relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, &marker));
         assert!(
             upstreams
                 .iter_mut()
@@ -243,17 +262,149 @@ async fn a_late_recovery_reply_for_an_ended_connection_is_dropped() {
     let mut upstreams = upstreams(&base, &outbound_tx).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     let marker = format!("recovery-marker-{}", uuid::Uuid::new_v4());
-    ask_recovery(&upstreams[0], &mut worker_rx, &request_id, &audience).await;
+    let delivered = ask_recovery(&upstreams[0], &mut worker_rx, &request_id, &audience).await;
 
     // The requesting connection ends: its loop and context are gone.
     let ended = upstreams.remove(0);
     drop(ended);
 
-    relay_file_recovery_managed(&base, recovery_reply(&request_id, &marker));
+    relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, &marker));
     for upstream in &mut upstreams {
         assert!(upstream.written().is_empty());
     }
-    assert!(base.reply_routes.take(&request_id).is_none());
+    assert!(
+        base.worker_mgr
+            .reply_routes()
+            .take(&delivered.request_id)
+            .is_none()
+    );
+}
+
+/// The central's id is reused after the first requester's connection ended (a
+/// retry after reconnecting, or another upstream). The first dispatch's late
+/// reply must not complete the new request.
+#[tokio::test]
+async fn a_late_recovery_reply_never_completes_a_newer_request_with_the_same_id() {
+    let (base, outbound_tx, mut worker_rx, audience) = host().await;
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let old_marker = format!("old-marker-{}", uuid::Uuid::new_v4());
+    let new_marker = format!("new-marker-{}", uuid::Uuid::new_v4());
+    let old = ask_recovery(&upstreams[0], &mut worker_rx, &request_id, &audience).await;
+    drop(upstreams.remove(0));
+    let new = ask_recovery(&upstreams[1], &mut worker_rx, &request_id, &audience).await;
+    assert_ne!(old.request_id, new.request_id);
+
+    relay_file_recovery_managed(&base, recovery_reply(&old.request_id, &old_marker));
+    assert!(
+        upstreams
+            .iter_mut()
+            .all(|upstream| upstream.written().is_empty())
+    );
+
+    relay_file_recovery_managed(&base, recovery_reply(&new.request_id, &new_marker));
+    let written = upstreams[1].written();
+    assert_eq!(written.len(), 1);
+    assert_eq!(parse(&written[0]).request_id, request_id);
+    assert!(written[0].contains(&new_marker));
+    assert!(!written[0].contains(&old_marker));
+    assert!(upstreams[0].written().is_empty());
+}
+
+fn retired(incarnation: WorkerIncarnation) -> crate::daemon::worker_manager::RetiredWorker {
+    crate::daemon::worker_manager::RetiredWorker {
+        worker_key: None,
+        incarnation,
+    }
+}
+
+/// The worker a recovery went to is replaced before it answers: the requester
+/// learns the worker is gone, the id is free again, and nobody else hears.
+#[tokio::test]
+async fn a_retired_worker_ends_its_unanswered_recovery_requests() {
+    let (base, outbound_tx, _, audience) = host().await;
+    let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
+    let worker = base.worker_mgr.install_active_for_test(worker_tx).await;
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let delivered = ask_recovery(&upstreams[2], &mut worker_rx, &request_id, &audience).await;
+
+    // Another worker instance ending does not touch this dispatch.
+    end_for_retired_worker(
+        &base,
+        &retired(WorkerIncarnation::for_test(worker.get() + 1000)),
+    );
+    assert!(
+        upstreams
+            .iter_mut()
+            .all(|upstream| upstream.written().is_empty())
+    );
+
+    end_for_retired_worker(&base, &retired(worker));
+    let written = upstreams[2].written();
+    assert_eq!(written.len(), 1);
+    let reply = parse(&written[0]);
+    assert_eq!(reply.signaling_type, SignalingType::FileRecoveryManaged);
+    assert_eq!(reply.request_id, request_id);
+    let reply: FileRecoveryReply = reply.get_data().unwrap();
+    assert_eq!(
+        Some(reply.authority.as_str()),
+        upstreams[2].ctx.file_recovery_authority.as_deref()
+    );
+    assert!(matches!(
+        reply.outcome,
+        FileRecoveryOutcome::Unavailable {
+            reason: FileRecoveryFailure::WorkerUnavailable
+        }
+    ));
+    assert!(upstreams[0].written().is_empty());
+    assert!(upstreams[1].written().is_empty());
+
+    // Its backlog finds nothing, and the id can be asked again.
+    relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, "late"));
+    assert!(
+        upstreams
+            .iter_mut()
+            .all(|upstream| upstream.written().is_empty())
+    );
+    ask_recovery(&upstreams[2], &mut worker_rx, &request_id, &audience).await;
+}
+
+/// While remote access is locked a recovery request is refused with its typed
+/// failure, which the central's waiter accepts, and only to the asking upstream.
+#[tokio::test]
+async fn a_locked_host_refuses_recovery_only_to_the_upstream_that_asked() {
+    let (base, outbound_tx, mut worker_rx, audience) = locked_host().await;
+    assert!(base.host_control_hub.remote_access_gate().is_locked());
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    handle_inbound_signaling_text(
+        manage_recovery(&request_id, &audience, &[MANAGEMENT_GRANT]),
+        &upstreams[0].ctx,
+        false,
+    )
+    .await;
+    assert!(worker_rx.try_recv().is_err());
+    let written = upstreams[0].written();
+    assert_eq!(written.len(), 1);
+    let reply = parse(&written[0]);
+    assert_eq!(reply.signaling_type, SignalingType::FileRecoveryManaged);
+    assert_eq!(reply.request_id, request_id);
+    assert!(
+        reply
+            .response_state
+            .as_ref()
+            .is_some_and(|state| state.is_success())
+    );
+    let reply: FileRecoveryReply = reply.get_data().unwrap();
+    assert!(matches!(
+        reply.outcome,
+        FileRecoveryOutcome::Unavailable {
+            reason: FileRecoveryFailure::Unauthorized
+        }
+    ));
+    assert!(upstreams[1].written().is_empty());
+    assert!(upstreams[2].written().is_empty());
 }
 
 #[tokio::test]
@@ -262,7 +413,7 @@ async fn a_second_upstream_cannot_claim_a_pending_recovery_reply() {
     let mut upstreams = upstreams(&base, &outbound_tx).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     let marker = format!("recovery-marker-{}", uuid::Uuid::new_v4());
-    ask_recovery(&upstreams[0], &mut worker_rx, &request_id, &audience).await;
+    let delivered = ask_recovery(&upstreams[0], &mut worker_rx, &request_id, &audience).await;
 
     handle_inbound_signaling_text(
         manage_recovery(&request_id, &audience, &[MANAGEMENT_GRANT]),
@@ -284,7 +435,7 @@ async fn a_second_upstream_cannot_claim_a_pending_recovery_reply() {
         }
     ));
 
-    relay_file_recovery_managed(&base, recovery_reply(&request_id, &marker));
+    relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, &marker));
     assert!(upstreams[0].written()[0].contains(&marker));
     assert!(upstreams[1].written().is_empty());
     assert!(upstreams[2].written().is_empty());
@@ -362,6 +513,14 @@ fn remote_read_frame(request_id: &str) -> String {
     .unwrap()
 }
 
+/// The id the worker received a read under.
+fn dispatched_read(worker_rx: &mut mpsc::UnboundedReceiver<ServiceToWorker>) -> String {
+    match worker_rx.try_recv() {
+        Ok(ServiceToWorker::InvokeRemoteRead(payload)) => payload.request_id,
+        other => panic!("read expected, got {other:?}"),
+    }
+}
+
 /// The `RemoteToolOutputUpdated` responses among `written`.
 fn read_responses(written: &[String]) -> Vec<RemoteToolResponse> {
     written
@@ -390,15 +549,13 @@ async fn a_session_worker_read_reaches_only_the_upstream_that_asked() {
             false,
         )
         .await;
-        assert!(matches!(
-            worker_rx.try_recv(),
-            Ok(ServiceToWorker::InvokeRemoteRead(payload)) if payload.request_id == request_id
-        ));
+        let dispatch_id = dispatched_read(&mut worker_rx);
+        assert_ne!(dispatch_id, request_id, "dispatched under its own id");
 
         relay_remote_read_completed(
             &base,
             RemoteReadCompletedPayload {
-                request_id: request_id.clone(),
+                request_id: dispatch_id,
                 result: desk_ipc_protocol::message::RemoteReadResult::Output(
                     marker.clone().into_bytes(),
                 ),
@@ -436,13 +593,13 @@ async fn a_late_session_worker_read_for_an_ended_connection_is_dropped() {
     let mut upstreams = upstreams(&base, &outbound_tx).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[1].ctx, false).await;
-    assert!(worker_rx.try_recv().is_ok());
+    let dispatch_id = dispatched_read(&mut worker_rx);
     drop(upstreams.remove(1));
 
     relay_remote_read_completed(
         &base,
         RemoteReadCompletedPayload {
-            request_id: request_id.clone(),
+            request_id: dispatch_id,
             result: desk_ipc_protocol::message::RemoteReadResult::Output(b"late".to_vec()),
         },
     );
@@ -514,6 +671,98 @@ async fn a_refused_read_is_answered_only_to_its_upstream() {
     assert!(matches!(
         responses.as_slice(),
         [RemoteToolResponse::Error(error)] if error.request_id == request_id
+    ));
+    assert!(upstreams[0].written().is_empty());
+    assert!(upstreams[1].written().is_empty());
+}
+
+/// A read result larger than one chunk arrives at the requester whole and in
+/// order, ending with the one `last` chunk; no other upstream sees any of it.
+#[tokio::test]
+async fn a_multi_chunk_read_reaches_the_requester_whole_and_in_order() {
+    use base64::Engine as _;
+    let (mut base, outbound_tx, mut worker_rx, _) = host().await;
+    base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
+    base.settings.write().await.ai_agent.enabled = true;
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false).await;
+    let dispatch_id = dispatched_read(&mut worker_rx);
+    let limit = desk_agent_protocol::remote_tool::REMOTE_TOOL_CHUNK_PAYLOAD_LIMIT;
+    let output: Vec<u8> = (0..limit * 2 + 17).map(|i| (i % 251) as u8).collect();
+
+    relay_remote_read_completed(
+        &base,
+        RemoteReadCompletedPayload {
+            request_id: dispatch_id,
+            result: desk_ipc_protocol::message::RemoteReadResult::Output(output.clone()),
+        },
+    );
+
+    let responses = read_responses(&upstreams[0].written());
+    assert_eq!(responses.len(), 3);
+    let mut reassembled = Vec::new();
+    for (seq, response) in responses.iter().enumerate() {
+        let RemoteToolResponse::Chunk(chunk) = response else {
+            panic!("chunk expected, got {response:?}");
+        };
+        assert_eq!(chunk.request_id, request_id);
+        assert_eq!(chunk.seq as usize, seq);
+        assert_eq!(chunk.last, seq == responses.len() - 1);
+        assert_eq!(chunk.total_len, output.len() as u64);
+        reassembled.extend(
+            base64::engine::general_purpose::STANDARD
+                .decode(&chunk.payload_b64)
+                .unwrap(),
+        );
+    }
+    assert_eq!(reassembled, output);
+    assert!(upstreams[1].written().is_empty());
+    assert!(upstreams[2].written().is_empty());
+}
+
+/// The session worker running a read is replaced before answering: the
+/// requester gets a typed read error, nobody else hears.
+#[tokio::test]
+async fn a_retired_worker_ends_its_unanswered_reads() {
+    let (mut base, outbound_tx, _, _) = host().await;
+    let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
+    let worker = base.worker_mgr.install_active_for_test(worker_tx).await;
+    base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
+    base.settings.write().await.ai_agent.enabled = true;
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[1].ctx, false).await;
+    dispatched_read(&mut worker_rx);
+
+    end_for_retired_worker(&base, &retired(worker));
+    let responses = read_responses(&upstreams[1].written());
+    assert!(matches!(
+        responses.as_slice(),
+        [RemoteToolResponse::Error(error)]
+            if error.request_id == request_id
+                && error.error.kind == desk_agent_protocol::AgentErrorKind::SessionUnavailable
+    ));
+    assert!(upstreams[0].written().is_empty());
+    assert!(upstreams[2].written().is_empty());
+}
+
+/// While remote access is locked a read is refused with a typed read error,
+/// only to the asking upstream.
+#[tokio::test]
+async fn a_locked_host_refuses_a_read_only_to_the_upstream_that_asked() {
+    let (base, outbound_tx, mut worker_rx, _) = locked_host().await;
+    base.settings.write().await.ai_agent.enabled = true;
+    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx, false).await;
+    assert!(worker_rx.try_recv().is_err());
+    let responses = read_responses(&upstreams[2].written());
+    assert!(matches!(
+        responses.as_slice(),
+        [RemoteToolResponse::Error(error)]
+            if error.request_id == request_id
+                && error.error.kind == desk_agent_protocol::AgentErrorKind::PermissionDenied
     ));
     assert!(upstreams[0].written().is_empty());
     assert!(upstreams[1].written().is_empty());

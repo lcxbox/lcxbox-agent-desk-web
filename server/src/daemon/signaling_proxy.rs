@@ -291,7 +291,6 @@ pub async fn run_signaling_proxy(
         exec_ledger: exec_ledger.clone(),
         exec_capacity: Arc::new(crate::daemon::exec_capacity::ExecCapacity::new()),
         exec_output_reads: Default::default(),
-        reply_routes: Default::default(),
         connection_tx: None,
         pc_registry: pc_registry.clone(),
         admission_origin: crate::daemon::pc_manager::AdmissionOrigin::Local,
@@ -702,6 +701,7 @@ pub async fn run_signaling_proxy(
                 None => break,
             },
             Some(retired) = next_retired_worker(&mut retired_workers) => {
+                requester_replies::end_for_retired_worker(&router_ctx, &retired);
                 exec_completion::settle_retired_worker(&router_ctx, &exec_pty_carriers, retired)
                     .await;
                 continue;

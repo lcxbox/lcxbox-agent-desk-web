@@ -37,12 +37,13 @@ pub(super) async fn handle(ctx: &RouterContext, model: &SignalingModel) -> Resul
     };
     // The reply carries backup records and file text owed to this connection's
     // central alone; the worker's answer is routed back to it.
-    if !ctx.route_worker_reply(&model.request_id) {
+    let worker_lost = failure_text(ctx, model, FileRecoveryFailure::WorkerUnavailable);
+    let Some(dispatch_id) = ctx.route_worker_reply(&model.request_id, worker_lost) else {
         reject(FileRecoveryFailure::InvalidRequest);
         return Ok(());
-    }
+    };
     let payload = desk_ipc_protocol::message::FileRecoveryRequestPayload {
-        request_id: model.request_id.clone(),
+        request_id: dispatch_id.clone(),
         connection_id: None,
         authority: authority.clone(),
         actor_id: actor.to_string(),
@@ -55,13 +56,26 @@ pub(super) async fn handle(ctx: &RouterContext, model: &SignalingModel) -> Resul
         .await
         .is_err()
     {
-        ctx.reply_routes.take(&model.request_id);
+        ctx.worker_mgr.reply_routes().take(&dispatch_id);
         reject(FileRecoveryFailure::WorkerUnavailable);
     }
     Ok(())
 }
 
-fn reply_failure(ctx: &RouterContext, model: &SignalingModel, reason: FileRecoveryFailure) {
+/// Answer the request with `reason` on the connection it arrived on.
+pub(super) fn reply_failure(
+    ctx: &RouterContext,
+    model: &SignalingModel,
+    reason: FileRecoveryFailure,
+) {
+    ctx.reply_to_requester(failure_text(ctx, model, reason));
+}
+
+fn failure_text(
+    ctx: &RouterContext,
+    model: &SignalingModel,
+    reason: FileRecoveryFailure,
+) -> String {
     let reply = FileRecoveryReply {
         authority: ctx
             .file_recovery_authority
@@ -70,14 +84,13 @@ fn reply_failure(ctx: &RouterContext, model: &SignalingModel, reason: FileRecove
         os_user: String::new(),
         outcome: FileRecoveryOutcome::Unavailable { reason },
     };
-    if let Ok(frame) = SignalingModel::success_response(
+    let frame = SignalingModel::success_response(
         &model.request_id,
         SignalingType::FileRecoveryManaged,
         None,
         None,
         Some(&reply),
-    ) && let Ok(text) = serde_json::to_string(&frame)
-    {
-        ctx.reply_to_requester(text);
-    }
+    )
+    .expect("a recovery reply is plain data");
+    serde_json::to_string(&frame).expect("a recovery reply is plain data")
 }

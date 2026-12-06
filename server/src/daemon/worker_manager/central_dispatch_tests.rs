@@ -125,6 +125,39 @@ async fn the_single_ready_session_takes_central_work_and_only_its_worker_answers
     ));
 }
 
+/// A requester-bound dispatch records the resident worker instance it went
+/// to, so only that instance's end can end it.
+#[tokio::test]
+async fn a_resident_dispatch_is_bound_to_the_worker_instance_it_went_to() {
+    let (manager, _messages) = test_manager();
+    manager.enable_session_targeting_for_test();
+    let only = key("only");
+    agent_ready(&manager, &only);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let incarnation = manager.install_resident_for_test(only.clone(), tx).await;
+    let (connection, _connection_rx) = mpsc::unbounded_channel();
+    let dispatch_id = manager
+        .reply_routes()
+        .register("central-read", &connection, "lost".into())
+        .unwrap();
+
+    manager
+        .send_to_central_worker(read(&dispatch_id))
+        .await
+        .unwrap();
+
+    let routes = manager.reply_routes();
+    assert!(routes.take_bound_to(None, incarnation).is_empty());
+    assert!(
+        routes
+            .take_bound_to(Some(&key("other")), incarnation)
+            .is_empty()
+    );
+    let ended = routes.take_bound_to(Some(&only), incarnation);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].request_id, "central-read");
+}
+
 #[tokio::test]
 async fn several_ready_sessions_are_refused_rather_than_guessed_between() {
     let (manager, _messages) = test_manager();
