@@ -439,23 +439,25 @@ function FileListContent({ orgId }: { orgId?: number }) {
                         <Button
                             variant="outline"
                             size="sm"
+                            className="max-sm:size-9 max-sm:p-0"
                             onClick={() => { setNewFolderName(""); setNewFolderOpen(true) }}
                             disabled={isLoading}
                         >
-                            <FolderPlus className="h-4 w-4 mr-1" />
-                            {t('pages.fileManager.newFolder')}
+                            <FolderPlus className="h-4 w-4 sm:mr-1" />
+                            <span className="sr-only sm:not-sr-only">{t('pages.fileManager.newFolder')}</span>
                         </Button>
                     )}
                     {canWrite && (
                         <Button
                             variant="outline"
                             size="sm"
+                            className="max-sm:size-9 max-sm:p-0"
                             onClick={handleUploadClick}
                             disabled={transfersUnavailable || isLoading}
                             title={transfersUnavailable ? t('pages.fileManager.transferUnavailable.title') : undefined}
                         >
-                            <Upload className="h-4 w-4 mr-1" />
-                            {t('pages.fileManager.upload')}
+                            <Upload className="h-4 w-4 sm:mr-1" />
+                            <span className="sr-only sm:not-sr-only">{t('pages.fileManager.upload')}</span>
                         </Button>
                     )}
                     <input
