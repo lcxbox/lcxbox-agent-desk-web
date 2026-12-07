@@ -209,6 +209,13 @@ pub fn probe() -> MacosPermissions {
     }
 }
 
+/// Whether Input Monitoring is granted. Only a preflight: it never prompts.
+pub fn input_monitoring_granted() -> bool {
+    // SAFETY: takes no arguments, never blocks, and only reads the TCC
+    // database for the calling process.
+    unsafe { CGPreflightListenEventAccess() }
+}
+
 /// Query Automation access for one compile-time-owned bundle identifier.
 ///
 /// CoreServices may wait indefinitely while TCC validates a broken target code

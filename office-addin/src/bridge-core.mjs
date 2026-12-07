@@ -185,7 +185,7 @@ export function validateInspectResult(value) {
     if (value.status === 'Failed') {
         if (!exactKeys(value, ['error', 'status']) || !value.error ||
             typeof value.error !== 'object' || !exactKeys(value.error, ['code']) ||
-            !['selection_too_large', 'office_inspection_failed'].includes(value.error.code)) {
+            !['selection_too_large', 'office_inspection_failed', 'document_changed'].includes(value.error.code)) {
             throw new Error('result_failure_invalid');
         }
         return { status: 'Failed', error: { code: value.error.code } };

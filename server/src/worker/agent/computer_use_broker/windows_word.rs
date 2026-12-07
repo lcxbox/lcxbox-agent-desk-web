@@ -228,7 +228,11 @@ mod tests {
             }
         }
         let broker = ComputerUseBroker::new();
-        let report = broker.readiness(&ComputerUseSettings::default(), false, false);
+        let office_off = ComputerUseSettings {
+            office_semantic: false,
+            ..Default::default()
+        };
+        let report = broker.readiness(&office_off, false, false);
         report.validate().unwrap();
         let reports = desk_diagnose_core::ai_agent::provider_readiness_reports(&report).unwrap();
         let word = reports

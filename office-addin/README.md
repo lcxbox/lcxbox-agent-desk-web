@@ -18,7 +18,7 @@ $env:OFFICE_BRIDGE_PAIRING_FILE = 'C:\absolute\private\office-pairing.json'
 npm run broker
 ```
 
-The trusted local host reads the pairing offer and shows its six-digit code to the device owner. The owner explicitly opens the task pane in the target saved workbook and enters that code. The offer is single-use and expires after two minutes by default. The session is bound to the current document URL hash, expires after 15 seconds without task-pane polling, and is revoked when the task pane observes a document change.
+The trusted local host reads the pairing offer and shows its six-digit code to the device owner. The owner explicitly opens the task pane in the target saved workbook and enters that code. The offer is single-use and expires after two minutes by default. The session is bound to the current document URL hash, expires after 15 seconds without task-pane polling, and is revoked when a read finds another workbook than the paired one. The task pane reads the workbook URL only when pairing and immediately before and after each requested selection read; a read that finds another workbook fails with `document_changed` without reading the selection.
 
 For development sideloading, use Microsoft Office add-in debugging tooling with `manifest.xml`. Development sideloading is not a distribution mechanism. Production personal distribution still requires Microsoft Marketplace packaging and review; organization distribution can use Microsoft 365 integrated apps.
 

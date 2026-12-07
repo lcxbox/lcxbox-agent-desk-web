@@ -34,7 +34,6 @@ pub struct WindowsInputOwnershipMonitor {
 impl WindowsInputOwnershipMonitor {
     pub fn start(broker: &Arc<ComputerUseBroker>) -> Result<Self, String> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let owner = Arc::clone(broker);
         let broker = Arc::downgrade(broker);
         let join = thread::Builder::new()
             .name("computer-use-input-owner".into())
@@ -42,15 +41,13 @@ impl WindowsInputOwnershipMonitor {
             .map_err(|error| format!("cannot start Windows input ownership thread: {error}"))?;
 
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(thread_id)) => {
-                // Ready only once the start has succeeded: a hook thread whose
-                // start timed out cleans up without ever reporting ready.
-                owner.set_input_ownership_ready(true);
-                Ok(Self {
-                    thread_id,
-                    join: Some(join),
-                })
-            }
+            // The control task marks the monitor ready once the start has
+            // succeeded; a hook thread whose start timed out cleans up
+            // without ever being reported ready.
+            Ok(Ok(thread_id)) => Ok(Self {
+                thread_id,
+                join: Some(join),
+            }),
             Ok(Err(error)) => {
                 let _ = join.join();
                 Err(error)
