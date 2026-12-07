@@ -45,11 +45,10 @@ use desk_agent_protocol::computer_use::{
     BatchDocumentOutput, COMPUTER_USE_SCHEMA_VERSION, ComputerActionCompleted, ComputerActionKind,
     ComputerActionOutput, ComputerActionResultClass, ComputerActionStarted,
     ComputerActionStateReport, ComputerActionStep, ComputerUseAdapterKind, ComputerUseAdapterRef,
-    DocumentLiveBatchPatchAction, DocumentLivePatchAction, FileContentReadParams,
-    FileMetadataInspectParams, FilePatchAction, LiveDocumentInspectParams, ObjectKind, ObjectRef,
-    OfficeInspectParams, PresentationLiveBatchPatchAction, PresentationLivePatchAction,
-    SealedComputerActionPlan, SpreadsheetFileInspectParams, SpreadsheetLiveBatchPatchAction,
-    SpreadsheetLivePatchAction, SpreadsheetMergePreviewParams, TerminalOutputInspectParams,
+    DocumentLiveBatchPatchAction, DocumentLivePatchAction, FilePatchAction,
+    LiveDocumentInspectParams, ObjectKind, ObjectRef, OfficeInspectParams,
+    PresentationLiveBatchPatchAction, PresentationLivePatchAction, SealedComputerActionPlan,
+    SpreadsheetLiveBatchPatchAction, SpreadsheetLivePatchAction, TerminalOutputInspectParams,
     UiSemanticAction,
 };
 use desk_agent_protocol::data_lineage::{
@@ -852,8 +851,6 @@ pub struct SignalAiAgentToolState {
     selected_live_spreadsheet: Option<ObjectRef>,
     selected_live_document: Option<ObjectRef>,
     selected_live_presentation: Option<ObjectRef>,
-    selected_file_roots: Vec<ObjectRef>,
-    selected_spreadsheet_roots: Vec<ObjectRef>,
     selected_terminal_roots: Vec<ObjectRef>,
     selected_browser_surface: Option<ObjectRef>,
     selected_outlook_surface: Option<ObjectRef>,
@@ -921,53 +918,6 @@ fn verify_read_label(
     Ok(())
 }
 
-fn exact_selected_batch_file(roots: &[ObjectRef]) -> Result<ObjectRef, AgentError> {
-    let mut files = roots
-        .iter()
-        .filter(|object_ref| object_ref.object_kind == ObjectKind::File);
-    let file = files.next().cloned().ok_or_else(|| {
-        error(
-            AgentErrorKind::PermissionDenied,
-            "select exactly one native iWork file before BatchDocument inspection",
-            false,
-            true,
-        )
-    })?;
-    if files.next().is_some() {
-        return Err(error(
-            AgentErrorKind::PermissionDenied,
-            "select exactly one native iWork file before BatchDocument inspection",
-            false,
-            true,
-        ));
-    }
-    Ok(file)
-}
-
-#[cfg(test)]
-fn validate_selected_batch_destination(
-    roots: &[ObjectRef],
-    destination: &ObjectRef,
-) -> Result<(), AgentError> {
-    if destination.object_kind != ObjectKind::Directory {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "BatchDocument output requires an exact directory reference",
-            false,
-            true,
-        ));
-    }
-    if !roots.contains(destination) {
-        return Err(error(
-            AgentErrorKind::PermissionDenied,
-            "BatchDocument output directory was not selected by the owner for this turn",
-            false,
-            true,
-        ));
-    }
-    Ok(())
-}
-
 fn semantic_action_target_kind(action: &ComputerActionKind) -> Option<ObjectKind> {
     match action {
         ComputerActionKind::File(
@@ -1023,8 +973,6 @@ impl SignalAiAgentTools {
         selected_live_spreadsheet: Option<ObjectRef>,
         selected_live_document: Option<ObjectRef>,
         selected_live_presentation: Option<ObjectRef>,
-        selected_file_roots: Vec<ObjectRef>,
-        selected_spreadsheet_roots: Vec<ObjectRef>,
         selected_terminal_roots: Vec<ObjectRef>,
         selected_browser_surface: Option<ObjectRef>,
         selected_outlook_surface: Option<ObjectRef>,
@@ -1069,8 +1017,6 @@ impl SignalAiAgentTools {
             selected_live_spreadsheet,
             selected_live_document,
             selected_live_presentation,
-            selected_file_roots,
-            selected_spreadsheet_roots,
             selected_terminal_roots,
             selected_browser_surface,
             selected_outlook_surface,
@@ -1229,9 +1175,13 @@ impl SignalAiAgentTools {
         if desk_diagnose_core::provider_preflight::text_file::uses_session_file_read(call)? {
             return Ok(());
         }
-        if desk_diagnose_core::input_read_context::object_read::is_batch_document_read(&call.name) {
-            exact_selected_batch_file(&self.selected_file_roots)?;
-            return Ok(());
+        if desk_diagnose_core::provider_preflight::text_file::is_file_read(&call.name) {
+            return Err(error(
+                AgentErrorKind::InvalidInput,
+                "Choose a file or approved directory for this read",
+                false,
+                true,
+            ));
         }
         match capability {
             desk_agent_protocol::Capability::OfficeDocumentInspect
@@ -1272,43 +1222,6 @@ impl SignalAiAgentTools {
                 Err(error(
                     AgentErrorKind::PermissionDenied,
                     "no fresh Keynote slide was paired with this turn",
-                    false,
-                    true,
-                ))
-            }
-            desk_agent_protocol::Capability::FileMetadataRead
-                if self.selected_device_fence.is_none() && self.selected_file_roots.is_empty() =>
-            {
-                Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "no active file attachment was selected for this turn",
-                    false,
-                    true,
-                ))
-            }
-            desk_agent_protocol::Capability::FileContentRead
-                if self.selected_device_fence.is_none()
-                    && self
-                        .selected_file_roots
-                        .iter()
-                        .filter(|object_ref| object_ref.object_kind == ObjectKind::File)
-                        .count()
-                        != 1 =>
-            {
-                Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "select exactly one regular file before reading its text",
-                    false,
-                    true,
-                ))
-            }
-            desk_agent_protocol::Capability::SpreadsheetFileInspect
-            | desk_agent_protocol::Capability::SpreadsheetMergePreview
-                if self.selected_spreadsheet_roots.is_empty() =>
-            {
-                Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "select at least one spreadsheet file or directory before inspecting it",
                     false,
                     true,
                 ))
@@ -6377,45 +6290,6 @@ impl SignalAiAgentTools {
                 }),
             });
         }
-        let is_iwork_batch_inspect = matches!(
-            call.name.as_str(),
-            "inspect_numbers_file" | "inspect_pages_file" | "inspect_keynote_file"
-        );
-        if is_iwork_batch_inspect
-            && !desk_diagnose_core::provider_preflight::text_file::uses_session_file_read(call)?
-        {
-            let file = exact_selected_batch_file(&self.selected_file_roots)?;
-            let requested_max_bytes = match &input {
-                OperationInput::ReadContext(ReadContextInput {
-                    kind:
-                        ContextKind::SpreadsheetLiveInspect(params)
-                        | ContextKind::DocumentLiveInspect(params)
-                        | ContextKind::PresentationLiveInspect(params),
-                }) => params.max_bytes,
-                _ => {
-                    return Err(error(
-                        AgentErrorKind::InvalidInput,
-                        "BatchDocument inspection received the wrong operation input",
-                        false,
-                        true,
-                    )
-                    .into());
-                }
-            };
-            let params = LiveDocumentInspectParams {
-                target: None,
-                batch_file: Some(file),
-                max_bytes: requested_max_bytes,
-            };
-            input = OperationInput::ReadContext(ReadContextInput {
-                kind: match call.name.as_str() {
-                    "inspect_numbers_file" => ContextKind::SpreadsheetLiveInspect(params),
-                    "inspect_pages_file" => ContextKind::DocumentLiveInspect(params),
-                    "inspect_keynote_file" => ContextKind::PresentationLiveInspect(params),
-                    _ => unreachable!(),
-                },
-            });
-        }
         let live_target = match capability {
             desk_agent_protocol::Capability::SpreadsheetLiveInspect => {
                 self.selected_live_spreadsheet.clone()
@@ -6472,135 +6346,6 @@ impl SignalAiAgentTools {
                     }
                     _ => unreachable!(),
                 },
-            });
-        }
-        if capability == desk_agent_protocol::Capability::FileMetadataRead
-            && self.selected_device_fence.is_none()
-            && !desk_diagnose_core::provider_preflight::text_file::uses_session_file_read(call)?
-        {
-            if self.selected_file_roots.is_empty() {
-                return Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "no active file attachment was selected for this turn",
-                    false,
-                    true,
-                )
-                .into());
-            }
-            let requested = match &input {
-                OperationInput::ReadContext(ReadContextInput {
-                    kind: ContextKind::FileMetadataInspect(params),
-                }) => params.clone(),
-                _ => {
-                    return Err(error(
-                        AgentErrorKind::InvalidInput,
-                        "file metadata capability received the wrong operation input",
-                        false,
-                        true,
-                    )
-                    .into());
-                }
-            };
-            input = OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::FileMetadataInspect(FileMetadataInspectParams {
-                    roots: self.selected_file_roots.clone(),
-                    max_entries: requested.max_entries.min(256),
-                    max_bytes: requested.max_bytes.min(64 * 1024),
-                    enumerate_directories: true,
-                    file_extensions: requested.file_extensions,
-                    file_name: requested.file_name,
-                    paginate: requested.paginate,
-                    cursor: requested.cursor,
-                    min_file_bytes: requested.min_file_bytes,
-                    max_file_bytes: requested.max_file_bytes,
-                    modified_after: requested.modified_after,
-                    modified_before: requested.modified_before,
-                }),
-            });
-        }
-        if capability == desk_agent_protocol::Capability::FileContentRead
-            && self.selected_device_fence.is_none()
-            && desk_diagnose_core::provider_preflight::text_file::read_result_id(call)?.is_none()
-        {
-            let files = self
-                .selected_file_roots
-                .iter()
-                .filter(|object_ref| object_ref.object_kind == ObjectKind::File)
-                .cloned()
-                .collect::<Vec<_>>();
-            if files.len() != 1 {
-                return Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "select exactly one regular file before reading its text",
-                    false,
-                    true,
-                )
-                .into());
-            }
-            input = OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::FileContentRead(FileContentReadParams {
-                    file: files[0].clone(),
-                    max_bytes: desk_agent_protocol::computer_use::MAX_TEXT_READ_OUTPUT_BYTES,
-                    selection:
-                        desk_diagnose_core::provider_preflight::text_file::read_window::selection(
-                            call,
-                        )?,
-                }),
-            });
-        }
-        if capability == desk_agent_protocol::Capability::SpreadsheetFileInspect
-            && !desk_diagnose_core::provider_preflight::text_file::uses_session_file_read(call)?
-        {
-            let files = self.selected_spreadsheet_roots.clone();
-            if files.is_empty() {
-                return Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "select at least one spreadsheet file or directory before inspecting it",
-                    false,
-                    true,
-                )
-                .into());
-            }
-            input = OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::SpreadsheetFileInspect(SpreadsheetFileInspectParams {
-                    files,
-                    max_workbooks: 8,
-                    max_sheets: 16,
-                    max_rows: 200,
-                    max_columns: 64,
-                    max_bytes: 256 * 1024,
-                }),
-            });
-        }
-        if capability == desk_agent_protocol::Capability::SpreadsheetMergePreview
-            && !desk_diagnose_core::provider_preflight::text_file::uses_session_file_read(call)?
-        {
-            if self.selected_spreadsheet_roots.is_empty() {
-                return Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "select at least one spreadsheet file or directory before previewing a merge",
-                    false,
-                    true,
-                )
-                .into());
-            }
-            let OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::SpreadsheetMergePreview(params),
-            }) = input
-            else {
-                return Err(error(
-                    AgentErrorKind::InvalidInput,
-                    "spreadsheet merge preview input is not typed",
-                    false,
-                    true,
-                )
-                .into());
-            };
-            input = OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::SpreadsheetMergePreview(SpreadsheetMergePreviewParams {
-                    files: self.selected_spreadsheet_roots.clone(),
-                    ..params
-                }),
             });
         }
         if capability == desk_agent_protocol::Capability::TerminalOutputRead
@@ -7132,14 +6877,14 @@ impl ToolSeam for SignalAiAgentTools {
     }
     async fn resolve_directory_candidate(
         &self,
-        path: &str,
+        candidate: &desk_agent_protocol::computer_use::FileDirectoryResolveParams,
     ) -> Result<desk_agent_protocol::computer_use::FileDirectoryResolveOutput, AgentError> {
         directory::resolve_candidate(
             self.connections.as_ref(),
             &self.target_connection_id,
             &self.actor_id,
             &self.target_device_id,
-            path,
+            candidate,
         )
         .await
     }
@@ -7147,7 +6892,7 @@ impl ToolSeam for SignalAiAgentTools {
         &self,
         session: &desk_diagnose_core::session::PersistedAgentSession,
         target_ref: &str,
-        path: &str,
+        candidate: &desk_agent_protocol::computer_use::FileDirectoryResolveParams,
     ) -> Result<
         (
             String,
@@ -7155,7 +6900,7 @@ impl ToolSeam for SignalAiAgentTools {
         ),
         AgentError,
     > {
-        self.directory_for_request_device(session, target_ref, path)
+        self.directory_for_request_device(session, target_ref, candidate)
             .await
     }
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
@@ -7847,40 +7592,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn office_batch_preflight_accepts_original_file_selection_or_result_without_live_selection()
-     {
+    async fn office_batch_preflight_requires_a_recorded_source() {
         let db = crate::config::test_support::Database::connect("sqlite::memory:")
             .await
             .unwrap();
-        let tools_for = |roots| {
-            SignalAiAgentTools::new(
-                db.clone(),
-                desk_diagnose_core::ai_agent::ai_agent_provider_registry(),
-                Arc::new(SharedConnectionMap::default()),
-                Arc::new(SignalRemoteToolPendingStore::default()),
-                "host".into(),
-                "device".into(),
-                "owner".into(),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                roots,
-                vec![],
-                vec![],
-                None,
-                None,
-                "inspect selected file".into(),
-                "run".into(),
-                "turn".into(),
-                1,
-                1,
-                vec![],
-                30_000,
-            )
-        };
+        let tools = SignalAiAgentTools::new(
+            db.clone(),
+            desk_diagnose_core::ai_agent::ai_agent_provider_registry(),
+            Arc::new(SharedConnectionMap::default()),
+            Arc::new(SignalRemoteToolPendingStore::default()),
+            "host".into(),
+            "device".into(),
+            "owner".into(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            vec![],
+            None,
+            None,
+            "inspect selected file".into(),
+            "run".into(),
+            "turn".into(),
+            1,
+            1,
+            vec![],
+            30_000,
+        );
         for (name, arguments) in [
             (
                 "inspect_excel_cell",
@@ -7898,24 +7638,19 @@ mod tests {
                 arguments_json: arguments.into(),
             };
             let (capability, _) = build_read_operation(&call).unwrap();
-            assert!(
-                tools_for(vec![object_ref("source", ObjectKind::File)])
-                    .preflight_selected_context(&call, capability)
-                    .is_ok()
-            );
+            assert!(tools.preflight_selected_context(&call, capability).is_err());
             let mut arguments: serde_json::Value =
                 serde_json::from_str(&call.arguments_json).unwrap();
-            arguments["file_result_call_id"] = "listing".into();
-            arguments["entry_name"] = "source".into();
+            arguments["source"] = serde_json::json!({
+                "kind":"directory_entry","file_result_call_id":"listing","entry_name":"source"
+            });
             let call = ToolCall {
                 arguments_json: arguments.to_string(),
                 ..call
             };
             // Candidate preflight accepts a result selector without user attachments.
             // Dispatch separately verifies its saved receipt, directory consent and grant.
-            tools_for(vec![])
-                .preflight_selected_context(&call, capability)
-                .unwrap();
+            tools.preflight_selected_context(&call, capability).unwrap();
         }
         for name in [
             "inspect_live_spreadsheet",
@@ -7928,11 +7663,7 @@ mod tests {
                 arguments_json: "{}".into(),
             };
             let (capability, _) = build_read_operation(&call).unwrap();
-            assert!(
-                tools_for(vec![object_ref("source", ObjectKind::File)])
-                    .preflight_selected_context(&call, capability)
-                    .is_err()
-            );
+            assert!(tools.preflight_selected_context(&call, capability).is_err());
         }
     }
 
@@ -7955,8 +7686,6 @@ mod tests {
             None,
             None,
             None,
-            vec![],
-            vec![],
             vec![],
             None,
             None,
@@ -8097,24 +7826,8 @@ mod tests {
     }
 
     #[test]
-    fn batch_document_selection_is_exact_and_destination_is_owner_selected() {
-        let source = object_ref("source", ObjectKind::File);
+    fn batch_document_mutation_targets_the_source_file() {
         let destination = object_ref("destination", ObjectKind::Directory);
-        let roots = vec![source.clone(), destination.clone()];
-        assert_eq!(exact_selected_batch_file(&roots).unwrap(), source);
-        validate_selected_batch_destination(&roots, &destination).unwrap();
-
-        let second_source = object_ref("second-source", ObjectKind::File);
-        assert!(exact_selected_batch_file(&[roots.clone(), vec![second_source]].concat()).is_err());
-        assert!(
-            validate_selected_batch_destination(
-                &roots,
-                &object_ref("unselected", ObjectKind::Directory)
-            )
-            .is_err()
-        );
-        assert!(validate_selected_batch_destination(&roots, &source).is_err());
-
         let action = ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
             output: BatchDocumentOutput {
                 destination_parent: destination,
@@ -8488,6 +8201,7 @@ mod tests {
         let mut attachment_arguments: serde_json::Value =
             serde_json::from_str(&call.arguments_json).unwrap();
         attachment_arguments["attachment"] = serde_json::json!({
+            "source_message_id":"create-receipt",
             "element": field("attachment-1", "Attach files"),
             "artifact": {
                 "file": {

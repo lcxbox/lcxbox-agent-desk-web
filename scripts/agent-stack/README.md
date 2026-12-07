@@ -8,6 +8,8 @@
 
 ```bash
 python3 -m unittest discover -s scripts/agent-stack -p test_report.py
+python3 scripts/agent-stack/run.py --package desk-agent-protocol --output target/agent-stack/protocol-debug.json
+python3 scripts/agent-stack/run.py --package desk-agent-protocol --profile release --output target/agent-stack/protocol-release.json
 python3 scripts/agent-stack/run.py --package desk-diagnose-core --output target/agent-stack/core-debug.json
 python3 scripts/agent-stack/run.py --package desk-diagnose-core --profile release --output target/agent-stack/core-release.json
 python3 scripts/agent-stack/run.py --package desk-agent-data-store --output target/agent-stack/agent-store-debug.json
@@ -28,6 +30,8 @@ cargo test -p desk-signal --lib --release command_history -- --nocapture
 父仓根目录的 Manager 使用同一工具，无需依赖 OSS signal 实现。父仓还会用自己的 lockfile 单独检查共享核心，不能拿 Web 的依赖图实测代替宿主依赖图：
 
 ```bash
+python3 web/scripts/agent-stack/run.py --workspace . --package desk-agent-protocol --output target/agent-stack/protocol-debug.json
+python3 web/scripts/agent-stack/run.py --workspace . --package desk-agent-protocol --profile release --output target/agent-stack/protocol-release.json
 python3 web/scripts/agent-stack/run.py --workspace . --package desk-diagnose-core --output target/agent-stack/core-debug.json
 python3 web/scripts/agent-stack/run.py --workspace . --package desk-diagnose-core --profile release --output target/agent-stack/core-release.json
 python3 web/scripts/agent-stack/run.py --workspace . --package desk-agent-data-store --output target/agent-stack/agent-store-debug.json
@@ -41,12 +45,15 @@ python3 web/scripts/agent-stack/run.py --workspace . --package lcxbox-agent-desk
 cargo test -p lcxbox-agent-desk-manager --lib --features desk-diagnose-core/stack-budget -- --skip agent_data_store::tests::retrieval_native::memory_mutation::
 cargo test -p lcxbox-agent-desk-manager --lib --features desk-diagnose-core/stack-budget agent_data_store::tests::retrieval_native::memory_mutation:: -- --test-threads=1
 LADM_TEST_REDIS_URL=redis://127.0.0.1:6379/15 cargo test -p lcxbox-agent-desk-manager --lib --features desk-diagnose-core/stack-budget automatic_ui_review_with_command_history_fits_small_stacks -- --ignored --nocapture
+LADM_TEST_REDIS_URL=redis://127.0.0.1:6379/15 cargo test -p lcxbox-agent-desk-manager --lib --features desk-diagnose-core/stack-budget personal_selected_directory_snapshot_resumes_on_the_manager_device_node -- --ignored --nocapture
 ```
 
 两边宿主库的 debug 和 release 都测量会话领取的 `claim_turn`、`claim_existing`、`claim_new` 以及共享定时任务 `manage_on`、`create_task_on` 的实际 poll。每份 JSON 标记 Cargo 目标种类、工具链、profile 和 workspace 锁文件。
 
 - OSS 的调度、子任务、恢复和主请求 poll 在启动信令的 `lcxbox-agent-desk-server --lib` 生成；另保留 `desk-signal --lib` 的宿主检查。server 的平台依赖见[开发指南](../../DEVELOPMENT_CN.md)。
 - Manager 库包含上述业务 poll。debug 二进制测量驱动库的 `run` 和 `serve`，运行器的 Tokio 启动实例在库中测量。release 二进制还生成五个运行器的具体 poll 和两种并发流的轮询实例；子智能体邮箱与主会话唤醒两条流按候选行类型和扫描方法辨认，优化内联后取剩余的 `Fuse`、`BufferUnordered` 具体轮询，两者都内联时取扫描循环 `next()` future（`Next<BufferUnordered<…>>`）的具体 poll。优化内联时按具体 future 类型检查 `Instrumented<F>::poll`。
+
+文件工具新增的必检帧覆盖会话句柄查找、写入版本与来源冻结、回执登记、设备推断和参数纠错说明。直接调用与审批中的准确参数共用 `resolve_device_input`，release 将 `expand_handles` 内联时检查这个直接调用者。两宿主测量实际保存会话的 `SessionSeam::save` poll。Manager 库同时检查浏览器提问入口 `run_browser_ai_agent` 的实际 poll。设备端另测子目录解析和文本变更时的版本核对。
 
 权限审批的分派、批准备、领取、结算及拆分出的事务阶段分别检查。debug 在两边宿主库检查分派本体。release 的存储阶段仍在宿主库，OSS 分派由 server 的具体 boxed poll 驱动，Manager 分派由库中承载该 future 的 `ManagerDrain::admitted` 具体 poll 驱动。
 
@@ -162,3 +169,5 @@ Release 中 LLVM 可能将 `schedule::proposal::invalid_input` 与另一个错�
 租约续租还须覆盖两宿主实例化的共享 `desk_signal_facade::service::lease_heartbeat::renew_until_lost` 实际 poll。复用原心跳任务与 guard，擦除前检查 16 KiB 原始 future；确定性时钟测试覆盖暂时数据库故障、恢复、真实失去租约和卡住的存储，失败重试不得越过最后确认的租约。普通会话的子任务通知更新投影，显式等待恢复继续原任务并核验原授权。工作台报告可在原工作及原预算内驱动有界协调，审批恢复优先，重复或迟到通知仍按持久报告状态和原来源判断。保留已发布定时合同的报告收尾边界。
 
 Manager 的 release 构建可能把目标请求接纳、定时会话的需求留存以及续跑领取和检索截止查询内联到直接调用方。此时分别以 `ManagerRunEventStore::admit_user_input`、`ManagerScheduleHost` 两个留存方法、`ScheduleStore` 对应领取和截止查询的实际 poll 帧覆盖。debug 继续采集独立子 poll；两种构建均检查 128 KiB 单帧硬上限，原始 future 和小栈组合测试继续执行。
+
+文件句柄的检查覆盖列表回执登记、读取及修改的来源冻结、设备推断和审批参数展开。Debug 采集 `file_model_input::expand_handles`，Release 内联时采集直接调用者 `ui_model_ids::resolve_device_input`。两宿主分别检查实际调用会话存储编码器的保存 poll。设备侧检查从父目录打开直接子项的 `resolve_directory_target` 和执行文本修改版本核对的帧。1 MiB 和 2 MiB 组合回归包含会话重载、版本冻结和回执保存。

@@ -42,12 +42,12 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
         let supersede = case == "supersede";
         let oversized = case.starts_with("oversized_");
         let store = setup("sqlite::memory:").await;
-        let object = attach(&store, "first", ObjectKind::File).await;
+        let object = attach(&store, "first", ObjectKind::TerminalOutput).await;
         let mut params = input("message", vec![object.clone()]);
-        params.current_scope.granted = vec![Capability::FileMetadataRead];
-        params.read_context.as_mut().unwrap().tool_names = vec!["inspect_files".into()];
+        params.current_scope.granted = vec![Capability::TerminalOutputRead];
+        params.read_context.as_mut().unwrap().tool_names = vec!["read_terminal_output".into()];
         let receipt = store.append_user_followup(&params).await.unwrap();
-        let later = attach(&store, "not-selected", ObjectKind::File).await;
+        let later = attach(&store, "not-selected", ObjectKind::TerminalOutput).await;
         let turn = "original-turn";
         sessions(&store)
             .with_expected_input_revision(receipt.input_revision)
@@ -189,7 +189,11 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
                     schema_version: COMPUTER_USE_SCHEMA_VERSION,
                     revision: 1,
                     observed_at: now.to_rfc3339(),
-                    expires_at: (now + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(2))).to_rfc3339(),
+                    expires_at: (now
+                        + desk_agent_data_store::datetime::database_interval(
+                            jiff::SignedDuration::from_mins(2),
+                        ))
+                    .to_rfc3339(),
                     server_api_version: 1,
                     os: "fixture".into(),
                     interactive_user_home: None,
@@ -203,8 +207,12 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
                     local_ceiling_revision: 1,
                     unattended_command_execution: false,
                     capabilities: vec![ComputerUseCapabilityReadiness {
-                        capability: Capability::FileMetadataRead,
-                        adapter: desk_agent_protocol::computer_use::ComputerUseAdapterRef { kind: desk_agent_protocol::computer_use::ComputerUseAdapterKind::FileSystem, version: "1".into() },
+                        capability: Capability::TerminalOutputRead,
+                        adapter: desk_agent_protocol::computer_use::ComputerUseAdapterRef {
+                            kind:
+                                desk_agent_protocol::computer_use::ComputerUseAdapterKind::Terminal,
+                            version: "1".into(),
+                        },
                         supported: true,
                         ready: true,
                         reason: None,
@@ -230,8 +238,6 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
             None,
             None,
             vec![reference.clone()],
-            vec![reference.clone()],
-            vec![],
             None,
             None,
             params.message.text.clone(),
@@ -252,7 +258,7 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
             .unwrap();
         let call = ToolCall {
             id: "metadata-call".into(),
-            name: "inspect_files".into(),
+            name: "read_terminal_output".into(),
             arguments_json: "{}".into(),
         };
         // Seed an owner-approved R1 grant; the transport test must exercise, not
@@ -337,15 +343,15 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
             assert_eq!(request.envelope.target.device_id, "device");
             assert!(request.envelope.scope.expires_at.is_some());
             let ReadContextInput {
-                kind: ContextKind::FileMetadataInspect(read),
+                kind: ContextKind::TerminalOutputInspect(read),
             } = &request.envelope.operation.input
             else {
-                panic!("expected file metadata")
+                panic!("expected terminal read")
             };
             assert_eq!(read.roots.as_slice(), std::slice::from_ref(&reference));
             assert!(u64::from(read.max_bytes) <= object.bounds.max_bytes);
             assert!(u64::from(read.max_bytes) <= output_limit);
-            assert!(read.max_entries <= object.bounds.max_objects);
+            assert!(read.roots.len() <= object.bounds.max_objects as usize);
             // The grant bounds execution admission, not how long a completed
             // observation may remain as historical evidence.
             let execution_expiry = desk_utils::datetime::parse_rfc3339(
@@ -376,27 +382,25 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
                 })
             } else {
                 AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
-                    desk_agent_protocol::ReadContextOutput::FileMetadataInspect(
-                        desk_agent_protocol::computer_use::FileMetadataInspectOutput {
-                            snapshot_id: "worker".into(),
+                    desk_agent_protocol::ReadContextOutput::TerminalOutputInspect(
+                        desk_agent_protocol::computer_use::TerminalOutputInspectOutput {
                             entries: vec![
-                                desk_agent_protocol::computer_use::FileMetadataProjection {
-                                    object_ref: reference.clone(),
-                                    display_name: if case == "oversized_success" {
+                                desk_agent_protocol::computer_use::TerminalOutputProjection {
+                                    snapshot_id: reference.snapshot_id.clone(),
+                                    display_summary: "selected output".into(),
+                                    content: if case == "oversized_success" {
                                         oversized_marker.clone()
                                     } else {
                                         "synthetic".into()
                                     },
-                                    is_directory: false,
-                                    byte_len: Some(16),
-                                    modified_at: None,
+                                    redaction_count: 0,
+                                    recent_tail: true,
+                                    source_truncated: false,
+                                    read_truncated: false,
+                                    truncated: false,
                                 },
                             ],
-                            directory_entries: vec![],
                             truncated: false,
-                            pagination_id: None,
-                            pagination_consistency: None,
-                            next_cursor: None,
                         },
                     ),
                 ))

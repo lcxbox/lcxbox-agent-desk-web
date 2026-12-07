@@ -97,17 +97,42 @@ pub struct SourceSnapshot {
     streams: Vec<HeldStream>,
 }
 
+/// Equality checks on the selected source failed while the native operation was still being prepared.
+#[derive(Debug)]
+struct SourceChanged(&'static str);
+
+impl std::fmt::Display for SourceChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for SourceChanged {}
+
+fn source_changed(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, SourceChanged(message))
+}
+
+pub fn source_version_changed(cause: &io::Error) -> bool {
+    cause.get_ref().is_some_and(|e| e.is::<SourceChanged>())
+}
+
 impl SourceSnapshot {
     /// `parent` must be authorized and pinned by the caller's containment guard;
     /// `expected` comes from its authenticated selected-file reference.
-    pub fn capture(parent: &File, leaf: &str, expected: FileIdentity) -> io::Result<Self> {
+    pub fn capture(
+        parent: &File,
+        leaf: &str,
+        expected: FileIdentity,
+        expected_sha256: Option<&str>,
+    ) -> io::Result<Self> {
         let parent_identity = file_identity(parent, FileKind::Directory)?;
         if parent_identity.volume_serial != expected.volume_serial {
-            return Err(crate::invalid("source parent volume changed"));
+            return Err(source_changed("source parent volume changed"));
         }
         let source = open(parent, leaf, None)?;
         if file_identity(&source, FileKind::File)? != expected {
-            return Err(crate::invalid("selected source identity changed"));
+            return Err(source_changed("selected source identity changed"));
         }
         let basic = Basic::read(&source)?;
         let security = security::capture_owner_group_dacl(&source)?;
@@ -120,7 +145,7 @@ impl SourceSnapshot {
                 open(parent, leaf, Some(&stream.name))?
             };
             if file_identity(&file, FileKind::File)? != expected {
-                return Err(crate::invalid("source stream identity changed"));
+                return Err(source_changed("source stream identity changed"));
             }
             let bound = if stream.name == "::$DATA" {
                 crate::MAX_TEXT_BYTES
@@ -129,7 +154,7 @@ impl SourceSnapshot {
             };
             let bytes = read(&file, bound)?;
             if bytes.len() as u64 != stream.bytes {
-                return Err(crate::invalid("source stream length changed"));
+                return Err(source_changed("source stream length changed"));
             }
             streams.push(HeldStream {
                 name: stream.name,
@@ -146,6 +171,9 @@ impl SourceSnapshot {
             security,
             streams,
         };
+        if expected_sha256.is_some_and(|expected| snapshot.content_sha256() != expected) {
+            return Err(source_changed("source content version changed"));
+        }
         let content = snapshot.content();
         if content.contains(&0) || std::str::from_utf8(content).is_err() {
             return Err(crate::invalid("recovery requires complete UTF-8 text"));
@@ -223,7 +251,20 @@ impl SourceSnapshot {
     fn revalidate_inner(&self, moved: bool) -> io::Result<()> {
         let basic = Basic::read(&self.source)?;
         if file_identity(&self.source, FileKind::File)? != self.identity {
-            return Err(crate::invalid("source identity changed"));
+            return Err(source_changed("source identity changed"));
+        }
+        let before = stream_inventory(&self.source, Self::byte_limit())?;
+        if before.streams.len() != self.streams.len() {
+            return Err(source_changed("source stream set changed"));
+        }
+        for (observed, held) in before.streams.iter().zip(&self.streams) {
+            if observed.name != held.name
+                || observed.bytes != held.bytes.len() as u64
+                || file_identity(&held.file, FileKind::File)? != self.identity
+                || read(&held.file, held.bytes.len())? != held.bytes
+            {
+                return Err(source_changed("source stream content changed"));
+            }
         }
         if !self.basic.same_content_metadata(&basic)
             || (!moved && basic.changed != self.basic.changed)
@@ -233,22 +274,13 @@ impl SourceSnapshot {
         if !self.same_security(moved)? {
             return Err(crate::invalid("source owner, group or DACL changed"));
         }
-        let before = stream_inventory(&self.source, Self::byte_limit())?;
-        if before.streams.len() != self.streams.len() {
-            return Err(crate::invalid("source stream set changed"));
-        }
-        for (observed, held) in before.streams.iter().zip(&self.streams) {
-            if observed.name != held.name
-                || observed.bytes != held.bytes.len() as u64
-                || file_identity(&held.file, FileKind::File)? != self.identity
-                || read(&held.file, held.bytes.len())? != held.bytes
-            {
-                return Err(crate::invalid("source stream content changed"));
-            }
-        }
         let after = Basic::read(&self.source)?;
-        if stream_inventory(&self.source, Self::byte_limit())? != before
-            || !self.basic.same_content_metadata(&after)
+        if stream_inventory(&self.source, Self::byte_limit())? != before {
+            return Err(source_changed(
+                "source stream set changed during observation",
+            ));
+        }
+        if !self.basic.same_content_metadata(&after)
             || after.changed != basic.changed
             || !self.same_security(moved)?
         {

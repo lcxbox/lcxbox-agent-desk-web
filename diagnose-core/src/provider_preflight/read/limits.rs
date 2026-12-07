@@ -131,6 +131,7 @@ pub fn validate_output(
         return validate_web_output(registry, call, output, &limits);
     }
     if !requires_objects(&call.name)
+        && !crate::file_model_input::is_read(&call.name)
         && !matches!(
             call.name.as_str(),
             crate::tool_names::INSPECT_DESKTOP_UI | "list_applications"

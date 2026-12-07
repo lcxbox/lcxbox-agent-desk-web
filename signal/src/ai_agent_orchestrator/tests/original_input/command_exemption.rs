@@ -274,8 +274,6 @@ impl Host {
             None,
             None,
             vec![],
-            vec![],
-            vec![],
             None,
             None,
             "List the containers".into(),

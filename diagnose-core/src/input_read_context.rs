@@ -230,16 +230,10 @@ pub fn validate_objects(objects: &[ContextAttachment]) -> Result<(), AgentError>
             .map_err(|_| invalid("invalid original object reference"))?;
         let kind_matches = matches!(
             (object.kind, reference.object_kind),
-            (ContextAttachmentKind::File, ObjectKind::File)
-                | (
-                    ContextAttachmentKind::DirectorySelection,
-                    ObjectKind::Directory
-                )
-                | (
-                    ContextAttachmentKind::TerminalSessionRef,
-                    ObjectKind::TerminalOutput
-                )
-                | (ContextAttachmentKind::WindowSelection, ObjectKind::Window)
+            (
+                ContextAttachmentKind::TerminalSessionRef,
+                ObjectKind::TerminalOutput
+            ) | (ContextAttachmentKind::WindowSelection, ObjectKind::Window)
         );
         let expiry = if reference.object_kind.is_lifecycle_bound() {
             Some(u64::MAX)

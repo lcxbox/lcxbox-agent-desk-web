@@ -11,7 +11,6 @@ use crate::input_read_context::{
 use crate::{
     capability_availability::CapabilityAvailability,
     capability_risk::{CapabilityRiskSignals, classify_capability_risk},
-    context_attachment::{AttachmentState, ContextAttachment, ContextAttachmentKind},
     dynamic_run::PermissionRequest,
     provider_registry::ProviderRegistry,
     session::PersistedAgentSession,
@@ -514,6 +513,11 @@ pub fn build_permission_grants(
         }
         let result_read =
             crate::provider_preflight::text_file::uses_session_file_read(&result_read_call)?;
+        if crate::file_model_input::is_read(&requested.tool_name) && !result_read {
+            return Err(internal(
+                "file read approval requires a current file source",
+            ));
+        }
         let original_read = if result_read {
             let message = session
                 .authorization_requirement()
@@ -795,34 +799,16 @@ pub fn build_permission_grants(
             } else if let Some((references, _)) = &original_read {
                 references.clone()
             } else {
-                session
-                    .context_attachments
+                context
+                    .implicit_fresh_object_refs
                     .iter()
-                    .filter(|attachment| {
-                        matches!(attachment.state, AttachmentState::Active)
-                            && attachment_matches_fresh_object_capability(
-                                capability.required_capability,
-                                attachment,
-                            )
-                    })
-                    .filter_map(|attachment| {
-                        serde_json::from_str::<desk_agent_protocol::computer_use::ObjectRef>(
-                            &attachment.object_ref.opaque_token,
+                    .filter(|object_ref| {
+                        object_ref_matches_fresh_object_capability(
+                            capability.required_capability,
+                            object_ref,
                         )
-                        .ok()
                     })
-                    .chain(
-                        context
-                            .implicit_fresh_object_refs
-                            .iter()
-                            .filter(|object_ref| {
-                                object_ref_matches_fresh_object_capability(
-                                    capability.required_capability,
-                                    object_ref,
-                                )
-                            })
-                            .cloned(),
-                    )
+                    .cloned()
                     .collect::<Vec<_>>()
             };
             let exact = exact_requested_scope.unwrap_or_else(|| {
@@ -990,22 +976,6 @@ pub fn build_permission_grants(
             .map_err(|error| internal(format!("invalid compiled grant: {error}")))?;
     }
     Ok(grants)
-}
-
-fn attachment_matches_fresh_object_capability(
-    capability: desk_agent_protocol::Capability,
-    attachment: &ContextAttachment,
-) -> bool {
-    match capability {
-        desk_agent_protocol::Capability::FileArtifactCreateConfirmed
-        | desk_agent_protocol::Capability::CommunicationLocalDraftCreateConfirmed
-        | desk_agent_protocol::Capability::SpreadsheetWorkbookCreateConfirmed
-        | desk_agent_protocol::Capability::SpreadsheetFormulaWorkbookCreateConfirmed
-        | desk_agent_protocol::Capability::WordDocumentCreateConfirmed => {
-            attachment.kind == ContextAttachmentKind::DirectorySelection
-        }
-        _ => false,
-    }
 }
 
 fn object_ref_matches_fresh_object_capability(

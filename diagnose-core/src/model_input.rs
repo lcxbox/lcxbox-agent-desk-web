@@ -465,6 +465,7 @@ fn string_example(schema: &Value) -> Value {
         .and_then(|rest| {
             rest.strip_suffix("[1-9][0-9]{0,13}$")
                 .or(rest.strip_suffix("[1-9][0-9]{0,12}$"))
+                .or(rest.strip_suffix("[1-9][0-9]*$"))
         })
         .filter(|prefix| prefix.bytes().all(|b| b.is_ascii_lowercase()))
     {
@@ -1003,18 +1004,18 @@ mod tests {
     }
 
     #[test]
-    fn a_conditional_field_is_named_and_exemplified_with_its_trigger() {
+    fn file_handle_feedback_names_the_required_field_and_shows_a_valid_example() {
         let schema = model_schema("read_text_file");
         let error =
             validate_format_reported("read_text_file", &schema, &json!({"entry_name":"app.js"}))
                 .unwrap_err();
         let message = error.message;
         assert!(
-            message.contains("$.file_result_call_id: required with entry_name"),
+            message.contains("$.file: missing required field"),
             "{message}"
         );
         assert!(
-            message.contains(r#"Required fields: ["entry_name","file_result_call_id"]."#),
+            message.contains(r#"Required fields: ["file"]."#),
             "{message}"
         );
         let example: Value = serde_json::from_str(
@@ -1026,7 +1027,7 @@ mod tests {
         )
         .unwrap();
         let fields = example.as_object().unwrap();
-        assert!(fields.contains_key("file_result_call_id") && fields.contains_key("entry_name"));
+        assert_eq!(fields["file"], "f1");
         assert!(!message.contains("Required fields: none"));
         assert!(!message.contains(": {}."));
         // read_text_file is a Provider tool, so loading its details applies.
@@ -1297,7 +1298,16 @@ mod tests {
                 "{name}: {input}"
             );
         }
-        assert!(check(&model_schema("read_text_file"), &json!({}), "$", 0).is_ok());
+        assert!(check(&model_schema("read_text_file"), &json!({}), "$", 0).is_err());
+        assert!(
+            check(
+                &model_schema("read_text_file"),
+                &json!({"file":"f1"}),
+                "$",
+                0
+            )
+            .is_ok()
+        );
         assert!(check(&model_schema("inspect_live_document"), &json!({}), "$", 0).is_ok());
         assert_eq!(
             model_schema("inspect_live_document")["properties"]["max_bytes"]["default"],

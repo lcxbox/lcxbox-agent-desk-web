@@ -379,34 +379,6 @@ pub(crate) fn resolve_with_references(
 }
 
 /// Receives authoritative consent, never model-selected filesystem metadata.
-pub(crate) fn resolve_directories(
-    tool: &str,
-    value: &mut Value,
-    session: &PersistedAgentSession,
-    now: u64,
-) -> Result<(), AgentError> {
-    if !copy_tool(tool) {
-        return Ok(());
-    }
-    let device = value
-        .get("target_ref")
-        .and_then(Value::as_str)
-        .map(|reference| {
-            session
-                .agent_request_device(reference)
-                .map(|target| target.device_id.as_str())
-                .ok_or_else(|| invalid("Select an admitted device for the output directory"))
-        })
-        .transpose()?;
-    resolve_device_directories(
-        tool,
-        value,
-        session,
-        device.unwrap_or(&session.device_id),
-        now,
-    )
-}
-
 pub(crate) fn resolve_device_directories(
     tool: &str,
     value: &mut Value,
@@ -541,6 +513,12 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
             .as_object_mut()
             .unwrap()
             .remove("destination_parent");
+        let properties = output["properties"].as_object_mut().unwrap();
+        properties.remove("directory_request_id");
+        properties.insert(
+            "directory".into(),
+            crate::file_model_input::directory_schema(),
+        );
         output["required"] = json!(["native_file_name"]);
     }
     if tool.name == "preview_computer_action"
@@ -855,6 +833,7 @@ mod tests {
                 &subject,
                 0,
                 DirectoryProposal {
+                    source_directory_handle: None,
                     request_id: "approved-directory".into(),
                     requested_path: "/tmp/output".into(),
                     canonical_path: "/tmp/output".into(),
@@ -869,7 +848,11 @@ mod tests {
             .file_scope
             .decide(&subject, 1, "approved-directory", true, 1)
             .unwrap();
-        let call=ToolCall{id:"copy".into(),name:"replace_pages_copy_body".into(),arguments_json:json!({"target_id":"doc1","output":{"native_file_name":"report.pages","directory_request_id":"approved-directory"},"text":"requested"}).to_string()};
+        session
+            .ui_references
+            .observe_file_directories(&session.file_scope)
+            .unwrap();
+        let call=ToolCall{id:"copy".into(),name:"replace_pages_copy_body".into(),arguments_json:json!({"target_id":"doc1","output":{"native_file_name":"report.pages","directory":"d1"},"text":"requested"}).to_string()};
         let resolved =
             crate::ui_model_ids::resolve_session_call_with_context(&call, &session, 1, None)
                 .unwrap();
@@ -890,7 +873,7 @@ mod tests {
             &changed.to_string()
         ));
         let mut bad: Value = serde_json::from_str(&call.arguments_json).unwrap();
-        bad["output"]["directory_request_id"] = json!("unapproved");
+        bad["output"]["directory"] = json!("d404");
         assert!(
             crate::ui_model_ids::resolve_session_call_with_context(
                 &ToolCall {

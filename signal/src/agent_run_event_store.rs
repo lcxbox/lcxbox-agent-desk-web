@@ -2572,8 +2572,6 @@ pub(crate) mod tests {
             None,
             None,
             vec![],
-            vec![],
-            vec![],
             None,
             None,
             input.message.text.clone(),

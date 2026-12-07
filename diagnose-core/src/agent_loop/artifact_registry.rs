@@ -13,7 +13,7 @@ pub(super) fn live_reference(file: &ObjectRef, now: u64) -> bool {
             })
 }
 
-pub(super) fn valid_batch_artifact(artifact: &BatchDocumentArtifact, now: u64) -> bool {
+pub(crate) fn valid_batch_artifact(artifact: &BatchDocumentArtifact, now: u64) -> bool {
     let name = &artifact.file_name;
     let valid_name = [".pages", ".numbers", ".key"]
         .iter()

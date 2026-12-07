@@ -574,9 +574,23 @@ pub struct BatchDocumentSourceProjection {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct FileDirectoryResolveParams {
-    /// One candidate directory; resolution does not enumerate or read children.
-    pub path: String,
+#[serde(rename_all = "snake_case")]
+pub enum FileDirectoryResolveParams {
+    Path {
+        path: String,
+    },
+    /// The parent's approved canonical path is a scheduling hint for macOS.
+    Child {
+        parent: ObjectRef,
+        parent_path: String,
+        name: String,
+    },
+}
+
+impl From<&str> for FileDirectoryResolveParams {
+    fn from(path: &str) -> Self {
+        Self::Path { path: path.into() }
+    }
 }
 
 #[derive(
@@ -640,6 +654,9 @@ pub struct FileMetadataProjection {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct DirectoryEntryProjection {
+    /// Lossless direct-child name; absent when the native name cannot be represented.
+    #[serde(default)]
+    pub exact_name: Option<String>,
     /// Device-issued regular-file identity; never authorizes reading or writing.
     pub object_ref: Option<ObjectRef>,
     pub parent_snapshot_id: String,
@@ -2501,6 +2518,8 @@ pub enum ComputerActionResultClass {
     RollbackUnsafe,
     NotReady,
     Failed,
+    /// Text mutation refused before commit because the observed file version changed.
+    VersionConflict,
 }
 
 #[derive(

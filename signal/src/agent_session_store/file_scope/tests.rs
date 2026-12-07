@@ -39,6 +39,7 @@ fn update() -> FileScopeUpdate {
         expected_revision: 0,
         mutation: FileScopeMutation::Select {
             proposal: DirectoryProposal {
+                source_directory_handle: None,
                 request_id: "select".into(),
                 requested_path: "/private/tmp/test".into(),
                 canonical_path: "/private/tmp/test".into(),

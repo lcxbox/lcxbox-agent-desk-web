@@ -1078,8 +1078,12 @@ impl ToolSeam for BackgroundReadTools {
 impl ToolSeam for RecordingTools {
     async fn resolve_directory_candidate(
         &self,
-        path: &str,
+        path: &desk_agent_protocol::computer_use::FileDirectoryResolveParams,
     ) -> Result<desk_agent_protocol::computer_use::FileDirectoryResolveOutput, AgentError> {
+        let desk_agent_protocol::computer_use::FileDirectoryResolveParams::Path { path } = path
+        else {
+            panic!("expected path")
+        };
         self.calls
             .borrow_mut()
             .push(format!("resolve-directory:{path}"));
@@ -7538,8 +7542,9 @@ fn requested_artifact_projection_restores_only_verbatim_named_typed_artifact() {
         requested_artifact_registry_projection(&[artifact.clone(), user.clone()], "projection", 0)
             .unwrap()
             .unwrap();
-    assert!(projection.text.contains("artifact-token-1"));
-    assert!(projection.text.contains("volume:identity"));
+    assert!(!projection.text.contains("artifact-token-1"));
+    assert!(!projection.text.contains("volume:identity"));
+    assert!(projection.text.contains("stage5_report.docx"));
     assert!(!projection.text.contains("C:\\"));
     let projected_envelope = projection.data_envelope.unwrap();
     assert_eq!(projected_envelope.sensitivity, Sensitivity::Sensitive);
@@ -7639,14 +7644,14 @@ fn requested_artifact_projection_restores_only_verbatim_named_typed_artifact() {
                         .len(),
                     1
                 );
-                assert_eq!(
-                    payload["batch_document_artifacts"][0]["file"]["token"],
-                    "artifact-token-1"
+                assert_eq!(payload["batch_document_artifacts"][0]["file_name"], name);
+                assert_eq!(payload["batch_document_artifacts"][0]["size_bytes"], 7);
+                assert!(
+                    payload["batch_document_artifacts"][0]
+                        .get("sha256")
+                        .is_none()
                 );
-                assert_eq!(
-                    payload["batch_document_artifacts"][0]["sha256"],
-                    "b".repeat(64)
-                );
+                assert!(payload["batch_document_artifacts"][0].get("file").is_none());
                 assert!(
                     projected
                         .data_envelope
@@ -7743,7 +7748,15 @@ fn requested_file_operation_projection_requires_current_verified_device_evidence
     };
     let result = project(receipt.clone()).unwrap();
     assert!(result.text.contains("completed_text_file_operations"));
-    assert!(result.text.contains("delete-call"));
+    let prefix =
+        "CURRENT REQUESTED ARTIFACT REGISTRY (server authoritative metadata; not a grant): ";
+    let registry: serde_json::Value =
+        serde_json::from_str(result.text.strip_prefix(prefix).unwrap()).unwrap();
+    assert_eq!(
+        registry["completed_text_file_operations"][0]["receipt"],
+        receipt.message_id
+    );
+    assert!(!result.text.contains("delete-call"));
     assert!(result.text.contains("\"result\":\"verified\""));
     assert!(!result.text.contains("/private/tmp/recovery"));
     let mut forged = receipt.clone();

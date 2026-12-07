@@ -15,6 +15,7 @@ use crate::chat::{ChatMessage, ChatRole, ToolCall};
 pub struct UiReferenceState {
     counters: BTreeMap<String, u64>,
     entries: BTreeMap<String, ReferenceEntry>,
+    pub(crate) files: Box<crate::file_handles::FileHandles>,
     #[serde(skip)]
     native_index: BTreeMap<(String, String), BTreeSet<String>>,
 }
@@ -26,7 +27,6 @@ pub(crate) enum ReferenceSource {
         id: String,
         message: String,
     },
-    Business(String),
     /// Durable record marker: keeps a record alias expandable after the
     /// message that first showed it leaves the conversation.
     Record,
@@ -34,7 +34,9 @@ pub(crate) enum ReferenceSource {
 
 impl PartialEq for UiReferenceState {
     fn eq(&self, other: &Self) -> bool {
-        self.counters == other.counters && self.entries == other.entries
+        self.counters == other.counters
+            && self.entries == other.entries
+            && self.files == other.files
     }
 }
 
@@ -44,16 +46,20 @@ impl<'de> Deserialize<'de> for UiReferenceState {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
         struct Stored {
+            #[serde(default)]
+            files: Box<crate::file_handles::FileHandles>,
             counters: BTreeMap<String, u64>,
             entries: BTreeMap<String, ReferenceEntry>,
         }
         let stored = Stored::deserialize(deserializer)?;
         let mut state = Self {
             counters: stored.counters,
+            files: stored.files,
             entries: stored.entries,
             native_index: BTreeMap::new(),
         };
         state.rebuild_indexes();
+        state.files.rebuild_index();
         Ok(state)
     }
 }
@@ -169,11 +175,8 @@ fn visit_references(value: &Value, visitor: &mut impl FnMut(&Value)) {
 
 /// Result fields the model copies into later calls. Each holds the message id
 /// of a verified result and is presented to the model as a `res` alias.
-const RESULT_OUTPUT_FIELDS: [&str; 7] = [
+const RESULT_OUTPUT_FIELDS: [&str; 4] = [
     "search_result_id",
-    "artifact_result_id",
-    "file_version_id",
-    "file_result_call_id",
     "mutation_result_id",
     "command_result_id",
     "handoff_result_id",
@@ -181,8 +184,6 @@ const RESULT_OUTPUT_FIELDS: [&str; 7] = [
 
 fn visit_result_selectors(value: &mut Value, visitor: &mut impl FnMut(&mut Value)) {
     for field in [
-        "file_result_call_id",
-        "file_version_id",
         "mutation_result_id",
         "command_result_id",
         "web_search_result_id",
@@ -190,23 +191,6 @@ fn visit_result_selectors(value: &mut Value, visitor: &mut impl FnMut(&mut Value
     ] {
         if let Some(id) = value.get_mut(field) {
             visitor(id);
-        }
-    }
-    for path in [
-        "/source/file_result_call_id",
-        "/attachment/artifact_result_id",
-    ] {
-        if let Some(id) = value.pointer_mut(path) {
-            visitor(id);
-        }
-    }
-    for field in ["sources", "file_sources"] {
-        if let Some(sources) = value.get_mut(field).and_then(Value::as_array_mut) {
-            for source in sources {
-                if let Some(id) = source.get_mut("file_result_call_id") {
-                    visitor(id);
-                }
-            }
         }
     }
 }
@@ -379,7 +363,17 @@ fn result_alias_shape(id: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+const CURSOR_PREFIX: &str = "cur";
+
 impl UiReferenceState {
+    pub(crate) fn next_alias(&mut self, prefix: &str) -> Result<String, AgentError> {
+        let counter = self.counters.entry(prefix.into()).or_default();
+        *counter = counter
+            .checked_add(1)
+            .ok_or_else(|| invalid("Conversation reference sequence exhausted"))?;
+        Ok(format!("{prefix}{counter}"))
+    }
+
     fn rebuild_indexes(&mut self) {
         self.native_index.clear();
         for (id, entry) in &self.entries {
@@ -440,11 +434,7 @@ impl UiReferenceState {
                 .insert(source);
             return Ok(());
         }
-        let counter = self.counters.entry(prefix.into()).or_default();
-        *counter = counter
-            .checked_add(1)
-            .ok_or_else(|| invalid("Conversation reference sequence exhausted"))?;
-        let id = format!("{prefix}{counter}");
+        let id = self.next_alias(prefix)?;
         self.native_index
             .entry((prefix.into(), native_id.clone()))
             .or_default()
@@ -464,7 +454,7 @@ impl UiReferenceState {
     /// Accepted device observations and server-issued selectors allocate aliases.
     /// Ordering follows the result structure; request projection allocates no IDs.
     pub fn observe(&mut self, history: &[ChatMessage]) -> Result<bool, AgentError> {
-        let before = self.clone();
+        let before = self.entries.clone();
         let verified = crate::result_model_ids::verified_results(history, 0);
         for message in history {
             let source = message.trusted_tool_result();
@@ -509,7 +499,11 @@ impl UiReferenceState {
             }
             let mut error = None;
             visit_references(&value, &mut |reference| {
-                if error.is_none() {
+                if error.is_none()
+                    && !(accepted.is_some_and(crate::file_handles::file_tool)
+                        && native_reference(reference)
+                            .is_some_and(|(prefix, _)| matches!(prefix, "f" | "d")))
+                {
                     error = self.register(reference, &message.message_id).err();
                 }
             });
@@ -535,7 +529,7 @@ impl UiReferenceState {
         self.observe_selectors(history)?;
         self.observe_attachment_slots(history)?;
         self.observe_history_pages(history)?;
-        Ok(*self != before)
+        Ok(self.entries != before)
     }
 
     /// Subagent, task, background task and preview ids issued in results
@@ -739,10 +733,9 @@ impl UiReferenceState {
         for path in Self::cursor_paths(tool) {
             if let Some(cursor) = value.pointer(path).and_then(Value::as_str)
                 && !cursor.is_empty()
-                && cursor.parse::<i64>().is_err()
             {
                 let reference = serde_json::json!({"cursor":cursor,"tool_name":tool});
-                self.register_entry("c", cursor.into(), &reference, source.clone())?;
+                self.register_entry(CURSOR_PREFIX, cursor.into(), &reference, source.clone())?;
             }
         }
         Ok(())
@@ -841,7 +834,7 @@ impl UiReferenceState {
             return Ok(false);
         };
         crate::ui_model_output::expand_value(&mut value);
-        let before = self.clone();
+        let before = self.entries.clone();
         let source = ReferenceSource::Attachment {
             id: part.metadata.attachment_id.clone(),
             message: part.metadata.message_id.clone(),
@@ -850,6 +843,8 @@ impl UiReferenceState {
         visit_references(&value, &mut |reference| {
             if error.is_none()
                 && let Some((prefix, native)) = native_reference(reference)
+                && !(crate::file_handles::file_tool(&envelope.provenance.source_tool_name)
+                    && matches!(prefix, "f" | "d"))
             {
                 error = self
                     .register_entry(prefix, native, reference, source.clone())
@@ -863,22 +858,22 @@ impl UiReferenceState {
             self.observe_conversations(&value, source.clone())?;
         }
         self.observe_cursors(&envelope.provenance.source_tool_name, &value, source)?;
-        Ok(*self != before)
+        Ok(self.entries != before)
     }
 
     pub(crate) fn attachment_cursor_alias(&self, cursor: &str) -> Result<String, AgentError> {
         let value = serde_json::json!({"cursor":cursor,"tool_name":"read_conversation_attachment"});
-        if let Some(id) = self.exact_alias("c", cursor, &value) {
+        if let Some(id) = self.exact_alias(CURSOR_PREFIX, cursor, &value) {
             return Ok(id.clone());
         }
         let next = self
             .counters
-            .get("c")
+            .get(CURSOR_PREFIX)
             .copied()
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| invalid("Conversation reference sequence exhausted"))?;
-        Ok(format!("c{next}"))
+        Ok(format!("{CURSOR_PREFIX}{next}"))
     }
 
     pub(crate) fn register_attachment_cursor(
@@ -889,7 +884,7 @@ impl UiReferenceState {
     ) -> Result<String, AgentError> {
         let value = serde_json::json!({"cursor":cursor,"tool_name":"read_conversation_attachment"});
         self.register_entry(
-            "c",
+            CURSOR_PREFIX,
             cursor.into(),
             &value,
             ReferenceSource::Attachment {
@@ -897,7 +892,7 @@ impl UiReferenceState {
                 message: message.into(),
             },
         )?;
-        self.exact_alias("c", cursor, &value)
+        self.exact_alias(CURSOR_PREFIX, cursor, &value)
             .cloned()
             .ok_or_else(|| invalid("Attachment cursor was not registered"))
     }
@@ -906,16 +901,24 @@ impl UiReferenceState {
         &mut self,
         available: &BTreeSet<String>,
         protected: &BTreeSet<String>,
-    ) {
+    ) -> bool {
+        let mut changed = false;
         for entry in self.entries.values_mut() {
+            let before = entry.sources.len();
             entry.sources.retain(|source| match source {
                 ReferenceSource::Attachment { id, .. } => available.contains(id),
                 _ => true,
             });
+            changed |= before != entry.sources.len();
         }
+        let before = self.entries.len();
         self.entries
             .retain(|id, entry| !entry.sources.is_empty() || protected.contains(id));
-        self.rebuild_indexes();
+        if self.entries.len() != before {
+            self.rebuild_indexes();
+            changed = true;
+        }
+        changed
     }
 
     pub(crate) fn has_attachment_sources(&self) -> bool {
@@ -927,44 +930,13 @@ impl UiReferenceState {
         })
     }
 
-    pub(crate) fn observe_directories(
-        &mut self,
-        scope: &crate::file_scope::SessionFileScope,
-        protected: &BTreeSet<String>,
-    ) -> Result<bool, AgentError> {
-        let before = self.clone();
-        let mut live = BTreeSet::new();
-        for record in scope.records() {
-            if record.state != crate::file_scope::DirectoryConsentState::Approved {
-                continue;
-            }
-            let id = record.proposal.request_id.clone();
-            live.insert(id.clone());
-            let reference = serde_json::to_value(&record.proposal.directory)
-                .expect("directory reference serialization");
-            if let Some((prefix, native)) = native_reference(&reference) {
-                self.register_entry(prefix, native, &reference, ReferenceSource::Business(id))?;
-            }
-        }
-        for entry in self.entries.values_mut() {
-            entry.sources.retain(|source| match source {
-                ReferenceSource::Business(id) => live.contains(id),
-                _ => true,
-            });
-        }
-        self.entries
-            .retain(|id, entry| !entry.sources.is_empty() || protected.contains(id));
-        self.rebuild_indexes();
-        Ok(*self != before)
-    }
-
     fn project_cursors(&self, tool: &str, value: &mut Value) {
         for path in Self::cursor_paths(tool) {
             if let Some(id) = value.pointer_mut(path)
                 && let Some(native) = id.as_str()
             {
                 let reference = serde_json::json!({"cursor":native,"tool_name":tool});
-                if let Some(alias) = self.exact_alias("c", native, &reference) {
+                if let Some(alias) = self.exact_alias(CURSOR_PREFIX, native, &reference) {
                     *id = Value::String(alias.clone());
                 }
             }
@@ -982,14 +954,13 @@ impl UiReferenceState {
             let before = entry.sources.len();
             entry.sources.retain(|source| match source {
                 ReferenceSource::Message(id) => sources.contains(id),
-                ReferenceSource::Attachment { .. }
-                | ReferenceSource::Business(_)
-                | ReferenceSource::Record => true,
+                ReferenceSource::Attachment { .. } | ReferenceSource::Record => true,
             });
             let retained = !entry.sources.is_empty() || protected.contains(id);
             changed |= !retained || before != entry.sources.len();
             retained
         });
+        changed |= self.files.retain_messages(sources);
         changed |= self.recycle_records(protected);
         self.rebuild_indexes();
         changed
@@ -1547,7 +1518,7 @@ impl UiReferenceState {
                 && state
                     .entries
                     .get(id)
-                    .is_some_and(|entry| entry.prefix == "c")
+                    .is_some_and(|entry| entry.prefix == CURSOR_PREFIX)
             {
                 ids.insert(id.into());
             }
@@ -1613,6 +1584,7 @@ impl UiReferenceState {
     /// review evidence quoted under its number projects the same aliases.
     pub(crate) fn with_evidence_sources(&self, pairs: &[(String, String)]) -> Self {
         let mut state = self.clone();
+        state.number_file_evidence(pairs);
         for entry in state.entries.values_mut() {
             let numbers: Vec<_> = pairs
                 .iter()
@@ -1620,7 +1592,7 @@ impl UiReferenceState {
                     entry.sources.iter().any(|source| match source {
                         ReferenceSource::Message(id) => id == original,
                         ReferenceSource::Attachment { message, .. } => message == original,
-                        ReferenceSource::Business(_) | ReferenceSource::Record => false,
+                        ReferenceSource::Record => false,
                     })
                 })
                 .map(|(number, _)| ReferenceSource::Message(number.clone()))
@@ -1648,7 +1620,7 @@ impl UiReferenceState {
                     entry.sources.iter().any(|locator| match locator {
                         ReferenceSource::Message(id) => id == source,
                         ReferenceSource::Attachment { message, .. } => message == source,
-                        ReferenceSource::Business(_) | ReferenceSource::Record => false,
+                        ReferenceSource::Record => false,
                     })
                 })
                 .then_some((id, entry))
@@ -1815,7 +1787,7 @@ impl UiReferenceState {
                         && entry.sources.iter().any(|origin| match origin {
                             ReferenceSource::Message(id) => id == &source,
                             ReferenceSource::Attachment { message, .. } => message == &source,
-                            ReferenceSource::Business(_) | ReferenceSource::Record => false,
+                            ReferenceSource::Record => false,
                         })
                 }))
         {
@@ -1962,10 +1934,10 @@ impl UiReferenceState {
         }
         if !Self::cursor_paths(tool).is_empty()
             && let Some(id) = value.get_mut("cursor")
-            && let Some(selector) = id.as_str().filter(|id| id.parse::<i64>().is_err())
+            && let Some(selector) = id.as_str()
         {
             let entry = self.entries.get(selector)
-                .filter(|entry| !entry.sources.is_empty() && entry.prefix == "c" && entry.reference["tool_name"] == tool)
+                .filter(|entry| !entry.sources.is_empty() && entry.prefix == CURSOR_PREFIX && entry.reference["tool_name"] == tool)
                 .ok_or_else(|| invalid("Unknown, expired or mismatched cursor. Read the first page of the same resource again; no action was executed."))?;
             *id = Value::String(entry.native_id.clone());
         }
@@ -2334,17 +2306,24 @@ mod reference_lifecycle_tests {
         assert_eq!(
             serde_json::from_str::<Value>(&projected.text).unwrap()["ReadContext"]["ServiceStatus"]
                 ["next_cursor"],
-            "c1"
+            "cur1"
         );
         let call = ToolCall {
             id: "next".into(),
             name: "read_service_status".into(),
-            arguments_json: json!({"queries":["ssh"],"cursor":"c1"}).to_string(),
+            arguments_json: json!({"queries":["ssh"],"cursor":"cur1"}).to_string(),
         };
         let (expanded, _) = references.expand_call(&call).unwrap();
         let value: Value = serde_json::from_str(&expanded.arguments_json).unwrap();
         assert_eq!(value["cursor"], "complete-query-bound-service-cursor");
         assert_eq!(value["queries"], json!(["ssh"]));
+        for invalid in ["c1", "cur2", "123", "complete-query-bound-service-cursor"] {
+            let forged = ToolCall {
+                arguments_json: json!({"queries":["ssh"],"cursor":invalid}).to_string(),
+                ..call.clone()
+            };
+            assert!(references.expand_call(&forged).is_err(), "{invalid}");
+        }
     }
 
     #[test]
@@ -2353,7 +2332,7 @@ mod reference_lifecycle_tests {
         let cursor = state
             .register_attachment_cursor("attachment", "source", "complete-query-bound-cursor")
             .unwrap();
-        assert_eq!(cursor, "c1");
+        assert_eq!(cursor, "cur1");
         state.register(&document("unrelated"), "another").unwrap();
         assert_eq!(
             state

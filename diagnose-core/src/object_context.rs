@@ -84,22 +84,6 @@ pub fn build_read_attachment(
         return Err(invalid());
     }
     let (kind, provider, capability, tool, max_bytes, max_objects) = match object_ref.object_kind {
-        ObjectKind::File => (
-            ContextAttachmentKind::File,
-            FILE_WORKSPACE_PROVIDER_ID,
-            FILE_METADATA_CAPABILITY_ID,
-            crate::tool_names::INSPECT_FILES,
-            64 * 1024,
-            32,
-        ),
-        ObjectKind::Directory => (
-            ContextAttachmentKind::DirectorySelection,
-            FILE_WORKSPACE_PROVIDER_ID,
-            FILE_METADATA_CAPABILITY_ID,
-            crate::tool_names::INSPECT_FILES,
-            64 * 1024,
-            32,
-        ),
         ObjectKind::TerminalOutput => (
             ContextAttachmentKind::TerminalSessionRef,
             TERMINAL_OUTPUT_PROVIDER_ID,

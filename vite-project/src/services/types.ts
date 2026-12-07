@@ -710,7 +710,8 @@ export const agentErrorKindEnum = {
     model_rejected: "model_rejected",
     content_blocked: "content_blocked",
     content_safety_unavailable: "content_safety_unavailable",
-    internal: "internal"
+    internal: "internal",
+    version_conflict: "version_conflict"
 } as const;
 
 export type AgentErrorKindEnumKey = (typeof agentErrorKindEnum)[keyof typeof agentErrorKindEnum];

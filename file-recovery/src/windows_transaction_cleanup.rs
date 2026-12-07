@@ -171,7 +171,7 @@ fn optional_snapshot(
                 return Err(crate::invalid("retained original identity changed"));
             }
             drop(file);
-            SourceSnapshot::capture(parent, leaf, expected).map(Some)
+            SourceSnapshot::capture(parent, leaf, expected, None).map(Some)
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),

@@ -28,8 +28,6 @@ pub enum ContextAttachmentKind {
     OfficeDocument,
     Worksheet,
     Range,
-    File,
-    DirectorySelection,
     TerminalSessionRef,
     WindowSelection,
     CurrentScreen,
@@ -207,10 +205,9 @@ impl ContextAttachment {
                 | ContextAttachmentKind::Worksheet
                 | ContextAttachmentKind::Range => AttachmentStaleReason::DocumentChanged,
                 ContextAttachmentKind::TerminalSessionRef => AttachmentStaleReason::SessionChanged,
-                ContextAttachmentKind::File
-                | ContextAttachmentKind::DirectorySelection
-                | ContextAttachmentKind::CurrentScreen
-                | ContextAttachmentKind::ExternalSourceSet => AttachmentStaleReason::ObjectChanged,
+                ContextAttachmentKind::CurrentScreen | ContextAttachmentKind::ExternalSourceSet => {
+                    AttachmentStaleReason::ObjectChanged
+                }
             });
         }
         None

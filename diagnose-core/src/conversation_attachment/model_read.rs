@@ -547,7 +547,7 @@ mod tests {
         .unwrap();
         let page: ReadPage = serde_json::from_str(&first).unwrap();
         let cursor = page.cursor.unwrap();
-        assert_eq!(cursor, "c1");
+        assert_eq!(cursor, "cur1");
         references
             .register_attachment_cursor("other", "other-message", "unrelated-query")
             .unwrap();

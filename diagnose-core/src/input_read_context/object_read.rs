@@ -24,7 +24,7 @@ pub struct ObjectReadBinding<'a> {
 }
 
 /// File-backed document reads share capabilities with Live reads, but must
-/// bind an owner-selected file instead of requiring an application selection.
+/// bind a verified file source instead of requiring an application selection.
 pub fn is_batch_document_read(name: &str) -> bool {
     matches!(
         name,
@@ -38,22 +38,7 @@ pub fn is_batch_document_read(name: &str) -> bool {
 }
 
 pub fn requires_objects(name: &str) -> bool {
-    super::live_read::target_kind(name).is_some()
-        || matches!(
-            name,
-            crate::tool_names::INSPECT_FILES
-                | crate::tool_names::READ_TEXT_FILE
-                | crate::tool_names::PREVIEW_DOCUMENT
-                | crate::tool_names::INSPECT_SPREADSHEETS
-                | crate::tool_names::PREVIEW_SPREADSHEET_MERGE
-                | "read_terminal_output"
-                | "inspect_numbers_file"
-                | "inspect_pages_file"
-                | "inspect_keynote_file"
-                | "inspect_powerpoint_file"
-                | "inspect_word_file"
-                | "inspect_excel_cell"
-        )
+    super::live_read::target_kind(name).is_some() || name == "read_terminal_output"
 }
 
 /// Most object tools always require an owner selection. Current-screen capture
@@ -79,13 +64,6 @@ pub fn implicit_object_tool(name: &str, objects: &[ContextAttachment]) -> bool {
 pub(crate) fn supports_implicit_object(name: &str, kind: ContextAttachmentKind) -> bool {
     match name {
         "read_terminal_output" => kind == ContextAttachmentKind::TerminalSessionRef,
-        crate::tool_names::INSPECT_FILES
-        | crate::tool_names::READ_TEXT_FILE
-        | crate::tool_names::INSPECT_SPREADSHEETS
-        | crate::tool_names::PREVIEW_SPREADSHEET_MERGE => matches!(
-            kind,
-            ContextAttachmentKind::File | ContextAttachmentKind::DirectorySelection
-        ),
         crate::tool_names::READ_CURRENT_SCREEN => kind == ContextAttachmentKind::WindowSelection,
         _ => false,
     }
@@ -96,55 +74,20 @@ impl ObjectReadBinding<'_> {
         if !self.original.tool_names.contains(&call.name) {
             return Err(denied());
         }
-        let terminal = call.name == "read_terminal_output";
-        let window = call.name == crate::tool_names::READ_CURRENT_SCREEN;
-        let mut selected: Vec<_> = self
+        let kind = match call.name.as_str() {
+            "read_terminal_output" => ContextAttachmentKind::TerminalSessionRef,
+            crate::tool_names::READ_CURRENT_SCREEN => ContextAttachmentKind::WindowSelection,
+            _ => return Err(denied()),
+        };
+        let selected: Vec<_> = self
             .original
             .object_attachments
             .iter()
-            .filter(|object| object.device_id == self.device_id)
-            .filter(|object| {
-                if terminal {
-                    object.kind == ContextAttachmentKind::TerminalSessionRef
-                } else if window {
-                    object.kind == ContextAttachmentKind::WindowSelection
-                } else {
-                    matches!(
-                        object.kind,
-                        ContextAttachmentKind::File | ContextAttachmentKind::DirectorySelection
-                    )
-                }
-            })
+            .filter(|object| object.device_id == self.device_id && object.kind == kind)
             .collect();
-        if matches!(
-            call.name.as_str(),
-            crate::tool_names::READ_TEXT_FILE
-                | crate::tool_names::PREVIEW_DOCUMENT
-                | "inspect_numbers_file"
-                | "inspect_pages_file"
-                | "inspect_keynote_file"
-                | "inspect_powerpoint_file"
-                | "inspect_word_file"
-                | "inspect_excel_cell"
-        ) {
-            selected.retain(|object| object.kind == ContextAttachmentKind::File);
-            if selected.len() != 1 {
-                return Err(denied());
-            }
-        }
-        if matches!(
-            call.name.as_str(),
-            crate::tool_names::INSPECT_SPREADSHEETS | crate::tool_names::PREVIEW_SPREADSHEET_MERGE
-        ) && selected
-            .iter()
-            .any(|object| object.kind != ContextAttachmentKind::File)
+        if selected.is_empty()
+            || (kind == ContextAttachmentKind::WindowSelection && selected.len() != 1)
         {
-            return Err(denied());
-        }
-        if window && selected.len() != 1 {
-            return Err(denied());
-        }
-        if selected.is_empty() {
             return Err(denied());
         }
         for object in &selected {
@@ -195,44 +138,6 @@ impl ObjectReadBinding<'_> {
             return Err(denied());
         };
         match (call.name.as_str(), kind) {
-            (crate::tool_names::PREVIEW_DOCUMENT, ContextKind::DocumentPreview(params)) => {
-                if refs[0].object_kind != ObjectKind::File {
-                    return Err(denied());
-                }
-                params.file = refs[0].clone();
-            }
-            ("inspect_excel_cell", ContextKind::SpreadsheetBatchInspect(params)) => {
-                if refs[0].object_kind != ObjectKind::File {
-                    return Err(denied());
-                }
-                params.file = Some(refs[0].clone());
-                params.max_bytes = params.max_bytes.min(bytes);
-            }
-            (crate::tool_names::INSPECT_FILES, ContextKind::FileMetadataInspect(params)) => {
-                params.roots = refs;
-                params.max_bytes = params.max_bytes.min(bytes);
-                params.max_entries = params.max_entries.min(objects);
-                params.enumerate_directories = true;
-            }
-            (crate::tool_names::READ_TEXT_FILE, ContextKind::FileContentRead(params)) => {
-                params.file = refs[0].clone();
-                params.max_bytes = params.max_bytes.min(bytes);
-            }
-            (
-                crate::tool_names::INSPECT_SPREADSHEETS,
-                ContextKind::SpreadsheetFileInspect(params),
-            ) => {
-                params.files = refs;
-                params.max_bytes = params.max_bytes.min(bytes);
-                params.max_workbooks = params.max_workbooks.min(objects);
-            }
-            (
-                crate::tool_names::PREVIEW_SPREADSHEET_MERGE,
-                ContextKind::SpreadsheetMergePreview(params),
-            ) => {
-                params.files = refs;
-                params.max_bytes = params.max_bytes.min(bytes);
-            }
             ("read_terminal_output", ContextKind::TerminalOutputInspect(params)) => {
                 params.roots = refs;
                 params.max_bytes = params.max_bytes.min(bytes);
@@ -247,22 +152,6 @@ impl ObjectReadBinding<'_> {
                     return Err(denied());
                 }
                 params.window = Some(refs[0].clone());
-            }
-            ("inspect_numbers_file", ContextKind::SpreadsheetLiveInspect(params))
-            | (
-                "inspect_pages_file" | "inspect_word_file",
-                ContextKind::DocumentLiveInspect(params),
-            )
-            | (
-                "inspect_keynote_file" | "inspect_powerpoint_file",
-                ContextKind::PresentationLiveInspect(params),
-            ) => {
-                if refs[0].object_kind != ObjectKind::File {
-                    return Err(denied());
-                }
-                params.target = None;
-                params.batch_file = Some(refs[0].clone());
-                params.max_bytes = params.max_bytes.min(bytes);
             }
             _ => return Err(denied()),
         }
@@ -329,20 +218,12 @@ impl ObjectReadBinding<'_> {
             return Err(denied());
         };
         let max_bytes = u64::from(match kind {
-            ContextKind::SpreadsheetBatchInspect(params) => params.max_bytes,
-            ContextKind::FileMetadataInspect(params) => params.max_bytes,
-            ContextKind::FileContentRead(params) => params.max_bytes,
-            ContextKind::SpreadsheetFileInspect(params) => params.max_bytes,
-            ContextKind::SpreadsheetMergePreview(params) => params.max_bytes,
             ContextKind::TerminalOutputInspect(params) => params.max_bytes,
             ContextKind::ScreenCaptureCurrent(_) => selected
                 .iter()
                 .map(|object| object.bounds.max_bytes as u32)
                 .min()
                 .ok_or_else(denied)?,
-            ContextKind::SpreadsheetLiveInspect(params)
-            | ContextKind::DocumentLiveInspect(params)
-            | ContextKind::PresentationLiveInspect(params) => params.max_bytes,
             _ => return Err(denied()),
         });
         if (call.name != crate::tool_names::READ_CURRENT_SCREEN && output.image_data_url.is_some())

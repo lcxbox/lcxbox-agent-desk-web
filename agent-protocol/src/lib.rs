@@ -1206,6 +1206,8 @@ pub enum AgentErrorKind {
     /// verdict. Protected manager surfaces fail closed and may retry.
     ContentSafetyUnavailable,
     Internal,
+    /// The observed identity or content no longer matches the approved text mutation.
+    VersionConflict,
 }
 
 // ============================ Wire (control end ↔ server) ============================

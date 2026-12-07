@@ -885,7 +885,7 @@ pub async fn update_object_context(
                         &target_connection_id,
                         &subject.actor_id,
                         &subject.device_id,
-                        path,
+                        &path.as_str().into(),
                     )
                     .await
                     .map_err(desk_diagnose_core::device_privacy_prompt::owner_error)
@@ -1987,8 +1987,6 @@ async fn prepare_composed_turn(
                     .map(|object| object.attachment_id.clone())
                     .collect();
             }
-            let mut selected_file_roots = Vec::new();
-            let mut selected_spreadsheet_roots = Vec::new();
             let mut selected_terminal_roots = Vec::new();
             let mut selected_window_roots = Vec::new();
             for attachment in &selected_objects {
@@ -2022,11 +2020,6 @@ async fn prepare_composed_turn(
                     selected_terminal_roots.push(reference);
                 } else if attachment.kind == ContextAttachmentKind::WindowSelection {
                     selected_window_roots.push(reference);
-                } else {
-                    // Display labels do not determine file type or grant read authority.
-                    // The original device validates the selected object and its format.
-                    selected_spreadsheet_roots.push(reference.clone());
-                    selected_file_roots.push(reference);
                 }
             }
             Ok(PreparationStep::Continue(
@@ -2297,73 +2290,6 @@ async fn prepare_composed_turn(
                             }) { selected_source_tools.insert(item.tool_name.clone()); }
                         }
                     }
-                    if !selected_file_roots.is_empty() {
-                        selected_source_tools
-                            .insert(desk_diagnose_core::tool_names::INSPECT_FILES.into());
-                        let selected_file_count = selected_file_roots
-                            .iter()
-                            .filter(|object_ref| {
-                                object_ref.object_kind
-                                    == desk_agent_protocol::computer_use::ObjectKind::File
-                            })
-                            .count();
-                        let has_output_directory = selected_file_roots.iter().any(|object_ref| {
-                            object_ref.object_kind
-                                == desk_agent_protocol::computer_use::ObjectKind::Directory
-                        });
-                        if selected_file_count > 0 {
-                            selected_source_tools
-                                .insert(desk_diagnose_core::tool_names::READ_TEXT_FILE.into());
-                        }
-                        if selected_file_count == 1 {
-                            selected_source_tools.extend(
-                                [
-                                    "inspect_numbers_file",
-                                    "inspect_pages_file",
-                                    "inspect_keynote_file",
-                                    "inspect_powerpoint_file",
-                                    "inspect_word_file",
-                                    "inspect_excel_cell",
-                                ]
-                                .into_iter()
-                                .map(str::to_string),
-                            );
-                            if has_output_directory {
-                                selected_source_tools.extend(
-                                    [
-                                        "patch_numbers_copy",
-                                        "replace_pages_copy_body",
-                                        "patch_keynote_copy",
-                                        "patch_powerpoint_copy",
-                                        "replace_word_copy_body",
-                                        "patch_excel_copy",
-                                    ]
-                                    .into_iter()
-                                    .map(str::to_string),
-                                );
-                            }
-                        }
-                        if has_output_directory {
-                            selected_source_tools
-                                .insert(desk_diagnose_core::tool_names::CREATE_TEXT_FILE.into());
-                            selected_source_tools.insert("create_local_message_draft".into());
-                        }
-                    }
-                    if !selected_spreadsheet_roots.is_empty() {
-                        selected_source_tools
-                            .insert(desk_diagnose_core::tool_names::INSPECT_SPREADSHEETS.into());
-                        selected_source_tools.insert(
-                            desk_diagnose_core::tool_names::PREVIEW_SPREADSHEET_MERGE.into(),
-                        );
-                        if selected_file_roots.iter().any(|object_ref| {
-                            object_ref.object_kind
-                                == desk_agent_protocol::computer_use::ObjectKind::Directory
-                        }) {
-                            selected_source_tools.insert("create_workbook".into());
-                            selected_source_tools.insert("create_formula_workbook".into());
-                            selected_source_tools.insert("create_word_report".into());
-                        }
-                    }
                     if !selected_terminal_roots.is_empty() {
                         selected_source_tools.insert("read_terminal_output".into());
                     }
@@ -2597,87 +2523,6 @@ async fn prepare_composed_turn(
         desk_diagnose_core::ai_agent::FILE_ARTIFACT_CREATE_CAPABILITY_ID.into(),
         desk_diagnose_core::ai_agent::LOCAL_COMMUNICATION_DRAFT_CREATE_CAPABILITY_ID.into(),
     ]);
-                            if !selected_file_roots.is_empty() {
-                                selected_tool_capability_ids.push(
-                                    desk_diagnose_core::ai_agent::FILE_METADATA_CAPABILITY_ID
-                                        .into(),
-                                );
-                                let selected_file_count = selected_file_roots
-                                    .iter()
-                                    .filter(|object_ref| {
-                                        object_ref.object_kind
-                                            == desk_agent_protocol::computer_use::ObjectKind::File
-                                    })
-                                    .count();
-                                let has_output_directory = selected_file_roots.iter().any(|object_ref| {
-            object_ref.object_kind == desk_agent_protocol::computer_use::ObjectKind::Directory
-        });
-                                if selected_file_count > 0 {
-                                    selected_tool_capability_ids.push(
-                                        desk_diagnose_core::ai_agent::FILE_CONTENT_CAPABILITY_ID
-                                            .into(),
-                                    );
-                                }
-                                if selected_file_count == 1 {
-                                    selected_tool_capability_ids.extend(
-                [
-                    desk_diagnose_core::ai_agent::SPREADSHEET_BATCH_INSPECT_CAPABILITY_ID,
-                    desk_diagnose_core::ai_agent::DOCUMENT_BATCH_INSPECT_CAPABILITY_ID,
-                    desk_diagnose_core::ai_agent::PRESENTATION_BATCH_INSPECT_CAPABILITY_ID,
-                    desk_diagnose_core::ai_agent::windows_excel::INSPECT_CAPABILITY_ID,
-                    desk_diagnose_core::ai_agent::windows_word::INSPECT_CAPABILITY_ID,
-                    desk_diagnose_core::ai_agent::windows_office::INSPECT_CAPABILITY_ID,
-                ]
-                .into_iter()
-                .map(str::to_string),
-            );
-                                    if has_output_directory {
-                                        selected_tool_capability_ids.extend(
-                    [
-                        desk_diagnose_core::ai_agent::SPREADSHEET_BATCH_PATCH_CAPABILITY_ID,
-                        desk_diagnose_core::ai_agent::DOCUMENT_BATCH_PATCH_CAPABILITY_ID,
-                        desk_diagnose_core::ai_agent::PRESENTATION_BATCH_PATCH_CAPABILITY_ID,
-                        desk_diagnose_core::ai_agent::windows_excel::PATCH_CAPABILITY_ID,
-                        desk_diagnose_core::ai_agent::windows_word::PATCH_CAPABILITY_ID,
-                        desk_diagnose_core::ai_agent::windows_office::PATCH_CAPABILITY_ID,
-                    ]
-                    .into_iter()
-                    .map(str::to_string),
-                );
-                                    }
-                                }
-                                if has_output_directory {
-                                    selected_tool_capability_ids
-                .push(desk_diagnose_core::ai_agent::FILE_ARTIFACT_CREATE_CAPABILITY_ID.into());
-                                    selected_tool_capability_ids.push(
-                desk_diagnose_core::ai_agent::LOCAL_COMMUNICATION_DRAFT_CREATE_CAPABILITY_ID
-                    .into(),
-            );
-                                }
-                            }
-                            if !selected_spreadsheet_roots.is_empty() {
-                                selected_tool_capability_ids.push(
-                                    desk_diagnose_core::ai_agent::SPREADSHEET_FILE_CAPABILITY_ID
-                                        .into(),
-                                );
-                                selected_tool_capability_ids.push(
-                                    desk_diagnose_core::ai_agent::SPREADSHEET_MERGE_CAPABILITY_ID
-                                        .into(),
-                                );
-                                if selected_file_roots.iter().any(|object_ref| {
-            object_ref.object_kind == desk_agent_protocol::computer_use::ObjectKind::Directory
-        }) {
-            selected_tool_capability_ids.push(
-                desk_diagnose_core::ai_agent::SPREADSHEET_WORKBOOK_CREATE_CAPABILITY_ID.into(),
-            );
-            selected_tool_capability_ids.push(
-                desk_diagnose_core::ai_agent::SPREADSHEET_FORMULA_WORKBOOK_CREATE_CAPABILITY_ID
-                    .into(),
-            );
-            selected_tool_capability_ids
-                .push(desk_diagnose_core::ai_agent::WORD_DOCUMENT_CREATE_CAPABILITY_ID.into());
-        }
-                            }
                             if !selected_terminal_roots.is_empty() {
                                 selected_tool_capability_ids.push(
                                     desk_diagnose_core::ai_agent::TERMINAL_OUTPUT_CAPABILITY_ID
@@ -3075,8 +2920,6 @@ async fn prepare_composed_turn(
                                         selected_live_spreadsheet,
                                         selected_live_document,
                                         selected_live_presentation,
-                                        selected_file_roots,
-                                        selected_spreadsheet_roots,
                                         selected_terminal_roots,
                                         selected_browser_surface,
                                         selected_outlook_surface,

@@ -45,7 +45,7 @@ fn full_backup_filesystem_preserves_target() {
             unix_file_identity(&source).unwrap(),
             resolve(&target).unwrap().identity
         );
-        assert_eq!(complete_text(&source).unwrap(), original);
+        assert_eq!(read_source_bytes(&source).unwrap(), original);
         let mut context = test_context(&directory);
         context.data_root = backup.join(change);
         std::fs::create_dir(&context.data_root).unwrap();

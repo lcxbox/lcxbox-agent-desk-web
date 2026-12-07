@@ -21,7 +21,7 @@ fn word_approval_requires_authenticated_read_selected_source_and_current_directo
         external_issue_sources: Vec::new(),
         tool_names: vec![windows_word::INSPECT_TOOL.into()],
         expires_at: None,
-        object_attachments: vec![attachment("file", ContextAttachmentKind::File, &file)],
+        object_attachments: vec![],
         live_targets: vec![],
     };
     let call = ToolCall { id: "copy".into(), name: windows_word::PATCH_TOOL.into(), arguments_json: serde_json::json!({
@@ -61,6 +61,7 @@ fn word_approval_requires_authenticated_read_selected_source_and_current_directo
             &subject,
             0,
             DirectoryProposal {
+                source_directory_handle: None,
                 request_id: "output".into(),
                 requested_path: "D:\\输出".into(),
                 canonical_path: "\\\\?\\D:\\输出".into(),
@@ -104,7 +105,7 @@ fn word_approval_requires_authenticated_read_selected_source_and_current_directo
         arguments_json: "{}".into(),
     });
     let mut receipt = ChatMessage::tool_result("receipt", "read", text.clone());
-    let mut envelope = original.object_attachments[0].envelope.clone();
+    let mut envelope = envelope("read", &file);
     envelope.provenance.source_provider_id = windows_word::PROVIDER_ID.into();
     envelope.provenance.source_tool_name = windows_word::INSPECT_TOOL.into();
     envelope.content = ContentRef::EphemeralObservation {
@@ -138,22 +139,16 @@ fn word_approval_requires_authenticated_read_selected_source_and_current_directo
             fresh_object_resource_scope(&[document.clone(), directory.clone()])
         );
         assert_eq!(
-            IworkCallPreflight::frozen_presentation_resources(
-                &call,
-                approved.target(),
-                approved.action()
-            )
-            .unwrap(),
+            IworkCallPreflight::frozen_copy_resources(&call, approved.target(), approved.action())
+                .unwrap(),
             approved.resource_scope()
         );
         assert!(build(&session, &original, "501:other-worker", NOW).is_err());
         assert!(build(&session, &original, "501:worker-1:7", NOW + 30000).is_err());
-        let mut other_file = file.clone();
-        other_file.token = "other".into();
-        let mut wrong_selection = original.clone();
-        wrong_selection.object_attachments[0] =
-            attachment("other", ContextAttachmentKind::File, &other_file);
-        assert!(build(&session, &wrong_selection, "501:worker-1:7", NOW).is_err());
+        let mut other_file = session.clone();
+        let listing = other_file.conversation.last_mut().unwrap();
+        listing.text = listing.text.replace(&file.token, "different-file");
+        assert!(build(&other_file, &original, "501:worker-1:7", NOW).is_err());
         for case in 0..8 {
             let mut wrong = session.clone();
             match case {

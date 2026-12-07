@@ -1,7 +1,7 @@
 //! Owner bootstrap resolution, without a file-content read or a tool grant.
 
 use super::*;
-use desk_agent_protocol::computer_use::{FileDirectoryResolveOutput, FileDirectoryResolveParams};
+use desk_agent_protocol::computer_use::FileDirectoryResolveOutput;
 use desk_agent_protocol::{Capability, OperationOutput, ReadContextOutput};
 
 pub(crate) async fn resolve_candidate(
@@ -9,7 +9,7 @@ pub(crate) async fn resolve_candidate(
     target_connection_id: &str,
     actor_id: &str,
     device_id: &str,
-    path: &str,
+    candidate: &desk_agent_protocol::computer_use::FileDirectoryResolveParams,
 ) -> Result<FileDirectoryResolveOutput, AgentError> {
     let fail = || {
         error(
@@ -19,7 +19,9 @@ pub(crate) async fn resolve_candidate(
             true,
         )
     };
-    if path.trim().is_empty() || path.len() > 4096 || path.chars().any(char::is_control) {
+    if let desk_agent_protocol::computer_use::FileDirectoryResolveParams::Path { path } = candidate
+        && (path.trim().is_empty() || path.len() > 4096 || path.chars().any(char::is_control))
+    {
         return Err(fail());
     }
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -52,9 +54,7 @@ pub(crate) async fn resolve_candidate(
         operation: AgentOperation {
             risk_hint: None,
             input: OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::FileDirectoryResolve(FileDirectoryResolveParams {
-                    path: path.into(),
-                }),
+                kind: ContextKind::FileDirectoryResolve(candidate.clone()),
             }),
         },
         audit: AuditMeta {

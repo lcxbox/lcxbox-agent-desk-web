@@ -99,46 +99,64 @@ fn read_history() -> Vec<ChatMessage> {
 
 #[test]
 fn file_version_recovers_exact_hash_and_approval_input() {
-    let history = read_history();
-    let mut projected = history.last().unwrap().clone();
-    crate::ui_model_ids::project_tool_message(&mut projected);
-    let output: Value = serde_json::from_str(&projected.text).unwrap();
-    assert!(output["file_version_id"].as_str().unwrap().len() < 32);
-    assert!(!projected.text.contains("sha256"));
-    let input = json!({"file_version_id":output["file_version_id"],"change":{"kind":"write","content_utf8":"新内容"}});
-    let call = ToolCall {
-        id: "change".into(),
-        name: "update_text_file".into(),
-        arguments_json: input.to_string(),
+    let mut session = crate::file_model_input::tests::metadata_session(&["notes.txt"], false);
+    let call = |id: &str, name: &str, args: Value| ToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments_json: args.to_string(),
     };
-    let resolved = crate::ui_model_ids::resolve_call(&call, &history, 1).unwrap();
+    let read = call("provider-call-long", "read_text_file", json!({"file":"f1"}));
+    let mut history = read_history();
+    history[2].message_id = "read-receipt".into();
+    history[2]
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .provenance
+        .source_object_id = Some("device:provider-call-long".into());
+    crate::file_handles::remember_call(&mut session, &read, &read);
+    session.conversation.extend(history.drain(1..));
+    session
+        .ui_references
+        .observe_file_history(&session.conversation, &session.file_scope)
+        .unwrap();
+    let session: PersistedAgentSession =
+        serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap();
+    let change = call(
+        "change",
+        "update_text_file",
+        json!({"file":"f1","change":{"kind":"write","content_utf8":"新内容"}}),
+    );
+    let resolved =
+        crate::ui_model_ids::resolve_session_call_with_context(&change, &session, 1, None).unwrap();
     let canonical: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
     assert_eq!(
         canonical["expected_sha256"],
         format!("{:x}", Sha256::digest(b"old"))
     );
+    assert_eq!(canonical["directory_request_id"], "directory");
     assert_eq!(canonical["file_result_call_id"], "provider-call-long");
-    assert!(same_input(
-        &call.name,
-        &call.arguments_json,
-        &resolved.arguments_json,
-        &history,
-    ));
-    let mut changed = canonical.clone();
+    assert_eq!(canonical["version_message_id"], "read-receipt");
+    let same = |value: &Value| {
+        crate::ui_model_ids::same_call_input_with_references(
+            &change.name,
+            &change.arguments_json,
+            &value.to_string(),
+            Some(&session.ui_references),
+            &locators(&session.conversation),
+        )
+    };
+    assert!(same(&canonical));
+    let mut changed = canonical;
     changed["change"]["content_utf8"] = json!("different");
-    assert!(!same_input(
-        &call.name,
-        &call.arguments_json,
-        &changed.to_string(),
-        &history,
-    ));
+    assert!(!same(&changed));
 }
 
 #[test]
 fn file_references_survive_serialization_but_reject_missing_tampered_expired_and_duplicate_sources()
 {
     let history = read_history();
-    let args = json!({"file_version_id":"receipt"});
+    let args = json!({"file_result_call_id":"receipt"});
     let restored: Vec<ChatMessage> =
         serde_json::from_str(&serde_json::to_string(&history).unwrap()).unwrap();
     let mut value = args.clone();
@@ -179,7 +197,7 @@ fn file_references_survive_serialization_but_reject_missing_tampered_expired_and
     assert!(
         resolve(
             "delete_text_file",
-            &mut json!({"file_version_id":"unobserved"}),
+            &mut json!({"file_result_call_id":"unobserved"}),
             &history,
             1
         )
@@ -262,15 +280,70 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
     assert!(projected.pointer("/output/value/content/sha256").is_none());
     assert_eq!(projected["output"]["value"]["content"]["size_bytes"], 3);
     assert_eq!(history.last().unwrap(), &raw);
-    let mut other = history.last().unwrap().clone();
-    other.text = json!({"status":"pending"}).to_string();
-    other.data_envelope.as_mut().unwrap().envelope_id = "other".into();
-    history.push(other);
-    let mut value = json!({"draft":{"recipients":[{"address":"a@example.test"}],"subject":"a","body_plain_text":"body"},"attachment":{"artifact_result_id":"receipt","element":"upload-id"}});
-    resolve("prepare_gmail_draft", &mut value, &history, 1).unwrap();
+    let mut session = crate::file_model_input::tests::metadata_session(&["notes.txt"], false);
+    history[2].message_id = "created-receipt".into();
+    history[2]
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .provenance
+        .source_object_id = Some("device:create".into());
+    let creation = ToolCall {
+        id: "create".into(),
+        name: "create_text_file".into(),
+        arguments_json: json!({"directory_request_id":"directory"}).to_string(),
+    };
+    crate::file_handles::remember_call(&mut session, &creation, &creation);
+    session.conversation.extend(history[1..].iter().cloned());
+    session
+        .ui_references
+        .observe_file_history(&session.conversation, &session.file_scope)
+        .unwrap();
+    let mut reread = read;
+    reread[2].message_id = "reread-receipt".into();
+    reread[2]
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .provenance
+        .source_object_id = Some("device:provider-call-long".into());
+    let read_call = ToolCall {
+        id: "provider-call-long".into(),
+        name: "read_text_file".into(),
+        arguments_json: json!({"file":"f1"}).to_string(),
+    };
+    crate::file_handles::remember_call(&mut session, &read_call, &read_call);
+    session.conversation.extend(reread.drain(1..));
+    session
+        .ui_references
+        .observe_file_history(&session.conversation, &session.file_scope)
+        .unwrap();
+    let binding = crate::file_handles::file(&session, "f1", "device", 1).unwrap();
+    assert_eq!(
+        binding.version.as_ref().unwrap().message_id,
+        "reread-receipt"
+    );
+    assert_eq!(binding.created.as_deref(), Some("created-receipt"));
+    // A separate successful creation has the same bytes and object fields.
+    let mut other = evidence("create_text_file", "other", json!({}), json!(completed));
+    other[2].message_id = "other-receipt".into();
+    session.conversation.extend(other.drain(1..));
+    let session: PersistedAgentSession =
+        serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap();
+    let mut value = json!({"draft":{"recipients":[{"address":"a@example.test"}],"subject":"a","body_plain_text":"body"},"attachment":{"file":"f1","element_id":"upload-id"}});
+    crate::file_model_input::expand_handles(
+        "prepare_gmail_draft",
+        &mut value,
+        &session,
+        "device",
+        "draft",
+        1,
+    )
+    .unwrap();
+    resolve("prepare_gmail_draft", &mut value, &session.conversation, 1).unwrap();
     assert_eq!(value["attachment"]["artifact"], json!(artifact));
     assert_eq!(value["draft"]["attachment_labels"], json!(["notes.txt"]));
-    let ids = input_envelope_ids("prepare_gmail_draft", &value, &history).unwrap();
+    let ids = input_envelope_ids("prepare_gmail_draft", &value, &session.conversation).unwrap();
     assert_eq!(
         ids,
         vec![
@@ -282,7 +355,98 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
                 .clone()
         ]
     );
-    let payload = json!({"kind":"requested_artifact_registry","artifacts":[artifact],"batch_document_artifacts":[]});
+    let page = json!({"schema_version":desk_agent_protocol::browser_control::BROWSER_CONTROL_SCHEMA_VERSION,
+        "adapter":{"engine":"chrome_extension","device_id":"device","os_session_id":"session","browser_major_version":151,"browser_version":"151.0.0.0","adapter_id":"extension","adapter_version":"1.0","profile_incarnation":"profile","connection_revision":1},
+        "account_id":null,"page_id":"page","page_incarnation":"incarnation","origin":{"kind":"https","host_ascii":"mail.google.com","port":443},"document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1});
+    let field = |id: &str, name: &str, role: &str| json!({"page_id":"page","page_incarnation":"incarnation","document_revision":1,"element_id":id,"role":role,"accessible_name":name,"value":null,"element_revision":1});
+    let version = desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION;
+    let mut canonical = json!({"schema_version":version,"page":page,"to_field":field("to","To recipients","combobox"),"subject_field":field("subject","Subject","textbox"),"body_field":field("body","Message Body","textbox"),
+        "draft":value["draft"],"attachment":value["attachment"]});
+    canonical["draft"]["schema_version"] = json!(version);
+    canonical["draft"]["recipients"][0]["role"] = json!("to");
+    canonical["attachment"]
+        .as_object_mut()
+        .unwrap()
+        .remove("element_id");
+    canonical["attachment"]["element"] = field("upload", "Attach files", "textbox");
+    let request = crate::provider_preflight::browser_action_from_call(
+        &ToolCall {
+            id: "draft".into(),
+            name: "prepare_gmail_draft".into(),
+            arguments_json: canonical.to_string(),
+        },
+        "draft-action",
+    )
+    .unwrap();
+    let desk_agent_protocol::browser_control::BrowserAction::FillFormAndUpload {
+        file,
+        content,
+        file_name,
+        media_type,
+        size_bytes,
+        digest_sha256,
+        ..
+    } = request.action
+    else {
+        panic!("expected one reviewed draft upload")
+    };
+    assert_eq!(
+        (
+            file,
+            content,
+            file_name,
+            media_type,
+            size_bytes,
+            digest_sha256
+        ),
+        (
+            artifact.file.clone(),
+            artifact.content.clone(),
+            artifact.file_name.clone(),
+            artifact.media_type.clone(),
+            artifact.size_bytes,
+            artifact.digest_sha256.clone()
+        )
+    );
+    let mut other_device = session.clone();
+    other_device
+        .conversation
+        .iter_mut()
+        .find(|m| m.message_id == "created-receipt")
+        .unwrap()
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .provenance
+        .source_object_id = Some("another-device:create".into());
+    assert!(created_source(&other_device, "device", "created-receipt", 1, true).is_err());
+    let mut restricted = session.clone();
+    restricted
+        .conversation
+        .iter_mut()
+        .find(|m| m.message_id == "created-receipt")
+        .unwrap()
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .allowed_destinations = vec![DestinationIdentity::Model {
+        connection_id: "other".into(),
+        connection_revision: 1,
+        model_id: "other".into(),
+        profile_revision: 1,
+    }];
+    assert!(
+        crate::file_model_input::expand_handles(
+            "prepare_gmail_draft",
+            &mut json!({"attachment":{"file":"f1"}}),
+            &restricted,
+            "device",
+            "new-draft",
+            1
+        )
+        .is_err()
+    );
+    let payload = json!({"kind":"requested_artifact_registry","artifacts":[{"receipt":"created-receipt","file_name":"notes.txt"}],"batch_document_artifacts":[]});
     let text = format!(
         "CURRENT REQUESTED ARTIFACT REGISTRY (server authoritative metadata; not a grant): {payload}"
     );
@@ -298,21 +462,20 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
     )
     .unwrap();
     let source = registry.clone();
-    project_runtime_registry(&mut registry, &locators(&history));
-    assert!(registry.text.contains("artifact_result_id"));
+    project_runtime_registry(&mut registry, Some(&session.ui_references));
+    assert!(!registry.text.contains("artifact_result_id"));
     assert!(registry.text.contains("notes.txt"));
     assert!(!registry.text.contains("snapshot_id"));
     assert!(!registry.text.contains("digest_sha256"));
     let once = registry.text.clone();
-    project_runtime_registry(&mut registry, &locators(&history));
+    project_runtime_registry(&mut registry, Some(&session.ui_references));
     assert_eq!(registry.text, once);
-    assert!(source.text.contains("digest_sha256"));
+    assert!(source.text.contains("created-receipt"));
+    assert!(registry.text.contains(r#""file":"f1""#));
+    assert!(!registry.text.contains("created-receipt"));
     let mut user = ChatMessage::text("user", ChatRole::User, &text);
-    project_runtime_registry(&mut user, &locators(&history));
+    project_runtime_registry(&mut user, None);
     assert_eq!(user.text, text);
-    let mut another = artifact.clone();
-    another.file.token = "another-file".into();
-    assert_ne!(artifact_key(&artifact), artifact_key(&another));
 }
 
 #[test]
@@ -422,7 +585,7 @@ fn short_ids_are_independent_of_process_state_and_context_projection() {
     project_result_message(&mut clone);
     let restored: PersistedAgentSession =
         serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
-    let mut input = json!({"file_version_id":before});
+    let mut input = json!({"file_result_call_id":before});
     resolve("delete_text_file", &mut input, &restored.conversation, 1).unwrap();
     assert!(session.conversation.last().unwrap().text.contains("sha256"));
     let mut again = clone.clone();
@@ -535,7 +698,7 @@ fn cost_preparation_and_wire_use_the_same_native_result_argument_projection() {
     assert!(
         prepared.tool_calls[0]
             .arguments_json
-            .contains("file_version_id")
+            .contains("\"file\":null")
     );
 }
 
@@ -576,46 +739,24 @@ fn derived_locators_are_frozen_for_repeated_projection() {
 }
 
 #[test]
-fn result_ids_are_presented_and_accepted_as_session_aliases() {
-    let history = read_history();
-    let mut references = crate::ui_references::UiReferenceState::default();
-    references.observe(&history).unwrap();
-    let mut projected = history.last().unwrap().clone();
-    crate::ui_model_ids::project_result_view(&mut projected, Some(&references));
-    let output: Value = serde_json::from_str(&projected.text).unwrap();
-    assert_eq!(output["file_version_id"], "res1");
-    assert_eq!(output["file_result_call_id"], "res1");
-    assert!(!projected.text.contains("\"receipt\""));
-
-    let mut input =
-        json!({"file_version_id":"res1","change":{"kind":"write","content_utf8":"new"}});
-    references.expand_result_ids(&mut input).unwrap();
-    assert_eq!(input["file_version_id"], "receipt");
-    let call = ToolCall {
-        id: "change".into(),
-        name: "update_text_file".into(),
-        arguments_json: input.to_string(),
-    };
-    let resolved: Value = serde_json::from_str(
-        &crate::ui_model_ids::resolve_call(&call, &history, 1)
-            .unwrap()
-            .arguments_json,
-    )
-    .unwrap();
-    assert_eq!(resolved["file_result_call_id"], "provider-call-long");
-    assert_eq!(
-        resolved["expected_sha256"],
-        format!("{:x}", Sha256::digest(b"old"))
-    );
-
-    assert!(
-        references
-            .expand_result_ids(&mut json!({"file_version_id":"res9"}))
-            .is_err()
-    );
-    let mut recorded = json!({"source":{"file_result_call_id":"receipt"}});
-    references.alias_result_ids(&mut recorded);
-    assert_eq!(recorded["source"]["file_result_call_id"], "res1");
+fn file_handles_are_presented_and_accepted_only_with_authenticated_evidence() {
+    let session = crate::file_model_input::tests::metadata_session(&["notes.txt"], false);
+    let mut projected = session.conversation[2].clone();
+    crate::ui_model_ids::project_result_view(&mut projected, Some(&session.ui_references));
+    assert!(projected.text.contains("\"file\":\"f1\""));
+    assert!(!projected.text.contains("file_result_call_id"));
+    for (id, valid) in [("f1", true), ("res1", false), ("receipt", false)] {
+        let read = ToolCall {
+            id: "read".into(),
+            name: "read_text_file".into(),
+            arguments_json: json!({"file":id}).to_string(),
+        };
+        assert_eq!(
+            crate::ui_model_ids::resolve_session_call_with_context(&read, &session, 1, None)
+                .is_ok(),
+            valid
+        );
+    }
 }
 
 #[test]
@@ -682,10 +823,7 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
     let mutation_id = output["mutation_result_id"].as_str().unwrap().to_owned();
     // An unknown outcome is no reusable file version.
     assert!(output.get("file_version_id").is_none());
-    let mut read = history[2].clone();
-    crate::ui_model_ids::project_tool_message(&mut read);
-    let read: Value = serde_json::from_str(&read.text).unwrap();
-    let input = json!({"mutation_result_id":mutation_id,"file_version_id":read["file_version_id"]});
+    let input = json!({"mutation_result_id":mutation_id,"file_result_call_id":"receipt"});
     let call = ToolCall {
         id: "restore".into(),
         name: "restore_text_file".into(),
@@ -697,15 +835,9 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
         native,
         json!({"mutation_result_call_id":"update-call-long","file_result_call_id":"provider-call-long"})
     );
-    assert!(same_input(
-        &call.name,
-        &call.arguments_json,
-        &resolved.arguments_json,
-        &history,
-    ));
     for invalid in [
         json!({"mutation_result_id":"unknown"}),
-        json!({"file_version_id":read["file_version_id"]}),
+        json!({"file_result_call_id":"receipt"}),
         json!({"mutation_result_id":mutation_id,"mutation_result_call_id":"update-call-long"}),
     ] {
         let call = ToolCall {
@@ -728,7 +860,7 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
         tool.parameters_schema["required"],
         json!(["mutation_result_id"])
     );
-    assert!(tool.parameters_schema["properties"]["file_version_id"].is_object());
+    assert!(tool.parameters_schema["properties"]["file"].is_object());
     assert!(
         tool.parameters_schema["properties"]
             .get("mutation_result_call_id")
@@ -737,35 +869,25 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
 }
 
 #[test]
-fn a_recorded_call_naming_a_result_alias_matches_its_resolved_input() {
-    let history = read_history();
-    let mut references = crate::ui_references::UiReferenceState::default();
-    references.observe(&history).unwrap();
-    let recorded = json!({"file_version_id":"res1","change":{"kind":"write","content_utf8":"new"}});
-    let mut expanded = recorded.clone();
-    references.expand_result_ids(&mut expanded).unwrap();
-    let call = ToolCall {
-        id: "change".into(),
-        name: "update_text_file".into(),
-        arguments_json: expanded.to_string(),
+fn a_recorded_file_handle_matches_only_its_resolved_input() {
+    let session = crate::file_model_input::tests::metadata_session(&["one.txt", "two.txt"], false);
+    let read = ToolCall {
+        id: "read".into(),
+        name: "read_text_file".into(),
+        arguments_json: json!({"file":"f1"}).to_string(),
     };
-    let resolved = crate::ui_model_ids::resolve_call(&call, &history, 1)
-        .unwrap()
-        .arguments_json;
-    let locators = super::locators(&history);
-    assert!(crate::ui_model_ids::same_call_input_with_references(
-        "update_text_file",
-        &recorded.to_string(),
-        &resolved,
-        Some(&references),
-        &locators,
-    ));
-    let other = json!({"file_version_id":"res9","change":{"kind":"write","content_utf8":"new"}});
-    assert!(!crate::ui_model_ids::same_call_input_with_references(
-        "update_text_file",
-        &other.to_string(),
-        &resolved,
-        Some(&references),
-        &locators,
-    ));
+    let canonical =
+        crate::ui_model_ids::resolve_session_call_with_context(&read, &session, 1, None).unwrap();
+    for (alias, matches) in [("f1", true), ("f2", false), ("res1", false)] {
+        assert_eq!(
+            crate::ui_model_ids::same_call_input_with_references(
+                "read_text_file",
+                &json!({"file":alias}).to_string(),
+                &canonical.arguments_json,
+                Some(&session.ui_references),
+                &locators(&session.conversation)
+            ),
+            matches
+        );
+    }
 }

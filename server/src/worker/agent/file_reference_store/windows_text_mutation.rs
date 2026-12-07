@@ -111,7 +111,7 @@ pub(super) fn mutate(
         return Err(conflict());
     }
     let path = root.path.join(&name);
-    let source = if request.expected_sha256.is_none() && absent(&path) {
+    let source = if absent(&path) {
         None
     } else {
         let opened = open_verified(&path)?;
@@ -119,21 +119,23 @@ pub(super) fn mutate(
             .as_ref()
             .is_some_and(|identity| opened.identity != *identity)
         {
-            return Err(conflict());
+            return Err(text_version_conflict());
         }
         let expected_id = file_identity(&opened.handle, FileKind::File).map_err(|_| conflict())?;
-        let source = SourceSnapshot::capture(&parent.handle, &name, expected_id)
-            .map_err(|cause| io_error("capture recoverable text source", cause))?;
+        let source =
+            SourceSnapshot::capture(&parent.handle, &name, expected_id, request.expected_sha256)
+                .map_err(|cause| {
+                    if desk_file_recovery::windows::source_version_changed(&cause) {
+                        text_version_conflict()
+                    } else {
+                        io_error("capture recoverable text source", cause)
+                    }
+                })?;
         drop(opened);
         Some(source)
     };
-    if source
-        .as_ref()
-        .map(SourceSnapshot::content_sha256)
-        .as_deref()
-        != request.expected_sha256
-    {
-        return Err(conflict());
+    if source.is_some() != request.expected_sha256.is_some() {
+        return Err(text_version_conflict());
     }
     let mut vault = context.open_vault()?;
     let directory_identity = directory_identity(&parent.identity);
@@ -234,6 +236,7 @@ fn replace(
             || commit_guard().map_err(|e| std::io::Error::other(e.message)),
         );
         match outcome {
+            Err(cause) if cause.source_version_changed() => return Err(text_version_conflict()),
             Err(cause) if cause.outcome == MoveOutcome::NotStarted => {
                 return Err(io_error(
                     "text change did not start",
@@ -483,7 +486,8 @@ mod tests {
         let parent = open_mutation_parent(root.path()).unwrap();
         let parent_id = file_identity(&parent.handle, FileKind::Directory).unwrap();
         let original_id = file_identity(&File::open(&path).unwrap(), FileKind::File).unwrap();
-        let source = SourceSnapshot::capture(&parent.handle, "hello.py", original_id).unwrap();
+        let source =
+            SourceSnapshot::capture(&parent.handle, "hello.py", original_id, None).unwrap();
         let tx = PrivateDirectory::open_or_create(&parent.handle, "transaction").unwrap();
         let staged = source
             .prepare_replacement(&tx, b"after", |_| Ok(()))
@@ -514,7 +518,7 @@ mod tests {
         drop((source, staged, tx));
         assert_eq!(std::fs::read(&path).unwrap(), b"after");
         let id = file_identity(&File::open(&path).unwrap(), FileKind::File).unwrap();
-        let source = SourceSnapshot::capture(&parent.handle, "hello.py", id).unwrap();
+        let source = SourceSnapshot::capture(&parent.handle, "hello.py", id, None).unwrap();
         let tx = PrivateDirectory::open_or_create(&parent.handle, "deletion").unwrap();
         move_no_replace(
             source.handle(),
@@ -576,6 +580,29 @@ mod tests {
             LocalFree(Some(HLOCAL(descriptor.0)));
             assert!(set.as_bool());
         }
+    }
+
+    #[test]
+    fn modified_or_replaced_file_returns_version_conflict_without_deleting_it() {
+        let _guard = file_store_test_lock();
+        let root = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let file = root.path().join("notes.txt");
+        std::fs::write(&file, b"original").unwrap();
+        let directory = issue(root.path()).unwrap();
+        let observed = issue(&file).unwrap();
+        let delete = FilePatchAction::DeleteText {
+            directory,
+            expected_sha256: digest(b"original"),
+        };
+        std::fs::write(&file, b"different\0bytes").unwrap();
+        let err = execute(&observed, &delete, &context(data.path()), || Ok(())).unwrap_err();
+        assert_eq!(err.kind, AgentErrorKind::VersionConflict);
+        std::fs::rename(&file, root.path().join("old.txt")).unwrap();
+        std::fs::write(&file, b"original").unwrap();
+        let err = execute(&observed, &delete, &context(data.path()), || Ok(())).unwrap_err();
+        assert_eq!(err.kind, AgentErrorKind::VersionConflict);
+        assert_eq!(std::fs::read(file).unwrap(), b"original");
     }
 
     #[test]

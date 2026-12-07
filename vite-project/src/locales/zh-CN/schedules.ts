@@ -106,6 +106,7 @@ export default {
     "schedules.runIssue.outcome_unknown": "执行结果需要对账确认后才能继续。",
     "schedules.runIssue.unavailable": "原因暂不可用。",
     "schedules.runIssue.agent.permission_denied": "权限不足。",
+    "schedules.runIssue.agent.version_conflict": "文件已更改，请重新读取当前版本并再次申请审批。",
     "schedules.runIssue.agent.approval_required": "需要授权确认。",
     "schedules.runIssue.agent.risk_blocked": "操作被风险规则阻止。",
     "schedules.runIssue.agent.unsupported_capability": "所需能力不可用。",

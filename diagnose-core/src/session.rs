@@ -40,7 +40,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 48;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 49;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -1044,11 +1044,14 @@ impl PersistedAgentSession {
     /// Registers aliases for the history and the stored checkpoint facts.
     /// Returns whether the alias table changed.
     pub(crate) fn observe_references(&mut self) -> Result<bool, desk_agent_protocol::AgentError> {
+        let files = self
+            .ui_references
+            .observe_file_history(&self.conversation, &self.file_scope)?;
         let history = self.ui_references.observe(&self.conversation)?;
         let checkpoints = self
             .ui_references
             .register_message_ids(self.model_context_state.checkpoint_message_ids())?;
-        Ok(history || checkpoints)
+        Ok(files || history || checkpoints)
     }
 
     pub(crate) fn protected_references(&self) -> std::collections::BTreeSet<String> {
@@ -1077,6 +1080,10 @@ impl PersistedAgentSession {
     /// database/SQLite JSON at an intermediate save or crash boundary.
     pub fn encode_json_for_storage(&self) -> Result<String, serde_json::Error> {
         let mut projection = self.clone();
+        projection
+            .ui_references
+            .observe_file_history(&projection.conversation, &projection.file_scope)
+            .map_err(|error| <serde_json::Error as serde::ser::Error>::custom(error.message))?;
         let sources = projection
             .conversation
             .iter()
@@ -3123,6 +3130,7 @@ impl PersistedAgentSession {
             let msg = &mut self.conversation[index];
             msg.replace_content(RECOVER_OUTCOME_UNKNOWN.to_string(), None);
         }
+        self.ui_references.unknown_file_outcome(tool_call_id);
         let placeholder_id = self.conversation[index].message_id.clone();
         let now = now.into();
         self.execution_state = ExecutionState::OutcomeUnknown {

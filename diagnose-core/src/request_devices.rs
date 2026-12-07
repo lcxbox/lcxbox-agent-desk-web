@@ -308,12 +308,6 @@ fn resource_devices(
                         .iter()
                         .find(|attachment| attachment.attachment_id == id)
                         .map(|attachment| attachment.device_id.clone()),
-                    ReferenceSource::Business(id) => session
-                        .file_scope
-                        .records()
-                        .iter()
-                        .find(|record| record.proposal.request_id == id)
-                        .map(|record| record.device_id.clone()),
                     ReferenceSource::Record => None,
                 })
                 .collect();
@@ -351,6 +345,7 @@ fn resource_devices(
         }
     }
     if let Ok(value) = serde_json::from_str(&call.arguments_json) {
+        session.ui_references.file_devices(&value, &mut result);
         let (mut directories, mut calls) = (Vec::new(), Vec::new());
         collect(&value, &mut directories, &mut calls);
         for id in directories {
@@ -409,15 +404,21 @@ pub(crate) fn project_read_spec(spec: &mut crate::chat::ToolSpec) {
 }
 
 pub(crate) fn add_target_selector(tool: &mut RegisteredTool, required: bool) {
+    let from_file = crate::file_model_input::uses_handles(tool.name())
+        || tool.name() == crate::directory_tools::REQUEST_DIRECTORY;
     let schema = &mut tool.spec.parameters_schema;
     if schema.get("properties").is_none() {
         schema["properties"] = serde_json::json!({});
     }
     schema["properties"]["target_ref"] = serde_json::json!({
         "type": "string", "minLength": 1, "maxLength": 256,
-        "description": "Copy the target_ref from the current request's device list."
+        "description": if from_file {
+            "A file or directory handle identifies its device. Otherwise select a device from this request."
+        } else {
+            "Copy the target_ref from the current request's device list."
+        }
     });
-    if required {
+    if required && !from_file {
         if schema.get("required").is_none() {
             schema["required"] = serde_json::json!([]);
         }
@@ -1166,7 +1167,7 @@ pub(crate) fn catalogue(
                 }
                 let dirs = session.file_scope.records().iter().filter(|record| {
                     record.device_id == target.device_id && record.state == crate::file_scope::DirectoryConsentState::Approved
-                }).map(|record| serde_json::json!({"directory_request_id": record.proposal.request_id, "path": record.proposal.canonical_path}))
+                }).filter_map(|record| {let directory = session.ui_references.directory_alias_for_request(&record.proposal.request_id)?; Some(serde_json::json!({"directory":directory, "path":record.proposal.canonical_path}))})
                 .take_while(|entry| {
                     directory_bytes += entry.to_string().len();
                     directory_bytes <= crate::directory_tools::DIRECTORY_PROMPT_MAX_BYTES

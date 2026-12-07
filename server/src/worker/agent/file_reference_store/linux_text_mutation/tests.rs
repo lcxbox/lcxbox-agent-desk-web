@@ -217,7 +217,7 @@ fn precommit_file_changes_never_reach_native_submission() {
         os::unix::fs::{PermissionsExt, symlink},
     };
     let _guard = file_store_test_lock();
-    for change in ["inode", "content", "symlink", "hardlink", "mode"] {
+    for change in ["inode", "content", "binary", "symlink", "hardlink", "mode"] {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("notes.txt");
         let other = root.path().join("external.txt");
@@ -238,6 +238,7 @@ fn precommit_file_changes_never_reach_native_submission() {
             || match change {
                 "inode" => std::fs::rename(&other, &path).unwrap(),
                 "content" => std::fs::write(&path, b"external").unwrap(),
+                "binary" => std::fs::write(&path, [0, 255]).unwrap(),
                 "symlink" => {
                     std::fs::remove_file(&path).unwrap();
                     symlink(&other, &path).unwrap();
@@ -256,12 +257,19 @@ fn precommit_file_changes_never_reach_native_submission() {
                 Ok(())
             },
         );
-        assert!(result.is_err(), "{change}");
+        let refusal = result.err().expect("the file changed before submission");
+        if matches!(change, "inode" | "content" | "binary") {
+            assert_eq!(refusal.kind, AgentErrorKind::VersionConflict, "{change}");
+        } else if change == "symlink" {
+            assert_ne!(refusal.kind, AgentErrorKind::VersionConflict, "{change}");
+        }
         assert_eq!(submissions.get(), 0, "{change}");
         assert_eq!(
             std::fs::read(&path).unwrap(),
             if matches!(change, "inode" | "content" | "symlink") {
                 b"external".as_slice()
+            } else if change == "binary" {
+                &[0, 255]
             } else {
                 b"original".as_slice()
             },

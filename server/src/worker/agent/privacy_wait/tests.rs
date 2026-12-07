@@ -231,14 +231,39 @@ async fn device_directory_request_waits_for_active_root_and_validates_before_adm
         .unwrap();
     registration.access.start(Duration::ZERO).unwrap();
     assert_eq!(
-        resolve_directory_request(root.join("folder").to_str().unwrap().to_owned())
+        resolve_directory_request(root.join("folder").to_str().unwrap().into())
             .await
             .unwrap_err(),
         pending()
     );
+    for (parent_path, name) in [
+        (root.parent().unwrap(), "Documents"),
+        (root.as_path(), "folder"),
+    ] {
+        use desk_agent_protocol::computer_use::{
+            FileDirectoryResolveParams, ObjectKind, ObjectRef,
+        };
+        let target = FileDirectoryResolveParams::Child {
+            parent: ObjectRef {
+                token: "unopened".into(),
+                snapshot_id: "parent".into(),
+                object_kind: ObjectKind::Directory,
+                expires_at: String::new(),
+            },
+            parent_path: parent_path.to_str().unwrap().into(),
+            name: name.into(),
+        };
+        assert_eq!(
+            resolve_directory_request(target).await.unwrap_err(),
+            pending()
+        );
+    }
     let bad = root.join("../elsewhere").to_str().unwrap().to_owned();
     assert_eq!(
-        resolve_directory_request(bad).await.unwrap_err().kind,
+        resolve_directory_request(bad.as_str().into())
+            .await
+            .unwrap_err()
+            .kind,
         AgentErrorKind::InvalidInput
     );
     drop(registration);

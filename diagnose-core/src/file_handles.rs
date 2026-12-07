@@ -1,0 +1,715 @@
+//! Session-owned file names and their independently verified receipt sources.
+
+use crate::{
+    chat::{ChatMessage, ChatRole, ToolCall},
+    file_scope::{DirectoryConsent, SessionFileScope},
+    provider_preflight::text_file::{
+        DELETE_TEXT_TOOL, RESTORE_TEXT_TOOL, UPDATE_TEXT_TOOL, VerifiedTextFile,
+    },
+    session::PersistedAgentSession,
+    ui_references::UiReferenceState,
+};
+use desk_agent_protocol::{
+    AgentError, AgentErrorKind,
+    computer_use::{
+        ComputerActionCompleted, ComputerActionOutput, ComputerActionResultClass,
+        FileContentReadOutput, FileDirectoryResolveParams, FileMetadataInspectOutput,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileVersion {
+    pub message_id: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileBinding {
+    pub device_id: String,
+    /// The original authorizing directory (the directory itself for a session root).
+    pub directory_request_id: String,
+    pub name: Option<String>,
+    /// A child directory may acquire its own grant after listing.
+    grant: Option<String>,
+    pub listing: Option<String>,
+    pub version: Option<FileVersion>,
+    pub created: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct CallBinding {
+    device: String,
+    directory: String,
+    file: Option<String>,
+    version: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct FileIdentity {
+    directory: bool,
+    device: String,
+    root: String,
+    name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileHandles {
+    handles: BTreeMap<String, FileBinding>,
+    directory_grants: BTreeMap<String, String>,
+    /// Derived on decode. Listing a page should cost one lookup per leaf.
+    #[serde(skip)]
+    identities: BTreeMap<FileIdentity, String>,
+    /// Directory and version actually selected before dispatch. A later approval
+    /// or another file read must never re-interpret the original call.
+    calls: BTreeMap<String, CallBinding>,
+    /// Native selectors actually used by a separately approved Office read.
+    office_sources: BTreeMap<String, Value>,
+    /// The exact handles shown by each receipt still in history. This also
+    /// prevents prior reads from re-enabling a version on observation replay.
+    receipts: BTreeMap<String, Vec<String>>,
+}
+
+fn invalid(message: &str) -> AgentError {
+    AgentError {
+        kind: AgentErrorKind::InvalidInput,
+        message: message.into(),
+        retryable: false,
+        safe_for_model: true,
+        error_code: None,
+    }
+}
+
+impl FileHandles {
+    pub(crate) fn rebuild_index(&mut self) {
+        self.identities = self
+            .handles
+            .iter()
+            .map(|(alias, b)| {
+                (
+                    FileIdentity {
+                        directory: alias.starts_with('d'),
+                        device: b.device_id.clone(),
+                        root: b.directory_request_id.clone(),
+                        name: b.name.clone(),
+                    },
+                    alias.clone(),
+                )
+            })
+            .collect();
+    }
+
+    pub(crate) fn retain_messages(&mut self, present: &BTreeSet<String>) -> bool {
+        let before = self.receipts.len();
+        self.receipts.retain(|id, _| present.contains(id));
+        if before == self.receipts.len() {
+            return false;
+        }
+        for b in self.handles.values_mut() {
+            b.listing.take_if(|id| !present.contains(id));
+            b.created.take_if(|id| !present.contains(id));
+            b.version.take_if(|v| !present.contains(&v.message_id));
+        }
+        true
+    }
+}
+
+fn record<'a>(
+    session: &'a PersistedAgentSession,
+    device: &str,
+    id: &str,
+    now: u64,
+) -> Result<&'a DirectoryConsent, AgentError> {
+    let denied = || invalid("Directory approval is unavailable. Request the directory again.");
+    let subject = session
+        .file_scope_subject(&session.actor_id, device, &session.conversation_id)
+        .map_err(|_| denied())?;
+    session
+        .file_scope
+        .approved_directory(&subject, session.file_scope.revision(), id, now)
+        .map_err(|_| denied())?;
+    session
+        .file_scope
+        .records()
+        .iter()
+        .find(|r| r.proposal.request_id == id)
+        .ok_or_else(denied)
+}
+
+fn binding<'a>(
+    session: &'a PersistedAgentSession,
+    alias: &str,
+    device: &str,
+    prefix: char,
+) -> Result<&'a FileBinding, AgentError> {
+    if !alias.starts_with(prefix) {
+        return Err(invalid(if prefix == 'f' {
+            "Use a file handle from inspect_files in the file field."
+        } else {
+            "Use a directory handle in the directory field."
+        }));
+    }
+    let b = session
+        .ui_references
+        .files
+        .handles
+        .get(alias)
+        .ok_or_else(|| invalid("Handle unavailable. Inspect the approved directory again."))?;
+    if b.device_id != device {
+        return Err(invalid(
+            "The handle belongs to another device. Select its device.",
+        ));
+    }
+    Ok(b)
+}
+
+pub(crate) fn file<'a>(
+    session: &'a PersistedAgentSession,
+    alias: &str,
+    device: &str,
+    now: u64,
+) -> Result<&'a FileBinding, AgentError> {
+    let b = binding(session, alias, device, 'f')?;
+    record(session, device, &b.directory_request_id, now)?;
+    Ok(b)
+}
+
+pub(crate) fn directory_request_id<'a>(
+    session: &'a PersistedAgentSession,
+    alias: &str,
+    device: &str,
+    now: u64,
+) -> Result<&'a str, AgentError> {
+    let b = binding(session, alias, device, 'd')?;
+    let grant = b.grant.as_deref().ok_or_else(|| {
+        invalid(&format!(
+            "First use request_directory with directory set to {alias}."
+        ))
+    })?;
+    record(session, device, grant, now)?;
+    Ok(grant)
+}
+
+pub fn child_directory(
+    session: &PersistedAgentSession,
+    alias: &str,
+    device: &str,
+    now: u64,
+) -> Result<FileDirectoryResolveParams, AgentError> {
+    let b = binding(session, alias, device, 'd')?;
+    let parent = record(session, device, &b.directory_request_id, now)?;
+    let unavailable =
+        || invalid("The directory listing is unavailable. Inspect the approved parent again.");
+    let listing = b
+        .listing
+        .as_ref()
+        .and_then(|id| session.conversation.iter().find(|m| m.message_id == *id))
+        .ok_or_else(unavailable)?;
+    let envelope = listing
+        .trusted_tool_result()
+        .data_envelope
+        .as_ref()
+        .ok_or_else(unavailable)?;
+    if crate::model_egress::envelope_expires_by(envelope, now) {
+        return Err(unavailable());
+    }
+    crate::result_model_ids::require_model_source(session, envelope)?;
+    let name = b
+        .name
+        .clone()
+        .ok_or_else(|| invalid("Select a child directory from inspect_files."))?;
+    Ok(FileDirectoryResolveParams::Child {
+        parent: parent.proposal.directory.clone(),
+        parent_path: parent.proposal.canonical_path.clone(),
+        name,
+    })
+}
+
+pub(crate) fn file_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        crate::tool_names::INSPECT_FILES
+            | crate::tool_names::READ_TEXT_FILE
+            | UPDATE_TEXT_TOOL
+            | DELETE_TEXT_TOOL
+            | RESTORE_TEXT_TOOL
+    ) || creation_tool(tool)
+}
+
+pub(crate) fn creation_tool(tool: &str) -> bool {
+    crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+        || crate::document_model_ids::copy_tool(tool)
+}
+
+/// The Office selectors frozen when this call was first prepared.
+pub(crate) fn recorded_sources<'a>(
+    session: &'a PersistedAgentSession,
+    call_id: &str,
+) -> Option<&'a Value> {
+    session.ui_references.files.office_sources.get(call_id)
+}
+
+/// Save the normalized directory and version selected by the issuing call.
+pub(crate) fn remember_call(
+    session: &mut PersistedAgentSession,
+    original: &ToolCall,
+    resolved: &ToolCall,
+) {
+    let office = crate::provider_preflight::text_file::selection::supports(&original.name);
+    if !file_tool(&original.name) && !office {
+        return;
+    }
+    let (Ok(args), Ok(native)) = (
+        serde_json::from_str::<Value>(&original.arguments_json),
+        serde_json::from_str::<Value>(&resolved.arguments_json),
+    ) else {
+        return;
+    };
+    if office {
+        let sources = ["source", "sources"]
+            .into_iter()
+            .filter_map(|field| native.get(field).map(|v| (field.to_owned(), v.clone())))
+            .collect::<serde_json::Map<_, _>>();
+        if !sources.is_empty() {
+            session
+                .ui_references
+                .files
+                .office_sources
+                .entry(original.id.clone())
+                .or_insert(Value::Object(sources));
+        }
+    }
+    let Some(device) = native
+        .get("target_ref")
+        .and_then(Value::as_str)
+        .map(|r| {
+            session
+                .agent_request_device(r)
+                .map(|t| t.device_id.as_str())
+        })
+        .unwrap_or(Some(session.device_id.as_str()))
+    else {
+        return;
+    };
+    let handle = args["file"]
+        .as_str()
+        .and_then(|id| session.ui_references.files.handles.get_key_value(id));
+    let directory = native["directory_request_id"]
+        .as_str()
+        .or_else(|| {
+            native
+                .pointer("/output/directory_request_id")
+                .and_then(Value::as_str)
+        })
+        .or_else(|| handle.map(|(_, b)| b.directory_request_id.as_str()))
+        .or_else(|| {
+            let parent = native.pointer("/output/destination_parent")?;
+            let mut matches = session.file_scope.records().iter().filter(|r| {
+                r.device_id == device && serde_json::json!(r.proposal.directory) == *parent
+            });
+            let first = matches.next()?;
+            matches
+                .next()
+                .is_none()
+                .then_some(first.proposal.request_id.as_str())
+        });
+    let Some(directory) = directory else { return };
+    let call = CallBinding {
+        device: device.to_owned(),
+        directory: directory.to_owned(),
+        file: handle.map(|(id, _)| id.clone()),
+        version: native["version_message_id"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| handle.and_then(|(_, b)| b.version.as_ref().map(|v| v.message_id.clone()))),
+    };
+    session
+        .ui_references
+        .files
+        .calls
+        .entry(original.id.clone())
+        .or_insert(call);
+}
+
+impl UiReferenceState {
+    fn ensure_handle(
+        &mut self,
+        directory: bool,
+        device: &str,
+        root: &str,
+        name: Option<&str>,
+    ) -> Result<String, AgentError> {
+        let key = FileIdentity {
+            directory,
+            device: device.into(),
+            root: root.into(),
+            name: name.map(str::to_owned),
+        };
+        if let Some(alias) = self.files.identities.get(&key) {
+            return Ok(alias.clone());
+        }
+        let alias = self.next_alias(if directory { "d" } else { "f" })?;
+        self.files.identities.insert(key, alias.clone());
+        self.files.handles.insert(
+            alias.clone(),
+            FileBinding {
+                device_id: device.into(),
+                directory_request_id: root.into(),
+                name: name.map(str::to_owned),
+                ..Default::default()
+            },
+        );
+        Ok(alias)
+    }
+
+    pub(crate) fn directory_alias_for_request(&self, request: &str) -> Option<&str> {
+        self.files.directory_grants.get(request).map(String::as_str)
+    }
+
+    pub(crate) fn file_alias_for_message(&self, message: &str, name: Option<&str>) -> Option<&str> {
+        let aliases = self.files.receipts.get(message)?;
+        let mut files = aliases.iter().filter(|id| {
+            id.starts_with('f')
+                && name.is_none_or(|name| self.files.handles[*id].name.as_deref() == Some(name))
+        });
+        let first = files.next()?;
+        files.next().is_none().then_some(first.as_str())
+    }
+
+    pub(crate) fn observe_file_directories(
+        &mut self,
+        scope: &SessionFileScope,
+    ) -> Result<bool, AgentError> {
+        let mut changed = false;
+        for record in scope.records() {
+            let request = &record.proposal.request_id;
+            let alias = if let Some(existing) = self.files.directory_grants.get(request) {
+                existing.clone()
+            } else {
+                let alias = if let Some(child) = &record.proposal.source_directory_handle {
+                    if !self.files.handles.contains_key(child) {
+                        continue;
+                    }
+                    child.clone()
+                } else {
+                    self.ensure_handle(true, &record.device_id, request, None)?
+                };
+                self.files
+                    .directory_grants
+                    .insert(request.clone(), alias.clone());
+                changed = true;
+                alias
+            };
+            let b = self.files.handles.get_mut(&alias).unwrap();
+            if b.grant.is_none()
+                || (record.state == crate::file_scope::DirectoryConsentState::Approved
+                    && b.grant.as_ref() != Some(request)
+                    && !scope.records().iter().any(|other| {
+                        Some(&other.proposal.request_id) == b.grant.as_ref()
+                            && other.state == crate::file_scope::DirectoryConsentState::Approved
+                    }))
+            {
+                changed = true;
+                b.grant = Some(request.clone());
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn observe_file_history(
+        &mut self,
+        history: &[ChatMessage],
+        scope: &SessionFileScope,
+    ) -> Result<bool, AgentError> {
+        let mut changed = self.observe_file_directories(scope)?;
+        if self.files.calls.is_empty() && self.files.office_sources.is_empty() {
+            return Ok(changed);
+        }
+        let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+        for message in history
+            .iter()
+            .filter(|m| matches!(m.role, ChatRole::Tool | ChatRole::UntrustedOutput))
+        {
+            if self.files.receipts.contains_key(&message.message_id) {
+                continue;
+            }
+            let Some(call_id) = message.tool_call_id.as_deref() else {
+                continue;
+            };
+            let Some(call) = self.files.calls.get(call_id).cloned() else {
+                continue;
+            };
+            let Some(issuer) =
+                crate::result_model_ids::verified_call(history, message, 0, registry)
+            else {
+                continue;
+            };
+            let source = message.trusted_tool_result();
+            let Some(envelope) = &source.data_envelope else {
+                continue;
+            };
+            if envelope.provenance.source_object_id.as_deref()
+                != Some(&format!("{}:{call_id}", call.device))
+                || envelope.content.size_bytes() != source.text.len() as u64
+            {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(&source.text) else {
+                continue;
+            };
+            let aliases = self.observe_file_result(
+                issuer,
+                &call,
+                &message.message_id,
+                &value,
+                history,
+                scope,
+            )?;
+            self.files
+                .receipts
+                .insert(message.message_id.clone(), aliases);
+            changed = true;
+        }
+        let calls: BTreeSet<_> = history
+            .iter()
+            .flat_map(|m| &m.tool_calls)
+            .map(|c| c.id.as_str())
+            .collect();
+        let before = self.files.calls.len();
+        self.files.calls.retain(|id, _| calls.contains(id.as_str()));
+        changed |= before != self.files.calls.len();
+        let before = self.files.office_sources.len();
+        self.files
+            .office_sources
+            .retain(|id, _| calls.contains(id.as_str()));
+        Ok(changed || before != self.files.office_sources.len())
+    }
+
+    fn observe_file_result(
+        &mut self,
+        issuer: &crate::chat::ToolCallRef,
+        call: &CallBinding,
+        message: &str,
+        value: &Value,
+        history: &[ChatMessage],
+        scope: &SessionFileScope,
+    ) -> Result<Vec<String>, AgentError> {
+        let (tool, call_id) = (issuer.name.as_str(), issuer.id.as_str());
+        if tool == crate::tool_names::INSPECT_FILES {
+            let Some(list) = value
+                .pointer("/ReadContext/FileMetadataInspect")
+                .and_then(|v| serde_json::from_value::<FileMetadataInspectOutput>(v.clone()).ok())
+            else {
+                return Ok(Vec::new());
+            };
+            let [root] = list.entries.as_slice() else {
+                return Ok(Vec::new());
+            };
+            if !scope.records().iter().any(|r| {
+                r.device_id == call.device
+                    && r.proposal.request_id == call.directory
+                    && r.proposal.directory == root.object_ref
+            }) {
+                return Ok(Vec::new());
+            }
+            let mut ids = self
+                .directory_alias_for_request(&call.directory)
+                .map(str::to_owned)
+                .into_iter()
+                .collect::<Vec<_>>();
+            for item in list.directory_entries {
+                let Some(name) = item.exact_name.as_deref() else {
+                    continue;
+                };
+                if !item.is_directory && item.object_ref.is_none() {
+                    continue;
+                }
+                let id = self.ensure_handle(
+                    item.is_directory,
+                    &call.device,
+                    &call.directory,
+                    Some(name),
+                )?;
+                self.files.handles.get_mut(&id).unwrap().listing = Some(message.into());
+                ids.push(id);
+            }
+            return Ok(ids);
+        }
+        if tool == crate::tool_names::READ_TEXT_FILE {
+            let Some(id) = &call.file else {
+                return Ok(Vec::new());
+            };
+            let Some(read) = value
+                .pointer("/ReadContext/FileContentRead")
+                .and_then(|v| serde_json::from_value::<FileContentReadOutput>(v.clone()).ok())
+            else {
+                return Ok(Vec::new());
+            };
+            let b = self.files.handles.get_mut(id).expect("registered file");
+            if b.name.as_deref() != Some(&read.display_name)
+                || VerifiedTextFile::from_read(call_id, &read).is_err()
+            {
+                return Ok(Vec::new());
+            }
+            if let Some(created) = &b.created {
+                let same_content = match &b.version {
+                    Some(previous) => previous.sha256 == read.sha256,
+                    None => history
+                        .iter()
+                        .find(|m| m.message_id == *created)
+                        .and_then(|m| serde_json::from_str(&m.trusted_tool_result().text).ok())
+                        .as_ref()
+                        .and_then(crate::result_model_ids::artifact)
+                        .is_some_and(|a| a.digest_sha256 == read.sha256),
+                };
+                if !same_content {
+                    b.created = None;
+                }
+            }
+            b.version = Some(FileVersion {
+                message_id: message.into(),
+                sha256: read.sha256,
+            });
+            return Ok(vec![id.clone()]);
+        }
+        let Ok(completion) = serde_json::from_value::<ComputerActionCompleted>(value.clone())
+        else {
+            return Ok(Vec::new());
+        };
+        if matches!(
+            tool,
+            UPDATE_TEXT_TOOL | DELETE_TEXT_TOOL | RESTORE_TEXT_TOOL
+        ) {
+            let id = call.file.clone().or_else(|| {
+                let Some(ComputerActionOutput::TextFileMutation(m)) = &completion.output else {
+                    return None;
+                };
+                self.files
+                    .handles
+                    .iter()
+                    .find(|(id, b)| {
+                        id.starts_with('f')
+                            && b.device_id == call.device
+                            && b.directory_request_id == call.directory
+                            && b.name.as_deref() == Some(&m.original_file_name)
+                    })
+                    .map(|(id, _)| id.clone())
+            });
+            let Some(id) = id else { return Ok(Vec::new()) };
+            let b = self.files.handles.get_mut(&id).unwrap();
+            match completion.result {
+                ComputerActionResultClass::Verified
+                | ComputerActionResultClass::OutcomeUnknown
+                | ComputerActionResultClass::ChangedButUnverified
+                | ComputerActionResultClass::PartiallyApplied => {
+                    b.created = None;
+                    b.version = crate::result_model_ids::completed_artifact(completion)
+                        .filter(|a| VerifiedTextFile::from_artifact(call_id, a).is_ok())
+                        .map(|a| FileVersion {
+                            message_id: message.into(),
+                            sha256: a.digest_sha256,
+                        });
+                }
+                ComputerActionResultClass::VersionConflict
+                    if b.version.as_ref().map(|v| &v.message_id) == call.version.as_ref() =>
+                {
+                    b.version = None;
+                    b.created = None;
+                }
+                _ => {}
+            }
+            return Ok(vec![id]);
+        }
+        if crate::document_model_ids::copy_tool(tool)
+            && completion.result == ComputerActionResultClass::Verified
+            && let Some(ComputerActionOutput::BatchDocumentArtifact(batch)) = &completion.output
+            && crate::agent_loop::artifact_registry::valid_batch_artifact(batch, 0)
+        {
+            let id =
+                self.ensure_handle(false, &call.device, &call.directory, Some(&batch.file_name))?;
+            let b = self.files.handles.get_mut(&id).unwrap();
+            // Native batch packages carry a device reference but no ContentRef.
+            // A later listing may qualify the file for a separately approved read.
+            b.created = None;
+            b.version = None;
+            return Ok(vec![id]);
+        }
+        if creation_tool(tool)
+            && matches!(
+                completion.output,
+                Some(
+                    ComputerActionOutput::FileArtifact(_)
+                        | ComputerActionOutput::DocumentArtifact(_)
+                )
+            )
+            && let Some(a) = crate::result_model_ids::completed_artifact(completion)
+        {
+            let id =
+                self.ensure_handle(false, &call.device, &call.directory, Some(&a.file_name))?;
+            let b = self.files.handles.get_mut(&id).unwrap();
+            b.created = Some(message.into());
+            b.version = VerifiedTextFile::from_artifact(call_id, &a)
+                .ok()
+                .map(|_| FileVersion {
+                    message_id: message.into(),
+                    sha256: a.digest_sha256,
+                });
+            return Ok(vec![id]);
+        }
+        Ok(Vec::new())
+    }
+}
+
+impl UiReferenceState {
+    pub(crate) fn number_file_evidence(&mut self, pairs: &[(String, String)]) {
+        for (number, original) in pairs {
+            if let Some(aliases) = self.files.receipts.get(original).cloned() {
+                self.files.receipts.insert(number.clone(), aliases);
+            }
+        }
+    }
+
+    pub(crate) fn unknown_file_outcome(&mut self, call: &str) {
+        if let Some(file) = self.files.calls.get(call).and_then(|c| c.file.as_ref())
+            && let Some(binding) = self.files.handles.get_mut(file)
+        {
+            binding.version = None;
+            binding.created = None;
+        }
+    }
+    pub(crate) fn file_devices(&self, input: &Value, devices: &mut Vec<BTreeSet<String>>) {
+        let mut include = |value: &Value| {
+            if let Some(b) = value.as_str().and_then(|id| self.files.handles.get(id)) {
+                devices.push(BTreeSet::from([b.device_id.clone()]));
+            }
+        };
+        for path in [
+            "/file",
+            "/directory",
+            "/source/file",
+            "/attachment/file",
+            "/output/directory",
+        ] {
+            if let Some(value) = input.pointer(path) {
+                include(value);
+            }
+        }
+        if let Some(sources) = input["sources"].as_array() {
+            for source in sources {
+                include(&source["file"]);
+            }
+        }
+        if let Some(items) = input["items"].as_array() {
+            for item in items {
+                self.file_devices(&item["exact_input"], devices);
+            }
+        }
+    }
+}
+
+mod projection;
+
+#[cfg(test)]
+pub(crate) mod tests;

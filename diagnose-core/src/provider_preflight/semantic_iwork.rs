@@ -193,12 +193,15 @@ impl IworkCallPreflight {
 
     /// Check frozen-plan consistency only. This never grants authority; send
     /// admission must separately call `from_session` with current device state.
-    pub fn frozen_presentation_resources(
+    pub fn frozen_copy_resources(
         call: &ToolCall,
         target: &ObjectRef,
         action: &ComputerActionKind,
     ) -> Result<Vec<String>, AgentError> {
-        if call.name == crate::ai_agent::windows_excel::PATCH_TOOL {
+        if matches!(
+            call.name.as_str(),
+            "patch_excel_copy" | "patch_numbers_copy"
+        ) {
             let args: SpreadsheetBatchActionArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
             let expected =
@@ -207,7 +210,12 @@ impl IworkCallPreflight {
                     action: args.action,
                 });
             if &args.target != target
-                || target.object_kind != ObjectKind::Range
+                || target.object_kind
+                    != if call.name == "patch_numbers_copy" {
+                        ObjectKind::File
+                    } else {
+                        ObjectKind::Range
+                    }
                 || args.output.destination_parent.object_kind != ObjectKind::Directory
                 || &expected != action
             {
@@ -218,7 +226,10 @@ impl IworkCallPreflight {
                 args.output.destination_parent,
             ]));
         }
-        if call.name == crate::ai_agent::windows_word::PATCH_TOOL {
+        if matches!(
+            call.name.as_str(),
+            "replace_word_copy_body" | "replace_pages_copy_body"
+        ) {
             let args: DocumentBatchActionArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
             let expected = ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
@@ -226,7 +237,12 @@ impl IworkCallPreflight {
                 action: DocumentLivePatchAction::ReplaceBodyText { text: args.text },
             });
             if &args.target != target
-                || target.object_kind != ObjectKind::Document
+                || target.object_kind
+                    != if call.name == "replace_pages_copy_body" {
+                        ObjectKind::File
+                    } else {
+                        ObjectKind::Document
+                    }
                 || args.output.destination_parent.object_kind != ObjectKind::Directory
                 || &expected != action
             {
@@ -495,32 +511,6 @@ impl IworkCallPreflight {
             return Err(unavailable());
         }
 
-        let selected_refs = original
-            .object_attachments
-            .iter()
-            .filter(|attachment| device_id.is_none_or(|device| attachment.device_id == device))
-            .map(|attachment| {
-                if !attachment.is_active_at(now_unix_ms) {
-                    return Err(unavailable());
-                }
-                serde_json::from_str::<ObjectRef>(&attachment.object_ref.opaque_token)
-                    .map_err(|_| unavailable())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let exact_batch_file = || {
-            if let Some(file) = source_file {
-                return Ok(Some(file.clone()));
-            }
-            let files = selected_refs
-                .iter()
-                .filter(|reference| reference.object_kind == ObjectKind::File)
-                .collect::<Vec<_>>();
-            match files.as_slice() {
-                [] => Ok(None),
-                [file] => Ok(Some((*file).clone())),
-                _ => Err(unavailable()),
-            }
-        };
         let validate_destination = |destination: &ObjectRef| {
             if destination.object_kind != ObjectKind::Directory
                 || !approved_directories.contains(destination)
@@ -608,7 +598,7 @@ impl IworkCallPreflight {
             "patch_numbers_copy" => {
                 let args: SpreadsheetBatchActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-                if exact_batch_file()?.as_ref() != Some(&args.target) {
+                if source_file != Some(&args.target) {
                     return Err(unavailable());
                 }
                 validate_destination(&args.output.destination_parent)?;
@@ -627,7 +617,7 @@ impl IworkCallPreflight {
             "replace_pages_copy_body" => {
                 let args: DocumentBatchActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-                if exact_batch_file()?.as_ref() != Some(&args.target) {
+                if source_file != Some(&args.target) {
                     return Err(unavailable());
                 }
                 validate_destination(&args.output.destination_parent)?;
@@ -647,9 +637,7 @@ impl IworkCallPreflight {
                 let args: SpreadsheetBatchActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let binding = excel.ok_or_else(unavailable)?;
-                if exact_batch_file()?.is_some_and(|file| file != binding.source().file)
-                    || !desk_agent_protocol::computer_use::office_batch::is_xlsx(binding.adapter())
-                {
+                if !desk_agent_protocol::computer_use::office_batch::is_xlsx(binding.adapter()) {
                     return Err(unavailable());
                 }
                 binding.validate_target(&args.target, now_unix_ms)?;
@@ -676,9 +664,7 @@ impl IworkCallPreflight {
                 let args: DocumentBatchActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let binding = word.ok_or_else(unavailable)?;
-                if exact_batch_file()?.is_some_and(|file| file != binding.source().file)
-                    || !desk_agent_protocol::computer_use::office_batch::is_docx(binding.adapter())
-                {
+                if !desk_agent_protocol::computer_use::office_batch::is_docx(binding.adapter()) {
                     return Err(unavailable());
                 }
                 binding.validate_target(&args.target, now_unix_ms)?;
@@ -704,9 +690,7 @@ impl IworkCallPreflight {
                 } else {
                     ComputerUseAdapterKind::IworkKeynote
                 };
-                if exact_batch_file()?.is_some_and(|file| file != binding.source().file)
-                    || binding.adapter().kind != adapter
-                {
+                if binding.adapter().kind != adapter {
                     return Err(unavailable());
                 }
                 binding.validate_target(&args.target, now_unix_ms)?;

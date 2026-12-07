@@ -254,7 +254,7 @@ fn duplicate_candidate_cannot_bypass_subject_surface_kind_or_expiry_validation()
             "actor" => changed.candidates[0].actor_id = "another".into(),
             "device" => changed.candidates[0].device_id = "another".into(),
             "surface" => changed.candidates[0].surface = AgentSessionSurface::Unknown,
-            "kind" => changed.candidates[0].kind = ContextAttachmentKind::File,
+            "kind" => changed.candidates[0].kind = ContextAttachmentKind::TerminalSessionRef,
             "expiry" => changed.now_unix_ms = changed.candidates[0].expires_at_unix_ms,
             "selection" => changed.selected_capability_ids.clear(),
             _ => unreachable!(),
@@ -272,17 +272,17 @@ fn empty_selection_removes_live_context_without_touching_object_attachments() {
     let mut session = session();
     let selection = selection();
     reconcile_live_context(&mut session, "device-1", &selection).unwrap();
-    let mut file = session.context_attachments[0].clone();
-    file.attachment_id = "file-1".into();
-    file.kind = ContextAttachmentKind::File;
-    session.context_attachments.push(file.clone());
+    let mut terminal = session.context_attachments[0].clone();
+    terminal.attachment_id = "terminal-1".into();
+    terminal.kind = ContextAttachmentKind::TerminalSessionRef;
+    session.context_attachments.push(terminal.clone());
     let cleared = build(&[], None, false).unwrap();
     assert!(reconcile_live_context(&mut session, "device-1", &cleared).unwrap());
     assert!(matches!(
         session.context_attachments[0].state,
         AttachmentState::Stale { .. }
     ));
-    assert_eq!(session.context_attachments[1], file);
+    assert_eq!(session.context_attachments[1], terminal);
 }
 
 #[test]

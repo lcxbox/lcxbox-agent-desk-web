@@ -28,7 +28,8 @@ fn fields(tool: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 pub fn needs_resolution(tool: &str) -> bool {
-    !fields(tool).is_empty()
+    tool == crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME
+        || !fields(tool).is_empty()
         || tool == crate::tool_names::INSPECT_FILES
         || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
         || crate::browser_model_ids::supports(tool)
@@ -205,7 +206,7 @@ pub fn resolve_session_call_with_context(
     call: &ToolCall,
     session: &crate::session::PersistedAgentSession,
     now_ms: u64,
-    original: Option<&crate::input_read_context::ReadContextSelection>,
+    _original: Option<&crate::input_read_context::ReadContextSelection>,
 ) -> Result<ToolCall, AgentError> {
     // Data and schedule tools have no desktop/file IDs to expand. Their admission
     // binds the exact model argument bytes, including JSON formatting.
@@ -249,24 +250,35 @@ pub fn resolve_session_call_with_context(
     } else {
         None
     };
-    let (expanded, expected) = session.ui_references.expand_call(&prepared)?;
-    let mut resolved =
-        resolve_call_with_references(&expanded, &session.conversation, now_ms, &expected)?;
-    crate::ui_references::UiReferenceState::validate_resolved(&expected, &resolved)?;
-    let mut value = serde_json::from_str(&resolved.arguments_json)
-        .map_err(|_| invalid("Tool arguments must be a JSON object."))?;
-    if let Some((_, device)) = &route {
-        crate::document_model_ids::resolve_device_directories(
-            &call.name, &mut value, session, device, now_ms,
-        )?;
-        crate::file_model_input::complete_device_input(
-            &call.name, &mut value, session, original, device, now_ms,
-        )?;
-    } else {
-        crate::document_model_ids::resolve_directories(&call.name, &mut value, session, now_ms)?;
-        crate::file_model_input::complete_session_input(
-            &call.name, &mut value, session, original, now_ms,
-        )?;
+    let device = route
+        .as_ref()
+        .map_or(session.device_id.as_str(), |(_, device)| device.as_str());
+    let mut value = resolve_device_input(&prepared, session, device, now_ms)?;
+    if call.name == crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME {
+        let device = value["target_ref"]
+            .as_str()
+            .and_then(|id| session.agent_request_device(id))
+            .map_or(device, |d| d.device_id.as_str());
+        if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
+            for item in items {
+                let Some(tool) = item["tool_name"]
+                    .as_str()
+                    .filter(|name| crate::file_model_input::uses_handles(name))
+                else {
+                    continue;
+                };
+                let nested = ToolCall {
+                    id: call.id.clone(),
+                    name: tool.to_owned(),
+                    arguments_json: item
+                        .get("exact_input")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}))
+                        .to_string(),
+                };
+                item["exact_input"] = resolve_device_input(&nested, session, device, now_ms)?;
+            }
+        }
     }
     if let Some((reference, _)) = route {
         value["target_ref"] = json!(reference);
@@ -274,9 +286,45 @@ pub fn resolve_session_call_with_context(
     if let Some((_, device)) = &implied {
         crate::request_devices::confirm_implied_target(session, device, &value)?;
     }
-    resolved.arguments_json = value.to_string();
+    let resolved = ToolCall {
+        arguments_json: value.to_string(),
+        ..prepared
+    };
     crate::request_devices::selected_action_device(session, &resolved)?;
     Ok(resolved)
+}
+
+/// Resolve both a direct model call and the corresponding exact permission input
+/// through the same device and immutable receipt checks.
+fn resolve_device_input(
+    call: &ToolCall,
+    session: &crate::session::PersistedAgentSession,
+    device: &str,
+    now: u64,
+) -> Result<Value, AgentError> {
+    let (mut expanded, expected) = session.ui_references.expand_call(call)?;
+    if crate::file_model_input::uses_handles(&expanded.name) {
+        let mut value = serde_json::from_str(&expanded.arguments_json)
+            .map_err(|_| invalid("File arguments must be a JSON object."))?;
+        crate::file_model_input::expand_handles(
+            &expanded.name,
+            &mut value,
+            session,
+            device,
+            &expanded.id,
+            now,
+        )?;
+        expanded.arguments_json = value.to_string();
+    }
+    let resolved = resolve_call_with_references(&expanded, &session.conversation, now, &expected)?;
+    crate::ui_references::UiReferenceState::validate_resolved(&expected, &resolved)?;
+    let mut value = serde_json::from_str(&resolved.arguments_json)
+        .map_err(|_| invalid("Tool arguments must be a JSON object."))?;
+    crate::document_model_ids::resolve_device_directories(
+        &call.name, &mut value, session, device, now,
+    )?;
+    crate::file_model_input::complete_device_input(&call.name, &mut value, session, device, now)?;
+    Ok(value)
 }
 
 pub(crate) fn resolve_single_call_with_references(
@@ -589,11 +637,13 @@ pub fn same_call_input_with_references(
     }
     project_arguments(tool, &mut left, locators);
     if let Some(references) = references {
+        crate::file_model_input::project_handles(tool, &mut left, Some(references));
         references.alias_native_arguments(&mut right);
     }
     project_arguments(tool, &mut right, locators);
     if let Some(references) = references {
         // Projection names results by message id; the model used their aliases.
+        crate::file_model_input::project_handles(tool, &mut right, Some(references));
         references.alias_result_ids(&mut right);
     }
     crate::file_model_input::complete_comparison(tool, &mut left, &right);
@@ -886,7 +936,7 @@ pub(crate) fn project_model_message(
     if let Some(references) = references {
         references.project_current_memories(message);
     }
-    crate::result_model_ids::project_runtime_registry(message, locators);
+    crate::result_model_ids::project_runtime_registry(message, references);
     for call in &mut message.tool_calls {
         if let Ok(mut value) = serde_json::from_str::<Value>(&call.arguments_json) {
             if let Some(references) = references {
@@ -894,6 +944,7 @@ pub(crate) fn project_model_message(
                 references.alias_conversation_arguments(&call.name, &mut value);
             }
             project_arguments(&call.name, &mut value, locators);
+            crate::file_model_input::project_handles(&call.name, &mut value, references);
             if let Some(references) = references {
                 references.alias_result_ids(&mut value);
                 references.alias_selector_ids(&mut value);
@@ -913,6 +964,11 @@ pub(crate) fn project_result_view(
     project_tool_message(message);
     if let Some(references) = references {
         references.project_message(message);
+        references.project_file_message(message);
+    } else if message.data_envelope.as_ref().is_some_and(|envelope| {
+        crate::file_handles::file_tool(&envelope.provenance.source_tool_name)
+    }) {
+        crate::ui_references::UiReferenceState::default().project_file_message(message);
     }
 }
 
@@ -975,6 +1031,7 @@ fn project_review_message(
         project_scope(&mut action);
         if let Some(input) = action.get_mut("exact_input") {
             project_arguments(&tool, input, locators);
+            crate::file_model_input::project_handles(&tool, input, references);
             crate::model_input::project_protocol_versions(&tool, input);
             // Permission canonicalization stores the bare native window or
             // root id; show its alias when exactly one observed object of an
@@ -998,6 +1055,7 @@ fn project_review_message(
         }
         if candidate["input_kind"] == "concrete_call" {
             project_arguments(&tool, &mut action, locators);
+            crate::file_model_input::project_handles(&tool, &mut action, references);
             crate::model_input::project_protocol_versions(&tool, &mut action);
         }
         if let Some(input) = action["canonical_scope_input"].as_str()
@@ -1008,6 +1066,7 @@ fn project_review_message(
             }
             project_scope(&mut input);
             project_arguments(&tool, &mut input, locators);
+            crate::file_model_input::project_handles(&tool, &mut input, references);
             crate::model_input::project_protocol_versions(&tool, &mut input);
             action["canonical_scope_input"] = Value::String(input.to_string());
         }
@@ -1041,6 +1100,7 @@ fn project_review_message(
                 project_tool_message(&mut projected);
                 if let Some(references) = references {
                     references.project_message(&mut projected);
+                    references.project_file_message(&mut projected);
                 }
                 evidence["text"] = Value::String(projected.text);
             }

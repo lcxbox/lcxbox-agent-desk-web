@@ -1250,7 +1250,7 @@ fn openai_message_to_json(m: &ChatMessage) -> Value {
         return json!({
             "role": "tool",
             "tool_call_id": m.tool_call_id.clone().unwrap_or_default(),
-            "content": desk_diagnose_core::chat::frame_file_tool_result(m),
+            "content": m.text,
         });
     }
     // A mid-conversation system event renders as an in-place `system` message. The
@@ -1593,7 +1593,7 @@ fn anthropic_message_to_json(m: &ChatMessage) -> Value {
         let mut content = vec![json!({
             "type": "tool_result",
             "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
-            "content": desk_diagnose_core::chat::frame_file_tool_result(m),
+            "content": m.text,
         })];
         if let Some((media_type, data)) = m.image_data_url.as_deref().and_then(split_data_url) {
             content.push(json!({

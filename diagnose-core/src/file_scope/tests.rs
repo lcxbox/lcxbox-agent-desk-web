@@ -11,6 +11,7 @@ fn subject() -> FileScopeSubject {
 
 fn proposal() -> DirectoryProposal {
     DirectoryProposal {
+        source_directory_handle: None,
         request_id: "directory-request".into(),
         requested_path: "/private/tmp/agent-test".into(),
         canonical_path: "/private/tmp/agent-test".into(),

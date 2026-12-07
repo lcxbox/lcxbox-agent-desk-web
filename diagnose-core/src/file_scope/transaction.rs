@@ -59,6 +59,7 @@ pub fn owner_selection(
     let exact_path = *path == resolved.canonical_path
         || super::windows_path::differs_only_by_verbatim_prefix(path, &resolved.canonical_path);
     let proposal = DirectoryProposal {
+        source_directory_handle: None,
         request_id: update.client_request_id.clone(),
         requested_path: path.clone(),
         canonical_path: resolved.canonical_path,

@@ -22,7 +22,7 @@ fn conflict() -> AgentError {
     )
 }
 
-fn complete_text(file: &File) -> Result<Vec<u8>, AgentError> {
+fn read_source_bytes(file: &File) -> Result<Vec<u8>, AgentError> {
     let metadata = file.metadata().map_err(|_| conflict())?;
     if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_TEXT_FILE_BYTES {
         return Err(conflict());
@@ -35,11 +35,10 @@ fn complete_text(file: &File) -> Result<Vec<u8>, AgentError> {
         .take(MAX_TEXT_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| conflict())?;
-    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES
-        || bytes.contains(&0)
-        || std::str::from_utf8(&bytes).is_err()
-        || unix_file_identity(file).map_err(|_| conflict())? != before
-    {
+    if unix_file_identity(file).map_err(|_| conflict())? != before {
+        return Err(text_version_conflict());
+    }
+    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
         return Err(conflict());
     }
     Ok(bytes)
@@ -137,21 +136,22 @@ fn mutate_with_hooks(
     let leaf = CString::new(file_name.as_str()).map_err(|_| conflict())?;
     let file = match open_relative_unix(&parent.handle, &leaf) {
         Ok(file) => Some(file),
-        Err(cause)
-            if cause.kind() == std::io::ErrorKind::NotFound
-                && request.expected_sha256.is_none() =>
-        {
-            None
-        }
+        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err(conflict()),
     };
     if let (Some(file), Some(identity)) = (&file, &source_identity)
         && unix_file_identity(file).map_err(|_| conflict())? != *identity
     {
-        return Err(conflict());
+        return Err(text_version_conflict());
     }
-    let original = file.as_ref().map(complete_text).transpose()?;
+    let original = file.as_ref().map(read_source_bytes).transpose()?;
     if original.as_deref().map(digest).as_deref() != request.expected_sha256 {
+        return Err(text_version_conflict());
+    }
+    if original
+        .as_deref()
+        .is_some_and(|bytes| bytes.contains(&0) || std::str::from_utf8(bytes).is_err())
+    {
         return Err(conflict());
     }
     let mut vault = context.open_vault()?;
@@ -270,12 +270,13 @@ fn replace(
                 .map_err(|cause| io_error("sync text metadata", cause))?;
         }
         (hooks.before_commit)();
-        let current = open_relative_unix(&parent.handle, leaf).map_err(|_| conflict())?;
+        let current =
+            open_relative_unix(&parent.handle, leaf).map_err(recheck_text_source_error)?;
         if unix_file_identity(&current).map_err(|_| conflict())? != file_identity
-            || digest(&complete_text(&current)?) != expected_sha256
+            || digest(&read_source_bytes(&current)?) != expected_sha256
             || open_verified(&root.path)?.identity != parent.identity
         {
-            return Err(conflict());
+            return Err(text_version_conflict());
         }
         let (destination, flags) = if staged.is_some() {
             (stage_name, libc::RENAME_SWAP)

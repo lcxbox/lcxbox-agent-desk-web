@@ -515,9 +515,10 @@ fn single_outcome(result: &ComputerActionCompleted) -> OperationOutcome {
         }
         Class::OutcomeUnknown => OperationOutcome::Unknown,
         Class::PausedByUser => OperationOutcome::Cancelled,
-        Class::DefinitelyNotStarted | Class::StaleObservation | Class::NotReady => {
-            OperationOutcome::Rejected
-        }
+        Class::VersionConflict
+        | Class::DefinitelyNotStarted
+        | Class::StaleObservation
+        | Class::NotReady => OperationOutcome::Rejected,
         Class::Failed => OperationOutcome::Failed,
     }
 }
@@ -525,7 +526,10 @@ fn single_outcome(result: &ComputerActionCompleted) -> OperationOutcome {
 fn single_facts(result: &ComputerActionCompleted) -> (Option<bool>, OperationOutcome) {
     use ComputerActionResultClass as Class;
     let dispatched = match result.result {
-        Class::DefinitelyNotStarted | Class::StaleObservation | Class::NotReady => Some(false),
+        Class::VersionConflict
+        | Class::DefinitelyNotStarted
+        | Class::StaleObservation
+        | Class::NotReady => Some(false),
         Class::OutcomeUnknown | Class::PausedByUser => result
             .facts
             .iter()

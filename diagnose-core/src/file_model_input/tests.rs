@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     file_scope::{DirectoryConsentSource, DirectoryProposal},
-    input_read_context::ReadContextSelection,
     session::AgentSessionSurface,
 };
 use desk_agent_protocol::{
@@ -34,6 +33,7 @@ pub(crate) fn approve_directory(session: &mut PersistedAgentSession, id: &str) -
             &subject,
             revision,
             DirectoryProposal {
+                source_directory_handle: None,
                 request_id: id.into(),
                 requested_path: format!("/private/tmp/{id}"),
                 canonical_path: format!("/private/tmp/{id}"),
@@ -92,7 +92,7 @@ fn call(name: &str, value: Value) -> ToolCall {
     }
 }
 
-fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgentSession {
+pub(crate) fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgentSession {
     let mut session = session();
     let root = session.file_scope.records()[0].proposal.directory.clone();
     let output = FileMetadataInspectOutput {
@@ -107,6 +107,7 @@ fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgentSession {
         directory_entries: files
             .iter()
             .map(|name| DirectoryEntryProjection {
+                exact_name: Some((*name).into()),
                 object_ref: Some(ObjectRef {
                     token: format!("file-{name}"),
                     snapshot_id: "file-version".into(),
@@ -134,58 +135,20 @@ fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgentSession {
             ReadContextOutput::FileMetadataInspect(output)
         )),
     );
+    session.conversation[2]
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .provenance
+        .source_object_id = Some("device:metadata-call".into());
+    let mut listed = call("inspect_files", json!({"directory_request_id":"directory"}));
+    listed.id = "metadata-call".into();
+    crate::file_handles::remember_call(&mut session, &listed, &listed);
     session
-}
-
-fn read_context(
-    session: &mut PersistedAgentSession,
-    tools: &[&str],
-    files: usize,
-) -> ReadContextSelection {
-    use crate::context_attachment::*;
-    for index in 0..files {
-        let reference = ObjectRef {
-            token: format!("file-{index}"),
-            snapshot_id: "selected".into(),
-            object_kind: ObjectKind::File,
-            expires_at: "1970-01-01T00:01:00Z".into(),
-        };
-        let attachment = ContextAttachment {
-            schema_version: CONTEXT_ATTACHMENT_SCHEMA_VERSION,
-            attachment_id: format!("attachment-{index}"),
-            client_request_id: format!("select-{index}"),
-            actor_id: session.actor_id.clone(),
-            device_id: session.device_id.clone(),
-            surface: session.surface,
-            kind: ContextAttachmentKind::File,
-            object_ref: AttachmentObjectRef {
-                opaque_token: json!(reference).to_string(),
-                object_incarnation: format!("{}:{}", reference.snapshot_id, reference.token),
-                source_provider_id: "file.workspace".into(),
-                source_capability_id: "file.read".into(),
-            },
-            bounds: AttachmentBounds {
-                max_bytes: 32768,
-                max_objects: 8,
-            },
-            display_summary: format!("file-{index}.txt"),
-            created_at_unix_ms: 1,
-            expires_at_unix_ms: 60000,
-            envelope: session.conversation[0].data_envelope.clone().unwrap(),
-            state: AttachmentState::Active,
-        };
-        session.context_attachments.push(attachment);
-    }
-    let mut tool_names: Vec<_> = tools.iter().map(|name| (*name).to_string()).collect();
-    tool_names.sort();
-    ReadContextSelection {
-        external_issues: Vec::new(),
-        external_issue_sources: Vec::new(),
-        tool_names,
-        expires_at: None,
-        object_attachments: session.context_attachments.clone(),
-        live_targets: vec![],
-    }
+        .ui_references
+        .observe_file_history(&session.conversation, &session.file_scope)
+        .unwrap();
+    session
 }
 
 #[test]
@@ -197,96 +160,71 @@ fn source_types_are_restored_from_verified_results_and_hidden_in_all_views() {
         "preview_document",
         "convert_document",
     ] {
-        let mut args = match tool {
-            "convert_document" => {
-                json!({"output_name":"notes.pdf","conversion":{"kind":"text_to_pdf"}})
-            }
-            _ => json!({}),
+        let mut input = if tool == "convert_document" {
+            json!({"output_name":"notes.pdf","conversion":{"kind":"text_to_pdf"}})
+        } else {
+            json!({})
         };
         if crate::provider_preflight::text_file::selection::multiple(tool) {
-            args["sources"] = json!([{"file_result_call_id":"receipt"}]);
+            input["sources"] = json!([{"file":"f1"}]);
         } else {
-            args["source"] = json!({"file_result_call_id":"receipt"});
+            input["source"] = json!({"file":"f1"});
         }
-        let original = call(tool, args.clone());
-        let resolved =
+        let original = call(tool, input.clone());
+        let frozen =
             crate::ui_model_ids::resolve_session_call_with_context(&original, &session, NOW, None)
                 .unwrap();
-        let value: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
-        let source = if args.get("sources").is_some() {
-            &value["sources"][0]
-        } else {
-            &value["source"]
-        };
-        assert_eq!(source["kind"], "directory_entry");
-        assert_eq!(source["entry_name"], "notes.txt");
-        assert_eq!(source["file_result_call_id"], "metadata-call");
+        let value: Value = serde_json::from_str(&frozen.arguments_json).unwrap();
+        let selector = value.get("source").unwrap_or(&value["sources"][0]);
+        assert_eq!(selector["kind"], "directory_entry");
+        assert_eq!(selector["entry_name"], "notes.txt");
+        assert_eq!(selector["file_result_call_id"], "metadata-call");
         assert!(
             crate::ui_model_ids::same_call_input_with_references(
                 tool,
                 &original.arguments_json,
-                &resolved.arguments_json,
-                None,
+                &frozen.arguments_json,
+                Some(&session.ui_references),
                 &crate::result_model_ids::locators(&session.conversation)
             ),
-            "{tool}: original={} resolved={}",
-            original.arguments_json,
-            resolved.arguments_json
-        );
-        let mut projected = value.clone();
-        crate::result_model_ids::project_arguments(
-            tool,
-            &mut projected,
-            &crate::result_model_ids::locators(&session.conversation),
-        );
-        assert!(!projected.to_string().contains("directory_entry"));
-        assert!(!projected.to_string().contains("artifact_result"));
-        let field = if args.get("sources").is_some() {
-            &mut args["sources"][0]
-        } else {
-            &mut args["source"]
-        };
-        field["kind"] = json!("directory_entry");
-        assert!(
-            crate::ui_model_ids::resolve_call(&call(tool, args), &session.conversation, NOW)
-                .is_err()
+            "{tool}: {}",
+            frozen.arguments_json
         );
     }
 }
 
 #[test]
-fn omitted_child_never_guesses_in_incomplete_or_ambiguous_directory_results() {
-    for (files, truncated) in [
-        (vec!["a.txt", "b.txt"], false),
-        (vec!["a.txt"], true),
-        (vec![], false),
+fn incomplete_or_ambiguous_directory_results_require_the_selected_file_handle() {
+    let session = metadata_session(&["a.txt", "b.txt"], true);
+    for args in [
+        json!({}),
+        json!({"file":"d1"}),
+        json!({"file_result_call_id":"receipt","entry_name":"b.txt"}),
     ] {
-        let session = metadata_session(&files, truncated);
-        let error = crate::ui_model_ids::resolve_session_call_with_context(
-            &call("read_text_file", json!({"file_result_call_id":"receipt"})),
-            &session,
-            NOW,
-            None,
-        )
-        .unwrap_err();
-        assert!(error.message.contains("entry_name is required"));
+        assert!(
+            crate::ui_model_ids::resolve_session_call_with_context(
+                &call("read_text_file", args),
+                &session,
+                NOW,
+                None
+            )
+            .is_err()
+        );
     }
-    let session = metadata_session(&["a.txt", "b.txt"], false);
-    assert!(
-        crate::ui_model_ids::resolve_session_call_with_context(
-            &call(
-                "read_text_file",
-                json!({"file_result_call_id":"receipt","entry_name":"b.txt"})
-            ),
-            &session,
-            NOW,
-            None
-        )
-        .is_ok()
+    let selected = crate::ui_model_ids::resolve_session_call_with_context(
+        &call("read_text_file", json!({"file":"f2"})),
+        &session,
+        NOW,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&selected.arguments_json).unwrap()["entry_name"],
+        "b.txt"
     );
     assert!(
         crate::ui_model_ids::resolve_session_call_with_context(
-            &call("read_text_file", json!({"file_result_call_id":"unknown"})),
+            &call("delete_text_file", json!({"file":"f2"})),
             &session,
             NOW,
             None
@@ -387,14 +325,14 @@ fn missing_creation_business_fields_are_explained_before_permission_creation() {
 #[test]
 fn metadata_root_is_recovered_from_original_result_after_more_directories_are_approved() {
     let mut session = metadata_session(&["notes.txt"], false);
-    let original = call("read_text_file", json!({"file_result_call_id":"receipt"}));
+    let original = call("read_text_file", json!({"file":"f1"}));
     let frozen =
         crate::ui_model_ids::resolve_session_call_with_context(&original, &session, NOW, None)
             .unwrap();
     approve_directory(&mut session, "second");
     let conversion = call(
         "convert_document",
-        json!({"source":{"file_result_call_id":"receipt"},"output_name":"notes.pdf","conversion":{"kind":"text_to_pdf"}}),
+        json!({"source":{"file":"f1"},"output_name":"notes.pdf","conversion":{"kind":"text_to_pdf"}}),
     );
     let converted =
         crate::ui_model_ids::resolve_session_call_with_context(&conversion, &session, NOW, None)
@@ -441,153 +379,24 @@ fn metadata_root_is_recovered_from_original_result_after_more_directories_are_ap
 }
 
 #[test]
-fn available_attachments_never_replace_the_immutable_user_selection() {
-    let mut session = session();
-    let original = read_context(&mut session, &["read_text_file"], 1);
-    let validate = |session: &PersistedAgentSession, context| {
-        crate::provider_preflight::text_file::validate_read_permission_input_with_context(
-            session,
-            "read_text_file",
-            Some("{}"),
-            NOW,
-            context,
-        )
-    };
-    assert!(validate(&session, Some(&original)).is_ok());
-    assert!(validate(&session, None).is_err());
-    let mut empty = original.clone();
-    empty.object_attachments.clear();
-    assert!(validate(&session, Some(&empty)).is_err());
-    let explicit = call("read_text_file", json!({"file_result_call_id":"unknown"}));
-    assert!(
-        crate::ui_model_ids::resolve_session_call_with_context(
-            &explicit,
-            &session,
-            NOW,
-            Some(&original)
-        )
-        .is_err()
-    );
-    session.context_attachments.clear();
-    assert!(validate(&session, Some(&original)).is_err());
-}
-
-#[test]
-fn contextual_file_permissions_preserve_business_fields_and_exact_source_cardinality() {
-    let mut session = session();
-    let tools = [
-        "inspect_excel_cell",
-        "inspect_files",
-        "inspect_keynote_file",
-        "inspect_numbers_file",
-        "inspect_pages_file",
-        "inspect_powerpoint_file",
+fn file_reads_require_explicit_file_sources_before_approval() {
+    let session = session();
+    for tool in [
+        "read_text_file",
         "inspect_spreadsheets",
         "inspect_word_file",
-        "preview_document",
-        "preview_spreadsheet_merge",
-        "read_text_file",
-    ];
-    let original = read_context(&mut session, &tools, 1);
-    for tool in tools {
-        let args = match tool {
-            "inspect_excel_cell" => json!({"sheet_name":"Sheet1","address":"A1"}),
-            "preview_spreadsheet_merge" => {
-                json!({"columns":[{"output_header":"name","source_headers":["name"]}]})
-            }
-            _ => json!({}),
-        };
-        let resolved = crate::ui_model_ids::resolve_session_call_with_context(
-            &call(tool, args),
-            &session,
-            NOW,
-            Some(&original),
-        )
-        .unwrap();
-        let exact = resolved.arguments_json;
-        crate::provider_preflight::text_file::validate_read_permission_input_with_context(
-            &session,
-            tool,
-            Some(&exact),
-            NOW,
-            Some(&original),
-        )
-        .unwrap();
-        assert_eq!(
-            crate::permission_tools::permission_input_mode(
-                crate::ai_agent::ai_agent_provider_registry()
-                    .capability_for_tool(tool)
-                    .unwrap()
-            ),
-            "contextual_exact_input"
-        );
-    }
-    for tool in ["inspect_excel_cell", "preview_spreadsheet_merge"] {
+    ] {
         assert!(
-            crate::ui_model_ids::resolve_session_call_with_context(
-                &call(tool, json!({})),
+            crate::provider_preflight::text_file::validate_read_permission_input(
                 &session,
-                NOW,
-                Some(&original)
+                tool,
+                Some("{}"),
+                NOW
             )
-            .is_err()
+            .is_err(),
+            "{tool}"
         );
     }
-    let read = call("read_text_file", json!({}));
-    let resolved = crate::ui_model_ids::resolve_session_call_with_context(
-        &read,
-        &session,
-        NOW,
-        Some(&original),
-    )
-    .unwrap();
-    assert!(crate::ui_model_ids::same_call_input(
-        "read_text_file",
-        &read.arguments_json,
-        &resolved.arguments_json
-    ));
-    let mut multiple_session = self::session();
-    let multiple = read_context(&mut multiple_session, &tools, 2);
-    multiple.validate().unwrap();
-    assert!(
-        crate::provider_preflight::text_file::validate_read_permission_input_with_context(
-            &multiple_session,
-            "read_text_file",
-            Some("{}"),
-            NOW,
-            Some(&multiple)
-        )
-        .is_err()
-    );
-    assert!(
-        crate::provider_preflight::text_file::validate_read_permission_input_with_context(
-            &multiple_session,
-            "inspect_spreadsheets",
-            Some("{}"),
-            NOW,
-            Some(&multiple)
-        )
-        .is_ok()
-    );
-    let mut mixed = multiple;
-    mixed.object_attachments[1].kind =
-        crate::context_attachment::ContextAttachmentKind::DirectorySelection;
-    let destination = &multiple_session.conversation[0]
-        .data_envelope
-        .as_ref()
-        .unwrap()
-        .allowed_destinations[0];
-    let binding = crate::input_read_context::object_read::ObjectReadBinding {
-        device_id: &session.device_id,
-        original: &mixed,
-        destination,
-        now_unix_ms: NOW,
-    };
-    assert!(
-        binding
-            .selected(&call("inspect_spreadsheets", json!({})))
-            .is_err()
-    );
 }
 
 #[test]
@@ -596,7 +405,34 @@ fn model_schemas_and_prompt_do_not_expose_source_type_metadata() {
     assert!(!prompt.text.contains("kind=directory_entry"));
     assert!(!prompt.text.contains("kind=artifact_result"));
     for mut tool in crate::ai_agent::ai_agent_provider_registry().registered_tools() {
+        let legacy = [
+            "file_result_call_id",
+            "file_version_id",
+            "artifact_result_id",
+            "entry_name",
+            "directory_request_id",
+        ];
+        let files = crate::file_model_input::uses_handles(&tool.spec.name);
+        if files {
+            for field in legacy {
+                assert!(
+                    !tool.spec.description.contains(field),
+                    "{} native description contains {field}",
+                    tool.spec.name
+                );
+            }
+        }
         crate::ui_model_ids::project_tool(&mut tool.spec);
+        if files {
+            let shown = serde_json::to_string(&tool.spec).unwrap();
+            for field in legacy {
+                assert!(
+                    !shown.contains(field),
+                    "{} model descriptor contains {field}",
+                    tool.spec.name
+                );
+            }
+        }
         if crate::provider_preflight::text_file::selection::supports(&tool.spec.name) {
             let projected = tool.spec.clone();
             crate::ui_model_ids::project_tool(&mut tool.spec);
@@ -613,8 +449,144 @@ fn model_schemas_and_prompt_do_not_expose_source_type_metadata() {
                     &schema["properties"]["source"]
                 };
             assert!(selector["properties"].get("kind").is_none());
-            assert_eq!(selector["required"], json!(["file_result_call_id"]));
+            assert_eq!(selector["required"], json!(["file"]));
             assert!(!tool.spec.description.contains("kind="));
         }
     }
+}
+
+#[test]
+fn office_freezes_binary_creation_or_a_separately_authorized_directory_entry() {
+    use desk_agent_protocol::computer_use::{
+        ComputerActionCompleted, ComputerActionOutput, ComputerActionResultClass,
+        CreatedFileArtifactOutput,
+    };
+    use desk_agent_protocol::data_lineage::ContentRef;
+    let mut session = metadata_session(&["report.xlsx"], false);
+    let media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    let artifact = CreatedFileArtifactOutput {
+        file: ObjectRef {
+            token: "original-workbook".into(),
+            snapshot_id: "created".into(),
+            object_kind: ObjectKind::File,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        },
+        file_name: "report.xlsx".into(),
+        media_type: media.into(),
+        size_bytes: 7,
+        digest_sha256: "a".repeat(64),
+        content: ContentRef::Artifact {
+            artifact_id: "original-workbook".into(),
+            sha256: "a".repeat(64),
+            size_bytes: 7,
+            media_type: media.into(),
+        },
+    };
+    let output = ComputerActionCompleted {
+        work_id: "work".into(),
+        action_request_id: "create".into(),
+        execution_generation: "1".into(),
+        result: ComputerActionResultClass::Verified,
+        facts: vec![],
+        message: None,
+        output: Some(ComputerActionOutput::FileArtifact(artifact.clone())),
+    };
+    let mut messages = crate::result_model_ids::tests::evidence(
+        "create_workbook",
+        "create",
+        json!({"directory_request_id":"directory"}),
+        json!(output),
+    );
+    messages[2].message_id = "workbook".into();
+    messages[2]
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .provenance
+        .source_object_id = Some("device:create".into());
+    let mut create = call(
+        "create_workbook",
+        json!({"directory_request_id":"directory"}),
+    );
+    create.id = "create".into();
+    crate::file_handles::remember_call(&mut session, &create, &create);
+    session.conversation.extend(messages.drain(1..));
+    session
+        .ui_references
+        .observe_file_history(&session.conversation, &session.file_scope)
+        .unwrap();
+    let selection = call("inspect_spreadsheets", json!({"sources":[{"file":"f1"}]}));
+    let freeze = |s: &PersistedAgentSession| {
+        crate::ui_model_ids::resolve_session_call_with_context(&selection, s, NOW, None).unwrap()
+    };
+    let dest = session.conversation[0]
+        .data_envelope
+        .as_ref()
+        .unwrap()
+        .allowed_destinations[0]
+        .clone();
+    let read = |s: &PersistedAgentSession, c: &ToolCall| {
+        crate::provider_preflight::text_file::ResultFileRead::build(s, c, &dest, NOW)
+    };
+    let original = freeze(&session);
+    let mut resumed = session.clone();
+    crate::file_handles::remember_call(&mut resumed, &selection, &original);
+    let mut changed = selection.clone();
+    changed.arguments_json = json!({"sources":[{"file":"f1"},{"file":"f1"}]}).to_string();
+    assert!(
+        crate::ui_model_ids::resolve_session_call_with_context(&changed, &resumed, NOW, None)
+            .is_err()
+    );
+    assert_eq!(
+        read(&session, &original).unwrap().reference(),
+        &artifact.file
+    );
+    assert!(
+        crate::ui_model_ids::resolve_session_call_with_context(
+            &call("delete_text_file", json!({"file":"f1"})),
+            &session,
+            NOW,
+            None
+        )
+        .is_err()
+    );
+    session
+        .conversation
+        .last_mut()
+        .unwrap()
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .retention
+        .expires_at_unix_ms = Some(NOW);
+    resumed
+        .conversation
+        .last_mut()
+        .unwrap()
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .retention
+        .expires_at_unix_ms = Some(NOW);
+    assert!(
+        crate::ui_model_ids::resolve_session_call_with_context(&selection, &resumed, NOW, None)
+            .is_err()
+    );
+    assert!(read(&session, &original).is_err());
+    let listing = freeze(&session);
+    assert_eq!(
+        read(&session, &listing).unwrap().reference().token,
+        "file-report.xlsx"
+    );
+    assert!(
+        crate::file_model_input::expand_handles(
+            "prepare_gmail_draft",
+            &mut json!({"attachment":{"file":"f1"}}),
+            &session,
+            "device",
+            "draft",
+            NOW
+        )
+        .is_err()
+    );
 }

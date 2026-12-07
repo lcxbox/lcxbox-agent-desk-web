@@ -173,19 +173,19 @@ async fn attach(store: &SignalAgentRunEventStore, id: &str, kind: ObjectKind) ->
             jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10),
         ),
     };
-    let operation = if kind == ObjectKind::TerminalOutput {
-        AiAgentObjectContextOperation::AttachTerminalOutput {
+    let operation = match kind {
+        ObjectKind::TerminalOutput => AiAgentObjectContextOperation::AttachTerminalOutput {
             object_ref: reference,
-            display_summary: "selected output".into(),
-        }
-    } else {
-        AiAgentObjectContextOperation::AttachTerminalOutput {
+            display_summary: "Selected terminal output".into(),
+        },
+        ObjectKind::Window => AiAgentObjectContextOperation::AttachWindow {
             object_ref: reference,
-            display_summary: "arbitrary metadata, not a file type".into(),
-        }
+            display_summary: "Selected window".into(),
+        },
+        _ => panic!("expected terminal output or window"),
     };
     sessions(store)
-        .seed_read_context(&UpdateObjectContext {
+        .update_object_context(&UpdateObjectContext {
             run_id: "run".into(),
             actor_id: "1".into(),
             device_id: "device".into(),
@@ -245,14 +245,14 @@ fn input(id: &str, mut objects: Vec<ContextAttachment>) -> AppendUserFollowupPar
         surface: AgentSessionSurface::AiAgent,
         policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
         current_scope: AgentScope {
-            granted: vec![Capability::FileContentRead],
+            granted: vec![Capability::TerminalOutputRead],
             expires_at: None,
             policy_name: None,
         },
         read_context: Some(ReadContextSelection {
             external_issues: Vec::new(),
             external_issue_sources: Vec::new(),
-            tool_names: vec!["read_text_file".into()],
+            tool_names: vec!["read_terminal_output".into()],
             expires_at: None,
             object_attachments: objects,
             live_targets: Vec::new(),
@@ -293,7 +293,7 @@ async fn original_input_survives_reopen_and_later_unselected_context_without_ren
         dir.path().join("input.db").display()
     );
     let store = setup(&url).await;
-    let chosen = attach(&store, "first", ObjectKind::File).await;
+    let chosen = attach(&store, "first", ObjectKind::TerminalOutput).await;
     let params = input("message", vec![chosen.clone()]);
     let first = store.append_user_followup(&params).await.unwrap();
     let saved = session_row(&store).await;
@@ -301,7 +301,7 @@ async fn original_input_survives_reopen_and_later_unselected_context_without_ren
     assert!(!retry.newly_appended);
     assert_eq!(retry.input_revision, first.input_revision);
     assert_eq!(session_row(&store).await, saved);
-    let later = attach(&store, "later", ObjectKind::File).await;
+    let later = attach(&store, "later", ObjectKind::TerminalOutput).await;
     assert_eq!(
         store
             .original_read_context(subject(), first.input_revision)
@@ -375,7 +375,7 @@ async fn original_input_survives_reopen_and_later_unselected_context_without_ren
 #[tokio::test]
 async fn replay_checks_full_message_subject_and_selection_without_any_writes() {
     let store = setup("sqlite::memory:").await;
-    let object = attach(&store, "original", ObjectKind::File).await;
+    let object = attach(&store, "original", ObjectKind::TerminalOutput).await;
     let params = input("message", vec![object]);
     store.append_user_followup(&params).await.unwrap();
     let saved = session_row(&store).await;
@@ -423,7 +423,7 @@ async fn replay_checks_full_message_subject_and_selection_without_any_writes() {
 #[tokio::test]
 async fn withdrawal_between_selection_and_append_and_event_failure_roll_back() {
     let store = setup("sqlite::memory:").await;
-    let object = attach(&store, "first", ObjectKind::File).await;
+    let object = attach(&store, "first", ObjectKind::TerminalOutput).await;
     let params = input("message", vec![object.clone()]);
     detach(&store, &object).await;
     let saved = session_row(&store).await;
@@ -442,7 +442,7 @@ async fn withdrawal_between_selection_and_append_and_event_failure_roll_back() {
 #[tokio::test]
 async fn stale_prepared_turn_and_changed_input_cannot_claim_or_read_the_new_requirement() {
     let store = setup("sqlite::memory:").await;
-    let object = attach(&store, "first", ObjectKind::File).await;
+    let object = attach(&store, "first", ObjectKind::TerminalOutput).await;
     let first = input("message", vec![object]);
     let receipt = store.append_user_followup(&first).await.unwrap();
     let next = store
@@ -494,7 +494,7 @@ async fn stale_prepared_turn_and_changed_input_cannot_claim_or_read_the_new_requ
 async fn original_context_schema_and_columns_cannot_be_downgraded_or_relabelled() {
     for mutation in 0..5 {
         let store = setup("sqlite::memory:").await;
-        let object = attach(&store, "first", ObjectKind::File).await;
+        let object = attach(&store, "first", ObjectKind::TerminalOutput).await;
         let params = input("message", vec![object]);
         let receipt = store.append_user_followup(&params).await.unwrap();
         let mut update = agent_run_event::Entity::update_many()
@@ -524,88 +524,74 @@ async fn original_context_schema_and_columns_cannot_be_downgraded_or_relabelled(
 }
 
 #[tokio::test]
-async fn shared_object_binding_clamps_all_file_reads_and_rejects_expired_or_changed_destinations() {
+async fn selected_terminal_read_clamps_bytes_and_rejects_expired_or_changed_destinations() {
     let store = setup("sqlite::memory:").await;
-    let mut object = attach(&store, "first", ObjectKind::File).await;
+    let mut object = attach(&store, "first", ObjectKind::TerminalOutput).await;
     object.bounds.max_bytes = 4096;
     object.bounds.max_objects = 1;
-    for name in [
-        "inspect_files",
-        "read_text_file",
-        "inspect_spreadsheets",
-        "preview_spreadsheet_merge",
-        "inspect_numbers_file",
-        "inspect_pages_file",
-        "inspect_keynote_file",
-    ] {
-        let selection = ReadContextSelection {
-            external_issues: Vec::new(),
-            external_issue_sources: Vec::new(),
-            tool_names: vec![name.into()],
-            expires_at: None,
-            object_attachments: vec![object.clone()],
-            live_targets: Vec::new(),
-        };
-        let call = ToolCall {
-            id: "call".into(),
-            name: name.into(),
-            arguments_json: if name == "preview_spreadsheet_merge" {
-                r#"{"columns":[{"output_header":"A","source_headers":["A"]}]}"#.into()
-            } else {
-                "{}".into()
-            },
-        };
-        let (_, mut operation) =
-            desk_diagnose_core::read_tools::build_read_operation(&call).unwrap();
-        let destination = destination();
-        let binding = ObjectReadBinding {
-            device_id: &object.device_id,
-            original: &selection,
-            destination: &destination,
-            now_unix_ms: jiff::Timestamp::now().as_millisecond() as u64,
-        };
-        binding.bind(&call, &mut operation).unwrap();
-        let json = serde_json::to_string(&operation).unwrap();
-        assert!(json.contains("4096"), "{name}: {json}");
-        assert!(json.contains("ref-first"));
-        assert!(!json.contains("server_resolved"));
-        let mut changed_destination = destination.clone();
-        if let DestinationIdentity::Model { connection_id, .. } = &mut changed_destination {
-            *connection_id = "another-gateway".into();
-        }
-        let changed = ObjectReadBinding {
-            destination: &changed_destination,
-            ..binding
-        };
-        assert!(changed.bind(&call, &mut operation).is_err());
-        let oversized = desk_diagnose_core::seam::ToolRunOutput {
-            format: desk_diagnose_core::seam::ToolOutputFormat::Text,
-            content: "x".repeat(4097),
-            image_data_url: None,
-            document_preview: None,
-        };
-        assert!(
-            binding
-                .label(&call, &oversized, object.envelope.clone())
-                .is_err()
-        );
-        let image = desk_diagnose_core::seam::ToolRunOutput {
-            format: desk_diagnose_core::seam::ToolOutputFormat::Text,
-            content: "".into(),
-            image_data_url: Some("data:image/png;base64,synthetic".into()),
-            document_preview: None,
-        };
-        assert!(
-            binding
-                .label(&call, &image, object.envelope.clone())
-                .is_err()
-        );
-        let expired = ObjectReadBinding {
-            now_unix_ms: object.expires_at_unix_ms,
-            ..binding
-        };
-        assert!(expired.bind(&call, &mut operation).is_err());
+    let name = "read_terminal_output";
+    let selection = ReadContextSelection {
+        external_issues: Vec::new(),
+        external_issue_sources: Vec::new(),
+        tool_names: vec![name.into()],
+        expires_at: None,
+        object_attachments: vec![object.clone()],
+        live_targets: Vec::new(),
+    };
+    let call = ToolCall {
+        id: "call".into(),
+        name: name.into(),
+        arguments_json: "{}".into(),
+    };
+    let (_, mut operation) = desk_diagnose_core::read_tools::build_read_operation(&call).unwrap();
+    let destination = destination();
+    let binding = ObjectReadBinding {
+        device_id: &object.device_id,
+        original: &selection,
+        destination: &destination,
+        now_unix_ms: jiff::Timestamp::now().as_millisecond() as u64,
+    };
+    binding.bind(&call, &mut operation).unwrap();
+    let json = serde_json::to_string(&operation).unwrap();
+    assert!(json.contains("4096"), "{name}: {json}");
+    assert!(json.contains("ref-first"));
+    assert!(!json.contains("server_resolved"));
+    let mut changed_destination = destination.clone();
+    if let DestinationIdentity::Model { connection_id, .. } = &mut changed_destination {
+        *connection_id = "another-gateway".into();
     }
+    let changed = ObjectReadBinding {
+        destination: &changed_destination,
+        ..binding
+    };
+    assert!(changed.bind(&call, &mut operation).is_err());
+    let oversized = desk_diagnose_core::seam::ToolRunOutput {
+        format: desk_diagnose_core::seam::ToolOutputFormat::Text,
+        content: "x".repeat(4097),
+        image_data_url: None,
+        document_preview: None,
+    };
+    assert!(
+        binding
+            .label(&call, &oversized, object.envelope.clone())
+            .is_err()
+    );
+    let image = desk_diagnose_core::seam::ToolRunOutput {
+        format: desk_diagnose_core::seam::ToolOutputFormat::Text,
+        content: "".into(),
+        image_data_url: Some("data:image/png;base64,synthetic".into()),
+        document_preview: None,
+    };
+    assert!(
+        binding
+            .label(&call, &image, object.envelope.clone())
+            .is_err()
+    );
+    let expired = ObjectReadBinding {
+        now_unix_ms: object.expires_at_unix_ms,
+        ..binding
+    };
+    assert!(expired.bind(&call, &mut operation).is_err());
 }
 
 #[tokio::test]
@@ -613,8 +599,8 @@ async fn terminal_read_binds_only_original_terminal_with_original_byte_limit() {
     let store = setup("sqlite::memory:").await;
     let mut terminal = attach(&store, "terminal", ObjectKind::TerminalOutput).await;
     terminal.bounds.max_bytes = 1024;
-    let file = attach(&store, "file", ObjectKind::File).await;
-    let mut params = input("message", vec![terminal.clone(), file]);
+    let window = attach(&store, "window", ObjectKind::Window).await;
+    let mut params = input("message", vec![terminal.clone(), window]);
     params.read_context.as_mut().unwrap().tool_names = vec!["read_terminal_output".into()];
     let call = ToolCall {
         id: "terminal-read".into(),
@@ -651,7 +637,7 @@ async fn independent_sqlite_pools_preserve_one_original_input_under_competing_re
         directory.path().join("input.db").display()
     );
     let first = setup(&url).await;
-    let object = attach(&first, "object", ObjectKind::File).await;
+    let object = attach(&first, "object", ObjectKind::TerminalOutput).await;
     let second = SignalAgentRunEventStore::new(
         crate::config::test_support::Database::connect(&url)
             .await
@@ -952,7 +938,7 @@ async fn a_subagent_reads_only_the_objects_its_main_agent_sent_and_the_owner_kee
     use desk_agent_data_store::subagent_store;
     use sea_orm::{ActiveModelTrait, Set};
     let store = setup("sqlite::memory:").await;
-    let chosen = attach(&store, "first", ObjectKind::File).await;
+    let chosen = attach(&store, "first", ObjectKind::TerminalOutput).await;
     let params = input("message", vec![chosen.clone()]);
     store.append_user_followup(&params).await.unwrap();
     let selection = params.read_context.clone().unwrap();

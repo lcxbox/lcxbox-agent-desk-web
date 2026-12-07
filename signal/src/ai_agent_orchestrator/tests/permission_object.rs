@@ -154,7 +154,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
     let read_name = if live {
         "inspect_live_document"
     } else {
-        "inspect_files"
+        "read_terminal_output"
     };
     let capability = registry.capability_for_tool(read_name).unwrap();
     let mut replies = vec![
@@ -352,13 +352,13 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                     capability: if live {
                         Capability::DocumentLiveInspect
                     } else {
-                        Capability::FileMetadataRead
+                        Capability::TerminalOutputRead
                     },
                     adapter: ComputerUseAdapterRef {
                         kind: if live {
                             ComputerUseAdapterKind::IworkPages
                         } else {
-                            ComputerUseAdapterKind::FileSystem
+                            ComputerUseAdapterKind::Terminal
                         },
                         version: if live {
                             desk_diagnose_core::ai_agent::IWORK_ADAPTER_VERSION
@@ -406,9 +406,9 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
         .await;
     }
     let reference = ObjectRef {
-        token: "original-file".into(),
+        token: "original-terminal".into(),
         snapshot_id: "worker".into(),
-        object_kind: ObjectKind::File,
+        object_kind: ObjectKind::TerminalOutput,
         expires_at: (now
             + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(
                 5,
@@ -456,7 +456,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
             AiAgentAsk {
                 client_timezone: "UTC".into(),
                 temporary_conversation: None,
-                question: "Inspect only my selected file".into(),
+                question: "Read only my selected terminal output".into(),
                 client_message_id: "original-user".into(),
                 conversation_id: Some(client_id.into()),
                 selected_attachment_ids: if live {
@@ -494,7 +494,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
     };
     // A later attachment is not part of the input awaiting this decision.
     let later_reference = ObjectRef {
-        token: "later-unselected-file".into(),
+        token: "later-unselected-terminal".into(),
         ..reference.clone()
     };
     apply_object_context_update(
@@ -1177,7 +1177,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
             assert!(read.batch_file.is_none());
         } else {
             let ReadContextInput {
-                kind: ContextKind::FileMetadataInspect(read),
+                kind: ContextKind::TerminalOutputInspect(read),
             } = &request.envelope.operation.input
             else {
                 panic!("wrong read")
@@ -1203,21 +1203,21 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                     },
                 )
             } else {
-                desk_agent_protocol::ReadContextOutput::FileMetadataInspect(
-                    FileMetadataInspectOutput {
-                        snapshot_id: "worker".into(),
-                        entries: vec![FileMetadataProjection {
-                            object_ref: reference.clone(),
-                            display_name: "synthetic-original-marker".into(),
-                            is_directory: false,
-                            byte_len: Some(16),
-                            modified_at: None,
-                        }],
-                        directory_entries: vec![],
+                desk_agent_protocol::ReadContextOutput::TerminalOutputInspect(
+                    TerminalOutputInspectOutput {
+                        entries: vec![
+                            desk_agent_protocol::computer_use::TerminalOutputProjection {
+                                snapshot_id: reference.snapshot_id.clone(),
+                                display_summary: "selected output".into(),
+                                content: "synthetic-original-marker".into(),
+                                redaction_count: 0,
+                                recent_tail: true,
+                                source_truncated: false,
+                                read_truncated: false,
+                                truncated: false,
+                            },
+                        ],
                         truncated: false,
-                        pagination_id: None,
-                        pagination_consistency: None,
-                        next_cursor: None,
                     },
                 )
             })),
@@ -1373,7 +1373,6 @@ fn permission_scanner_fits_production_thread_stack() {
         .unwrap();
 }
 
-// Seed pre-existing internal read metadata; no file attachment wire operation.
 async fn apply_object_context_update(
     db: DatabaseConnection,
     actor_user_id: i32,
@@ -1392,7 +1391,7 @@ async fn apply_object_context_update(
             Some(update.conversation_id.clone()),
             AgentSessionSurface::AiAgent,
         )
-        .seed_read_context(&crate::agent_session_store::UpdateObjectContext {
+        .update_object_context(&crate::agent_session_store::UpdateObjectContext {
             run_id: run,
             actor_id: actor,
             device_id: device,
@@ -1401,4 +1400,5 @@ async fn apply_object_context_update(
             created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
         })
         .await
+        .map(|_| ())
 }

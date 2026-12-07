@@ -1034,7 +1034,7 @@ pub trait ToolSeam {
     /// internal proposal tool; no file read or mutation grant is created.
     async fn resolve_directory_candidate(
         &self,
-        _path: &str,
+        _candidate: &desk_agent_protocol::computer_use::FileDirectoryResolveParams,
     ) -> Result<desk_agent_protocol::computer_use::FileDirectoryResolveOutput, AgentError> {
         Err(crate::directory_tools::unavailable())
     }
@@ -1042,7 +1042,7 @@ pub trait ToolSeam {
         &self,
         _session: &PersistedAgentSession,
         _target_ref: &str,
-        _path: &str,
+        _candidate: &desk_agent_protocol::computer_use::FileDirectoryResolveParams,
     ) -> Result<
         (
             String,
