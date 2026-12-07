@@ -1,5 +1,6 @@
 mod context_boundaries;
 mod data_input_errors;
+mod directory_privacy;
 mod goal_continuation;
 mod grant_exposure;
 mod schedule_review;

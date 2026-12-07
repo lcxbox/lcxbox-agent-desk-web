@@ -7313,7 +7313,9 @@ export const deskErrorCodeEnum = {
     AUTO_START_ERROR: 10006,
     WINDOWS_ERROR: 100001,
     LINUX_ERROR: 200001,
-    MAC_ERROR: 300001
+    MAC_ERROR: 300001,
+    MAC_PRIVACY_PROMPT_PENDING: 300002,
+    MAC_PRIVACY_ACCESS_DENIED: 300003
 } as const;
 
 export type DeskErrorCodeEnumKey = (typeof deskErrorCodeEnum)[keyof typeof deskErrorCodeEnum];

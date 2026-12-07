@@ -1419,7 +1419,10 @@ fn each_request_device_reports_its_command_sandbox_and_identity() {
         ExecSandboxSupport::Unsupported(ExecSandboxUnsupportedReason::KernelUnsupported),
         standard,
     ));
-    let devices = [supported, root, old_kernel];
+    let missing = device("missing-report", vec![]);
+    let mut offline = device("offline", vec![]);
+    offline.online = false;
+    let devices = [supported, root, old_kernel, missing, offline];
     let prompt = catalogue(&session(), &devices, &[], None, true);
     let text = prompt.text();
     assert!(text.contains("command_sandbox reports whether exec_command"));
@@ -1433,6 +1436,9 @@ fn each_request_device_reports_its_command_sandbox_and_identity() {
         .unwrap()
         .unwrap();
     let entries = catalogue["request_devices"].as_array().unwrap();
+    assert!(entries[0].get("capability_report").is_none());
+    assert_eq!(entries[3]["capability_report"], "none_current");
+    assert!(entries[4].get("capability_report").is_none());
     assert_eq!(entries[0]["command_sandbox"], "supported");
     assert_eq!(entries[0]["command_identity"], "standard_user");
     assert_eq!(

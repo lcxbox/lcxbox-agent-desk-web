@@ -888,6 +888,7 @@ pub async fn update_object_context(
                         path,
                     )
                     .await
+                    .map_err(desk_diagnose_core::device_privacy_prompt::owner_error)
                 })
                 .await?;
                 let selection = transaction::owner_selection(&update, subject, resolved)

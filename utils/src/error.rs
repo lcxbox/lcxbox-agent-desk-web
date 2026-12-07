@@ -565,6 +565,8 @@ desk_error_codes! {
     // for mac platform
     /// mac error code
     MAC_ERROR = 300001,
+    MAC_PRIVACY_PROMPT_PENDING = 300002,
+    MAC_PRIVACY_ACCESS_DENIED = 300003,
 }
 
 impl DeskErrorCode {

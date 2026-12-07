@@ -101,12 +101,17 @@ pub(crate) async fn resolve_candidate(
                 true,
             )
         })?;
-        let output = tokio::time::timeout(Duration::from_secs(30), rx)
+        let wait = Duration::from_secs(30);
+        let output = tokio::time::timeout(wait, rx)
             .await
             .map_err(|_| {
                 error(
                     AgentErrorKind::TransportError,
-                    "Application resolution timed out",
+                    desk_diagnose_core::device_privacy_prompt::remote_wait_timeout(
+                        desk_diagnose_core::device_privacy_prompt::Waiter::Device,
+                        "application resolution",
+                        wait,
+                    ),
                     true,
                     true,
                 )

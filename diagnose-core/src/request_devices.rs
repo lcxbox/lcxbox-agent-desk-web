@@ -1139,6 +1139,9 @@ pub(crate) fn catalogue(
         .iter()
         .map(|device| {
             let mut entry = serde_json::json!(device);
+            if device.online && device.native_readiness.is_none() {
+                entry["capability_report"] = serde_json::json!("none_current");
+            }
             if can_request_command && let Some(readiness) = &device.native_readiness {
                 let (sandbox, identity) = command_sandbox_entry(readiness);
                 entry["command_sandbox"] = sandbox;
@@ -1174,7 +1177,7 @@ pub(crate) fn catalogue(
         })
         .collect::<Vec<_>>();
     prompt.push_str(&serde_json::json!({ "request_devices": catalogue }).to_string());
-    prompt.push_str("\nWhen advertised, use read_system_info to check current CPU, memory, and disk capacity. Use the online field for device connectivity and the advertised tools for operations available in this conversation.");
+    prompt.push_str("\nWhen advertised, use read_system_info to check current CPU, memory, and disk capacity. capability_report none_current means the server has no fresh capability report for this online device. Tell the user that tools depending on this report are temporarily unavailable. Use the online field for device connectivity and the advertised tools for operations available in this conversation.");
     if can_request_command {
         prompt.push_str(" command_sandbox reports whether exec_command can run in that device's write sandbox (supported, or unsupported with a reason); command_identity is the account its commands run as.");
         prompt.push_str(" If process-level CPU or disk details require an OS command, call exec_command with target_ref, shell, command and timeout_ms; each command is approved when called. Choose a bounded, non-modifying command for the device's platform. Run cheap diagnostics first and narrow expensive recursive scans to one relevant directory at a time. If a scan times out, use its partial output and narrow the scan before running another command. Do not ask for a separate chat confirmation.");

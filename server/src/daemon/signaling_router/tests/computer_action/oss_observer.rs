@@ -194,3 +194,47 @@ async fn oss_observer_ignores_a_duplicate_error_then_wakes_the_original_waiter_o
     assert!(result.output.is_none() && result.facts.is_empty());
     assert!(original.try_recv().is_err() && competing.try_recv().is_err());
 }
+
+#[actix_web::test]
+async fn directory_privacy_frame_reaches_only_the_registered_oss_waiter() {
+    use desk_agent_protocol::{AgentError, AgentErrorKind};
+    use desk_signal::remote_tool_edge::{SignalRemoteToolObserver, SignalRemoteToolPendingStore};
+    use desk_signal_facade::service::RemoteToolObserver;
+    use desk_utils::error::DeskErrorCode;
+    let device = host("device").await;
+    let pending = std::sync::Arc::new(SignalRemoteToolPendingStore::default());
+    let observer = SignalRemoteToolObserver::new(pending.clone());
+    for (kind, code) in [
+        (
+            AgentErrorKind::Timeout,
+            DeskErrorCode::MAC_PRIVACY_PROMPT_PENDING,
+        ),
+        (
+            AgentErrorKind::PermissionDenied,
+            DeskErrorCode::MAC_PRIVACY_ACCESS_DENIED,
+        ),
+    ] {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(pending.register(id.clone(), device.model.connection_id.clone(), tx));
+        let (socket, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        crate::daemon::signaling_router::send_remote_read_result(
+            &socket,
+            &id,
+            Err(AgentError {
+                kind,
+                error_code: Some(code.code()),
+                message: "untrusted device detail".into(),
+                safe_for_model: true,
+                retryable: true,
+            }),
+        );
+        let frame = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+        observer.on_remote_tool_response(&device, &frame).await;
+        let error: AgentError = rx.await.unwrap().unwrap_err().into();
+        assert_eq!(error.error_code, Some(code.code()));
+        assert!(!error.retryable);
+        let owner = desk_diagnose_core::device_privacy_prompt::owner_error(error);
+        assert!(!owner.message.contains("untrusted device detail"));
+    }
+}
