@@ -106,12 +106,17 @@ pub(crate) async fn render_page(
                 true,
             )
         })?;
-        let output = tokio::time::timeout(Duration::from_secs(30), rx)
+        let wait = Duration::from_secs(30);
+        let output = tokio::time::timeout(wait, rx)
             .await
             .map_err(|_| {
                 error(
                     AgentErrorKind::Timeout,
-                    "Document preview page request timed out",
+                    desk_diagnose_core::device_privacy_prompt::remote_wait_timeout(
+                        desk_diagnose_core::device_privacy_prompt::Waiter::Device,
+                        "document preview page",
+                        wait,
+                    ),
                     true,
                     true,
                 )

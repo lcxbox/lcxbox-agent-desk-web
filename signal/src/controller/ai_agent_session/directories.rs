@@ -102,7 +102,7 @@ pub async fn control_ai_agent_directory(
                     HttpResponse::Ok().json(RestResponse::succeed_with_data(receipt.changed))
                 );
             }
-            let resolved = crate::remote_tool_edge::directory::resolve_candidate(
+            let resolved = match crate::remote_tool_edge::directory::resolve_candidate(
                 &connection_map,
                 &body.connection,
                 &subject.actor_id,
@@ -110,12 +110,10 @@ pub async fn control_ai_agent_directory(
                 path,
             )
             .await
-            .map_err(|_| {
-                DeskSignalError::new_custom_error(
-                    DeskErrorCode::PRECONDITION_FAILED,
-                    "Directory target unavailable or candidate changed",
-                )
-            })?;
+            {
+                Ok(value) => value,
+                Err(error) => return directory_resolution_failure(error),
+            };
             transaction::owner_selection(&update, subject, resolved).map_err(|_| {
                 DeskSignalError::new_custom_error(
                     DeskErrorCode::PRECONDITION_FAILED,
@@ -141,4 +139,55 @@ pub async fn control_ai_agent_directory(
             )
         })?;
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(receipt.changed)))
+}
+
+fn directory_resolution_failure(
+    error: desk_agent_protocol::AgentError,
+) -> Result<HttpResponse, DeskSignalError> {
+    match desk_diagnose_core::device_privacy_prompt::directory_message(error.error_code) {
+        Some(message) => Ok(HttpResponse::Ok().json(RestResponse::failed(
+            DeskErrorCode::PRECONDITION_FAILED,
+            message.owner.into(),
+        ))),
+        None => Err(DeskSignalError::new_custom_error(
+            DeskErrorCode::PRECONDITION_FAILED,
+            "Directory target unavailable or candidate changed",
+        )),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix_web::ResponseError;
+
+    #[actix_web::test]
+    async fn directory_privacy_rest_response_has_the_fixed_owner_message() {
+        for code in [
+            DeskErrorCode::MAC_PRIVACY_PROMPT_PENDING,
+            DeskErrorCode::MAC_PRIVACY_ACCESS_DENIED,
+        ] {
+            let error = desk_agent_protocol::AgentError {
+                kind: desk_agent_protocol::AgentErrorKind::PermissionDenied,
+                message: "device detail".into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: Some(code.code()),
+            };
+            let response =
+                directory_resolution_failure(error).unwrap_or_else(|e| e.error_response());
+            assert_eq!(response.status(), actix_web::http::StatusCode::OK);
+            let bytes = actix_web::body::to_bytes(response.into_body())
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["success"], false);
+            assert_eq!(body["code"], DeskErrorCode::PRECONDITION_FAILED.code());
+            assert_eq!(
+                body["message"],
+                desk_diagnose_core::device_privacy_prompt::directory_message(Some(code.code()))
+                    .unwrap()
+                    .owner
+            );
+        }
+    }
 }

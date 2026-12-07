@@ -26,6 +26,8 @@ pub mod file_reference_store;
 pub(crate) mod input_monitor_control;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_desktop;
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod privacy_wait;
 #[cfg(target_os = "linux")]
 pub use linux_desktop::local_control::{
     InputControlCancellation, InputControlReport, NativeInputControlClient,
@@ -747,9 +749,7 @@ async fn dispatch_read_context(
                     "directory resolution requires a session context",
                 ));
             }
-            let output =
-                run_blocking(move || file_reference_store::resolve_directory(&params.path))
-                    .await??;
+            let output = file_reference_store::resolve_directory_request(params.path).await?;
             Ok(OperationOutput::ReadContext(
                 ReadContextOutput::FileDirectoryResolve(output),
             ))

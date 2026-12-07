@@ -202,10 +202,42 @@ pub fn issue(path: &Path) -> Result<ObjectRef, AgentError> {
     issue_with_lifetime(path, super::PERMISSION_FLOW_TTL_SECONDS, false)
 }
 
-/// Resolve only the candidate directory itself. No children or contents are read.
-pub fn resolve_directory(
-    candidate: &str,
-) -> Result<desk_agent_protocol::computer_use::FileDirectoryResolveOutput, AgentError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirectoryStep {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Opened,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Metadata,
+    Canonicalized,
+    Issue,
+}
+
+type DirectoryOutput = desk_agent_protocol::computer_use::FileDirectoryResolveOutput;
+
+pub(super) async fn resolve_directory_request(
+    candidate: String,
+) -> Result<DirectoryOutput, AgentError> {
+    validate_directory_candidate(&candidate)?;
+    let path = PathBuf::from(candidate);
+    #[cfg(target_os = "macos")]
+    if let Some((root, category)) = super::privacy_wait::protected_root(&path) {
+        return super::privacy_wait::run(&root, category, move |access| {
+            resolve_candidate_path(&path, &|step| {
+                access.checkpoint(step == DirectoryStep::Issue)
+            })
+        })
+        .await;
+    }
+    super::run_blocking(move || resolve_candidate_path(&path, &|_| Ok(()))).await?
+}
+
+#[cfg(test)]
+fn resolve_directory(candidate: &str) -> Result<DirectoryOutput, AgentError> {
+    validate_directory_candidate(candidate)?;
+    resolve_candidate_path(Path::new(candidate), &|_| Ok(()))
+}
+
+fn validate_directory_candidate(candidate: &str) -> Result<(), AgentError> {
     let path = Path::new(candidate);
     if candidate.is_empty()
         || candidate.len() > 4096
@@ -222,7 +254,82 @@ pub fn resolve_directory(
             false,
         ));
     }
-    let selected = open_verified(path)?;
+    Ok(())
+}
+
+fn directory_io_error(
+    path: &Path,
+    cause: std::io::Error,
+    fallback: impl FnOnce(std::io::Error) -> AgentError,
+) -> AgentError {
+    #[cfg(target_os = "macos")]
+    if let Some(error) = super::privacy_wait::denied(path, &cause) {
+        return error;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+    fallback(cause)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn open_directory_candidate(
+    path: &Path,
+    checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<OpenedFile, AgentError> {
+    let opened = unix_open(path, libc::O_DIRECTORY);
+    checkpoint(DirectoryStep::Opened)?;
+    let handle = opened.map_err(|cause| {
+        directory_io_error(path, cause, |cause| {
+            if cause.raw_os_error() == Some(libc::ENOTDIR) {
+                error(
+                    AgentErrorKind::InvalidInput,
+                    "directory candidate is not a directory",
+                    false,
+                )
+            } else {
+                io_error("open selected filesystem object", cause)
+            }
+        })
+    })?;
+    let stat = handle.metadata();
+    checkpoint(DirectoryStep::Metadata)?;
+    let metadata = stat.map_err(|cause| io_error("read selected filesystem metadata", cause))?;
+    let identity = identity_from_metadata(&metadata);
+    Ok(OpenedFile {
+        handle,
+        metadata,
+        identity,
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn open_directory_candidate(
+    path: &Path,
+    _checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<OpenedFile, AgentError> {
+    open_verified(path)
+}
+
+fn resolve_candidate_path(
+    path: &Path,
+    checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<DirectoryOutput, AgentError> {
+    let result = prepare_directory(path, checkpoint);
+    checkpoint(DirectoryStep::Issue)?;
+    let (canonical, canonical_path, reopened) = result?;
+    let directory =
+        issue_opened_with_lifetime(&canonical, reopened, DURABLE_ARTIFACT_REF_TTL_SECS, true)?;
+    Ok(DirectoryOutput {
+        canonical_path,
+        directory,
+    })
+}
+
+fn prepare_directory(
+    path: &Path,
+    checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<(PathBuf, String, OpenedFile), AgentError> {
+    let selected = open_directory_candidate(path, checkpoint)?;
     if !selected.metadata.is_dir() {
         return Err(error(
             AgentErrorKind::InvalidInput,
@@ -230,14 +337,18 @@ pub fn resolve_directory(
             false,
         ));
     }
-    let canonical = std::fs::canonicalize(path).map_err(|_| {
-        error(
-            AgentErrorKind::InvalidInput,
-            "directory candidate cannot be resolved",
-            false,
-        )
+    let canonical = std::fs::canonicalize(path);
+    checkpoint(DirectoryStep::Canonicalized)?;
+    let canonical = canonical.map_err(|cause| {
+        directory_io_error(path, cause, |_| {
+            error(
+                AgentErrorKind::InvalidInput,
+                "directory candidate cannot be resolved",
+                false,
+            )
+        })
     })?;
-    let reopened = open_verified(&canonical)?;
+    let reopened = open_directory_candidate(&canonical, checkpoint)?;
     if !reopened.metadata.is_dir()
         || reopened.identity != selected.identity
         || canonical.parent().is_none()
@@ -259,14 +370,7 @@ pub fn resolve_directory(
             )
         })?
         .to_string();
-    let directory =
-        issue_opened_with_lifetime(&canonical, reopened, DURABLE_ARTIFACT_REF_TTL_SECS, true)?;
-    Ok(
-        desk_agent_protocol::computer_use::FileDirectoryResolveOutput {
-            canonical_path,
-            directory,
-        },
-    )
+    Ok((canonical, canonical_path, reopened))
 }
 
 #[cfg(target_os = "macos")]
@@ -2322,14 +2426,19 @@ fn open_verified_with_access(
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn open_verified(path: &Path) -> Result<OpenedFile, AgentError> {
+fn unix_open(path: &Path, extra_flags: i32) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
 
-    let file = OpenOptions::new()
+    OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | extra_flags)
         .open(path)
-        .map_err(|cause| io_error("open selected filesystem object", cause))?;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_verified(path: &Path) -> Result<OpenedFile, AgentError> {
+    let file =
+        unix_open(path, 0).map_err(|cause| io_error("open selected filesystem object", cause))?;
     let metadata = file
         .metadata()
         .map_err(|cause| io_error("read selected filesystem metadata", cause))?;
@@ -2349,9 +2458,13 @@ fn open_verified_for_read(path: &Path) -> Result<OpenedFile, AgentError> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unix_file_identity(file: &File) -> std::io::Result<FileIdentity> {
-    use std::os::unix::fs::MetadataExt;
+    file.metadata()
+        .map(|metadata| identity_from_metadata(&metadata))
+}
 
-    let metadata = file.metadata()?;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn identity_from_metadata(metadata: &std::fs::Metadata) -> FileIdentity {
+    use std::os::unix::fs::MetadataExt;
     let content_revision = if metadata.is_file() {
         let mut digest = Sha256::new();
         digest.update(metadata.dev().to_le_bytes());
@@ -2363,11 +2476,11 @@ fn unix_file_identity(file: &File) -> std::io::Result<FileIdentity> {
     } else {
         [0; 32]
     };
-    Ok(FileIdentity {
+    FileIdentity {
         primary: metadata.dev(),
         secondary: metadata.ino(),
         content_revision,
-    })
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2520,6 +2633,46 @@ mod tests {
         );
         assert!(reference.expires_at.is_empty());
         assert!(restored.expires_at.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_resolution_rejects_fifo_without_a_writer_and_keeps_late_references_unissued() {
+        use DirectoryStep::*;
+        use std::cell::RefCell;
+        use std::os::unix::ffi::OsStrExt;
+        let _guard = file_store_test_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let fifo = temp.path().join("fifo");
+        let native = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(native.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            resolve_directory(fifo.to_str().unwrap())
+                .unwrap_err()
+                .message,
+            "directory candidate is not a directory"
+        );
+        let before = store().lock().unwrap().objects.len();
+        let expected = [Opened, Metadata, Canonicalized, Opened, Metadata, Issue];
+        for stop in 0..expected.len() {
+            let steps = RefCell::new(Vec::new());
+            let result = resolve_candidate_path(temp.path(), &|step| {
+                let mut seen = steps.borrow_mut();
+                seen.push(step);
+                if seen.len() > stop {
+                    return Err(error(AgentErrorKind::Timeout, "late directory", false));
+                }
+                Ok(())
+            });
+            assert_eq!(result.unwrap_err().kind, AgentErrorKind::Timeout);
+            let access_steps: Vec<_> = steps
+                .into_inner()
+                .into_iter()
+                .filter(|step| *step != Issue)
+                .collect();
+            assert_eq!(access_steps, expected[..(stop + 1).min(5)]);
+            assert_eq!(store().lock().unwrap().objects.len(), before);
+        }
     }
 
     #[cfg(target_os = "macos")]

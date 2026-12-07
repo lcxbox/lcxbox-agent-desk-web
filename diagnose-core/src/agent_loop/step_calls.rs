@@ -1468,7 +1468,13 @@ pub(super) async fn run<M: FnMut() -> String>(
                         Ok(value) => value,
                         Err((error, from_device)) => {
                             let error = if from_device {
-                                crate::model_content::ToolError::host(&error)
+                                crate::device_privacy_prompt::directory_message(error.error_code)
+                                    .map_or_else(
+                                        || crate::model_content::ToolError::host(&error),
+                                        |message| {
+                                            crate::model_content::ToolError::server(message.model)
+                                        },
+                                    )
                             } else {
                                 crate::model_content::ToolError::validation(&error)
                             };

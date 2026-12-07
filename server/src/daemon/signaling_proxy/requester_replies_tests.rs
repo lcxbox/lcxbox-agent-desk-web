@@ -976,6 +976,62 @@ fn read_responses(written: &[String]) -> Vec<RemoteToolResponse> {
         .collect()
 }
 
+#[tokio::test]
+async fn directory_privacy_codes_survive_worker_replies_and_other_read_codes_are_removed() {
+    use desk_agent_protocol::{AgentError, AgentErrorKind};
+    use desk_utils::error::DeskErrorCode;
+    let (mut base, mut worker_rx, _, worker) = host().await;
+    base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
+    base.settings.write().await.ai_agent.enabled = true;
+    let mut upstreams = upstreams(&base).await;
+    for (kind, code, allowed) in [
+        (
+            AgentErrorKind::Timeout,
+            DeskErrorCode::MAC_PRIVACY_PROMPT_PENDING,
+            true,
+        ),
+        (
+            AgentErrorKind::PermissionDenied,
+            DeskErrorCode::MAC_PRIVACY_ACCESS_DENIED,
+            true,
+        ),
+        (
+            AgentErrorKind::HostAtCapacity,
+            DeskErrorCode::MAC_ERROR,
+            false,
+        ),
+    ] {
+        let id = uuid::Uuid::new_v4().to_string();
+        handle_inbound_signaling_text(remote_read_frame(&id), &upstreams[0].ctx, false).await;
+        let dispatch_id = dispatched_read(&mut worker_rx);
+        worker_output(
+            &base,
+            worker,
+            WorkerToService::RemoteReadCompleted(RemoteReadCompletedPayload {
+                request_id: dispatch_id,
+                result: desk_ipc_protocol::message::RemoteReadResult::Error(AgentError {
+                    kind,
+                    error_code: Some(code.code()),
+                    message: "device text".into(),
+                    safe_for_model: true,
+                    retryable: false,
+                }),
+            }),
+        )
+        .await;
+        let frames = read_responses(&upstreams[0].written());
+        let [RemoteToolResponse::Error(response)] = frames.as_slice() else {
+            panic!("expected one error")
+        };
+        assert_eq!(response.request_id, id);
+        assert_eq!(response.error.error_code, allowed.then(|| code.code()));
+        assert_eq!(
+            response.error.retryable,
+            kind == AgentErrorKind::HostAtCapacity
+        );
+    }
+}
+
 /// ServiceDaemon: the session worker reads, and its result streams back to the
 /// upstream that asked.
 #[tokio::test]

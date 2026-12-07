@@ -739,6 +739,29 @@ describe('useAiAgentChat', () => {
         expect(result.current.contextUpdating).toBe(false);
         unmount();
     });
+    it('keeps a directory failure through a valid snapshot until the next directory operation', async () => {
+        let subscriber: SignalingSubscriber | null = null;
+        const fetchSnapshot = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) });
+        vi.stubGlobal('fetch', fetchSnapshot);
+        const sendMessage = vi.fn((_type: number, _data?: unknown, _to?: string) => 'directory-wire');
+        const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'directory-privacy', connected: true,
+            subscribe: handler => { subscriber = handler; return () => undefined; }, sendMessage }));
+        await waitFor(() => expect(result.current.hydrating).toBe(false));
+        const operation = { kind: 'select_directory' as const, path: '/Users/example/Documents', purpose: 'test', expected_revision: 0 };
+        act(() => { expect(result.current.updateDirectory(operation, 'timeout')).toBe(true); });
+        const request = sendMessage.mock.calls.at(-1)?.[1] as { conversation_id: string; client_request_id: string };
+        const message = 'macOS may be waiting for a permission dialog on the device screen.';
+        fetchSnapshot.mockResolvedValue({ ok: true, json: async () => ({ data: { ...snapshotFields,
+            sessionId: 'directory-privacy-session', seq: 1, active: false,
+            messages: [{ id: 'reply', role: 'assistant', text: 'Earlier assistant reply' }] } }) });
+        await act(async () => subscriber?.({ request_id: 'directory-wire', signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_OBJECT_CONTEXT_UPDATED,
+            signaling_data: { ...request, changed: false, error: message } }));
+        await waitFor(() => expect(result.current.messages.some(m => m.text === 'Earlier assistant reply')).toBe(true));
+        expect(result.current.error).toBe(message);
+        act(() => { expect(result.current.updateDirectory(operation, 'timeout')).toBe(true); });
+        expect(result.current.error).toBeNull();
+        unmount();
+    });
     it('restores a pending directory proposal as permission required, not a missing-answer error', async () => {
         localStorage.setItem('ai-agent-conversation:pending-directory', 'saved-conversation');
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {

@@ -363,7 +363,7 @@ pub fn capability_name_index_prompt(
         "unavailable_now": unavailable_now,
     });
     let prompt = format!(
-        "This server-authored capability index contains names only. Advertised definitions are not execution authority; advertised_state describes current eligibility. Callable tools, authorized ones first, are provided automatically while the definition byte budget lasts. Use {LOAD_CAPABILITY_DETAILS_TOOL_NAME} with exact names only when you need missing parameter details or a callable tool whose definition was not provided. Calling a tool without a matching grant waits for the owner's approval and then runs. Loading grants no authority and cannot change readiness.\n<capability_index>{}</capability_index>",
+        "This server-authored capability index contains names only. Advertised definitions are not execution authority; advertised_state describes current eligibility. unavailable_now and capability_not_ready describe temporary availability, not a device without those tools. Callable tools, authorized ones first, are provided automatically while the definition byte budget lasts. Use {LOAD_CAPABILITY_DETAILS_TOOL_NAME} with exact names only when you need missing parameter details or a callable tool whose definition was not provided. Calling a tool without a matching grant waits for the owner's approval and then runs. Loading grants no authority and cannot change readiness.\n<capability_index>{}</capability_index>",
         serde_json::to_string(&index).expect("name index is serializable")
     );
     if prompt.len() > MAX_CAPABILITY_INDEX_BYTES {

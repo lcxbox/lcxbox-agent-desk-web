@@ -508,6 +508,7 @@ export function useAiAgentChat({
     const [partial, setPartial] = useState('');
     const [status, setStatus] = useState('idle');
     const [error, setError] = useState<string | null>(null);
+    const [directoryError, setDirectoryError] = useState<string | null>(null);
     const pendingDelivery = useRef<{
         id: string; question: string; conversation: string; requestId: string;
         payload: Record<string, unknown>; sentAt: number;
@@ -1253,6 +1254,7 @@ export function useAiAgentChat({
         setHistoryRestoreFailed(false);
         setAttachments([]);
         setFileScope({ revision: 0, directories: [] });
+        setDirectoryError(null);
         directorySelectors.current = null;
         setVisualEvidence([]);
         setContextUsage(null);
@@ -1363,6 +1365,7 @@ export function useAiAgentChat({
             setHistoryRestoreFailed(false);
             setAttachments([]);
             setFileScope({ revision: 0, directories: [] });
+            setDirectoryError(null);
             directorySelectors.current = null;
             setVisualEvidence([]);
             setDocumentPreviews([]);
@@ -1460,6 +1463,7 @@ export function useAiAgentChat({
             && message.request_id === contextRequest.current
         ) {
             const ack = message.signaling_data as { error?: string | null; conversation_id?: string; client_request_id?: string };
+            const isDirectoryAck = directorySelectors.current !== null;
             if (directorySelectors.current && (
                 message.signaling_type !== SIGNALING_TYPE_CODE_AI_AGENT_OBJECT_CONTEXT_UPDATED
                 || ack?.conversation_id !== directorySelectors.current.conversationId
@@ -1470,7 +1474,10 @@ export function useAiAgentChat({
             contextTimer.current = null;
             contextRequest.current = null;
             setContextUpdating(false);
-            if (ack.error) setError(ack.error);
+            if (ack.error) {
+                if (isDirectoryAck) setDirectoryError(ack.error);
+                else setError(ack.error);
+            }
             const initializingApproval = approvalContextRequest.current === message.request_id;
             if (initializingApproval) approvalContextRequest.current = null;
             if (conversationId.current) {
@@ -1787,6 +1794,7 @@ export function useAiAgentChat({
         const currentConversationId = ensureConversation();
         const clientRequestId = v4();
         directorySelectors.current = { conversationId: currentConversationId, clientRequestId };
+        setDirectoryError(null);
         setContextUpdating(true);
         setError(null);
         contextRequest.current = sendMessage(SIGNALING_TYPE_CODE_UPDATE_AI_AGENT_OBJECT_CONTEXT, {
@@ -1797,7 +1805,7 @@ export function useAiAgentChat({
             contextTimer.current = null;
             contextRequest.current = null;
             setContextUpdating(false);
-            setError(timeoutMessage);
+            setDirectoryError(timeoutMessage);
             if (conversationId.current) void loadSnapshot(conversationId.current);
         }, 35_000);
         return true;
@@ -2343,6 +2351,7 @@ export function useAiAgentChat({
         setHistoryRestoreFailed(false);
         setAttachments([]);
         setFileScope({ revision: 0, directories: [] });
+        setDirectoryError(null);
         directorySelectors.current = null;
         setVisualEvidence([]);
         setDocumentPreviews([]);
@@ -2484,7 +2493,7 @@ export function useAiAgentChat({
         draft,
         partial,
         status,
-        error: historyRestoreFailed ? 'history_restore_failed' : error,
+        error: historyRestoreFailed ? 'history_restore_failed' : error ?? directoryError,
         historyRestoreFailed,
         attachments,
         fileScope,

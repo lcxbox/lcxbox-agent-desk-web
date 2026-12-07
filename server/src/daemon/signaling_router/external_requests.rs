@@ -59,6 +59,7 @@ pub(super) async fn handle_remote_tool_request_inbound(
         &request_id,
         AgentErrorKind::SessionUnavailable,
         "the session worker running this read exited",
+        None,
     );
     let routes = ctx.worker_mgr.reply_routes();
     let dispatch_id = match routes.register(
@@ -152,7 +153,17 @@ pub(crate) fn send_remote_read_result(
                 send_remote_tool_response(connection, &RemoteToolResponse::Chunk(chunk));
             }
         }
-        Err(error) => send_remote_tool_error(connection, request_id, error.kind, &error.message),
+        Err(error) => {
+            let code = error.error_code.filter(|code| {
+                desk_diagnose_core::device_privacy_prompt::directory_message(Some(*code)).is_some()
+            });
+            let _ = connection.send(remote_tool_error_text(
+                request_id,
+                error.kind,
+                &error.message,
+                code,
+            ));
+        }
     }
 }
 
@@ -184,10 +195,15 @@ pub(super) fn send_remote_tool_error(
     kind: AgentErrorKind,
     reason: &str,
 ) {
-    let _ = connection.send(remote_tool_error_text(request_id, kind, reason));
+    let _ = connection.send(remote_tool_error_text(request_id, kind, reason, None));
 }
 
-fn remote_tool_error_text(request_id: &str, kind: AgentErrorKind, reason: &str) -> String {
+fn remote_tool_error_text(
+    request_id: &str,
+    kind: AgentErrorKind,
+    reason: &str,
+    error_code: Option<i32>,
+) -> String {
     use desk_agent_protocol::remote_tool::{RemoteToolResponse, RemoteToolResponseError};
     remote_tool_response_text(&RemoteToolResponse::Error(RemoteToolResponseError {
         request_id: request_id.to_string(),
@@ -197,7 +213,7 @@ fn remote_tool_error_text(request_id: &str, kind: AgentErrorKind, reason: &str) 
             // A full host is transient: the same read can be asked again.
             retryable: kind == AgentErrorKind::HostAtCapacity,
             safe_for_model: true,
-            error_code: None,
+            error_code,
         },
     }))
 }
@@ -220,7 +236,12 @@ pub(super) fn refuse_remote_tool_request(
                     connection,
                 )
             }) {
-                ctx.reply_to_requester(remote_tool_error_text(&request.request_id, kind, reason));
+                ctx.reply_to_requester(remote_tool_error_text(
+                    &request.request_id,
+                    kind,
+                    reason,
+                    None,
+                ));
             }
         }
         Err(e) => log::warn!("[router] dropping malformed RemoteToolRequest: {e}"),

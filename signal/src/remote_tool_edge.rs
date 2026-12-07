@@ -6754,6 +6754,9 @@ impl SignalAiAgentTools {
                 false,
             )
         })?;
+        let operation = desk_diagnose_core::device_privacy_prompt::read_operation(
+            &envelope.operation.input.kind,
+        );
         let request = RemoteToolRequest {
             request_id: request_id.clone(),
             tool_call_id: call.id.clone(),
@@ -6846,7 +6849,11 @@ impl SignalAiAgentTools {
                 self.pending.cancel(&request_id);
                 return Err(error(
                     AgentErrorKind::Timeout,
-                    "timed out waiting for the remote observation",
+                    desk_diagnose_core::device_privacy_prompt::remote_wait_timeout(
+                        desk_diagnose_core::device_privacy_prompt::Waiter::Device,
+                        operation,
+                        self.timeout,
+                    ),
                     true,
                     true,
                 )
