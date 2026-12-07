@@ -454,11 +454,7 @@ impl AudioCapture for MacScreencaptureKitAudioCapture {
         drop(inner);
 
         let block_align = self.format.map(|f| f.block_align as usize).unwrap_or(0);
-        let num_frames = if block_align == 0 {
-            0
-        } else {
-            vec.len() / block_align
-        };
+        let num_frames = vec.len().checked_div(block_align).unwrap_or(0);
 
         Ok(Box::new(MacScreencaptureKitAudioBuffer {
             buffer: vec,

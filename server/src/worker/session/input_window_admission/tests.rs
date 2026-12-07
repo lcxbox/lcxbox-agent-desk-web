@@ -122,9 +122,8 @@ fn admit_and_preflight(
         .finish(plan)
         .expect("the plan was parked")
         .and_then(|()| admit_unexpired(plan, jiff::Timestamp::now()))
-        .and_then(|()| {
+        .map(|()| {
             preflights.fetch_add(1, Ordering::SeqCst);
-            Ok(())
         })
 }
 

@@ -135,6 +135,42 @@ fn deliver(link: Option<&Link>, text: String) {
 }
 
 #[cfg(test)]
+pub(crate) struct TestUpstream {
+    _registration: Registration,
+    pub sender: UnboundedSender<String>,
+    receiver: tokio::sync::mpsc::UnboundedReceiver<String>,
+}
+
+#[cfg(test)]
+impl TestUpstream {
+    pub(crate) fn new(upstreams: &Arc<Upstreams>, identity: &str) -> Self {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let registration = upstreams.register(identity.into(), false, sender.clone());
+        Self {
+            _registration: registration,
+            sender,
+            receiver,
+        }
+    }
+}
+
+#[cfg(test)]
+impl std::ops::Deref for TestUpstream {
+    type Target = tokio::sync::mpsc::UnboundedReceiver<String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.receiver
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for TestUpstream {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.receiver
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::sync::mpsc::unbounded_channel;
@@ -193,41 +229,5 @@ mod tests {
         upstreams.to_browser("b", "late".into());
         assert!(manager_rx.try_recv().is_err());
         assert!(remote_rx.try_recv().is_err());
-    }
-}
-
-#[cfg(test)]
-pub(crate) struct TestUpstream {
-    _registration: Registration,
-    pub sender: UnboundedSender<String>,
-    receiver: tokio::sync::mpsc::UnboundedReceiver<String>,
-}
-
-#[cfg(test)]
-impl TestUpstream {
-    pub(crate) fn new(upstreams: &Arc<Upstreams>, identity: &str) -> Self {
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        let registration = upstreams.register(identity.into(), false, sender.clone());
-        Self {
-            _registration: registration,
-            sender,
-            receiver,
-        }
-    }
-}
-
-#[cfg(test)]
-impl std::ops::Deref for TestUpstream {
-    type Target = tokio::sync::mpsc::UnboundedReceiver<String>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.receiver
-    }
-}
-
-#[cfg(test)]
-impl std::ops::DerefMut for TestUpstream {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.receiver
     }
 }

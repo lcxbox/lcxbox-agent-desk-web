@@ -57,7 +57,7 @@ pub(in crate::daemon) async fn handle_worker_message(
     let requester_route = if let Some((id, kind, error)) =
         resident_output::requester_reply(&worker_message.message)
     {
-        let Some(route) = worker_mgr.reply_routes().from_worker(
+        let Some(route) = worker_mgr.reply_routes().for_worker_reply(
             id,
             kind,
             error,
@@ -1054,7 +1054,6 @@ pub(in crate::daemon) async fn handle_worker_message(
                     },
                 );
             }
-            return;
         }
         WorkerToService::ExecHeartbeat(payload) => {
             send_exec_lifecycle(
@@ -1065,7 +1064,6 @@ pub(in crate::daemon) async fn handle_worker_message(
                     running_ms: payload.running_ms,
                 },
             );
-            return;
         }
         WorkerToService::ExecPtyOpened(opened) => {
             let generation = opened.execution_generation.clone();

@@ -293,7 +293,7 @@ fn a_central_read_answer_needs_its_route_and_worker() {
     let from = |key: &WorkerKey, incarnation: WorkerIncarnation| {
         let (id, kind, error) = requester_reply(&answer).unwrap();
         reply_routes
-            .from_worker(id, kind, error, Some(key), incarnation)
+            .for_worker_reply(id, kind, error, Some(key), incarnation)
             .is_some()
     };
     // Not yet handed to a worker.
