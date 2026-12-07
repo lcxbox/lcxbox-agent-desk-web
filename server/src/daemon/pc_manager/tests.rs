@@ -1510,6 +1510,13 @@ async fn write_video_frame_audio_kind_uses_audio_track_slot() {
     write_video_frame(&registry, frame).await;
 }
 
+fn browser_upstream(browser: &str) -> (Arc<Upstreams>, crate::daemon::upstreams::TestUpstream) {
+    let routes = Arc::new(Upstreams::default());
+    let socket = crate::daemon::upstreams::TestUpstream::new(&routes, "test-center");
+    assert!(routes.claim(browser, "test-center"));
+    (routes, socket)
+}
+
 /// `handle_request_remote` with a populated capabilities snapshot
 /// uses the worker's reported codecs in the RemoteAccessInitialized response. This is
 /// the path the daemon takes once the worker has sent its first
@@ -1517,7 +1524,7 @@ async fn write_video_frame_audio_kind_uses_audio_track_slot() {
 #[tokio::test]
 async fn handle_request_remote_uses_worker_capabilities_when_present() {
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-init");
     let s = settings_with_startup(StartupMode::ServiceDaemon);
     let worker_mgr = request_test_worker_mgr(&s, &registry);
     let caps = MediaCapabilities {
@@ -1572,7 +1579,7 @@ async fn handle_request_remote_uses_worker_capabilities_when_present() {
     let text = outbound_rx
         .recv()
         .await
-        .expect("init reply must be broadcast");
+        .expect("init reply must reach the browser");
     let reply: SignalingModel = serde_json::from_str(&text).expect("Init JSON must round-trip");
     assert_eq!(reply.signaling_type, SignalingType::RemoteAccessInitialized);
     let init: RemoteAccessInitializedData = reply
@@ -1592,7 +1599,7 @@ async fn handle_request_remote_uses_worker_capabilities_when_present() {
 #[tokio::test]
 async fn handle_request_remote_fails_closed_when_no_capabilities() {
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-init-2");
     let s = settings_with_startup(StartupMode::ServiceDaemon);
     let worker_mgr = request_test_worker_mgr(&s, &registry);
     let model = SignalingModel::new(
@@ -1646,7 +1653,7 @@ async fn handle_request_remote_stamps_ceiling_and_grant_onto_signaling_state() {
     use desk_ipc_protocol::message::ServiceToWorker;
 
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-grant-1");
     let s = settings_with_startup(StartupMode::ServiceDaemon);
     // Stand up a worker manager with a fake active worker so the daemon has a
     // destination for the ceiling registration (grants are fail-closed without
@@ -1701,7 +1708,7 @@ async fn handle_request_remote_stamps_ceiling_and_grant_onto_signaling_state() {
     .await
     .expect("handle ok");
 
-    // Drain the RemoteAccessInitialized response so the broadcast channel does not lag.
+    // Drain RemoteAccessInitialized before checking later browser notifications.
     let _ = outbound_rx.recv().await.expect("init reply");
 
     // The worker received the ceiling registration for this connection.
@@ -1750,7 +1757,7 @@ async fn handle_request_remote_stamps_ceiling_and_grant_onto_signaling_state() {
 #[tokio::test]
 async fn handle_request_remote_grant_fails_closed_without_worker() {
     let registry = PcRegistry::new();
-    let (outbound_tx, _outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, _outbound_rx) = browser_upstream("conn-grant-2");
     let s = settings_with_startup(StartupMode::ServiceDaemon);
     let model = SignalingModel::new(
         "req-grant-2",
@@ -1813,7 +1820,7 @@ async fn handle_request_remote_grant_fails_closed_without_worker() {
 #[tokio::test]
 async fn handle_request_remote_preserves_x264_h264_distinction_in_encoder_list() {
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-init-3");
     let s = settings_with_startup(StartupMode::ServiceDaemon);
     let worker_mgr = request_test_worker_mgr(&s, &registry);
     let caps = MediaCapabilities {
@@ -1891,67 +1898,69 @@ async fn handle_request_remote_preserves_x264_h264_distinction_in_encoder_list()
 /// signature was: file-management (DC-only) connected, but the
 /// remote-desktop page consistently failed ICE.
 #[tokio::test]
-async fn local_ice_candidate_forwarder_publishes_ice_candidate_to_outbound() {
+async fn local_ice_candidates_follow_reconnect_and_stop_after_browser_removal() {
+    use crate::daemon::upstreams::TestUpstream;
     use std::time::Duration;
     use tokio::time::timeout;
 
-    let settings = Settings::default();
-    let pc = Arc::new(
-        build_peer_connection(vec![], &settings, FrameStatsSink::spawn("test".into()))
+    for removed in [false, true] {
+        let (routes, mut old) = browser_upstream("conn-trickle");
+        let mut other = TestUpstream::new(&routes, "remote");
+        let mut manager = TestUpstream::new(&routes, "manager");
+        let pc = Arc::new(
+            build_peer_connection(
+                vec![],
+                &Settings::default(),
+                FrameStatsSink::spawn("test".into()),
+            )
             .await
             .expect("build pc"),
-    );
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(32);
-    register_local_ice_candidate_forwarder(
-        Arc::clone(&pc),
-        outbound_tx,
-        "conn-trickle".to_string(),
-        "epoch-trickle".to_string(),
-    );
-
-    // Trigger ICE gathering: any local SDP with at least one
-    // m-section starts the gatherer. A DataChannel is the
-    // cheapest such trigger (no transceiver bookkeeping).
-    let _dc = pc
-        .create_data_channel("trickle-test", None)
-        .await
-        .expect("create dc");
-    let offer = pc.create_offer(None).await.expect("create offer");
-    pc.set_local_description(offer)
-        .await
-        .expect("set local desc starts gathering");
-
-    let mut ice_candidate_count = 0usize;
-    let deadline = Duration::from_secs(5);
-    while let Ok(Ok(text)) = timeout(deadline, outbound_rx.recv()).await {
-        let m: SignalingModel =
-            serde_json::from_str(&text).expect("outbound text must be a SignalingModel");
-        if m.signaling_type != SignalingType::IceCandidate {
-            continue;
+        );
+        register_local_ice_candidate_forwarder(
+            Arc::clone(&pc),
+            Arc::clone(&routes),
+            "conn-trickle".into(),
+            "epoch-trickle".into(),
+        );
+        let mut current = TestUpstream::new(&routes, "test-center");
+        if removed {
+            assert!(routes.end("conn-trickle", "test-center"));
+            assert!(!routes.claim("conn-trickle", "remote"));
         }
-        assert_eq!(
-            m.to_connection_id.as_deref(),
-            Some("conn-trickle"),
-            "IceCandidate must target the originating browser connection"
-        );
-        let wrapped: desk_signal_facade::model::remote_session::IceCandidatePayload = m
-            .get_data()
-            .expect("IceCandidate payload must carry its connection epoch");
-        assert_eq!(wrapped.connection_epoch, "epoch-trickle");
+
+        // A data channel adds the SDP media section needed to start ICE gathering.
+        pc.create_data_channel("trickle-test", None).await.unwrap();
+        let mut done = pc.gathering_complete_promise().await;
+        let offer = pc.create_offer(None).await.unwrap();
+        pc.set_local_description(offer).await.unwrap();
+        timeout(Duration::from_secs(5), done.recv())
+            .await
+            .expect("ICE gathering completed");
         assert!(
-            !wrapped.candidate.candidate.is_empty(),
-            "forwarded candidate string must be non-empty"
+            pc.local_description()
+                .await
+                .unwrap()
+                .sdp
+                .contains("a=candidate:")
         );
-        ice_candidate_count += 1;
-        // Stop after the first one to keep the test fast;
-        // counting the rest only adds flakiness.
-        break;
+
+        let mut saw_candidate = false;
+        while let Ok(text) = current.try_recv() {
+            let frame: SignalingModel = serde_json::from_str(&text).unwrap();
+            assert_eq!(frame.signaling_type, SignalingType::IceCandidate);
+            assert_eq!(frame.to_connection_id.as_deref(), Some("conn-trickle"));
+            let payload: desk_signal_facade::model::remote_session::IceCandidatePayload =
+                frame.get_data().unwrap();
+            assert_eq!(payload.connection_epoch, "epoch-trickle");
+            assert!(!payload.candidate.candidate.is_empty());
+            saw_candidate = true;
+        }
+        assert_eq!(saw_candidate, !removed);
+        for socket in [&mut old, &mut other, &mut manager] {
+            assert!(socket.try_recv().is_err());
+        }
+        pc.close().await.unwrap();
     }
-    assert!(
-        ice_candidate_count >= 1,
-        "register_local_ice_candidate_forwarder must publish at least one IceCandidate \
-             after set_local_description triggers gathering; got {ice_candidate_count}"
-    );
 }
 
 /// Regression: `handle_request_remote` must wire the on_ice_candidate
@@ -1966,7 +1975,7 @@ async fn handle_request_remote_registers_ice_candidate_forwarder() {
     use tokio::time::timeout;
 
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(32);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-init-ice");
     let s = settings_with_startup(StartupMode::ServiceDaemon);
     let worker_mgr = request_test_worker_mgr(&s, &registry);
     let capabilities = MediaCapabilities::default();
@@ -2028,7 +2037,7 @@ async fn handle_request_remote_registers_ice_candidate_forwarder() {
 
     let mut got_canid = false;
     let deadline = Duration::from_secs(5);
-    while let Ok(Ok(text)) = timeout(deadline, outbound_rx.recv()).await {
+    while let Ok(Some(text)) = timeout(deadline, outbound_rx.recv()).await {
         let m: SignalingModel = serde_json::from_str(&text).unwrap();
         if m.signaling_type == SignalingType::IceCandidate {
             assert_eq!(m.to_connection_id.as_deref(), Some("conn-init-ice"));
@@ -4391,7 +4400,7 @@ async fn tearing_down_a_connection_denies_its_pending_approval() {
 #[tokio::test]
 async fn handle_require_control_auto_allows_and_emits_accept() {
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-rc");
     let (settings, policy) = settings_with_security(Some(true), Some(true));
     let hub = Arc::new(HostControlHub::new_local());
 
@@ -4436,7 +4445,7 @@ async fn handle_require_control_auto_allows_and_emits_accept() {
 #[tokio::test]
 async fn handle_require_control_auto_denies_and_emits_deny() {
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-deny");
     let (settings, policy) = settings_with_security(Some(false), None);
     let hub = Arc::new(HostControlHub::new_local());
 
@@ -4482,7 +4491,7 @@ async fn handle_require_control_auto_denies_and_emits_deny() {
 #[tokio::test]
 async fn handle_require_control_meets_ceiling_and_denies_when_ceiling_denies() {
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-cap");
     // Host global would allow both control and clipboard...
     let (settings, policy) = settings_with_security(Some(true), Some(true));
     let hub = Arc::new(HostControlHub::new_local());
@@ -4532,7 +4541,7 @@ async fn handle_require_control_meets_ceiling_and_denies_when_ceiling_denies() {
 #[tokio::test]
 async fn handle_release_control_emits_result_and_resets_state() {
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-release");
     let (settings, _policy) = settings_with_security(Some(true), Some(true));
 
     let request_remote = RequestRemoteModel {
@@ -4605,7 +4614,7 @@ async fn handle_release_control_emits_result_and_resets_state() {
 #[tokio::test]
 async fn handle_release_control_does_not_prompt_when_ask_mode() {
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-ask-release");
     // None = "ask the user" — the path that previously triggered the dialog.
     let (settings, _policy) = settings_with_security(None, None);
 
@@ -4663,7 +4672,7 @@ async fn handle_release_control_does_not_prompt_when_ask_mode() {
 #[tokio::test]
 async fn handle_require_control_regrant_short_circuits() {
     let registry = PcRegistry::new();
-    let (outbound_tx, mut outbound_rx) = broadcast::channel::<String>(8);
+    let (outbound_tx, mut outbound_rx) = browser_upstream("conn-regrant");
     // Settings deliberately set to None so a non-short-circuit
     // path would route to the hub — but the short-circuit fires
     // first because state is already accepted. If the
@@ -4715,7 +4724,7 @@ async fn handle_require_control_regrant_short_circuits() {
 #[tokio::test]
 async fn handle_require_control_unknown_connection_errors() {
     let registry = PcRegistry::new();
-    let (outbound_tx, _) = broadcast::channel::<String>(8);
+    let outbound_tx = Arc::new(Upstreams::default());
     let (_settings, policy) = settings_with_security(Some(true), Some(true));
     let hub = Arc::new(HostControlHub::new_local());
 

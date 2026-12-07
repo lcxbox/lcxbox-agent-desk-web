@@ -1,7 +1,6 @@
 //! Central work names no desktop session: with resident workers only the single
 //! Agent-ready session takes it, and a stop request reaches only the worker
 //! still running its action.
-use super::resident_request_routes::ExpectedReply;
 use super::*;
 use crate::daemon::session_target::SessionCandidate;
 use desk_ipc_protocol::message::{
@@ -104,7 +103,12 @@ async fn the_single_ready_session_takes_central_work_and_only_its_worker_answers
     let (connection, _connection_rx) = mpsc::unbounded_channel();
     let dispatch_id = manager
         .reply_routes()
-        .register("central-read", &connection, "lost".into())
+        .register(
+            "central-read",
+            &connection,
+            SignalingType::RemoteToolOutputUpdated,
+            "lost".into(),
+        )
         .unwrap();
 
     manager
@@ -116,8 +120,20 @@ async fn the_single_ready_session_takes_central_work_and_only_its_worker_answers
         Some(ServiceToWorker::InvokeRemoteRead(payload)) if payload.request_id == dispatch_id
     ));
     let routes = manager.reply_routes();
-    assert!(!routes.is_bound_to(&dispatch_id, &key("other"), incarnation));
-    assert!(routes.is_bound_to(&dispatch_id, &only, incarnation));
+    assert!(!routes.is_bound_to(
+        &dispatch_id,
+        Some(&key("other")),
+        incarnation,
+        SignalingType::RemoteToolOutputUpdated,
+        false
+    ));
+    assert!(routes.is_bound_to(
+        &dispatch_id,
+        Some(&only),
+        incarnation,
+        SignalingType::RemoteToolOutputUpdated,
+        false
+    ));
 }
 
 /// A requester-bound dispatch records the resident worker instance it went
@@ -133,7 +149,12 @@ async fn a_resident_dispatch_is_bound_to_the_worker_instance_it_went_to() {
     let (connection, mut connection_rx) = mpsc::unbounded_channel();
     let dispatch_id = manager
         .reply_routes()
-        .register("central-read", &connection, "lost".into())
+        .register(
+            "central-read",
+            &connection,
+            SignalingType::RemoteToolOutputUpdated,
+            "lost".into(),
+        )
         .unwrap();
 
     manager
@@ -164,7 +185,12 @@ async fn a_failed_send_leaves_the_dispatch_unbound() {
     let (connection, mut connection_rx) = mpsc::unbounded_channel();
     let dispatch_id = manager
         .reply_routes()
-        .register("central-read", &connection, "lost".into())
+        .register(
+            "central-read",
+            &connection,
+            SignalingType::RemoteToolOutputUpdated,
+            "lost".into(),
+        )
         .unwrap();
 
     assert!(
@@ -174,7 +200,13 @@ async fn a_failed_send_leaves_the_dispatch_unbound() {
             .is_err()
     );
     let routes = manager.reply_routes();
-    assert!(!routes.is_bound_to(&dispatch_id, &only, incarnation));
+    assert!(!routes.is_bound_to(
+        &dispatch_id,
+        Some(&only),
+        incarnation,
+        SignalingType::RemoteToolOutputUpdated,
+        false
+    ));
     routes.end_worker(Some(&only), incarnation);
     assert!(connection_rx.try_recv().is_err());
     assert!(routes.take(&dispatch_id).is_some());
@@ -209,27 +241,31 @@ async fn a_stop_request_reaches_only_the_worker_still_running_its_action() {
     agent_ready(&manager, &only);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let incarnation = manager.install_resident_for_test(only.clone(), tx).await;
-    let action = ExpectedReply {
-        terminal: SignalingType::ComputerActionCompleted,
-        interim: Some(SignalingType::ComputerActionStarted),
-    };
+    let (connection, _rx) = mpsc::unbounded_channel();
+    let routes = manager.reply_routes();
+    assert!(routes.occupy("gen-1", &connection, "lost".into()));
+    routes.bind_worker("gen-1", Some(&only), incarnation);
+    let stop = routes
+        .register(
+            "stop-1",
+            &connection,
+            SignalingType::ComputerActionStateReported,
+            "unknown".into(),
+        )
+        .unwrap();
     manager
-        .resident_requests
-        .record("gen-1", only.clone(), incarnation, action);
-
-    manager
-        .send_to_central_worker(cancel("stop-1", "gen-1"))
+        .send_to_central_worker(cancel(&stop, "gen-1"))
         .await
         .unwrap();
-    assert!(matches!(
-        rx.recv().await,
-        Some(ServiceToWorker::ComputerActionCancel(payload)) if payload.request_id == "stop-1"
-    ));
-    assert!(manager.resident_requests().admit_reply(
-        "stop-1",
-        &only,
+    assert!(
+        matches!(rx.recv().await, Some(ServiceToWorker::ComputerActionCancel(p)) if p.request_id == stop)
+    );
+    assert!(routes.is_bound_to(
+        &stop,
+        Some(&only),
         incarnation,
-        SignalingType::ComputerActionStateReported
+        SignalingType::ComputerActionStateReported,
+        false
     ));
 
     // A stop request for an action nobody dispatched goes nowhere.
@@ -259,7 +295,14 @@ async fn a_stop_request_reaches_only_the_worker_still_running_its_action() {
 async fn without_resident_workers_the_single_worker_takes_central_work() {
     let (manager, _messages) = test_manager();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    manager.install_active_for_test(tx).await;
+    let incarnation = manager.install_active_for_test(tx).await;
+    let (connection, _rx) = mpsc::unbounded_channel();
+    manager
+        .reply_routes()
+        .occupy("gen-1", &connection, "lost".into());
+    manager
+        .reply_routes()
+        .bind_worker("gen-1", None, incarnation);
     manager
         .send_to_central_worker(read("read-1"))
         .await

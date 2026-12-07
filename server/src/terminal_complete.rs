@@ -8,13 +8,11 @@
 
 use desk_agent_protocol::terminal_complete::TerminalCompleteResult;
 use desk_signal_facade::model::signal::{SignalingModel, SignalingType};
-use tokio::sync::broadcast;
 
 /// Serialize a [`TerminalCompleteResult`] into its notification-style signaling
-/// frame (`response_state = None`) and broadcast it to the asking control end over
-/// the daemon's outbound lane.
+/// frame (`response_state = None`) and deliver it to the requesting control end.
 pub fn send_completion_result(
-    outbound_tx: &broadcast::Sender<String>,
+    send: impl FnOnce(&SignalingModel),
     to_connection_id: Option<String>,
     result: &TerminalCompleteResult,
 ) {
@@ -33,12 +31,7 @@ pub fn send_completion_result(
         Some(data),
         None,
     );
-    match serde_json::to_string(&frame) {
-        Ok(text) => {
-            let _ = outbound_tx.send(text);
-        }
-        Err(e) => log::warn!("[complete] failed to serialise TerminalCompleteResult frame: {e}"),
-    }
+    send(&frame);
 }
 
 #[cfg(test)]
@@ -49,13 +42,17 @@ mod tests {
     /// frame routed to the asking control end — the path a neutralized edge handler
     /// uses to answer the browser.
     #[test]
-    fn send_result_broadcasts_frame_to_control_end() {
-        let (tx, mut rx) = broadcast::channel(8);
+    fn send_result_identifies_the_requesting_control_end() {
+        let (tx, rx) = std::sync::mpsc::channel();
         let result = TerminalCompleteResult::ok("req-1", Vec::new());
-        send_completion_result(&tx, Some("conn-1".into()), &result);
+        send_completion_result(
+            |frame| tx.send(frame.clone()).unwrap(),
+            Some("conn-1".into()),
+            &result,
+        );
 
-        let text = rx.try_recv().expect("a frame was broadcast");
-        let model: SignalingModel = serde_json::from_str(&text).unwrap();
+        let model = rx.try_recv().unwrap();
+        assert_eq!(model.to_connection_id.as_deref(), Some("conn-1"));
         assert_eq!(
             model.signaling_type,
             SignalingType::TerminalCompletionsGenerated

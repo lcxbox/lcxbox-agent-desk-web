@@ -32,6 +32,7 @@ pub mod signaling_proxy;
 pub mod signaling_router;
 pub mod support_link_state;
 pub mod tauri_ipc;
+pub mod upstreams;
 pub mod virtual_display;
 pub mod windows_service;
 #[cfg(target_os = "windows")]

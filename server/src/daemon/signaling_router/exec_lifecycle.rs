@@ -36,7 +36,7 @@ pub(super) async fn handle_confirm_exec_inbound(
                 ))
                 .await;
             send_exec_preview(
-                &ctx.outbound_tx,
+                ctx,
                 &request_id,
                 to,
                 non_executable_preview(
@@ -70,7 +70,7 @@ pub(super) async fn handle_confirm_exec_inbound(
             ))
             .await;
         send_exec_preview(
-            &ctx.outbound_tx,
+            ctx,
             &request_id,
             to,
             non_executable_preview(
@@ -108,7 +108,7 @@ pub(super) async fn handle_confirm_exec_inbound(
             ))
             .await;
         send_exec_preview(
-            &ctx.outbound_tx,
+            ctx,
             &request_id,
             to,
             non_executable_preview(
@@ -156,7 +156,7 @@ pub(super) async fn handle_confirm_exec_inbound(
             ))
             .await;
         send_exec_preview(
-            &ctx.outbound_tx,
+            ctx,
             &request_id,
             to,
             non_executable_preview(
@@ -217,7 +217,7 @@ pub(super) async fn handle_confirm_exec_inbound(
             ))
             .await;
         send_exec_preview(
-            &ctx.outbound_tx,
+            ctx,
             &request_id,
             to,
             non_executable_preview(
@@ -254,7 +254,7 @@ pub(super) async fn handle_confirm_exec_inbound(
             ))
             .await;
         send_exec_preview(
-            &ctx.outbound_tx,
+            ctx,
             &request_id,
             to,
             non_executable_preview(
@@ -282,7 +282,7 @@ pub(super) async fn handle_confirm_exec_inbound(
                 ))
                 .await;
             send_exec_preview(
-                &ctx.outbound_tx,
+                ctx,
                 &request_id,
                 to,
                 non_executable_preview(
@@ -366,7 +366,7 @@ pub(super) async fn handle_confirm_exec_inbound(
             blocked_reason: None,
             snapshot: None,
         };
-        send_exec_preview(&ctx.outbound_tx, &request_id, to, preview);
+        send_exec_preview(ctx, &request_id, to, preview);
         return Ok(());
     }
 
@@ -383,7 +383,7 @@ pub(super) async fn handle_confirm_exec_inbound(
         ))
         .await;
     send_exec_preview(
-        &ctx.outbound_tx,
+        ctx,
         &request_id,
         to,
         non_executable_preview(
@@ -491,7 +491,7 @@ pub(super) async fn handle_exec_control_inbound(
     };
 
     send_notification(
-        &ctx.outbound_tx,
+        ctx,
         &request_id,
         SignalingType::ExecutionStateReported,
         to,
@@ -503,8 +503,8 @@ pub(super) async fn handle_exec_control_inbound(
 
 /// Answer a `ReadOutput`: the ledger's state plus, while the execution still
 /// holds its slot on this host, the redacted tail from the worker running it.
-/// Every answer goes back on the asking connection only, never on the
-/// broadcast to all upstreams, and never carries the stored result.
+/// The answer follows the asking browser or the original central connection.
+/// Only the requested tail is returned, even if the command has since finished.
 async fn read_exec_output(
     ctx: &RouterContext,
     request_id: &str,
@@ -566,18 +566,7 @@ async fn read_exec_output(
         serde_json::to_value(&reply).ok(),
         None,
     );
-    let Some(connection_tx) = ctx.connection_tx.as_ref() else {
-        log::warn!(
-            "[router] an output read arrived outside a connection (request_id={request_id})"
-        );
-        return;
-    };
-    match serde_json::to_string(&frame) {
-        Ok(text) => {
-            let _ = connection_tx.send(text);
-        }
-        Err(e) => log::warn!("[router] failed to serialise an output read: {e}"),
-    }
+    ctx.reply(&frame);
 }
 
 pub(super) async fn handle_resolve_exec_inbound(
@@ -647,7 +636,7 @@ pub(super) async fn handle_resolve_exec_inbound(
                         );
                     }
                     send_execution_completed(
-                        &ctx.outbound_tx,
+                        ctx,
                         &request_id,
                         to,
                         ExecResultPayload {
@@ -702,7 +691,7 @@ pub(super) async fn handle_resolve_exec_inbound(
                     )
                     .await;
                 send_execution_completed(
-                    &ctx.outbound_tx,
+                    ctx,
                     &request_id,
                     to,
                     ExecResultPayload {
@@ -805,7 +794,7 @@ pub(super) async fn dispatch_exec_plan(
     let pty_capabilities = current_exec_pty_capabilities(&ctx.settings).await;
     if let Some(reason) = pty_dispatch_refusal(&plan, pty_capabilities) {
         send_execution_completed(
-            &ctx.outbound_tx,
+            ctx,
             request_id,
             to_connection_id,
             ExecResultPayload {
@@ -835,7 +824,7 @@ pub(super) async fn dispatch_exec_plan(
                 ))
             });
             send_execution_completed(
-                &ctx.outbound_tx,
+                ctx,
                 request_id,
                 to_connection_id,
                 ExecResultPayload {
@@ -849,7 +838,7 @@ pub(super) async fn dispatch_exec_plan(
             // Deliberately not an error that reads as "did not run": the change may
             // already have happened, and saying otherwise would invite a retry of it.
             send_execution_completed(
-                &ctx.outbound_tx,
+                ctx,
                 request_id,
                 to_connection_id,
                 ExecResultPayload {
@@ -866,7 +855,7 @@ pub(super) async fn dispatch_exec_plan(
         }
         ExecAdmission::Refused(reason) => {
             send_execution_completed(
-                &ctx.outbound_tx,
+                ctx,
                 request_id,
                 to_connection_id,
                 ExecResultPayload {
@@ -883,7 +872,7 @@ pub(super) async fn dispatch_exec_plan(
         }
         ExecAdmission::AtCapacity(reason) => {
             send_execution_completed(
-                &ctx.outbound_tx,
+                ctx,
                 request_id,
                 to_connection_id,
                 ExecResultPayload {
@@ -920,7 +909,7 @@ pub(super) async fn dispatch_exec_plan(
                 log::error!("[exec-ledger] could not record unavailable original worker: {error}");
             }
             send_execution_completed(
-                &ctx.outbound_tx,
+                ctx,
                 request_id,
                 to_connection_id,
                 ExecResultPayload {
@@ -1024,7 +1013,7 @@ pub(super) async fn dispatch_exec_plan(
             );
         }
         send_execution_completed(
-            &ctx.outbound_tx,
+            ctx,
             request_id,
             to_connection_id,
             ExecResultPayload {
@@ -1045,7 +1034,7 @@ pub(super) async fn dispatch_exec_plan(
 /// PEP rejections (synthesized here) and for the worker's completed result
 /// (relayed by the signaling proxy).
 pub(crate) fn send_edge_execution_completed(
-    outbound_tx: &broadcast::Sender<String>,
+    connection: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
     request_id: &str,
     disposition: EdgeExecDisposition,
 ) {
@@ -1053,14 +1042,16 @@ pub(crate) fn send_edge_execution_completed(
         request_id: request_id.to_string(),
         disposition,
     };
-    send_notification(
-        outbound_tx,
-        request_id,
-        SignalingType::EdgeExecutionCompleted,
-        None,
-        &payload,
-        "EdgeExecResult",
-    );
+    if let Some(connection) = connection
+        && let Some(text) = crate::daemon::signaling_proxy::typed_signaling_text(
+            request_id,
+            SignalingType::EdgeExecutionCompleted,
+            None,
+            &payload,
+        )
+    {
+        let _ = connection.send(text);
+    }
 }
 
 /// Whether the sealed plan's own render matches the [`ExecPlanDraft`] a validator

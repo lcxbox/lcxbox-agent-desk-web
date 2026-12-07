@@ -71,20 +71,3 @@ pub(super) fn select_remote_access_central_link(
         RemoteAccessCentralLink::None
     }
 }
-
-pub(super) async fn receive_remote_access_command(
-    rx: &mut Option<broadcast::Receiver<String>>,
-) -> Option<String> {
-    let Some(rx) = rx else {
-        return std::future::pending::<Option<String>>().await;
-    };
-    loop {
-        match rx.recv().await {
-            Ok(command) => return Some(command),
-            Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                warn!("[remote-access] skipped {skipped} stale peer eviction commands");
-            }
-            Err(broadcast::error::RecvError::Closed) => return None,
-        }
-    }
-}

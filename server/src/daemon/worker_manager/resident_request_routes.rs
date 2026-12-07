@@ -1,17 +1,12 @@
-//! Connection-less central requests sent to a resident session worker. Only the
-//! worker a request went to may answer it; resident workers of other sessions
-//! run as other users and must not stand in for each other. A Computer Action's
-//! record also tells a later stop request which worker runs it.
+//! Correlates physical display restores with the resident worker that received them.
 use super::{ServiceToWorker, WorkerIncarnation, WorkerKey};
 use desk_signal_facade::model::signal::SignalingType;
 use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
-/// Far longer than a terminal-list request takes, and than a Computer Action is
-/// expected to run; an unanswered route only waits this long. Recovery and read
-/// requests are admitted by their reply route instead
-/// (`crate::daemon::reply_routes`).
+/// An abandoned display restore is forgotten after this deadline.
 const ROUTE_TTL: Duration = Duration::from_secs(600);
 /// Bound on remembered routes. A full table evicts its oldest route rather than
 /// refusing new requests.
@@ -24,25 +19,7 @@ struct Route {
     deadline: Instant,
 }
 
-/// The replies a request may receive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ExpectedReply {
-    /// The final reply, which consumes the route. Also the type a worker uses
-    /// for its error reply.
-    pub(crate) terminal: SignalingType,
-    /// An earlier reply that may precede the final one, admitted without
-    /// consuming the route.
-    pub(crate) interim: Option<SignalingType>,
-}
-
-impl ExpectedReply {
-    const fn single(terminal: SignalingType) -> Self {
-        Self {
-            terminal,
-            interim: None,
-        }
-    }
-}
+pub(crate) use crate::daemon::reply_routes::ExpectedReply;
 
 #[derive(Default)]
 pub(crate) struct ResidentRequestRoutes {
@@ -53,38 +30,14 @@ pub(crate) struct ResidentRequestRoutes {
 /// browser connection. Requests with a connection are admitted by that
 /// connection's session binding instead.
 pub(super) fn central_reply_route(message: &ServiceToWorker) -> Option<(&str, ExpectedReply)> {
-    let single = |request_id, terminal| Some((request_id, ExpectedReply::single(terminal)));
     match message {
-        ServiceToWorker::ListTerminalCommands(payload) if payload.connection_id.is_none() => {
-            single(
-                payload.request_id.as_str(),
-                SignalingType::TerminalCommandsListed,
-            )
-        }
-        // The physical-mode restore after the last connection left acts for no
-        // connection: the one that left may have been bound to another
-        // session's worker than the one restoring the mode.
+        // The last browser may belong to a different worker than the display restore.
         ServiceToWorker::SetPhysicalDisplayMode(payload) if payload.connection_id.is_empty() => {
-            single(
+            Some((
                 payload.request_id.as_str(),
-                SignalingType::DisplaySettingsChanged,
-            )
+                ExpectedReply::single(SignalingType::DisplaySettingsChanged),
+            ))
         }
-        // A stop request is answered under its own id.
-        ServiceToWorker::ComputerActionCancel(payload) if payload.connection_id.is_none() => {
-            single(
-                payload.request_id.as_str(),
-                SignalingType::ComputerActionStateReported,
-            )
-        }
-        // The id is the execution generation; a stop request finds it by that.
-        ServiceToWorker::ComputerActionPlan(payload) if payload.connection_id.is_none() => Some((
-            payload.request_id.as_str(),
-            ExpectedReply {
-                terminal: SignalingType::ComputerActionCompleted,
-                interim: Some(SignalingType::ComputerActionStarted),
-            },
-        )),
         _ => None,
     }
 }
@@ -163,23 +116,6 @@ impl ResidentRequestRoutes {
         }
     }
 
-    /// The worker still running the Computer Action with this execution
-    /// generation, for a stop request that must reach only that worker. Other
-    /// kinds of routes are never returned.
-    pub(super) fn dispatched_action_worker(
-        &self,
-        generation: &str,
-    ) -> Option<(WorkerKey, WorkerIncarnation)> {
-        let routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
-        routes
-            .get(generation)
-            .filter(|route| {
-                route.expected.terminal == SignalingType::ComputerActionCompleted
-                    && route.deadline > Instant::now()
-            })
-            .map(|route| (route.key.clone(), route.incarnation))
-    }
-
     #[cfg(test)]
     fn len(&self) -> usize {
         self.routes.lock().unwrap().len()
@@ -207,7 +143,7 @@ impl ExpectedReply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desk_ipc_protocol::message::{DesktopTarget, ListTerminalCommandsPayload, SessionKey};
+    use desk_ipc_protocol::message::{DesktopTarget, SessionKey};
 
     fn key(session: &str) -> WorkerKey {
         WorkerKey {
@@ -350,102 +286,6 @@ mod tests {
             incarnation,
             SignalingType::TerminalCommandsListed
         ));
-    }
-
-    #[test]
-    fn an_action_admits_its_start_and_finishes_with_its_completion() {
-        let routes = ResidentRequestRoutes::default();
-        let incarnation = WorkerIncarnation(3);
-        let action = ExpectedReply {
-            terminal: SignalingType::ComputerActionCompleted,
-            interim: Some(SignalingType::ComputerActionStarted),
-        };
-        routes.record("gen-1", key("a"), incarnation, action);
-        assert_eq!(
-            routes.dispatched_action_worker("gen-1"),
-            Some((key("a"), incarnation))
-        );
-        // The start does not finish the action, and only its worker may send it.
-        for _ in 0..2 {
-            assert!(routes.admit_reply(
-                "gen-1",
-                &key("a"),
-                incarnation,
-                SignalingType::ComputerActionStarted
-            ));
-        }
-        assert!(!routes.admit_reply(
-            "gen-1",
-            &key("b"),
-            incarnation,
-            SignalingType::ComputerActionStarted
-        ));
-        assert!(!routes.admit_reply(
-            "gen-1",
-            &key("a"),
-            incarnation,
-            SignalingType::ComputerActionStateReported
-        ));
-        assert!(routes.admit_reply(
-            "gen-1",
-            &key("a"),
-            incarnation,
-            SignalingType::ComputerActionCompleted
-        ));
-        // Finished: nothing more is admitted and a stop request finds no worker.
-        assert!(!routes.admit_reply(
-            "gen-1",
-            &key("a"),
-            incarnation,
-            SignalingType::ComputerActionStarted
-        ));
-        assert_eq!(routes.dispatched_action_worker("gen-1"), None);
-    }
-
-    #[test]
-    fn only_a_running_action_locates_a_worker_for_a_stop_request() {
-        let routes = ResidentRequestRoutes::default();
-        let incarnation = WorkerIncarnation(1);
-        routes.record(
-            "read-1",
-            key("a"),
-            incarnation,
-            ExpectedReply::single(SignalingType::RemoteToolOutputUpdated),
-        );
-        assert_eq!(routes.dispatched_action_worker("read-1"), None);
-        assert_eq!(routes.dispatched_action_worker("unknown"), None);
-        let past = Instant::now() - ROUTE_TTL - Duration::from_secs(1);
-        routes.record_at(
-            "gen-old",
-            key("a"),
-            incarnation,
-            ExpectedReply {
-                terminal: SignalingType::ComputerActionCompleted,
-                interim: Some(SignalingType::ComputerActionStarted),
-            },
-            past,
-        );
-        assert_eq!(routes.dispatched_action_worker("gen-old"), None);
-    }
-
-    #[test]
-    fn only_connection_less_recovery_and_terminal_lists_need_a_route() {
-        let central = ServiceToWorker::ListTerminalCommands(ListTerminalCommandsPayload {
-            request_id: "t1".into(),
-            connection_id: None,
-        });
-        assert_eq!(
-            central_reply_route(&central),
-            Some((
-                "t1",
-                ExpectedReply::single(SignalingType::TerminalCommandsListed)
-            ))
-        );
-        let browser = ServiceToWorker::ListTerminalCommands(ListTerminalCommandsPayload {
-            request_id: "t2".into(),
-            connection_id: Some("conn".into()),
-        });
-        assert_eq!(central_reply_route(&browser), None);
     }
 
     #[test]

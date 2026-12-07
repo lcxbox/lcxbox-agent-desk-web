@@ -6,6 +6,53 @@ use desk_agent_protocol::exec::{
     ApprovalDecision, ApprovalId, ExecEffect, ExecRequestId, ExecResultPayload,
 };
 
+/// A PTY that finishes before the scheduler polls its heartbeat task still
+/// delivers Accepted followed by its final result to the requesting socket.
+#[tokio::test]
+async fn short_root_pty_reports_accepted_before_its_final_result() {
+    use crate::daemon::signaling_proxy::{EdgeExecRoute, take_edge_exec_correlation};
+    use desk_agent_protocol::exec_lifecycle::{ExecLifecycleEvent, ExecLifecyclePayload};
+
+    let (ctx, mut requester) = make_ctx_with_rx().await;
+    let mut other = TestUpstream::new(&ctx.upstreams, "other-center");
+    ctx.edge_exec_pending.lock().unwrap().insert(
+        "pty".into(),
+        EdgeExecRoute {
+            worker: None,
+            connection: requester.sender.clone(),
+        },
+    );
+    let (done, closed) = tokio::sync::watch::channel(false);
+    start_root_pty_progress(&ctx, "pty", "unit".into(), closed);
+    done.send_replace(true);
+    let route = take_edge_exec_correlation(&ctx.edge_exec_pending, "pty").unwrap();
+    send_edge_execution_completed(
+        Some(&route.connection),
+        "pty",
+        EdgeExecDisposition::Executed {
+            outcome: AgentOutcome::Err(agent_error(
+                AgentErrorKind::Internal,
+                "short PTY ended",
+                false,
+                true,
+            )),
+        },
+    );
+    let progress = read_response(&mut requester);
+    assert_eq!(
+        progress.signaling_type,
+        SignalingType::ExecutionProgressUpdated
+    );
+    assert_eq!(
+        progress.get_data::<ExecLifecyclePayload>().unwrap().event,
+        ExecLifecycleEvent::Accepted {
+            containment_identity: Some("unit".into())
+        }
+    );
+    assert_eq!(read_edge_result(&mut requester).request_id, "pty");
+    assert!(other.try_recv().is_err());
+}
+
 /// A mutating operator exact-argv template that maps to `High` risk.
 pub(super) fn operator_template() -> SyncedCommandTemplate {
     SyncedCommandTemplate {
@@ -70,7 +117,7 @@ pub(super) fn agentic_exec_model_for_session(
     )
 }
 
-pub(super) fn read_edge_result(rx: &mut broadcast::Receiver<String>) -> EdgeExecResultPayload {
+pub(super) fn read_edge_result(rx: &mut TestUpstream) -> EdgeExecResultPayload {
     read_response(rx)
         .get_data::<EdgeExecResultPayload>()
         .expect("EdgeExecResultPayload")
@@ -356,12 +403,12 @@ pub(super) async fn edge_exec_valid_plan_dispatches_to_worker_and_marks_in_fligh
         }
         other => panic!("expected ExecPlan IPC, got {other:?}"),
     }
-    assert!(ctx.edge_exec_pending.lock().unwrap().contains("a1"));
+    assert!(ctx.edge_exec_pending.lock().unwrap().contains_key("a1"));
 }
 
 #[tokio::test]
 pub(super) async fn edge_exec_uses_the_only_ready_agent_session() {
-    let (mut ctx, _rx) = exec_enabled_ctx(true).await;
+    let (mut ctx, mut requester) = exec_enabled_ctx(true).await;
     // ServiceDaemon keeps direct browser ConfirmExec disabled, while trusted-
     // central EdgeExec may use its registered resident session workers.
     ctx.exec_supported = false;
@@ -395,14 +442,13 @@ pub(super) async fn edge_exec_uses_the_only_ready_agent_session() {
             agent_ready: true,
         });
     let (worker_tx, mut worker_rx) = tokio::sync::mpsc::unbounded_channel();
-    ctx.worker_mgr
-        .install_resident_for_test(
-            desk_ipc_protocol::message::WorkerKey {
-                session,
-                desktop: desk_ipc_protocol::message::DesktopTarget::LinuxSession,
-            },
-            worker_tx,
-        )
+    let worker_key = desk_ipc_protocol::message::WorkerKey {
+        session,
+        desktop: desk_ipc_protocol::message::DesktopTarget::LinuxSession,
+    };
+    let incarnation = ctx
+        .worker_mgr
+        .install_resident_for_test(worker_key.clone(), worker_tx)
         .await;
     let plan = operator_plan(&template, "agent-single");
 
@@ -419,7 +465,102 @@ pub(super) async fn edge_exec_uses_the_only_ready_agent_session() {
         ctx.edge_exec_pending
             .lock()
             .unwrap()
-            .contains("agent-single")
+            .contains_key("agent-single")
+    );
+
+    use crate::daemon::signaling_proxy::{WorkerOutputState, handle_worker_message};
+    use crate::daemon::worker_manager::WorkerMessage;
+    use desk_ipc_protocol::message::{
+        ExecHeartbeatPayload, ExecResultIpcPayload, ExecSpawnReport, ExecSpawnReportPayload,
+        WorkerToService,
+    };
+    let audit = super::exec_lifecycle::RecordingAuditSink::default();
+    ctx.audit = Arc::new(audit.clone());
+    let mut bystander = TestUpstream::new(&ctx.upstreams, "other-center");
+    let mut state = WorkerOutputState::default();
+    let carriers = crate::daemon::exec_pty_carrier::ExecPtyCarrierRegistry::new();
+    let generation = "agent-single";
+    // A later admission reclaims the foreground slot while its result is in transit.
+    ctx.exec_capacity.expire_foreground_for_test(generation);
+    ctx.exec_capacity
+        .try_admit(
+            "next",
+            desk_agent_protocol::exec::ExecRunMode::Foreground,
+            1,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+    assert!(ctx.exec_capacity.binding(generation).is_none());
+    for message in [
+        WorkerToService::ExecSpawnReport(ExecSpawnReportPayload {
+            request_id: generation.into(),
+            connection_id: None,
+            report: ExecSpawnReport::Started {
+                containment_identity: None,
+            },
+        }),
+        WorkerToService::ExecHeartbeat(ExecHeartbeatPayload {
+            request_id: generation.into(),
+            connection_id: None,
+            running_ms: 7,
+        }),
+        WorkerToService::ExecutionCompleted(ExecResultIpcPayload {
+            request_id: generation.into(),
+            connection_id: None,
+            audit_source_request_id: Some(generation.into()),
+            result: ExecResultPayload {
+                exec_request_id: plan.exec_request_id.clone(),
+                outcome: AgentOutcome::Err(agent_error(
+                    AgentErrorKind::Internal,
+                    "marked worker result",
+                    false,
+                    true,
+                )),
+            },
+        }),
+    ] {
+        handle_worker_message(
+            &ctx,
+            &carriers,
+            &mut state,
+            WorkerMessage {
+                incarnation,
+                worker_key: Some(worker_key.clone()),
+                message,
+            },
+        )
+        .await;
+    }
+    for expected in [
+        SignalingType::ExecutionProgressUpdated,
+        SignalingType::ExecutionProgressUpdated,
+        SignalingType::EdgeExecutionCompleted,
+    ] {
+        let frame = read_response(&mut requester);
+        assert_eq!(frame.signaling_type, expected);
+        assert_eq!(frame.request_id, generation);
+        if expected == SignalingType::EdgeExecutionCompleted {
+            assert!(
+                matches!(frame.get_data::<EdgeExecResultPayload>().unwrap().disposition,
+                EdgeExecDisposition::Executed { outcome: AgentOutcome::Err(error) } if error.message == "marked worker result")
+            );
+        }
+    }
+    assert_eq!(
+        audit.event_types(),
+        [desk_agent_protocol::audit::AuditEventType::CommandCompleted.as_str()]
+    );
+    assert!(requester.try_recv().is_err());
+    assert!(bystander.try_recv().is_err());
+    assert!(ctx.edge_exec_pending.lock().unwrap().is_empty());
+    assert_eq!(
+        ctx.exec_ledger
+            .get(generation)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        crate::daemon::exec_ledger::State::Terminal.as_str()
     );
 }
 
@@ -484,7 +625,8 @@ pub(super) async fn edge_exec_multiple_agent_sessions_reject_before_ledger_claim
 
 #[tokio::test]
 pub(super) async fn agentic_exec_inherits_the_users_frozen_connection_target() {
-    let (mut ctx, _rx) = exec_enabled_ctx(true).await;
+    let (mut ctx, mut requester) = exec_enabled_ctx(true).await;
+    ctx.file_recovery_authority = Some("test-center".into());
     ctx.inbound_authz = Some(authz_block(
         vec![Capability::ShellExecConfirmed],
         vec![],
@@ -526,6 +668,8 @@ pub(super) async fn agentic_exec_inherits_the_users_frozen_connection_target() {
         }
         receivers.push(worker_rx);
     }
+
+    assert!(ctx.upstreams.claim("controller-selected", "test-center"));
     ctx.worker_mgr
         .bind_connection_target("controller-selected", &selected_session.unwrap())
         .unwrap();
@@ -545,6 +689,36 @@ pub(super) async fn agentic_exec_inherits_the_users_frozen_connection_target() {
         Ok(ServiceToWorker::ExecPlan(ExecPlanPayload { request_id, .. }))
             if request_id == "agent-bound"
     ));
+
+    let _foreign_link = TestUpstream::new(&ctx.upstreams, "other-center");
+    assert!(ctx.upstreams.claim("foreign-anchor", "other-center"));
+    for (generation, anchor) in [
+        ("foreign", "foreign-anchor"),
+        ("ended", "controller-selected"),
+    ] {
+        if generation == "ended" {
+            assert!(ctx.upstreams.end(anchor, "test-center"));
+        }
+        let plan = agentic_plan_from_input(&input, &[], generation);
+        handle_edge_exec_request_inbound(
+            &ctx,
+            &agentic_exec_model_for_session(generation, &plan, &input, Some(anchor)),
+        )
+        .await
+        .unwrap();
+        if generation == "ended" {
+            assert!(
+                matches!(read_edge_result(&mut requester).disposition, EdgeExecDisposition::RejectedBeforeDispatch { error } if error.kind == AgentErrorKind::SessionUnavailable)
+            );
+        }
+        assert!(requester.try_recv().is_err());
+        assert!(ctx.exec_ledger.get(generation).await.unwrap().is_none());
+        assert!(
+            receivers
+                .iter_mut()
+                .all(|worker| worker.try_recv().is_err())
+        );
+    }
 }
 
 #[tokio::test]
@@ -1546,7 +1720,7 @@ pub(super) async fn edge_exec_retry_of_the_same_task_passes_the_pep() {
             other => panic!("expected ExecPlan IPC, got {other:?}"),
         }
         assert!(
-            ctx.edge_exec_pending.lock().unwrap().contains(frame),
+            ctx.edge_exec_pending.lock().unwrap().contains_key(frame),
             "dispatch {frame} was not marked in flight"
         );
     }
@@ -1687,7 +1861,7 @@ pub(super) async fn agentic_valid_plan_dispatches_plan_only_to_worker() {
         }
         other => panic!("expected ExecPlan IPC, got {other:?}"),
     }
-    assert!(ctx.edge_exec_pending.lock().unwrap().contains("a1"));
+    assert!(ctx.edge_exec_pending.lock().unwrap().contains_key("a1"));
 }
 
 #[test]

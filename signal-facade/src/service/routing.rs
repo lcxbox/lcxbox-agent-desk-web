@@ -80,12 +80,7 @@ pub async fn relay_or_not_found(
     )
 }
 
-/// What to do with an inbound frame that matched no pending request-callback on
-/// this central. The daemon broadcasts every browser-bound frame to *all* of the
-/// host's upstream links (see `signaling_proxy`), so a response can land on a
-/// central that neither issued the originating request (its callback lives on
-/// another upstream) nor holds the target connection — such a copy is simply "not
-/// for this central" and must not surface as an error.
+/// Delivery of a frame with no matching request callback on this central.
 pub enum UnmatchedForward<'a> {
     /// An orphaned response with no deliverable target (a body-less list/manager
     /// response carries no `to_connection_id`). It can never be delivered here —
@@ -101,11 +96,8 @@ pub enum UnmatchedForward<'a> {
     MissingTarget,
 }
 
-/// Classify an unmatched frame (see [`UnmatchedForward`]). A response that cannot
-/// be delivered on this central is always benign (it is a broadcast copy for
-/// another upstream / instance, or its origin browser has gone): with no target it
-/// is dropped, and with an unreachable target the miss is ignored. Only a request
-/// still requires a target and surfaces a miss as an error.
+/// Responses without a target are dropped. A targeted response still attempts
+/// local and relay delivery, tolerating a browser that already disconnected.
 pub fn classify_unmatched_forward(
     model: &SignalingModel,
     ignore_connection_not_found: bool,

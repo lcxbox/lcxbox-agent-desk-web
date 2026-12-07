@@ -304,7 +304,6 @@ pub struct RemoteAccessCoordinator {
     gate: RemoteAccessGate,
     activity: HostActivityRegistry,
     runtime: std::sync::OnceLock<RemoteAccessRuntime>,
-    central_commands: tokio::sync::broadcast::Sender<String>,
 }
 
 #[derive(Clone)]
@@ -327,14 +326,12 @@ impl RemoteAccessCoordinator {
         gate: RemoteAccessGate,
         activity: HostActivityRegistry,
     ) -> Self {
-        let (central_commands, _) = tokio::sync::broadcast::channel(64);
         Self {
             transition: tokio::sync::Mutex::new(()),
             store,
             gate,
             activity,
             runtime: std::sync::OnceLock::new(),
-            central_commands,
         }
     }
 
@@ -690,10 +687,6 @@ impl RemoteAccessCoordinator {
         Ok(())
     }
 
-    pub fn subscribe_central_commands(&self) -> tokio::sync::broadcast::Receiver<String> {
-        self.central_commands.subscribe()
-    }
-
     fn enqueue_peer_eviction(&self, target_connection_id: &str) {
         self.evict_peer(
             target_connection_id,
@@ -702,13 +695,15 @@ impl RemoteAccessCoordinator {
     }
 
     /// Ask the central (the signaling server holding the browser's socket)
-    /// to close this browser peer, telling it why. Best effort: only the
-    /// primary central link forwards it.
+    /// to close this browser peer and tell it why.
     pub fn evict_peer(
         &self,
         target_connection_id: &str,
         reason: desk_signal_facade::model::remote_access::PeerEvictionReason,
     ) {
+        let Some(runtime) = self.runtime.get() else {
+            return;
+        };
         let operation_id = uuid::Uuid::new_v4().to_string();
         let payload = desk_signal_facade::model::remote_access::TerminateRemotePeerData {
             operation_id: operation_id.clone(),
@@ -724,7 +719,10 @@ impl RemoteAccessCoordinator {
             None,
         );
         if let Ok(text) = serde_json::to_string(&frame) {
-            let _ = self.central_commands.send(text);
+            runtime
+                .pc_registry
+                .upstreams
+                .to_browser(target_connection_id, text);
         }
     }
 }
@@ -1146,6 +1144,12 @@ mod tests {
             .record_admission("conn-only", Admission::OwnerFull)
             .await;
 
+        let (local, mut local_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (manager, mut manager_rx) = tokio::sync::mpsc::unbounded_channel();
+        let _local = registry.upstreams.register("local".into(), false, local);
+        let _manager = registry.upstreams.register("manager".into(), true, manager);
+        assert!(registry.upstreams.claim("conn-only", "local"));
+
         let first = coordinator
             .disconnect_connection("conn-only")
             .await
@@ -1153,6 +1157,18 @@ mod tests {
         assert!(!first.already_disconnected);
         assert!(registry.admission("conn-only").await.is_none());
         assert!(registry.is_tombstoned("conn-only").await);
+
+        let frame: desk_signal_facade::model::signal::SignalingModel =
+            serde_json::from_str(&local_rx.try_recv().unwrap()).unwrap();
+        assert_eq!(
+            frame.signaling_type,
+            desk_signal_facade::model::signal::SignalingType::TerminateRemotePeer
+        );
+        let eviction: desk_signal_facade::model::remote_access::TerminateRemotePeerData =
+            frame.get_data().unwrap();
+        assert_eq!(eviction.target_connection_id, "conn-only");
+        assert!(manager_rx.try_recv().is_err());
+        assert!(registry.upstreams.owner_of("conn-only").unwrap().active);
 
         let second = coordinator
             .disconnect_connection("conn-only")

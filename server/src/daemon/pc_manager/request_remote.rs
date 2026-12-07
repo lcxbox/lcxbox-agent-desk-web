@@ -50,7 +50,7 @@ fn resolve_wayland_control_mode_for_admission(
 )]
 pub async fn handle_request_remote(
     registry: &PcRegistry,
-    outbound: &OutboundSink,
+    outbound: &Arc<Upstreams>,
     settings: &Settings,
     user_name: &str,
     has_tauri: bool,

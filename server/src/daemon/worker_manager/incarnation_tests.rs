@@ -1015,3 +1015,28 @@ async fn recycling_the_in_process_worker_announces_it() {
     );
     assert!(retired.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn inprocess_return_and_panic_report_the_exact_worker() {
+    for panics in [false, true] {
+        let (manager, _) = test_manager();
+        let mut notices = manager.take_retired_worker_receiver().unwrap();
+        let incarnation = install_worker(&manager).await;
+        let exit = InprocessExit {
+            manager: manager.clone(),
+            incarnation,
+        };
+        let worker = tokio::spawn(exit.observe(async move {
+            assert!(!panics, "simulated worker panic");
+        }));
+        assert_eq!(worker.await.is_err(), panics);
+        assert_eq!(
+            notices.try_recv().unwrap(),
+            RetiredWorker {
+                worker_key: None,
+                incarnation
+            }
+        );
+        assert!(notices.try_recv().is_err());
+    }
+}

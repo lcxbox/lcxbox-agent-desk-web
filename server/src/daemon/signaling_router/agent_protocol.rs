@@ -130,15 +130,7 @@ pub(super) fn emit_agent_error(ctx: &RouterContext, model: &SignalingModel, erro
         model.from_connection_id.clone(),
         Some(&outcome),
     ) {
-        Ok(reply) => match serde_json::to_string(&reply) {
-            Ok(text) => {
-                let _ = ctx.outbound_tx.send(text);
-            }
-            Err(e) => log::warn!(
-                "[router] failed to serialise AgentCapabilityCompleted error: {e} (request_id={})",
-                model.request_id,
-            ),
-        },
+        Ok(reply) => ctx.reply(&reply),
         Err(e) => log::warn!(
             "[router] failed to build AgentCapabilityCompleted error: {e} (request_id={})",
             model.request_id,
@@ -158,7 +150,7 @@ pub(super) async fn handle_terminal_ai_agent_inbound(
     model: &SignalingModel,
 ) -> Result<(), RouterError> {
     let mut sink = agent_signaling_sink(
-        ctx.outbound_tx.clone(),
+        |frame| ctx.reply(frame),
         model.from_connection_id.clone(),
         model.request_id.clone(),
     );
@@ -182,7 +174,7 @@ pub(super) async fn handle_terminal_complete_inbound(
 ) -> Result<(), RouterError> {
     use desk_agent_protocol::terminal_complete::TerminalCompleteResult;
     crate::terminal_complete::send_completion_result(
-        &ctx.outbound_tx,
+        |frame| ctx.reply(frame),
         model.from_connection_id.clone(),
         &TerminalCompleteResult::failed(
             &model.request_id,
@@ -201,13 +193,13 @@ pub(super) async fn handle_terminal_complete_inbound(
 /// (`response_state = None`), mirroring `send_diagnose_frame`. Build / serialise
 /// failures are non-fatal — log + drop.
 pub(crate) fn send_exec_preview(
-    outbound_tx: &broadcast::Sender<String>,
+    ctx: &RouterContext,
     request_id: &str,
     to_connection_id: Option<String>,
     preview: ExecPreview,
 ) {
     send_notification(
-        outbound_tx,
+        ctx,
         request_id,
         SignalingType::ExecutionPreviewGenerated,
         to_connection_id,
@@ -218,13 +210,13 @@ pub(crate) fn send_exec_preview(
 
 /// Send an `ExecutionCompleted(609)` to the control end as a notification-style frame.
 pub(super) fn send_execution_completed(
-    outbound_tx: &broadcast::Sender<String>,
+    ctx: &RouterContext,
     request_id: &str,
     to_connection_id: Option<String>,
     payload: ExecResultPayload,
 ) {
     send_notification(
-        outbound_tx,
+        ctx,
         request_id,
         SignalingType::ExecutionCompleted,
         to_connection_id,
@@ -236,7 +228,7 @@ pub(super) fn send_execution_completed(
 /// Shared notification-frame sender for the exec plane. `response_state = None`
 /// so the control end treats each frame as an event, not a one-shot response.
 pub(super) fn send_notification<T: serde::Serialize>(
-    outbound_tx: &broadcast::Sender<String>,
+    ctx: &RouterContext,
     request_id: &str,
     signaling_type: SignalingType,
     to_connection_id: Option<String>,
@@ -258,14 +250,7 @@ pub(super) fn send_notification<T: serde::Serialize>(
         Some(value),
         None,
     );
-    match serde_json::to_string(&frame) {
-        Ok(text) => {
-            let _ = outbound_tx.send(text);
-        }
-        Err(e) => {
-            log::warn!("[router] failed to serialise {label} frame: {e} (request_id={request_id})")
-        }
-    }
+    ctx.reply(&frame);
 }
 
 /// Build a non-executable [`ExecPreview`] (blocked / off-template / mode-denied /

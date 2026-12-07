@@ -51,11 +51,51 @@ fn plan() -> SealedComputerActionPlan {
     }
 }
 
+mod lifecycle;
+mod oss_observer;
+
+fn dispatch_stamp(
+    plan: &SealedComputerActionPlan,
+) -> desk_agent_protocol::authz::AuthorizationBlock {
+    desk_agent_protocol::authz::AuthorizationBlock {
+        file_recovery_registration: None,
+        version: desk_agent_protocol::authz::AUTHORIZATION_BLOCK_VERSION,
+        scope: AgentScope {
+            granted: vec![plan.actions[0].action.required_capability()],
+            expires_at: None,
+            policy_name: None,
+        },
+        orchestrator_grants: vec!["browser.page.open".into()],
+        max_risk: desk_agent_protocol::RiskLevel::High,
+        actor: desk_agent_protocol::authz::AuthzActor { user_id: Some(7) },
+        device: desk_agent_protocol::authz::AuthzDevice {
+            device_id: Some(11),
+        },
+        request_id: plan.execution_generation.clone(),
+        session_id: None,
+        expires_at: Some(plan.expires_at.clone()),
+        issuer: "manager".into(),
+        audience: plan.device_id.clone(),
+        signature: None,
+        exec_admission_policy: desk_agent_protocol::authz::ExecAdmissionPolicy::OwnerInteractive,
+    }
+}
+
+fn dispatch(plan: &SealedComputerActionPlan) -> SignalingModel {
+    SignalingModel::new(
+        &plan.execution_generation,
+        SignalingType::DispatchComputerAction,
+        None,
+        None,
+        Some(serde_json::to_value(plan).unwrap()),
+        None,
+    )
+}
+
 #[tokio::test]
 async fn disabled_switch_rejects_new_computer_action_before_dispatch() {
-    let ctx = make_ctx().await;
+    let (ctx, mut output) = make_ctx_with_rx().await;
     ctx.settings.write().await.ai_agent.enabled = false;
-    let mut output = ctx.outbound_tx.subscribe();
     let plan = plan();
     let dispatch = SignalingModel::new(
         &plan.execution_generation,
@@ -78,8 +118,7 @@ async fn disabled_switch_rejects_new_computer_action_before_dispatch() {
 
 #[tokio::test]
 async fn central_computer_action_dispatches_without_peer_and_rejects_missing_worker_as_completed() {
-    let mut ctx = make_ctx().await;
-    let mut output = ctx.outbound_tx.subscribe();
+    let (mut ctx, mut output) = make_ctx_with_rx().await;
     let plan = plan();
     plan.validate().unwrap();
     let model = SignalingModel::new(
@@ -107,28 +146,7 @@ async fn central_computer_action_dispatches_without_peer_and_rejects_missing_wor
         assert!(completed.output.is_none());
     };
     read(output.try_recv().unwrap());
-    ctx.inbound_authz = Some(desk_agent_protocol::authz::AuthorizationBlock {
-        file_recovery_registration: None,
-        version: desk_agent_protocol::authz::AUTHORIZATION_BLOCK_VERSION,
-        scope: AgentScope {
-            granted: vec![plan.actions[0].action.required_capability()],
-            expires_at: None,
-            policy_name: None,
-        },
-        orchestrator_grants: vec!["browser.page.open".into()],
-        max_risk: desk_agent_protocol::RiskLevel::High,
-        actor: desk_agent_protocol::authz::AuthzActor { user_id: Some(7) },
-        device: desk_agent_protocol::authz::AuthzDevice {
-            device_id: Some(11),
-        },
-        request_id: plan.execution_generation.clone(),
-        session_id: None,
-        expires_at: Some(plan.expires_at.clone()),
-        issuer: "manager".into(),
-        audience: plan.device_id.clone(),
-        signature: None,
-        exec_admission_policy: desk_agent_protocol::authz::ExecAdmissionPolicy::OwnerInteractive,
-    });
+    ctx.inbound_authz = Some(dispatch_stamp(&plan));
     handle_computer_action_inbound(&ctx, &model).await.unwrap();
     read(output.try_recv().unwrap());
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -141,6 +159,16 @@ async fn central_computer_action_dispatches_without_peer_and_rejects_missing_wor
     assert!(payload.turn_authority.is_none());
     assert_eq!(payload.plan, plan);
     assert!(output.try_recv().is_err());
+    assert!(
+        ctx.worker_mgr
+            .reply_routes()
+            .for_reply(
+                &plan.execution_generation,
+                SignalingType::ComputerActionCompleted,
+                false
+            )
+            .is_some()
+    );
     // Namespace binding is derived from both the live connection and the
     // central registration. Unmatched identities never reach the worker.
     ctx.file_recovery_authority = Some("a".repeat(64));
@@ -162,6 +190,16 @@ async fn central_computer_action_dispatches_without_peer_and_rejects_missing_wor
         let ServiceToWorker::ComputerActionPlan(payload) = receiver.try_recv().unwrap() else {
             panic!("action expected")
         };
+        assert!(
+            ctx.worker_mgr
+                .reply_routes()
+                .for_reply(
+                    &plan.execution_generation,
+                    SignalingType::ComputerActionCompleted,
+                    false
+                )
+                .is_some()
+        );
         assert_eq!(payload.file_recovery.is_some(), accepted);
         assert_eq!(payload.turn_authority, Some("a".repeat(64)));
         if let Some(binding) = payload.file_recovery {
@@ -196,6 +234,16 @@ async fn central_computer_action_dispatches_without_peer_and_rejects_missing_wor
             let ServiceToWorker::ComputerActionPlan(payload) = receiver.try_recv().unwrap() else {
                 panic!("action expected")
             };
+            assert!(
+                ctx.worker_mgr
+                    .reply_routes()
+                    .for_reply(
+                        &plan.execution_generation,
+                        SignalingType::ComputerActionCompleted,
+                        false
+                    )
+                    .is_some()
+            );
             assert_eq!(payload.plan.turn_scope, scoped.turn_scope);
             assert_eq!(payload.turn_authority, ctx.file_recovery_authority);
             assert!(output.try_recv().is_err());
@@ -214,8 +262,7 @@ async fn central_computer_action_dispatches_without_peer_and_rejects_missing_wor
 async fn central_stop_preserves_identity_without_renewing_action_authority() {
     use desk_agent_protocol::authz::*;
     for issuer in ["manager", "signal"] {
-        let mut ctx = make_ctx().await;
-        let mut output = ctx.outbound_tx.subscribe();
+        let (mut ctx, mut output) = make_ctx_with_rx().await;
         ctx.host_control_hub
             .remote_access_gate()
             .initialize_from_store(crate::daemon::remote_access::RemoteAccessState::locked(
@@ -263,7 +310,15 @@ async fn central_stop_preserves_identity_without_renewing_action_authority() {
             exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,
         };
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        ctx.worker_mgr.install_active_for_test(sender).await;
+        let incarnation = ctx.worker_mgr.install_active_for_test(sender).await;
+        assert!(ctx.worker_mgr.reply_routes().occupy(
+            &cancel.execution_generation,
+            ctx.connection_tx.as_ref().unwrap(),
+            "lost".into()
+        ));
+        ctx.worker_mgr
+            .reply_routes()
+            .bind_worker(&cancel.execution_generation, None, incarnation);
         for case in ["missing", "actor", "request", "expired", "payload"] {
             ctx.inbound_authz = Some(stamp.clone());
             let mut malformed = model.clone();
@@ -312,7 +367,19 @@ async fn central_stop_preserves_identity_without_renewing_action_authority() {
         };
         assert_eq!(payload.cancel, cancel);
         assert_eq!(payload.approved_actor_id, "7");
-        assert_eq!(payload.request_id, model.request_id);
+        assert_ne!(payload.request_id, model.request_id);
+        assert_eq!(
+            ctx.worker_mgr
+                .reply_routes()
+                .for_reply(
+                    &payload.request_id,
+                    SignalingType::ComputerActionStateReported,
+                    false
+                )
+                .unwrap()
+                .request_id,
+            model.request_id
+        );
         assert!(payload.connection_id.is_none());
         assert!(output.try_recv().is_err());
         let dispatch = SignalingModel::new(
@@ -334,6 +401,9 @@ async fn central_stop_preserves_identity_without_renewing_action_authority() {
             DeskErrorCode::REMOTE_ACCESS_LOCKED.code()
         );
         assert!(receiver.try_recv().is_err());
+        ctx.worker_mgr
+            .reply_routes()
+            .take(&cancel.execution_generation);
         ctx.worker_mgr.enable_session_targeting_for_test();
         route(&model, &ctx).await.unwrap();
         let frame: SignalingModel = serde_json::from_str(&output.try_recv().unwrap()).unwrap();

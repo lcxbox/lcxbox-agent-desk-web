@@ -230,10 +230,16 @@ impl ExecCapacity {
             .collect()
     }
 
+    #[cfg(test)]
+    pub(crate) fn expire_foreground_for_test(&self, generation: &str) {
+        let mut slots = self.slots.lock().unwrap();
+        let slot = slots.get_mut(generation).unwrap();
+        assert!(slot.run_mode.is_foreground());
+        slot.deadline = Some(Instant::now());
+    }
+
     /// The frozen destination of an execution, whether or not its slot has
-    /// passed its deadline. Admitting a resident worker's connection-less
-    /// output checks it; an expired slot remains until the next admission
-    /// prunes it, so a late result is admitted only on a best-effort basis.
+    /// passed its deadline. Output reads use this binding while the slot exists.
     pub fn binding(&self, generation: &str) -> Option<ExecBinding> {
         self.slots
             .lock()

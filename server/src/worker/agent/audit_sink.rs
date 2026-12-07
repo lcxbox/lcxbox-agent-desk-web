@@ -9,9 +9,9 @@
 
 use std::sync::Arc;
 
+use crate::daemon::upstreams::Upstreams;
 use desk_agent_protocol::audit::{AiAuditEventPayload, AuditEvent, AuditSink};
 use desk_signal_facade::model::signal::{SignalingModel, SignalingType};
-use tokio::sync::broadcast;
 
 use crate::daemon::manager_link_gate::ManagerLinkGate;
 
@@ -22,24 +22,19 @@ pub struct LogAuditSink;
 /// Manager-linked audit sink: logs locally **and**, when the manager link should be
 /// connected, reports each event to the manager as an `AiAuditEvent(608)`
 /// signaling frame over the outbound lane, where the manager observer persists it
-/// into `ai_audit_event`. The manager is the only consumer — the signal server
-/// drops the frame and the daemon swallows any echo, so it never re-enters a
-/// browser-facing lane (security model §6 / D6).
+/// into `ai_audit_event`. The host sends the frame only on its manager link.
 ///
 /// The manager report is gated dynamically at record time by the shared
 /// [`ManagerLinkGate`]: when the manager link is unset or has been disabled at
 /// runtime, the sink stays purely local (equivalent to [`LogAuditSink`]) and
 /// emits no frame onto the outbound lane.
 pub struct RemoteAuditSink {
-    outbound_tx: broadcast::Sender<String>,
+    outbound_tx: Arc<Upstreams>,
     manager_link_gate: Arc<ManagerLinkGate>,
 }
 
 impl RemoteAuditSink {
-    pub fn new(
-        outbound_tx: broadcast::Sender<String>,
-        manager_link_gate: Arc<ManagerLinkGate>,
-    ) -> Self {
+    pub fn new(outbound_tx: Arc<Upstreams>, manager_link_gate: Arc<ManagerLinkGate>) -> Self {
         Self {
             outbound_tx,
             manager_link_gate,
@@ -62,7 +57,7 @@ impl AuditSink for RemoteAuditSink {
         match SignalingModel::new_request(SignalingType::ReportAiAuditEvent, None, Some(&payload)) {
             Ok(model) => match serde_json::to_string(&model) {
                 Ok(text) => {
-                    let _ = self.outbound_tx.send(text);
+                    self.outbound_tx.to_manager(text);
                 }
                 Err(e) => log::warn!("[ai-audit] failed to serialize AiAuditEvent: {e}"),
             },
@@ -132,24 +127,42 @@ mod tests {
 
     #[tokio::test]
     async fn remote_sink_emits_when_manager_link_should_connect() {
-        let (tx, mut rx) = broadcast::channel::<String>(4);
+        let tx = Arc::new(Upstreams::default());
+        let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let manager = tx.register("manager".into(), true, sender);
+        let (local, mut local_rx) = tokio::sync::mpsc::unbounded_channel();
+        let _local = tx.register("local".into(), false, local);
         let gate = Arc::new(ManagerLinkGate::new(true));
         let sink = RemoteAuditSink::new(tx, gate);
         sink.record(sample_event()).await;
-        // A frame reaches the outbound lane for the manager observer.
-        assert!(rx.try_recv().is_ok());
+        let model: SignalingModel = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(model.signaling_type, SignalingType::ReportAiAuditEvent);
+        assert_eq!(
+            model
+                .get_data::<AiAuditEventPayload>()
+                .unwrap()
+                .event
+                .request_id,
+            "req-gate"
+        );
+        assert!(local_rx.try_recv().is_err());
+        drop(manager);
+        sink.record(sample_event()).await;
+        assert!(local_rx.try_recv().is_err());
     }
 
     #[tokio::test]
     async fn remote_sink_stays_local_when_manager_link_disabled() {
-        let (tx, mut rx) = broadcast::channel::<String>(4);
+        let tx = Arc::new(Upstreams::default());
+        let (sender, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _manager = tx.register("manager".into(), true, sender);
         let gate = Arc::new(ManagerLinkGate::new(false));
         let sink = RemoteAuditSink::new(tx, gate);
         sink.record(sample_event()).await;
         // No frame is emitted onto the outbound lane when the link is disabled.
         assert!(matches!(
             rx.try_recv(),
-            Err(broadcast::error::TryRecvError::Empty)
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         ));
     }
 

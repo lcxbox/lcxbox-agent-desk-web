@@ -1,4 +1,17 @@
 use super::*;
+use crate::daemon::upstreams::TestUpstream;
+
+/// Route one already decoded frame from the test socket. The connection loop
+/// performs the browser claim before calling the router in production.
+async fn route_from_test_link(
+    model: &SignalingModel,
+    ctx: &RouterContext,
+) -> Result<(), RouterError> {
+    if let Some(browser) = &model.from_connection_id {
+        ctx.upstreams.claim(browser, "test-center");
+    }
+    super::route(model, ctx).await
+}
 
 mod computer_action;
 
@@ -31,7 +44,6 @@ impl serde::Serialize for ChangeDisplaySettingsPayload {
 }
 
 async fn make_ctx() -> RouterContext {
-    let (outbound_tx, _) = broadcast::channel::<String>(16);
     let mut initial_settings = crate::model::settings::Settings::default();
     // Most router tests exercise the capability beneath the product gate. Tests
     // for the gate itself explicitly turn this back off.
@@ -45,6 +57,7 @@ async fn make_ctx() -> RouterContext {
         .await,
     );
     let pc_registry = PcRegistry::new();
+    let upstreams = pc_registry.upstreams.clone();
     let (worker_mgr, _) = WorkerManager::new(settings.clone(), pc_registry.clone());
     #[cfg(target_os = "linux")]
     worker_mgr.set_wayland_portal_snapshot(desk_wayland_portal::PortalSnapshot {
@@ -69,6 +82,7 @@ async fn make_ctx() -> RouterContext {
     RouterContext {
         exec_capacity: Arc::new(crate::daemon::exec_capacity::ExecCapacity::new()),
         exec_output_reads: Default::default(),
+        upstreams,
         connection_tx: None,
         exec_ledger: Arc::new(
             crate::daemon::exec_ledger::ExecLedger::open_in_memory()
@@ -81,7 +95,6 @@ async fn make_ctx() -> RouterContext {
         manager_credential_link: None,
         exec_pty_link: None,
         receives_secrets: false,
-        outbound_tx,
         settings,
         settings_coordinator: Arc::clone(&settings_coordinator),
         policy: crate::model::policy_access::PolicyAccess::authoritative(Arc::clone(

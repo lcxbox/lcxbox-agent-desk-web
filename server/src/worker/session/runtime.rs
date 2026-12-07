@@ -965,16 +965,14 @@ impl WorkerSession {
                                 );
                                 continue;
                             }
-                            if remote_access_locked.load(Ordering::Acquire)
-                                && !survives_remote_access_lock(&msg)
+                            if remote_access_blocks(&remote_access_locked, &msg)
                             {
                                 warn!("Dropping worker command while remote access is locked");
                                 if let Some(session) = desk_session.as_mut() {
                                     reject_locked_file_write(session, &msg).await;
                                 }
-                                // A central's recovery or read waits for its
-                                // answer, and the daemon keeps a route for it.
-                                reject_locked_central_request(&writer_tx, &msg);
+                                // Complete every requester-bound dispatch the lock refuses.
+                                reject_locked_central_request(&writer_tx, &msg, &mut cold_start_waits);
                                 // The daemon reserved a slot and a ledger entry
                                 // for a command; answer it as not started so
                                 // both are released.
@@ -2199,11 +2197,10 @@ impl WorkerSession {
                                     let root = worker_data_dir.clone();
                                     let reply_tx = writer_tx.clone();
                                     tokio::spawn(async move {
-                                        let result = tokio::task::spawn_blocking(move || {
-                                            let reply = crate::file_recovery_service::execute(root.as_deref(), &payload, Some(&quota));
-                                            desk_ipc_protocol::message::FileRecoveryReplyPayload { request_id: payload.request_id, connection_id: payload.connection_id, reply }
+                                        let reply = file_recovery_answer(payload, move |request| {
+                                            crate::file_recovery_service::execute(root.as_deref(), request, Some(&quota))
                                         }).await;
-                                        if let Ok(reply) = result { let _ = reply_tx.send(WorkerToService::FileRecoveryManaged(reply)); }
+                                        let _ = reply_tx.send(WorkerToService::FileRecoveryManaged(reply));
                                     });
                                 }
                                 ServiceToWorker::ComputerTurnStatus(reply) => {
@@ -3947,11 +3944,52 @@ impl WorkerSession {
 /// Within the daemon's three-second wait for a worker process to exit.
 const EXEC_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Answer a central recovery or read request that arrived while remote access
-/// is locked with its typed refusal, under the id it was dispatched with.
+pub(super) fn remote_access_blocks(locked: &AtomicBool, message: &ServiceToWorker) -> bool {
+    locked.load(Ordering::Acquire) && !survives_remote_access_lock(message)
+}
+
+/// Preserve the dispatch identity even when the blocking storage task exits abnormally.
+pub(super) async fn file_recovery_answer(
+    request: desk_ipc_protocol::message::FileRecoveryRequestPayload,
+    execute: impl FnOnce(
+        &desk_ipc_protocol::message::FileRecoveryRequestPayload,
+    ) -> desk_agent_protocol::file_recovery::FileRecoveryReply
+    + Send
+    + 'static,
+) -> desk_ipc_protocol::message::FileRecoveryReplyPayload {
+    use desk_agent_protocol::file_recovery::{
+        FileRecoveryFailure, FileRecoveryOutcome, FileRecoveryReply,
+    };
+    let request_id = request.request_id.clone();
+    let connection_id = request.connection_id.clone();
+    let authority = request.authority.clone();
+    let reply = tokio::task::spawn_blocking(move || execute(&request))
+        .await
+        .unwrap_or_else(|error| {
+            log::warn!(
+                "file recovery task could not finish (cancelled={})",
+                error.is_cancelled()
+            );
+            FileRecoveryReply {
+                authority,
+                os_user: String::new(),
+                outcome: FileRecoveryOutcome::Unavailable {
+                    reason: FileRecoveryFailure::StorageUnavailable,
+                },
+            }
+        });
+    desk_ipc_protocol::message::FileRecoveryReplyPayload {
+        request_id,
+        connection_id,
+        reply,
+    }
+}
+
+/// Answer a requester-bound worker command with its typed locked-host result.
 pub(super) fn reject_locked_central_request(
     writer_tx: &mpsc::UnboundedSender<WorkerToService>,
     msg: &ServiceToWorker,
+    waits: &mut super::input_window_admission::ColdStartWaits,
 ) {
     let reply = match msg {
         ServiceToWorker::ManageFileRecovery(payload) => WorkerToService::FileRecoveryManaged(
@@ -3982,6 +4020,45 @@ pub(super) fn reject_locked_central_request(
                 ),
             },
         ),
+        ServiceToWorker::ComputerActionPlan(p) => {
+            waits.discard(&p.plan.execution_generation);
+            WorkerToService::ComputerActionCompleted(ComputerActionCompletedPayload {
+                request_id: p.request_id.clone(),
+                connection_id: p.connection_id.clone(),
+                completed: ComputerActionCompleted {
+                    work_id: p.plan.work_id.clone(),
+                    action_request_id: p.plan.action_request_id.clone(),
+                    execution_generation: p.plan.execution_generation.clone(),
+                    result: ComputerActionResultClass::DefinitelyNotStarted,
+                    facts: vec![],
+                    message: Some("remote access is locked".into()),
+                    output: None,
+                },
+            })
+        }
+        ServiceToWorker::ComputerActionCancel(p) => {
+            WorkerToService::ComputerActionStateReported(ComputerActionStateReportedPayload {
+                request_id: p.request_id.clone(),
+                connection_id: p.connection_id.clone(),
+                state: ComputerActionStateReport {
+                    work_id: p.cancel.work_id.clone(),
+                    action_request_id: p.cancel.action_request_id.clone(),
+                    execution_generation: p.cancel.execution_generation.clone(),
+                    phase: ComputerActionPhase::OutcomeUnknown,
+                    result: Some(ComputerActionResultClass::OutcomeUnknown),
+                },
+            })
+        }
+        ServiceToWorker::ListTerminalCommands(p) => {
+            WorkerToService::SignalingError(desk_ipc_protocol::message::SignalingErrorPayload {
+                request_id: p.request_id.clone(),
+                connection_id: p.connection_id.clone().unwrap_or_default(),
+                signaling_type:
+                    desk_signal_facade::model::signal::SignalingType::TerminalCommandsListed,
+                error_code: desk_utils::error::DeskErrorCode::REMOTE_ACCESS_LOCKED.code(),
+                error_message: Some("remote access is locked".into()),
+            })
+        }
         _ => return,
     };
     let _ = writer_tx.send(reply);

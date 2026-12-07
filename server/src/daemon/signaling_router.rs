@@ -75,7 +75,6 @@ use desk_signal_facade::model::virtual_display::{
 use desk_signal_facade::service::response_type_for_request;
 use desk_utils::error::{CustomDeskError, DeskErrorCode};
 use desk_virtual_display::{VirtualDisplayMode, validate_mode};
-use tokio::sync::broadcast;
 
 use crate::daemon::pc_manager::{
     self, MediaRestartStage, MediaRestartTrigger, MediaRetryAdmission, MediaSlotLifecycle,
@@ -447,6 +446,7 @@ pub enum RemoteReadExecutor {
 /// every [`route`] invocation on that connection.
 #[derive(Clone)]
 pub struct RouterContext {
+    pub upstreams: Arc<crate::daemon::upstreams::Upstreams>,
     pub pc_registry: PcRegistry,
     /// Exact upstream lane for admission provenance. Manager is set only by the
     /// manager connection loop.
@@ -465,7 +465,6 @@ pub struct RouterContext {
     /// [`crate::transport_guard::receives_secrets`]). The PEP refuses a plan
     /// with secrets on a connection that did not. False in base/test contexts.
     pub receives_secrets: bool,
-    pub outbound_tx: broadcast::Sender<String>,
     pub settings: web::Data<SharedSettings>,
     pub settings_coordinator: Arc<crate::model::settings_coordinator::SettingsCoordinator>,
     /// What the daemon-side permission gates read. Backed by the host's
@@ -548,7 +547,7 @@ pub struct RouterContext {
     /// toward the central host instead of an `ExecutionCompleted(609)` toward a
     /// browser. Always present (in-memory state); only populated on the edge exec
     /// path.
-    pub edge_exec_pending: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    pub edge_exec_pending: Arc<super::signaling_proxy::EdgeExecPending>,
     /// On-demand temporary-support lifecycle. `handle_support_code_issued_inbound`
     /// records the manager-issued code here for the local UI and arms a teardown
     /// at its expiry; the signaling proxy's support loop drives the upstream from
@@ -567,14 +566,24 @@ pub struct RouterContext {
     /// Output reads waiting for a worker's reply. One per host, like the
     /// capacity whose bindings say which worker to ask.
     pub exec_output_reads: Arc<crate::daemon::exec_output_reads::ExecOutputReads>,
-    /// The sending half of this upstream connection alone. A reply that must
-    /// not reach the other upstreams (an execution's output) goes here rather
-    /// than to the broadcast `outbound_tx`; it dies with the connection.
+    /// Center replies use the sending half of the socket that carried their request.
     /// `None` outside a connection.
     pub connection_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 }
 
 impl RouterContext {
+    /// Browser replies follow the browser's center across reconnects. Center
+    /// replies are bound to the socket that delivered the request.
+    pub(crate) fn reply(&self, frame: &SignalingModel) {
+        match serde_json::to_string(frame) {
+            Ok(text) => match frame.to_connection_id.as_deref() {
+                Some(id) => self.upstreams.to_browser(id, text),
+                None => self.reply_to_requester(text),
+            },
+            Err(error) => log::warn!("[router] failed to encode signaling reply: {error}"),
+        }
+    }
+
     /// Send a reply to the upstream connection the current request arrived on,
     /// and to no other upstream.
     pub(crate) fn reply_to_requester(&self, text: String) {
@@ -760,10 +769,8 @@ fn emit_session_target_error(
             message: Some(error.to_string()),
         },
     );
-    match response.and_then(|response| serde_json::to_string(&response).map_err(Into::into)) {
-        Ok(text) => {
-            let _ = ctx.outbound_tx.send(text);
-        }
+    match response {
+        Ok(response) => ctx.reply(&response),
         Err(error) => log::warn!("[router] failed to encode session target error: {error}"),
     }
 }
@@ -1013,7 +1020,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
             }
             let result = pc_manager::handle_request_remote(
                 &ctx.pc_registry,
-                &ctx.outbound_tx,
+                &ctx.upstreams,
                 &s,
                 &user_name,
                 has_tauri,
@@ -1091,7 +1098,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
             }
             match pc_manager::handle_offer(
                 &ctx.pc_registry,
-                &ctx.outbound_tx,
+                &ctx.upstreams,
                 &ctx.worker_mgr,
                 model,
             )
@@ -1114,10 +1121,8 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
                         error.error_code,
                         &error.message,
                     );
-                    if let Ok(response) = response
-                        && let Ok(text) = serde_json::to_string(&response)
-                    {
-                        let _ = ctx.outbound_tx.send(text);
+                    if let Ok(response) = response {
+                        ctx.reply(&response);
                     }
                     Ok(())
                 }
@@ -1131,7 +1136,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         SignalingType::ReleaseControl => {
             let outcome = pc_manager::handle_release_control(
                 &ctx.pc_registry,
-                &ctx.outbound_tx,
+                &ctx.upstreams,
                 model,
             )
             .await?;
@@ -1171,7 +1176,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
             promote_desktop_resources(model, ctx, "control request").await?;
             let outcome = pc_manager::handle_require_control(
                 &ctx.pc_registry,
-                &ctx.outbound_tx,
+                &ctx.upstreams,
                 &ctx.policy,
                 &ctx.host_control_hub,
                 model,
@@ -1491,9 +1496,8 @@ fn handle_select_ai_agent_session(
         None,
         model.from_connection_id.clone(),
         Some(&data),
-    ) && let Ok(text) = serde_json::to_string(&reply)
-    {
-        let _ = ctx.outbound_tx.send(text);
+    ) {
+        ctx.reply(&reply);
     }
     Ok(())
 }
@@ -1723,9 +1727,8 @@ async fn publish_media_pipeline_state(
         SignalingType::MediaPipelineStateChanged,
         Some(connection_id.to_string()),
         Some(&data),
-    ) && let Ok(text) = serde_json::to_string(&model)
-    {
-        let _ = ctx.outbound_tx.send(text);
+    ) {
+        ctx.reply(&model);
     }
 }
 
@@ -1743,10 +1746,8 @@ fn send_media_retry_error(
         code,
         message,
     );
-    if let Ok(response) = response
-        && let Ok(text) = serde_json::to_string(&response)
-    {
-        let _ = ctx.outbound_tx.send(text);
+    if let Ok(response) = response {
+        ctx.reply(&response);
     }
 }
 
@@ -1758,10 +1759,8 @@ fn send_media_retry_success(ctx: &RouterContext, model: &SignalingModel) {
         model.from_connection_id.clone(),
         None,
     );
-    if let Ok(response) = response
-        && let Ok(text) = serde_json::to_string(&response)
-    {
-        let _ = ctx.outbound_tx.send(text);
+    if let Ok(response) = response {
+        ctx.reply(&response);
     }
 }
 
@@ -1776,10 +1775,8 @@ fn send_manager_admission_retry(ctx: &RouterContext, model: &SignalingModel) {
         DeskErrorCode::ACTION_NEED_RETRY,
         "Manager credential verification is temporarily unavailable",
     );
-    if let Ok(response) = response
-        && let Ok(text) = serde_json::to_string(&response)
-    {
-        let _ = ctx.outbound_tx.send(text);
+    if let Ok(response) = response {
+        ctx.reply(&response);
     }
 }
 
@@ -1792,11 +1789,49 @@ fn allowed_for_tombstoned_connection(signaling_type: SignalingType) -> bool {
     )
 }
 
+/// Register a central dispatch that the worker answers under a daemon-issued ID.
+fn register_central_reply(
+    ctx: &RouterContext,
+    model: &SignalingModel,
+    terminal: SignalingType,
+    worker_lost: SignalingModel,
+) -> Option<String> {
+    use crate::daemon::reply_routes::Duplicate;
+    let connection = ctx.connection_tx.as_ref()?;
+    match ctx.worker_mgr.reply_routes().register(
+        &model.request_id,
+        connection,
+        terminal,
+        serde_json::to_string(&worker_lost).expect("typed worker loss reply"),
+    ) {
+        Ok(id) => Some(id),
+        Err(Duplicate::SameConnection) => None,
+        Err(Duplicate::OtherConnection) => {
+            emit_error_response(
+                ctx,
+                model,
+                DeskErrorCode::INVALID_STATE,
+                "a request with this ID is already pending",
+            );
+            None
+        }
+    }
+}
+
 /// Refuse a frame before it is handled. A central's recovery or read request is
 /// refused with its own typed failure, which its waiter consumes, and only to
 /// the asking connection; anything else gets the generic error response.
 fn refuse_request(ctx: &RouterContext, model: &SignalingModel, code: DeskErrorCode, message: &str) {
     if model.signaling_type == SignalingType::ManageFileRecovery {
+        if ctx.connection_tx.as_ref().is_some_and(|connection| {
+            ctx.worker_mgr.reply_routes().awaiting_on(
+                &model.request_id,
+                SignalingType::FileRecoveryManaged,
+                connection,
+            )
+        }) {
+            return;
+        }
         file_recovery::reply_failure(
             ctx,
             model,

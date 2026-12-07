@@ -216,7 +216,7 @@ pub(super) fn select_video_for_offer(
 /// directions; the tracks are then fed from the worker.
 pub async fn handle_offer(
     registry: &PcRegistry,
-    outbound: &OutboundSink,
+    outbound: &Upstreams,
     worker_mgr: &WorkerManager,
     model: &SignalingModel,
 ) -> Result<(), DeskError> {
@@ -607,7 +607,7 @@ pub async fn handle_offer(
             Some(&data),
         ) && let Ok(text) = serde_json::to_string(&state_model)
         {
-            let _ = outbound.send(text);
+            outbound.to_browser(from_connection_id, text);
         }
     }
     // Only the first offer starts the worker's per-connection capture +
@@ -679,7 +679,7 @@ pub async fn handle_offer(
 
 async fn publish_offer_media_state(
     registry: &PcRegistry,
-    outbound: &OutboundSink,
+    outbound: &Upstreams,
     connection_id: &str,
     data: MediaPipelineStateData,
 ) {
@@ -703,7 +703,7 @@ async fn publish_offer_media_state(
         Some(&data),
     ) && let Ok(text) = serde_json::to_string(&model)
     {
-        let _ = outbound.send(text);
+        outbound.to_browser(connection_id, text);
     }
 }
 

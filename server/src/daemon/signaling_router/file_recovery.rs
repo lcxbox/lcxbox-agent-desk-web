@@ -43,20 +43,20 @@ pub(super) async fn handle(ctx: &RouterContext, model: &SignalingModel) -> Resul
         return Ok(());
     };
     let worker_lost = failure_text(ctx, model, FileRecoveryFailure::WorkerUnavailable);
-    let dispatch_id =
-        match ctx
-            .worker_mgr
-            .reply_routes()
-            .register(&model.request_id, connection, worker_lost)
-        {
-            Ok(dispatch_id) => dispatch_id,
-            // A repeated frame: the request it repeats still answers.
-            Err(Duplicate::SameConnection) => return Ok(()),
-            Err(Duplicate::OtherConnection) => {
-                reject(FileRecoveryFailure::InvalidRequest);
-                return Ok(());
-            }
-        };
+    let dispatch_id = match ctx.worker_mgr.reply_routes().register(
+        &model.request_id,
+        connection,
+        SignalingType::FileRecoveryManaged,
+        worker_lost,
+    ) {
+        Ok(dispatch_id) => dispatch_id,
+        // A repeated frame: the request it repeats still answers.
+        Err(Duplicate::SameConnection) => return Ok(()),
+        Err(Duplicate::OtherConnection) => {
+            reject(FileRecoveryFailure::InvalidRequest);
+            return Ok(());
+        }
+    };
     let payload = desk_ipc_protocol::message::FileRecoveryRequestPayload {
         request_id: dispatch_id.clone(),
         connection_id: None,

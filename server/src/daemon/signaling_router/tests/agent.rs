@@ -13,7 +13,7 @@ pub(super) fn invoke_agent_capability_model(raw: serde_json::Value) -> Signaling
     )
 }
 
-pub(super) fn read_outcome(rx: &mut broadcast::Receiver<String>) -> AgentOutcome {
+pub(super) fn read_outcome(rx: &mut TestUpstream) -> AgentOutcome {
     read_response(rx)
         .get_data::<AgentOutcome>()
         .expect("AgentCapabilityCompleted must carry an AgentOutcome")

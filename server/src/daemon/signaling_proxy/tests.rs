@@ -144,7 +144,7 @@ fn manager_heartbeat_probe_only_accepts_the_dedicated_correlated_response() {
 }
 
 /// Read the one lifecycle frame that was emitted.
-fn expect_lifecycle(rx: &mut tokio::sync::broadcast::Receiver<String>) -> ExecLifecyclePayload {
+fn expect_lifecycle(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> ExecLifecyclePayload {
     let text = rx.try_recv().expect("no lifecycle frame was sent");
     let frame: SignalingModel = serde_json::from_str(&text).unwrap();
     assert_eq!(
@@ -157,11 +157,14 @@ fn expect_lifecycle(rx: &mut tokio::sync::broadcast::Receiver<String>) -> ExecLi
 /// A started command is announced to whoever asked for it, carrying how the
 /// host would reclaim it — the fact an upstream previously had to infer from
 /// silence and a clock.
-#[test]
-fn a_started_command_is_announced_with_its_containment_identity() {
-    let (tx, mut rx) = tokio::sync::broadcast::channel::<String>(8);
+#[tokio::test]
+async fn a_started_command_is_announced_with_its_containment_identity() {
+    let (ctx, _) = make_router_ctx().await;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let _link = ctx.upstreams.register("browser-link".into(), false, tx);
+    assert!(ctx.upstreams.claim("conn-1", "browser-link"));
     send_exec_lifecycle(
-        &tx,
+        &ctx,
         "gen-1",
         Some("conn-1".to_string()),
         ExecLifecycleEvent::Accepted {
@@ -182,11 +185,19 @@ fn a_started_command_is_announced_with_its_containment_identity() {
 /// A heartbeat carries the host's own elapsed time rather than a wall clock or
 /// a sequence, so nothing downstream has to reconcile two clocks or survive a
 /// counter resetting.
-#[test]
-fn a_heartbeat_carries_elapsed_time_and_nothing_else() {
-    let (tx, mut rx) = tokio::sync::broadcast::channel::<String>(8);
+#[tokio::test]
+async fn a_heartbeat_carries_elapsed_time_and_nothing_else() {
+    let (ctx, _) = make_router_ctx().await;
+    let (connection, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    ctx.edge_exec_pending.lock().unwrap().insert(
+        "gen-1".into(),
+        super::EdgeExecRoute {
+            connection,
+            worker: None,
+        },
+    );
     send_exec_lifecycle(
-        &tx,
+        &ctx,
         "gen-1",
         None,
         ExecLifecycleEvent::Heartbeat { running_ms: 12_345 },
@@ -568,8 +579,10 @@ fn remote_access_central_link_uses_service_daemon_loopback() {
     );
 }
 
-pub(super) async fn make_router_ctx() -> (RouterContext, broadcast::Sender<String>) {
-    let (outbound_tx, _) = broadcast::channel::<String>(16);
+pub(super) async fn make_router_ctx() -> (RouterContext, crate::daemon::upstreams::TestUpstream) {
+    let pc_registry = PcRegistry::new();
+    let upstreams = pc_registry.upstreams.clone();
+    let socket = crate::daemon::upstreams::TestUpstream::new(&upstreams, "test-center");
     let shared = SharedSettings::from(Settings::default());
     let settings = web::Data::new(shared);
     let settings_coordinator = Arc::new(
@@ -578,12 +591,12 @@ pub(super) async fn make_router_ctx() -> (RouterContext, broadcast::Sender<Strin
         )
         .await,
     );
-    let pc_registry = PcRegistry::new();
     let (worker_mgr, _rx) = WorkerManager::new(settings.clone(), pc_registry.clone());
     let ctx = RouterContext {
         exec_capacity: Arc::new(crate::daemon::exec_capacity::ExecCapacity::new()),
         exec_output_reads: Default::default(),
-        connection_tx: None,
+        upstreams,
+        connection_tx: Some(socket.sender.clone()),
         exec_ledger: Arc::new(
             crate::daemon::exec_ledger::ExecLedger::open_in_memory()
                 .await
@@ -591,11 +604,11 @@ pub(super) async fn make_router_ctx() -> (RouterContext, broadcast::Sender<Strin
         ),
         pc_registry,
         admission_origin: crate::daemon::pc_manager::AdmissionOrigin::Local,
-        file_recovery_authority: None,
+        file_recovery_authority: Some("test-center".into()),
         manager_credential_link: None,
         exec_pty_link: None,
         receives_secrets: false,
-        outbound_tx: outbound_tx.clone(),
+
         settings,
         settings_coordinator: Arc::clone(&settings_coordinator),
         policy: crate::model::policy_access::PolicyAccess::authoritative(Arc::clone(
@@ -619,19 +632,26 @@ pub(super) async fn make_router_ctx() -> (RouterContext, broadcast::Sender<Strin
         edge_exec_pending: Default::default(),
         support_link_state: Arc::new(crate::daemon::support_link_state::SupportLinkState::new()),
     };
-    (ctx, outbound_tx)
+    (ctx, socket)
 }
 
 #[test]
 fn ordinary_execution_completed_is_not_consumed_as_edge_exec() {
-    let pending = std::sync::Mutex::new(std::collections::HashSet::new());
+    let pending = super::EdgeExecPending::default();
     assert!(
-        !super::take_edge_exec_correlation(&pending, "browser-exec"),
+        super::take_edge_exec_correlation(&pending, "browser-exec").is_none(),
         "an ordinary ExecutionCompleted must continue to the browser forwarding branch"
     );
-    pending.lock().unwrap().insert("central-exec".into());
-    assert!(super::take_edge_exec_correlation(&pending, "central-exec"));
-    assert!(!super::take_edge_exec_correlation(&pending, "central-exec"));
+    let (connection, _rx) = tokio::sync::mpsc::unbounded_channel();
+    pending.lock().unwrap().insert(
+        "central-exec".into(),
+        super::EdgeExecRoute {
+            connection,
+            worker: None,
+        },
+    );
+    assert!(super::take_edge_exec_correlation(&pending, "central-exec").is_some());
+    assert!(super::take_edge_exec_correlation(&pending, "central-exec").is_none());
 }
 
 /// Worker-bound signaling without `from_connection_id` is dropped
@@ -1750,7 +1770,7 @@ fn agent_capability_completed_outbound_rebuild_both_arms() {
         ),
         (
             "req-err",
-            None,
+            Some("conn-1".into()),
             AgentOutcome::Err(AgentError {
                 kind: AgentErrorKind::PermissionDenied,
                 message: "capability not granted".to_string(),
@@ -1760,8 +1780,12 @@ fn agent_capability_completed_outbound_rebuild_both_arms() {
             }),
         ),
     ] {
-        let (tx, mut rx) = broadcast::channel::<String>(4);
-        send_manager_response(
+        let tx = Arc::new(crate::daemon::upstreams::Upstreams::default());
+        let mut rx = crate::daemon::upstreams::TestUpstream::new(&tx, "test-center");
+        if let Some(id) = &conn {
+            tx.claim(id, "test-center");
+        }
+        send_browser_response(
             &tx,
             "AgentCapabilityCompleted",
             request_id,
@@ -1769,9 +1793,7 @@ fn agent_capability_completed_outbound_rebuild_both_arms() {
             SignalingType::AgentCapabilityCompleted,
             Some(&outcome),
         );
-        let text = rx
-            .try_recv()
-            .expect("outbound AgentCapabilityCompleted broadcast");
+        let text = rx.try_recv().expect("browser received its response");
         let model: SignalingModel = serde_json::from_str(&text).unwrap();
         assert_eq!(model.request_id, request_id);
         assert_eq!(
@@ -1838,8 +1860,7 @@ async fn stamped_admission_frames_reach_the_router_on_every_configured_link() {
     use desk_signal_facade::model::request_remote_authz::AuthorizedTerminalStart;
 
     for origin in [AdmissionOrigin::RemoteSignal, AdmissionOrigin::Local] {
-        let (mut ctx, out_tx) = make_router_ctx().await;
-        let mut out_rx = out_tx.subscribe();
+        let (mut ctx, mut out_rx) = make_router_ctx().await;
         ctx.admission_origin = origin.clone();
         let audience = ctx
             .settings

@@ -22,14 +22,20 @@ pub(super) async fn relay_execution_completed(
     router_ctx: &RouterContext,
     payload: ExecResultIpcPayload,
 ) {
-    let central = take_edge_exec_correlation(&router_ctx.edge_exec_pending, &payload.request_id);
-    if !central && payload.connection_id.is_none() {
-        warn!(
-            "[exec] dropping a result for {} that was already answered",
-            payload.request_id
-        );
-        return;
-    }
+    let central = if payload.connection_id.is_none() {
+        let Some(route) =
+            take_edge_exec_correlation(&router_ctx.edge_exec_pending, &payload.request_id)
+        else {
+            warn!(
+                "[exec] dropping a result for {} that was already answered",
+                payload.request_id
+            );
+            return;
+        };
+        Some(route)
+    } else {
+        None
+    };
     // Close out the ledger entry first, so the host's own record is settled
     // before the answer leaves the machine. The generation is the frame id the
     // plan was dispatched under.
@@ -74,9 +80,9 @@ pub(super) async fn relay_execution_completed(
             .with_task_id(payload.audit_source_request_id.as_deref()),
         )
         .await;
-    if central {
+    if let Some(route) = central {
         signaling_router::send_edge_execution_completed(
-            &router_ctx.outbound_tx,
+            Some(&route.connection),
             &payload.request_id,
             EdgeExecDisposition::Executed {
                 outcome: payload.result.outcome,
@@ -103,16 +109,7 @@ pub(super) async fn relay_execution_completed(
         Some(value),
         None,
     );
-    match serde_json::to_string(&frame) {
-        Ok(text) => {
-            let _ = router_ctx.outbound_tx.send(text);
-        }
-        Err(e) => warn!(
-            "[SignalingProxy] Failed to serialise ExecutionCompleted frame for {:?}: {e} \
-             (request_id={})",
-            payload.connection_id, payload.request_id,
-        ),
-    }
+    router_ctx.reply(&frame);
 }
 
 /// Answer for the central executions a departed worker instance was running.
@@ -127,13 +124,16 @@ pub(super) async fn settle_retired_worker(
     exec_pty_carriers: &ExecPtyCarrierRegistry,
     retired: RetiredWorker,
 ) {
-    let generations = router_ctx
+    router_ctx
         .exec_capacity
         .take_bound_to(retired.worker_key.as_ref(), retired.incarnation);
-    for generation in generations {
-        if !take_edge_exec_correlation(&router_ctx.edge_exec_pending, &generation) {
-            continue;
-        }
+    let routes: Vec<_> = router_ctx
+        .edge_exec_pending
+        .lock()
+        .unwrap()
+        .extract_if(|_, route| route.worker.as_ref() == Some(&retired))
+        .collect();
+    for (generation, route) in routes {
         warn!(
             "[exec] worker {} exited before reporting {generation}; its outcome is unknown",
             retired.incarnation
@@ -146,7 +146,7 @@ pub(super) async fn settle_retired_worker(
             error!("[exec-ledger] could not record the lost result of {generation}: {e}");
         }
         signaling_router::send_edge_execution_completed(
-            &router_ctx.outbound_tx,
+            Some(&route.connection),
             &generation,
             EdgeExecDisposition::outcome_lost_with_worker(),
         );

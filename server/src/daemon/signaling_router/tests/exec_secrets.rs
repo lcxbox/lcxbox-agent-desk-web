@@ -200,7 +200,7 @@ async fn owner_ctx(
     receives_secrets: bool,
 ) -> (
     RouterContext,
-    broadcast::Receiver<String>,
+    TestUpstream,
     tokio::sync::mpsc::UnboundedReceiver<ServiceToWorker>,
 ) {
     let (mut ctx, rx, ipc_rx) = super::make_ctx_with_attached_supervisor().await;

@@ -6,17 +6,11 @@ use super::*;
 // SignalingType handlers
 // =====================================================================
 
-/// Outbound Sender used to ship a serialised SignalingModel back to
-/// the signaling server (and thence to the browser). Identical to
-/// `signaling_proxy`'s `outbound_tx` — pulled out as a type alias so
-/// the handler signatures stay readable.
-pub type OutboundSink = broadcast::Sender<String>;
-
 /// Push a successful response back to the signaling server. Errors
 /// are logged but not returned because a proxy connection drop is
 /// recovery-by-reconnect, not a per-handler failure.
 pub(super) fn send_response<T: serde::Serialize + ?Sized>(
-    outbound: &OutboundSink,
+    outbound: &Upstreams,
     request_id: &str,
     signaling_type: SignalingType,
     to_connection_id: &str,
@@ -35,9 +29,7 @@ pub(super) fn send_response<T: serde::Serialize + ?Sized>(
             &format!("Failed to encode signaling reply: {e}"),
         ))
     })?;
-    if let Err(e) = outbound.send(text) {
-        log::warn!("[pc_manager] outbound channel send failed: {e}");
-    }
+    outbound.to_browser(to_connection_id, text);
     Ok(())
 }
 
@@ -52,7 +44,7 @@ pub(super) fn send_response<T: serde::Serialize + ?Sized>(
 /// independently as a fresh `new_request`.
 pub(super) fn register_local_ice_candidate_forwarder(
     pc: Arc<RTCPeerConnection>,
-    outbound: OutboundSink,
+    outbound: Arc<Upstreams>,
     from_connection_id: String,
     connection_epoch: String,
 ) {
@@ -102,12 +94,7 @@ pub(super) fn register_local_ice_candidate_forwarder(
                          {}",
                         init.candidate
                     );
-                    if let Err(e) = outbound.send(text) {
-                        log::warn!(
-                            "[pc_manager] outbound send (IceCandidate) failed for \
-                             {from_connection_id}: {e}"
-                        );
-                    }
+                    outbound.to_browser(&from_connection_id, text);
                 }
                 Err(e) => {
                     log::warn!(

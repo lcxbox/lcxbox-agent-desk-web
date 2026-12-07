@@ -32,20 +32,6 @@ impl Routes {
         true
     }
 
-    fn allows(&self, model: &SignalingModel, authority: Option<&str>) -> bool {
-        let Ok(pending) = self.pending.lock() else {
-            return false;
-        };
-        pending.get(&model.request_id).is_some_and(|entry| {
-            entry.expires > Instant::now()
-                && !entry.sender.is_closed()
-                && Some(entry.request.authority.as_str()) == authority
-                && model.to_connection_id.is_none()
-                && model.response_state.is_none()
-                && model.get_data().ok().as_ref() == Some(&entry.request.query)
-        })
-    }
-
     fn complete(&self, model: &SignalingModel, authority: Option<&str>) {
         if model.from_connection_id.is_some()
             || !model
@@ -115,14 +101,6 @@ impl WorkerManager {
         })
     }
 
-    pub(crate) fn turn_query_allowed_on(&self, text: &str, authority: Option<&str>) -> bool {
-        let Ok(model) = serde_json::from_str::<SignalingModel>(text) else {
-            return true;
-        };
-        model.signaling_type != SignalingType::QueryComputerActionTurn
-            || self.turn_queries.allows(&model, authority)
-    }
-
     pub(crate) fn complete_turn_query(&self, model: &SignalingModel, authority: Option<&str>) {
         if model.signaling_type == SignalingType::ComputerActionTurnStatus {
             self.turn_queries.complete(model, authority);
@@ -153,16 +131,6 @@ mod tests {
                 },
             },
         }
-    }
-    fn outgoing(request: &ComputerTurnQueryPayload) -> SignalingModel {
-        SignalingModel::new(
-            &request.request_id,
-            SignalingType::QueryComputerActionTurn,
-            None,
-            None,
-            Some(serde_json::to_value(&request.query).unwrap()),
-            None,
-        )
     }
     fn reply(request: &ComputerTurnQueryPayload) -> SignalingModel {
         SignalingModel::success_response(
@@ -195,13 +163,8 @@ mod tests {
         let request = request();
         let (sender, mut receiver) = mpsc::unbounded_channel();
         assert!(routes.register(entry(request.clone(), sender, 1)));
-        let query = outgoing(&request);
-        assert!(routes.allows(&query, Some(&request.authority)));
-        assert!(!routes.allows(&query, None));
-        assert!(!routes.allows(&query, Some(&"b".repeat(64))));
         let mut wrong = request.clone();
         wrong.query.scope.turn_id = "other".into();
-        assert!(!routes.allows(&outgoing(&wrong), Some(&request.authority)));
         routes.complete(&reply(&wrong), Some(&request.authority));
         routes.complete(&reply(&request), Some(&"b".repeat(64)));
         let mut peer = reply(&request);
@@ -240,14 +203,13 @@ mod tests {
     }
 
     #[test]
-    fn expired_queries_are_neither_sent_nor_completed() {
+    fn expired_queries_cannot_be_completed() {
         let routes = Routes::default();
         let request = request();
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let mut pending = entry(request.clone(), sender, 1);
         pending.expires = Instant::now() - Duration::from_secs(1);
         assert!(routes.register(pending));
-        assert!(!routes.allows(&outgoing(&request), Some(&request.authority)));
         routes.complete(&reply(&request), Some(&request.authority));
         assert!(receiver.try_recv().is_err());
     }

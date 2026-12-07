@@ -61,7 +61,12 @@ pub(super) async fn handle_remote_tool_request_inbound(
         "the session worker running this read exited",
     );
     let routes = ctx.worker_mgr.reply_routes();
-    let dispatch_id = match routes.register(&request_id, connection, worker_lost) {
+    let dispatch_id = match routes.register(
+        &request_id,
+        connection,
+        SignalingType::RemoteToolOutputUpdated,
+        worker_lost,
+    ) {
         Ok(dispatch_id) => dispatch_id,
         // A repeated frame: the read it repeats still answers.
         Err(Duplicate::SameConnection) => return Ok(()),
@@ -208,7 +213,15 @@ pub(super) fn refuse_remote_tool_request(
 ) {
     match model.get_data::<desk_agent_protocol::remote_tool::RemoteToolRequest>() {
         Ok(request) => {
-            ctx.reply_to_requester(remote_tool_error_text(&request.request_id, kind, reason))
+            if !ctx.connection_tx.as_ref().is_some_and(|connection| {
+                ctx.worker_mgr.reply_routes().awaiting_on(
+                    &request.request_id,
+                    SignalingType::RemoteToolOutputUpdated,
+                    connection,
+                )
+            }) {
+                ctx.reply_to_requester(remote_tool_error_text(&request.request_id, kind, reason));
+            }
         }
         Err(e) => log::warn!("[router] dropping malformed RemoteToolRequest: {e}"),
     }

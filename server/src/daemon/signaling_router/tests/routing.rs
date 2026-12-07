@@ -22,7 +22,7 @@ fn offer_only_converts_expected_business_errors_to_responses() {
 /// branch executes.
 pub(super) async fn make_ctx_with_attached_supervisor() -> (
     RouterContext,
-    broadcast::Receiver<String>,
+    TestUpstream,
     tokio::sync::mpsc::UnboundedReceiver<ServiceToWorker>,
 ) {
     let (mut ctx, rx) = make_ctx_with_rx().await;
@@ -68,26 +68,25 @@ pub(super) async fn seed_display_source(ctx: &RouterContext) {
     pc.write().await.connection_epoch = TEST_CONNECTION_EPOCH.to_string();
 }
 
-/// Variant of `make_ctx` that hands the caller a fresh
-/// `outbound_rx` so the test can assert on the error response
-/// the router emits via `outbound_tx`.
-pub(super) async fn make_ctx_with_rx() -> (RouterContext, broadcast::Receiver<String>) {
+/// Connect the router to the test's requesting socket.
+pub(super) async fn make_ctx_with_rx() -> (RouterContext, TestUpstream) {
     let mut ctx = make_ctx().await;
-    let rx = ctx.outbound_tx.subscribe();
-    // Drain any pre-existing receiver before the test starts so
-    // we never see stale messages from earlier construction.
-    let (new_tx, new_rx) = broadcast::channel::<String>(16);
-    ctx.outbound_tx = new_tx;
-    let _ = rx; // shadow the original
-    (ctx, new_rx)
+    let socket = TestUpstream::new(&ctx.upstreams, "test-center");
+    // Direct handler tests use this browser after the socket has admitted its frame.
+    assert!(ctx.upstreams.claim("conn-1", "test-center"));
+    ctx.connection_tx = Some(socket.sender.clone());
+    (ctx, socket)
 }
 
-pub(super) fn read_response(rx: &mut broadcast::Receiver<String>) -> SignalingModel {
+pub(super) fn read_response(rx: &mut TestUpstream) -> SignalingModel {
     let text = rx.try_recv().expect("expected outbound error response");
     serde_json::from_str::<SignalingModel>(&text).expect("response not valid JSON")
 }
 
-fn agent_candidate(name: &str, generation: u64) -> crate::daemon::session_target::SessionCandidate {
+pub(super) fn agent_candidate(
+    name: &str,
+    generation: u64,
+) -> crate::daemon::session_target::SessionCandidate {
     crate::daemon::session_target::SessionCandidate {
         session: desk_ipc_protocol::message::SessionKey {
             platform_session_id: name.to_string(),
@@ -131,7 +130,9 @@ pub(super) async fn agent_session_selection_succeeds_for_portable_worker() {
     let (ctx, mut outbound_rx) = make_ctx_with_rx().await;
     let model = select_agent_session_model("agent-portable", "controller-1", None);
 
-    route(&model, &ctx).await.expect("selection route");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("selection route");
     let response = read_response(&mut outbound_rx);
     assert_eq!(
         response.signaling_type,
@@ -161,7 +162,9 @@ pub(super) async fn agent_session_selection_auto_binds_the_only_ready_target() {
     ctx.worker_mgr.session_targets().upsert(candidate);
     let model = select_agent_session_model("agent-single", "controller-1", None);
 
-    route(&model, &ctx).await.expect("selection route");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("selection route");
     let response = read_response(&mut outbound_rx);
     assert_eq!(
         response
@@ -195,7 +198,9 @@ pub(super) async fn agent_session_selection_lists_multiple_ready_targets() {
         .upsert(agent_candidate("session-b", 1));
     let model = select_agent_session_model("agent-many", "controller-1", None);
 
-    route(&model, &ctx).await.expect("selection route");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("selection route");
     let response = read_response(&mut outbound_rx);
     assert_eq!(
         response
@@ -222,7 +227,9 @@ pub(super) async fn agent_session_selection_rejects_stale_target() {
     assert!(ctx.worker_mgr.session_targets().remove(&session));
     let model = select_agent_session_model("agent-stale", "controller-1", Some(target_id));
 
-    route(&model, &ctx).await.expect("selection route");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("selection route");
     let response = read_response(&mut outbound_rx);
     assert_eq!(
         response.response_state.expect("stale error").error_code,
@@ -243,14 +250,14 @@ pub(super) async fn agent_session_binding_cannot_move_to_another_live_session() 
         .session_targets()
         .upsert(agent_candidate("session-b", 1));
 
-    route(
+    route_from_test_link(
         &select_agent_session_model("agent-first", "controller-1", Some(first_id)),
         &ctx,
     )
     .await
     .expect("first selection");
     let _ = read_response(&mut outbound_rx);
-    route(
+    route_from_test_link(
         &select_agent_session_model("agent-second", "controller-1", Some(second_id)),
         &ctx,
     )
@@ -316,7 +323,7 @@ pub(super) async fn route_swallows_daemon_emitted_variants() {
         SignalingType::Unknown,
     ] {
         let model = SignalingModel::new("r", t, None, None, None, None);
-        assert!(route(&model, &ctx).await.is_ok(), "{t:?}");
+        assert!(route_from_test_link(&model, &ctx).await.is_ok(), "{t:?}");
     }
 }
 
@@ -325,7 +332,7 @@ pub(super) async fn route_swallows_daemon_emitted_variants() {
 /// `ControlAccepted` outbound) is swallowed — `route` returns Ok
 /// so the message never reaches the worker. The SignalingMessage
 /// bridge is gone, so the only way for an inbound `ControlAccepted`
-/// to leak through would be a new regression in `route()`'s match.
+/// to leak through would be a new regression in `route_from_test_link()`'s match.
 #[tokio::test]
 pub(super) async fn route_inbound_accept_control_is_swallowed_not_bridged() {
     let ctx = make_ctx().await;
@@ -337,14 +344,16 @@ pub(super) async fn route_inbound_accept_control_is_swallowed_not_bridged() {
         None,
         None,
     );
-    route(&model, &ctx)
+    route_from_test_link(&model, &ctx)
         .await
         .expect("ControlAccepted inbound must be swallowed, not surfaced as error");
 }
 
 #[tokio::test]
 pub(super) async fn retry_media_pipeline_is_daemon_owned_and_reports_unknown_connection() {
-    let (ctx, mut rx) = make_ctx_with_rx().await;
+    let (ctx, mut old_socket) = make_ctx_with_rx().await;
+    let mut current = TestUpstream::new(&ctx.upstreams, "test-center");
+    let mut other = TestUpstream::new(&ctx.upstreams, "other-center");
     let model = SignalingModel::new(
         "retry-unknown",
         SignalingType::RetryMediaPipeline,
@@ -360,8 +369,13 @@ pub(super) async fn retry_media_pipeline_is_daemon_owned_and_reports_unknown_con
         ),
         None,
     );
-    route(&model, &ctx).await.expect("retry route must respond");
-    let response = read_response(&mut rx);
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("retry route must respond");
+    let response = read_response(&mut current);
+    assert!(old_socket.try_recv().is_err());
+    assert!(other.try_recv().is_err());
+    assert_eq!(response.request_id, "retry-unknown");
     assert_eq!(
         response.signaling_type,
         SignalingType::MediaPipelineRetryCompleted
@@ -426,7 +440,7 @@ pub(super) async fn route_terminal_requests_handled_inline_not_bridged() {
             None,
         );
         assert!(
-            route(&model, &ctx).await.is_ok(),
+            route_from_test_link(&model, &ctx).await.is_ok(),
             "{t:?} must succeed inline (no bridge fallback exists)",
         );
     }
@@ -470,7 +484,7 @@ pub(super) async fn route_start_terminal_owner_stamp_records_admission_and_marks
         ),
         None,
     );
-    route(&model, &ctx).await.expect("ok");
+    route_from_test_link(&model, &ctx).await.expect("ok");
     assert!(matches!(
         ctx.pc_registry.admission("term-x").await,
         Some(pc_manager::Admission::OwnerFull)
@@ -508,7 +522,7 @@ pub(super) async fn route_start_terminal_without_a_stamp_is_refused() {
         ),
         None,
     );
-    route(&model, &ctx).await.expect("ok");
+    route_from_test_link(&model, &ctx).await.expect("ok");
     assert!(ctx.pc_registry.admission("term-x").await.is_none());
     assert!(!ctx.pc_registry.is_terminal_connection("term-x").await);
     assert!(!matches!(
@@ -550,7 +564,7 @@ pub(super) async fn route_start_terminal_dispatch_failure_clears_capability_foot
         None,
     );
 
-    route(&model, &ctx)
+    route_from_test_link(&model, &ctx)
         .await
         .expect("dispatch failure is handled");
 
@@ -583,7 +597,7 @@ pub(super) async fn route_close_terminal_clears_terminal_footprint() {
         None,
         None,
     );
-    route(&model, &ctx).await.expect("ok");
+    route_from_test_link(&model, &ctx).await.expect("ok");
     assert!(ctx.pc_registry.admission("term-c").await.is_none());
     assert!(!ctx.pc_registry.is_terminal_connection("term-c").await);
     assert!(
@@ -607,7 +621,7 @@ pub(super) async fn route_terminal_request_without_connection_id_is_noop() {
         SignalingType::ListTerminalCommands,
     ] {
         let model = SignalingModel::new("req-noid", t, None, None, None, None);
-        assert!(route(&model, &ctx).await.is_ok(), "{t:?}");
+        assert!(route_from_test_link(&model, &ctx).await.is_ok(), "{t:?}");
     }
 }
 
@@ -632,7 +646,7 @@ pub(super) async fn route_start_terminal_with_invalid_payload_is_dropped() {
         Some(serde_json::json!("not start terminal session")),
         None,
     );
-    route(&model, &ctx)
+    route_from_test_link(&model, &ctx)
         .await
         .expect("stale finalized close must remain idempotent");
 }
@@ -676,7 +690,7 @@ pub(super) async fn route_manager_requests_handled_inline_not_bridged() {
             None,
         );
         assert!(
-            route(&model, &ctx).await.is_ok(),
+            route_from_test_link(&model, &ctx).await.is_ok(),
             "{t:?} must ride typed IPC",
         );
     }
@@ -689,7 +703,7 @@ pub(super) async fn route_non_file_manager_request_without_connection_id_forward
     let t = SignalingType::GetSystemInfo;
     let model = SignalingModel::new("req-no-conn", t, None, None, None, None);
     assert!(
-        route(&model, &ctx).await.is_ok(),
+        route_from_test_link(&model, &ctx).await.is_ok(),
         "{t:?} must retain request-id-only routing",
     );
 }
@@ -712,7 +726,7 @@ pub(super) async fn route_manager_file_list_without_connection_id_is_dropped() {
         Some(serde_json::to_value(&params).unwrap()),
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
 }
 
 /// `ListTerminalCommands` is dispatched by
@@ -720,7 +734,9 @@ pub(super) async fn route_manager_file_list_without_connection_id_is_dropped() {
 /// without a `from_connection_id`. The router must forward it.
 #[tokio::test]
 pub(super) async fn route_list_terminal_without_connection_id_forwards() {
-    let ctx = make_ctx().await;
+    let (ctx, _socket) = make_ctx_with_rx().await;
+    let (worker, mut ipc) = tokio::sync::mpsc::unbounded_channel();
+    ctx.worker_mgr.install_active_for_test(worker).await;
     let model = SignalingModel::new(
         "req-list-no-conn",
         SignalingType::ListTerminalCommands,
@@ -729,12 +745,23 @@ pub(super) async fn route_list_terminal_without_connection_id_forwards() {
         None,
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    route_from_test_link(&model, &ctx).await.unwrap();
+    let ServiceToWorker::ListTerminalCommands(payload) = ipc.try_recv().unwrap() else {
+        panic!("expected a terminal listing on the active worker");
+    };
+    assert_eq!(
+        ctx.worker_mgr
+            .reply_routes()
+            .take(&payload.request_id)
+            .unwrap()
+            .request_id,
+        model.request_id
+    );
 }
 
 #[tokio::test]
 pub(super) async fn route_list_terminal_uses_the_only_ready_session_worker() {
-    let ctx = make_ctx().await;
+    let (ctx, _socket) = make_ctx_with_rx().await;
     ctx.worker_mgr.enable_session_targeting_for_test();
     let session = desk_ipc_protocol::message::SessionKey {
         platform_session_id: "terminal-session".to_string(),
@@ -772,13 +799,20 @@ pub(super) async fn route_list_terminal_uses_the_only_ready_session_worker() {
         None,
     );
 
-    route(&model, &ctx).await.expect("list route");
-    assert!(matches!(
-        worker_rx.recv().await,
-        Some(ServiceToWorker::ListTerminalCommands(
-            ListTerminalCommandsPayload { request_id, .. }
-        )) if request_id == "req-list-single-session"
-    ));
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("list route");
+    let ServiceToWorker::ListTerminalCommands(payload) = worker_rx.try_recv().unwrap() else {
+        panic!("expected a terminal listing on the selected worker");
+    };
+    assert_eq!(
+        ctx.worker_mgr
+            .reply_routes()
+            .take(&payload.request_id)
+            .unwrap()
+            .request_id,
+        model.request_id
+    );
 }
 
 #[tokio::test]
@@ -812,7 +846,9 @@ pub(super) async fn route_list_terminal_requires_selection_for_multiple_sessions
         None,
     );
 
-    route(&model, &ctx).await.expect("list route");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("list route");
     let response = read_response(&mut outbound_rx);
     assert_eq!(
         response
@@ -846,7 +882,7 @@ pub(super) async fn route_manager_file_list_with_invalid_payload_is_dropped() {
         Some(serde_json::json!("not file list params")),
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
 }
 
 /// `SetPrivateScreenVisibility` is handled inline by the router
@@ -871,7 +907,7 @@ pub(super) async fn route_enable_private_screen_handled_inline_not_bridged() {
         Some(serde_json::to_value(&data).unwrap()),
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
 }
 
 /// `SetPrivateScreenVisibility` arriving without a `from_connection_id`
@@ -891,7 +927,7 @@ pub(super) async fn route_enable_private_screen_without_connection_id_is_noop() 
         Some(serde_json::to_value(&data).unwrap()),
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
 }
 
 /// A session-scoped `RevokeAccessGrant` (carrying a `grant_session_id`, as the
@@ -942,7 +978,7 @@ pub(super) async fn route_revoke_access_grant_session_scoped_closes_only_that_gr
         Some(serde_json::to_value(&data).unwrap()),
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
 
     // The targeted grant's connection is gone; the untargeted grant survives —
     // proving the session-scoped branch, not the generation sweep, ran.
@@ -1080,7 +1116,7 @@ pub(super) async fn apply_remote_settings_adaptive_bitrate_scopes_to_source_conn
         ),
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
 
     // Exactly one clear IPC, addressed to conn-a. (Fresh PCs have
     // no cached_start_media, so the fps/quality fan-out is silent
@@ -1213,7 +1249,7 @@ pub(super) async fn codec_change_compares_the_accepted_offer_baseline() {
         ),
         None,
     );
-    route(&model, &ctx).await.unwrap();
+    route_from_test_link(&model, &ctx).await.unwrap();
 
     let response = read_response(&mut outbound);
     let applied = response
@@ -1312,7 +1348,7 @@ pub(super) async fn same_wire_codec_restart_advances_video_output_fence() {
         ),
         None,
     );
-    route(&model, &ctx).await.unwrap();
+    route_from_test_link(&model, &ctx).await.unwrap();
 
     let command = tokio::time::timeout(std::time::Duration::from_secs(1), ipc_rx.recv())
         .await
@@ -1475,7 +1511,7 @@ pub(super) async fn audio_stop_compares_the_accepted_baseline_not_host_defaults(
         ),
         None,
     );
-    route(&model, &ctx).await.unwrap();
+    route_from_test_link(&model, &ctx).await.unwrap();
 
     let command = tokio::time::timeout(std::time::Duration::from_secs(1), ipc_rx.recv())
         .await
@@ -1603,10 +1639,13 @@ pub(super) async fn audio_prompt_does_not_block_the_signaling_handler() {
         None,
     );
 
-    tokio::time::timeout(std::time::Duration::from_millis(100), route(&model, &ctx))
-        .await
-        .expect("router must return while Prompt remains pending")
-        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        route_from_test_link(&model, &ctx),
+    )
+    .await
+    .expect("router must return while Prompt remains pending")
+    .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         while ctx.host_control_hub.pending_replay_count() == 0 {
             tokio::task::yield_now().await;
@@ -1726,7 +1765,9 @@ pub(super) async fn adaptive_quality_command_updates_only_runtime_override() {
         None,
     );
 
-    route(&model, &ctx).await.expect("quality command routes");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("quality command routes");
     let ServiceToWorker::UpdateMediaSettings(update) = ipc_rx.recv().await.unwrap() else {
         panic!("expected a narrow media update");
     };
@@ -1751,7 +1792,7 @@ pub(super) async fn route_apply_remote_session_settings_with_invalid_payload_is_
         Some(serde_json::json!("not an object")),
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
 }
 
 #[tokio::test]
@@ -1769,7 +1810,7 @@ pub(super) async fn door1_rejection_returns_a_correlated_protocol_error() {
         None,
     );
 
-    route(&model, &ctx).await.unwrap();
+    route_from_test_link(&model, &ctx).await.unwrap();
     let response = read_response(&mut outbound);
     assert_eq!(response.request_id, "unadmitted-settings");
     assert_eq!(response.signaling_type, SignalingType::Error);
@@ -1802,7 +1843,7 @@ pub(super) async fn route_close_remote_session_empty_registry_is_ok() {
         ),
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
 }
 
 // ============= Virtual display routing =============
@@ -1833,7 +1874,7 @@ pub(super) async fn route_returns_error_when_supervisor_is_none() {
             auto: false,
         },
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
     let resp = read_response(&mut rx);
     let state = resp.response_state.expect("error response missing state");
     assert_eq!(state.error_code, DeskErrorCode::FEATURE_UNAVAILABLE.code());
@@ -1867,7 +1908,7 @@ pub(super) async fn route_returns_error_when_toggle_off() {
             auto: false,
         },
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
     let resp = read_response(&mut rx);
     let state = resp.response_state.expect("error response missing state");
     assert_eq!(state.error_code, DeskErrorCode::FEATURE_UNAVAILABLE.code());
@@ -1899,7 +1940,7 @@ pub(super) async fn route_returns_error_when_supervisor_inactive() {
             auto: false,
         },
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
     let resp = read_response(&mut rx);
     let state = resp.response_state.expect("error response missing state");
     assert_eq!(state.error_code, DeskErrorCode::FEATURE_UNAVAILABLE.code());
@@ -1912,8 +1953,7 @@ pub(super) async fn route_returns_error_when_supervisor_inactive() {
 /// Build a router context with an *active* supervisor
 /// (`Attached` state). Used by the validation / dispatch tests
 /// below — they need to push past the FEATURE_UNAVAILABLE gates.
-pub(super) async fn make_ctx_with_active_supervisor() -> (RouterContext, broadcast::Receiver<String>)
-{
+pub(super) async fn make_ctx_with_active_supervisor() -> (RouterContext, TestUpstream) {
     let (mut ctx, rx) = make_ctx_with_rx().await;
     seed_test_desktop_pc(&ctx, "conn-1").await;
     let supervisor =
@@ -1938,7 +1978,7 @@ pub(super) async fn route_returns_error_on_invalid_mode() {
             auto: false,
         },
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
     let resp = read_response(&mut rx);
     let state = resp.response_state.expect("error response missing state");
     assert_eq!(state.error_code, DeskErrorCode::INVALID_PARAMS.code());
@@ -1968,7 +2008,7 @@ pub(super) async fn route_returns_error_on_payload_parse_fail() {
         Some(serde_json::json!({"width": "not an int"})),
         None,
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
     let resp = read_response(&mut rx);
     let state = resp.response_state.expect("error response missing state");
     assert_eq!(state.error_code, DeskErrorCode::INVALID_PARAMS.code());
@@ -1999,7 +2039,7 @@ pub(super) async fn route_returns_error_when_worker_unavailable() {
             auto: false,
         },
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
     let resp = read_response(&mut rx);
     let state = resp.response_state.expect("error response missing state");
     assert_eq!(state.error_code, DeskErrorCode::REMOTE_DESK_OFFLINE.code());
@@ -2047,7 +2087,7 @@ pub(super) async fn route_dispatches_set_virtual_display_mode_with_valid_input()
             auto: false,
         },
     );
-    assert!(route(&model, &ctx).await.is_ok());
+    assert!(route_from_test_link(&model, &ctx).await.is_ok());
     // No error response should land on outbound_tx.
     assert!(
         rx.try_recv().is_err(),
@@ -2096,7 +2136,7 @@ fn delete_file_body() -> serde_json::Value {
 }
 
 fn assert_error_reply(
-    rx: &mut broadcast::Receiver<String>,
+    rx: &mut TestUpstream,
     request_id: &str,
     response_type: SignalingType,
     code: DeskErrorCode,
@@ -2133,7 +2173,7 @@ pub(super) async fn refused_file_writes_reply_with_their_response_type() {
     for (t, response_type, body) in cases {
         // Un-admitted connection.
         let (ctx, mut rx) = make_ctx_with_rx().await;
-        route(&file_write_model("req-unadmitted", t, body.clone()), &ctx)
+        route_from_test_link(&file_write_model("req-unadmitted", t, body.clone()), &ctx)
             .await
             .unwrap();
         assert_error_reply(
@@ -2154,7 +2194,7 @@ pub(super) async fn refused_file_writes_reply_with_their_response_type() {
         ctx.pc_registry
             .record_admission("conn-file", pc_manager::Admission::Capped(ceiling))
             .await;
-        route(&file_write_model("req-capped", t, body.clone()), &ctx)
+        route_from_test_link(&file_write_model("req-capped", t, body.clone()), &ctx)
             .await
             .unwrap();
         assert_error_reply(
@@ -2187,7 +2227,7 @@ pub(super) async fn undeliverable_file_writes_reply_with_their_response_type() {
         ctx.pc_registry
             .record_admission("conn-file", pc_manager::Admission::OwnerFull)
             .await;
-        route(&file_write_model("req-no-worker", t, body), &ctx)
+        route_from_test_link(&file_write_model("req-no-worker", t, body), &ctx)
             .await
             .unwrap();
         assert_error_reply(
@@ -2197,7 +2237,7 @@ pub(super) async fn undeliverable_file_writes_reply_with_their_response_type() {
             DeskErrorCode::SYSTEM_ERROR,
         );
 
-        route(
+        route_from_test_link(
             &file_write_model("req-bad", t, serde_json::json!("not a request")),
             &ctx,
         )

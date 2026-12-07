@@ -1,26 +1,17 @@
 //! Worker replies owed to the one central connection that asked.
 //!
-//! Recovery management and central reads return device data (backup records,
-//! exported file text, redacted read output). The worker answers under the
-//! daemon's dispatch id; the reply goes back under the central's own id, only
-//! on the connection the request arrived on. A reply whose connection has
-//! ended, or whose dispatch is no longer pending, is dropped rather than
-//! broadcast to the other upstreams.
+//! File recovery, remote reads, Computer Actions and terminal lists return to
+//! the requesting socket. The worker reply is admitted against its dispatch
+//! and worker incarnation before these helpers restore the requester's ID.
 use super::*;
+use crate::daemon::reply_routes::Route;
 use crate::daemon::worker_manager::RetiredWorker;
 use desk_ipc_protocol::message::{
     FileRecoveryReplyPayload, RemoteReadCompletedPayload, RemoteReadResult,
 };
 
-pub(super) fn relay_file_recovery_managed(
-    router_ctx: &RouterContext,
-    payload: FileRecoveryReplyPayload,
-) {
-    let Some(route) = router_ctx
-        .worker_mgr
-        .reply_routes()
-        .take(&payload.request_id)
-    else {
+pub(super) fn relay_file_recovery_managed(route: Option<Route>, payload: FileRecoveryReplyPayload) {
+    let Some(route) = route else {
         debug!("[SignalingProxy] dropping a recovery reply nobody waits for");
         return;
     };
@@ -39,14 +30,10 @@ pub(super) fn relay_file_recovery_managed(
 }
 
 pub(super) fn relay_remote_read_completed(
-    router_ctx: &RouterContext,
+    route: Option<Route>,
     payload: RemoteReadCompletedPayload,
 ) {
-    let Some(route) = router_ctx
-        .worker_mgr
-        .reply_routes()
-        .take(&payload.request_id)
-    else {
+    let Some(route) = route else {
         debug!("[SignalingProxy] dropping a read result nobody waits for");
         return;
     };
@@ -55,6 +42,39 @@ pub(super) fn relay_remote_read_completed(
         RemoteReadResult::Error(error) => Err(error),
     };
     signaling_router::send_remote_read_result(&route.connection, &route.request_id, result);
+}
+
+/// Select the socket before building a central reply so its original request ID
+/// is restored. Browser replies follow their owning upstream across reconnects.
+pub(super) fn relay_reply(
+    ctx: &RouterContext,
+    id: &str,
+    route: Option<Route>,
+    connection: Option<&str>,
+    frame: impl FnOnce(&str) -> Option<String>,
+) {
+    if let Some(browser) = connection {
+        if let Some(text) = frame(id) {
+            ctx.upstreams.to_browser(browser, text);
+        }
+    } else if let Some(route) = route
+        && let Some(text) = frame(&route.request_id)
+    {
+        let _ = route.connection.send(text);
+    }
+}
+
+pub(super) fn relay_computer<T: serde::Serialize>(
+    ctx: &RouterContext,
+    route: Option<Route>,
+    id: &str,
+    kind: SignalingType,
+    browser: Option<String>,
+    body: &T,
+) {
+    relay_reply(ctx, id, route, browser.as_deref(), |original| {
+        typed_signaling_text(original, kind, browser.clone(), body)
+    });
 }
 
 /// End the dispatches a departed worker instance never answered, telling each

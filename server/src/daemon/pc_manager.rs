@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use super::upstreams::Upstreams;
 use desk_signal_facade::model::desk_settings::DeskSettings;
 #[cfg(target_os = "linux")]
 use desk_signal_facade::model::desk_settings::LinuxInputControlMode;
@@ -39,7 +40,7 @@ use desk_signal_facade::model::signal::{
 use desk_utils::error::{CustomDeskError, DeskErrorCode};
 #[cfg(target_os = "linux")]
 use desk_utils::linux_display::LinuxDisplayServer;
-use tokio::sync::{RwLock, broadcast, mpsc};
+use tokio::sync::{RwLock, mpsc};
 use webrtc::api::media_engine::{
     MIME_TYPE_AV1, MIME_TYPE_H264, MIME_TYPE_OPUS, MIME_TYPE_VP8, MIME_TYPE_VP9,
 };
@@ -528,7 +529,7 @@ pub struct PcRegistry {
     /// policy enforcer) still release a closed connection's virtual display.
     virtual_display:
         Arc<tokio::sync::OnceCell<Arc<crate::daemon::virtual_display::VirtualDisplaySupervisor>>>,
-    outbound_tx: Arc<tokio::sync::OnceCell<broadcast::Sender<String>>>,
+    pub(crate) upstreams: Arc<Upstreams>,
     host_activity: Arc<tokio::sync::OnceCell<crate::host_activity::HostActivityRegistry>>,
     manager_credential_scopes: Arc<
         tokio::sync::OnceCell<
@@ -912,12 +913,6 @@ impl PcRegistry {
         }
     }
 
-    pub fn set_outbound_tx(&self, outbound: broadcast::Sender<String>) {
-        if self.outbound_tx.set(outbound).is_err() {
-            log::debug!("[pc_manager] outbound signaling sender already installed; ignoring");
-        }
-    }
-
     /// Enter the permanent in-process media fail-safe state. Every current PC is
     /// notified with the dedicated error, its output fences are closed, and the
     /// PC is removed/closed. New remote-desktop admissions are rejected by
@@ -970,22 +965,20 @@ impl PcRegistry {
                 hub.cancel_pending_for_connection(&connection_id);
             }
 
-            if let Some(outbound) = self.outbound_tx.get() {
-                let payload = desk_signal_facade::model::remote_session::SystemAudioCaptureStateData {
-                    connection_epoch: pc.connection_epoch.clone(),
-                    state: desk_signal_facade::model::remote_session::SystemAudioCaptureState::Failed,
-                    accepted_audio,
-                    resolved_audio_device_id: None,
-                    error_code: Some(DeskErrorCode::MEDIA_WORKER_RESTART_REQUIRED),
-                };
-                if let Ok(model) = SignalingModel::new_request(
-                    SignalingType::SystemAudioCaptureStateChanged,
-                    Some(connection_id.clone()),
-                    Some(&payload),
-                ) && let Ok(text) = serde_json::to_string(&model)
-                {
-                    let _ = outbound.send(text);
-                }
+            let payload = desk_signal_facade::model::remote_session::SystemAudioCaptureStateData {
+                connection_epoch: pc.connection_epoch.clone(),
+                state: desk_signal_facade::model::remote_session::SystemAudioCaptureState::Failed,
+                accepted_audio,
+                resolved_audio_device_id: None,
+                error_code: Some(DeskErrorCode::MEDIA_WORKER_RESTART_REQUIRED),
+            };
+            if let Ok(model) = SignalingModel::new_request(
+                SignalingType::SystemAudioCaptureStateChanged,
+                Some(connection_id.clone()),
+                Some(&payload),
+            ) && let Ok(text) = serde_json::to_string(&model)
+            {
+                self.upstreams.to_browser(&connection_id, text);
             }
             drop(pc);
             if let Err(error) = pc_to_close.close().await {
