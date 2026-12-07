@@ -309,7 +309,7 @@ pub async fn externalize_with(
     let identity = identity(session, &message)?;
     if matches!(format, ToolOutputFormat::Json | ToolOutputFormat::Operation) {
         let mut projected = message.clone();
-        crate::ui_model_ids::project_tool_message(&mut projected);
+        crate::ui_model_ids::project_tool_message(&mut projected, Some(&session.ui_references));
         if projected.text != message.text {
             prepare_text(ContentKind::Json, projected.text)?;
         }

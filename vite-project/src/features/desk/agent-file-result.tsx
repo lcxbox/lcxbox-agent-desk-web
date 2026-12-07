@@ -12,6 +12,15 @@ type FileReceipt = { operation: 'create' | 'update' | 'delete' | 'restore'; veri
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const digest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
+function fileBackup(descriptor: unknown): FileReceipt['recovery'] {
+    if (!record(descriptor) || !digest(descriptor.recovery_id)
+        || !Number.isSafeInteger(descriptor.created_at_unix_ms) || (descriptor.created_at_unix_ms as number) <= 0
+        || !Number.isSafeInteger(descriptor.expires_at_unix_ms) || (descriptor.expires_at_unix_ms as number) > 8.64e15
+        || (descriptor.expires_at_unix_ms as number) <= (descriptor.created_at_unix_ms as number)
+        || typeof descriptor.cleanup_pending !== 'boolean') return undefined;
+    return { id: descriptor.recovery_id, expiresAt: descriptor.expires_at_unix_ms as number, cleanupPending: descriptor.cleanup_pending };
+}
+
 export function parseFileReceipt(text: string): FileReceipt | null {
     try {
         const completion: unknown = JSON.parse(text);
@@ -24,10 +33,18 @@ export function parseFileReceipt(text: string): FileReceipt | null {
             && Number.isSafeInteger(value.validation_byte_len) && (value.validation_byte_len as number) > 0) {
             return { operation: 'create', verified: true, fileName: value.file_name, bytes: value.byte_len as number, digest: value.sha256 };
         }
-        if (completion.output.kind === 'file_artifact' && completion.result === 'verified'
-            && typeof value.file_name === 'string' && digest(value.digest_sha256)
-            && Number.isSafeInteger(value.size_bytes) && (value.size_bytes as number) >= 0) {
-            return { operation: 'create', verified: true, fileName: value.file_name, bytes: value.size_bytes as number, digest: value.digest_sha256 };
+        if (completion.output.kind === 'file_artifact' || completion.output.kind === 'text_create') {
+            const create = completion.output.kind === 'text_create';
+            const artifact = create ? value.artifact : value;
+            const recovery = create ? fileBackup(value.recovery) : undefined;
+            if (create && !recovery) return null;
+            if (create && artifact == null && completion.result === 'outcome_unknown') {
+                return { operation: 'create', verified: false, recovery };
+            }
+            if (completion.result !== 'verified' || !record(artifact) || typeof artifact.file_name !== 'string'
+                || !digest(artifact.digest_sha256) || !Number.isSafeInteger(artifact.size_bytes) || (artifact.size_bytes as number) < 0) return null;
+            return { operation: 'create', verified: true, fileName: artifact.file_name, bytes: artifact.size_bytes as number,
+                digest: artifact.digest_sha256, ...(recovery && { recovery }) };
         }
         // Only a restore that recreated a missing file has no previous content.
         const recreated = value.operation === 'restore' && value.original_sha256 == null && value.original_size_bytes === 0;
@@ -35,13 +52,9 @@ export function parseFileReceipt(text: string): FileReceipt | null {
             || typeof value.original_file_name !== 'string' || !value.original_file_name
             || !Number.isSafeInteger(value.original_size_bytes) || (value.original_size_bytes as number) < 0
             || typeof value.verified !== 'boolean' || !(recreated || digest(value.original_sha256))
-            || !record(value.recovery) || !digest(value.recovery.recovery_id)
-            || !Number.isSafeInteger(value.recovery.created_at_unix_ms) || (value.recovery.created_at_unix_ms as number) <= 0
-            || !Number.isSafeInteger(value.recovery.expires_at_unix_ms) || (value.recovery.expires_at_unix_ms as number) > 8.64e15
-            || (value.recovery.expires_at_unix_ms as number) <= (value.recovery.created_at_unix_ms as number)
-            || typeof value.recovery.cleanup_pending !== 'boolean'
             || completion.result !== (value.verified ? 'verified' : 'outcome_unknown')) return null;
-        const recovery = { id: value.recovery.recovery_id, expiresAt: value.recovery.expires_at_unix_ms as number, cleanupPending: value.recovery.cleanup_pending };
+        const recovery = fileBackup(value.recovery);
+        if (!recovery) return null;
         const updated = value.updated_file;
         const operation = value.operation as 'update' | 'delete' | 'restore';
         if (value.verified && operation !== 'delete' && updated != null) {

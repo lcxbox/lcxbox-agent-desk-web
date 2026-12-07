@@ -29,7 +29,7 @@ impl LockedVault {
                 )
                 | (
                     ChangeState::CommitIntent,
-                    ChangeState::Succeeded | ChangeState::Aborted
+                    ChangeState::Succeeded | ChangeState::Aborted | ChangeState::OutcomeUnknown
                 )
         );
         if !allowed {
@@ -47,13 +47,48 @@ impl LockedVault {
     /// and persist both in one ledger write. Returns whether the transaction
     /// was settled; a cleanup failure is retained on the record for retry.
     pub fn finish(&mut self, scope: &Scope, id: &str, outcome: ChangeState) -> io::Result<bool> {
-        if !matches!(outcome, ChangeState::Succeeded | ChangeState::Aborted) {
+        if !matches!(
+            outcome,
+            ChangeState::Succeeded | ChangeState::Aborted | ChangeState::OutcomeUnknown
+        ) {
             return Err(invalid("invalid recovery operation outcome"));
         }
         self.apply_transition(scope, id, outcome)?;
         let settled = self.settle_transaction_in_memory(id)?;
         self.persist()?;
         Ok(settled)
+    }
+
+    /// Atomically make both the verified creation and its replayable reference durable.
+    pub fn finish_creation(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        creation: CreatedFile,
+    ) -> io::Result<()> {
+        if serde_json::to_vec(&creation)?.len() as u64 + 16 > MAX_CREATION_RECEIPT_BYTES {
+            return Err(invalid("creation receipt exceeds its reservation"));
+        }
+        let record = self
+            .ledger
+            .records
+            .get_mut(id)
+            .filter(|record| {
+                &record.scope == scope
+                    && record.kind == RecordKind::TextCreate
+                    && record.change == ChangeState::CommitIntent
+            })
+            .ok_or_else(|| invalid("pending creation unavailable"))?;
+        let pending = record.clone();
+        record.creation = Some(creation);
+        record.change = ChangeState::Succeeded;
+        record.revision += 1;
+        Self::rebill(record)?;
+        if let Err(cause) = self.persist() {
+            self.ledger.records.insert(id.into(), pending);
+            return Err(cause);
+        }
+        Ok(())
     }
 
     /// Explicit owner confirmation only abandons recovery material. It never
@@ -222,6 +257,7 @@ impl LockedVault {
             let record = self.ledger.records.get_mut(&id).unwrap();
             record.material = MaterialState::Purged;
             record.command = None;
+            record.creation = None;
             record.revision += 1;
             Self::rebill(record)?;
             purged = true;

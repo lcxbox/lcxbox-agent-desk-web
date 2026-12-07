@@ -24,6 +24,15 @@ describe('native file receipts', () => {
             expect(parseFileReceipt(JSON.stringify({ result: 'verified', output: { kind: 'batch_document_artifact', value: { ...value, ...changed } } }))).toBeNull();
         }
     });
+    it('shows the creation backup and issues an artifact only after verification', () => {
+        const recovery = {recovery_id:'b'.repeat(64),created_at_unix_ms:1,expires_at_unix_ms:2,cleanup_pending:false};
+        const receipt = (result:string, artifact:unknown) => parseFileReceipt(JSON.stringify({result,output:{kind:'text_create',value:{artifact,recovery}}}));
+        const file = {file_name:'a.txt',size_bytes:1,digest_sha256:'a'.repeat(64)};
+        expect(receipt('verified',file)).toMatchObject({operation:'create',verified:true,fileName:'a.txt',recovery:{id:recovery.recovery_id}});
+        expect(receipt('outcome_unknown',null)).toMatchObject({operation:'create',verified:false,recovery:{id:recovery.recovery_id}});
+        expect(receipt('verified',null)).toBeNull();
+        expect(receipt('outcome_unknown',file)).toBeNull();
+    });
     it.each([
         ['Word', 'DOCX', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
         ['Excel', 'XLSX', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],

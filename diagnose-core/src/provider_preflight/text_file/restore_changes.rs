@@ -1,0 +1,697 @@
+//! Resolve conversation change handles once, before exact approval. Both
+//! reviewers and dispatch consume the same frozen entries.
+use super::*;
+use crate::{change_handles::ChangeBinding, session::PersistedAgentSession};
+use desk_agent_protocol::{
+    computer_use::{ComputerActionCompleted, ComputerActionOutput, ComputerActionResultClass},
+    exec::{
+        ExecFileChangeKind, ExecSnapshotRoot, MAX_COMMAND_RESTORE_ENTRIES,
+        RestoreAuthorizationSource, RestoreChangeEntry, RestoreOverwrite,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const RESTORE_CHANGES_TOOL: &str = "restore_changes";
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Selector {
+    File(String),
+    Path(DirectoryPath),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectoryPath {
+    directory: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    change: String,
+    files: Option<Vec<Selector>>,
+    overwrite: Option<Vec<Selector>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FrozenRecord {
+    device: String,
+    recovery_id: String,
+    source_result_call_id: String,
+    source_envelope_id: String,
+    overwrite_sources: Vec<OverwriteSources>,
+    grant_paths: BTreeMap<String, String>,
+    entries: Vec<RestoreChangeEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OverwriteSources {
+    read_message_id: String,
+    read_envelope_id: String,
+    conflict_message_id: String,
+    conflict_envelope_id: String,
+}
+
+pub struct RestoreChangesReview {
+    pub source_result_call_id: String,
+    pub entries: Vec<RestoreChangeEntry>,
+    root_paths: Vec<String>,
+}
+
+impl RestoreChangesReview {
+    pub fn files(&self) -> impl Iterator<Item = (&RestoreChangeEntry, &str)> {
+        self.entries
+            .iter()
+            .zip(self.root_paths.iter().map(String::as_str))
+    }
+
+    pub fn projection(&self) -> Value {
+        json!({"files": self.files().map(|(entry, root)| {
+            json!({
+                "root":root, "authorization_source":entry.authorization_source, "path":entry.rel_path,
+                "restore": match entry.inverse_kind() {
+                    ExecFileChangeKind::Added => "recreate",
+                    ExecFileChangeKind::Modified => "rewrite_previous",
+                    ExecFileChangeKind::Deleted => "delete",
+                },
+                "overwrite":entry.overwrite.as_ref().map(|read| json!({"read_call_id":read.read_call_id, "approved_current_sha256": read.sha256})),
+            })
+        }).collect::<Vec<_>>()})
+    }
+}
+
+fn invalid(message: impl Into<String>) -> AgentError {
+    error(AgentErrorKind::InvalidInput, message, false, true)
+}
+
+pub fn restore_model_schema() -> Value {
+    let selector = json!({"oneOf":[crate::file_model_input::file_schema(),{
+        "type":"object","properties":{"directory":crate::file_model_input::directory_schema(),
+        "path":{"type":"string","minLength":1}},"required":["directory","path"],"additionalProperties":false}]});
+    let list = json!({"type":"array","minItems":1,"maxItems":MAX_COMMAND_RESTORE_ENTRIES,"items":selector});
+    json!({"type":"object","properties":{"change":{"type":"string","pattern":"^c[1-9][0-9]*$"},
+        "files":list,"overwrite":list},"required":["change"],"additionalProperties":false})
+}
+
+pub(super) fn native_schema() -> Value {
+    let mut schema = restore_model_schema();
+    schema["properties"]["record"] = json!({"type":"object"});
+    schema["required"] = json!(["change", "record"]);
+    schema
+}
+
+fn select(
+    session: &PersistedAgentSession,
+    binding: &ChangeBinding,
+    device: &str,
+    selector: &Selector,
+    now: u64,
+) -> Result<usize, AgentError> {
+    let (root, path) = match selector {
+        Selector::File(alias) => {
+            let file = crate::file_handles::file(session, alias, device, now)?;
+            (
+                grant_index(binding, &file.directory_request_id)?,
+                file.name.as_deref().ok_or_else(unavailable)?,
+            )
+        }
+        Selector::Path(DirectoryPath { directory, path }) => {
+            let root = if let Some(index) = binding.cwd_aliases.get(directory) {
+                usize::from(*index)
+            } else {
+                let grant =
+                    crate::file_handles::directory_request_id(session, directory, device, now)?;
+                grant_index(binding, grant)?
+            };
+            (root, path.as_str())
+        }
+    };
+    binding
+        .entries
+        .iter()
+        .position(|entry| usize::from(entry.root) == root && entry.path == path)
+        .ok_or_else(|| invalid("Select a protected path exactly as reported by this change."))
+}
+
+fn grant_index(binding: &ChangeBinding, id: &str) -> Result<usize, AgentError> {
+    binding.roots.iter().position(|root| matches!(&root.root, ExecSnapshotRoot::Grant { directory_request_id, .. } if directory_request_id == id))
+        .ok_or_else(|| invalid("This file's directory approval is not an original root of the change."))
+}
+
+fn overwrite_read(
+    session: &PersistedAgentSession,
+    binding: &ChangeBinding,
+    index: usize,
+    device: &str,
+    now: u64,
+    sources: &mut Vec<OverwriteSources>,
+) -> Result<RestoreOverwrite, AgentError> {
+    let change = &binding.entries[index];
+    let failed = || {
+        invalid(format!(
+            "Overwrite of {:?} requires a verified read_text_file of this file after its conflict, in its original approved directory.",
+            change.path
+        ))
+    };
+    let ExecSnapshotRoot::Grant {
+        directory_request_id,
+        ..
+    } = &binding.roots[usize::from(change.root)].root
+    else {
+        return Err(failed());
+    };
+    let alias = session
+        .ui_references
+        .file_alias_for_entry(device, directory_request_id, &change.path)
+        .ok_or_else(failed)?;
+    let file = crate::file_handles::file(session, alias, device, now)?;
+    let version = file.version.as_ref().ok_or_else(failed)?;
+    let conflict = binding
+        .conflict_message(change.root, &change.path)
+        .or(binding
+            .outcome_unknown
+            .then_some(binding.source_message_id.as_str()))
+        .ok_or_else(failed)?;
+    let mut history = session
+        .conversation
+        .iter()
+        .skip_while(|m| m.message_id != conflict);
+    let conflict_message = history.next().ok_or_else(failed)?;
+    let read = history
+        .find(|m| m.message_id == version.message_id)
+        .ok_or_else(failed)?;
+    let read_result = read.trusted_tool_result();
+    let source = read_result.data_envelope.as_ref().ok_or_else(failed)?;
+    let read_call = read.tool_call_id.as_deref().ok_or_else(failed)?;
+    if source.provenance.source_tool_name != crate::tool_names::READ_TEXT_FILE {
+        return Err(failed());
+    }
+    let evidence = resolve_file_result_from_history(&session.conversation, read_call, now)?;
+    if evidence.source_envelope_id() != Some(&source.envelope_id)
+        || evidence.sha256() != version.sha256
+        || evidence.file_name() != change.path
+    {
+        return Err(failed());
+    }
+    if change.before_sha256.as_deref() == Some(evidence.sha256()) {
+        return Err(invalid(format!(
+            "The selected file {alias} ({:?}) already contains the version this change would restore. Omit this file to restore the remaining entries.",
+            change.path
+        )));
+    }
+    sources.push(OverwriteSources {
+        read_message_id: read.message_id.clone(),
+        read_envelope_id: source.envelope_id.clone(),
+        conflict_message_id: conflict.into(),
+        conflict_envelope_id: conflict_message
+            .trusted_tool_result()
+            .data_envelope
+            .as_ref()
+            .ok_or_else(failed)?
+            .envelope_id
+            .clone(),
+    });
+    Ok(RestoreOverwrite {
+        read_call_id: read_call.into(),
+        file: evidence.reference,
+        sha256: version.sha256.clone(),
+    })
+}
+
+#[inline(never)]
+pub(crate) fn freeze_restore_input(
+    session: &PersistedAgentSession,
+    device: &str,
+    value: &mut Value,
+    now: u64,
+) -> Result<(), AgentError> {
+    let selection: Selection = serde_json::from_value(value.clone())
+        .map_err(|_| invalid("Use change and optional files and overwrite selectors."))?;
+    let binding = crate::change_handles::resolve(session, &selection.change, device)?;
+    let indices = |selectors: &[Selector]| -> Result<BTreeSet<usize>, AgentError> {
+        if selectors.is_empty() || selectors.len() > MAX_COMMAND_RESTORE_ENTRIES {
+            return Err(invalid(
+                "Select a nonempty bounded subset of the recorded files.",
+            ));
+        }
+        selectors
+            .iter()
+            .map(|s| select(session, binding, device, s, now))
+            .collect()
+    };
+    let selected = if let Some(files) = &selection.files {
+        indices(files)?
+    } else if !binding.truncated {
+        (0..binding.entries.len()).collect()
+    } else {
+        return Err(invalid(
+            "The change report was truncated. Select the protected files to restore explicitly.",
+        ));
+    };
+    let overwrite = selection
+        .overwrite
+        .as_deref()
+        .map(indices)
+        .transpose()?
+        .unwrap_or_default();
+    if selected.is_empty() || selected.len() > MAX_COMMAND_RESTORE_ENTRIES {
+        return Err(invalid(
+            "Select a smaller nonempty group of protected files.",
+        ));
+    }
+    if !overwrite.is_subset(&selected) || (binding.outcome_unknown && overwrite != selected) {
+        return Err(invalid(
+            "Overwrite must be a subset of the selected files. An unknown original mutation requires a verified overwrite for every selected entry.",
+        ));
+    }
+    let mut entries = Vec::with_capacity(selected.len());
+    let mut overwrite_sources = Vec::new();
+    let grants = crate::file_scope::TrustedDirectoryGrants::from_session(session, device, now);
+    let mut grant_paths = BTreeMap::new();
+    for i in selected {
+        let change = &binding.entries[i];
+        let root = &binding.roots[usize::from(change.root)];
+        let authorization_source = match &root.root {
+            ExecSnapshotRoot::Cwd { .. } => RestoreAuthorizationSource::CommandPolicy,
+            ExecSnapshotRoot::Grant {
+                directory_request_id,
+                directory,
+            } => {
+                let grant = grants
+                    .find(directory_request_id, directory)
+                    .ok_or_else(|| {
+                        error(
+                            AgentErrorKind::PermissionDenied,
+                            "Original restore directory approval was revoked.",
+                            false,
+                            true,
+                        )
+                    })?;
+                grant_paths.insert(directory_request_id.clone(), grant.canonical_path.clone());
+                RestoreAuthorizationSource::DirectoryGrant
+            }
+        };
+        entries.push(RestoreChangeEntry {
+            target: root.directory.clone(),
+            root: root.root.clone(),
+            authorization_source,
+            rel_path: change.path.clone(),
+            kind: change.kind,
+            before_sha256: change.before_sha256.clone(),
+            after_sha256: change.after_sha256.clone(),
+            overwrite: if overwrite.contains(&i) {
+                Some(overwrite_read(
+                    session,
+                    binding,
+                    i,
+                    device,
+                    now,
+                    &mut overwrite_sources,
+                )?)
+            } else {
+                None
+            },
+        });
+    }
+    check_restore_budget(&binding.recovery_id, &entries)?;
+    let record = FrozenRecord {
+        device: device.into(),
+        recovery_id: binding.recovery_id.clone(),
+        source_result_call_id: binding.source_call_id.clone(),
+        source_envelope_id: binding.source_envelope_id.clone(),
+        overwrite_sources,
+        grant_paths,
+        entries,
+    };
+    value["record"] = serde_json::to_value(record).map_err(|_| unavailable())?;
+    if value.to_string().len() > crate::dynamic_run::MAX_PERMISSION_EXACT_INPUT_BYTES {
+        return Err(invalid(
+            "The exact restore exceeds the approval limit. Select a smaller group of files.",
+        ));
+    }
+    Ok(())
+}
+
+/// Reserve space for all inverse changes. Skipped entries cannot enlarge this report.
+fn check_restore_budget(
+    recovery_id: &str,
+    entries: &[RestoreChangeEntry],
+) -> Result<(), AgentError> {
+    use desk_agent_protocol::exec::{
+        ExecFileChange, ExecFileChangeRoot, ExecFileChanges, ExecSnapshotOutcome,
+        MAX_EXEC_FILE_CHANGES_BYTES,
+    };
+    desk_agent_protocol::exec::validate_restore_changes(recovery_id, entries)
+        .map_err(|_| invalid("Invalid protected restore entry."))?;
+    let mut roots: Vec<ExecFileChangeRoot> = Vec::new();
+    let mut changes = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let root = roots
+            .iter()
+            .position(|r| r.root == entry.root)
+            .unwrap_or_else(|| {
+                let index = roots.len();
+                roots.push(ExecFileChangeRoot {
+                    root: entry.root.clone(),
+                    directory: entry.target.clone(),
+                });
+                index
+            });
+        changes.push(ExecFileChange {
+            path: entry.rel_path.clone(),
+            root: root as u16,
+            kind: entry.inverse_kind(),
+            before_sha256: entry.expected_sha256().map(str::to_owned),
+            after_sha256: entry.before_sha256.clone(),
+            size_bytes: u64::MAX,
+            protected: true,
+        });
+    }
+    let report = ExecFileChanges {
+        snapshot: ExecSnapshotOutcome::Taken,
+        recovery_id: Some(recovery_id.to_owned()),
+        started_at_unix_ms: u64::MAX,
+        finished_at_unix_ms: u64::MAX,
+        roots,
+        changes,
+        truncated: false,
+    };
+    if serde_json::to_vec(&report)
+        .map_err(|_| unavailable())?
+        .len()
+        > MAX_EXEC_FILE_CHANGES_BYTES
+        || restore_resources(entries).len() > crate::dynamic_run::MAX_PERMISSION_SCOPE_VALUES
+    {
+        return Err(invalid(
+            "The restore receipt or approval exceeds its limit. Select a smaller group of files.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn project_restore_input(value: &mut Value) {
+    if let Some(object) = value.as_object_mut() {
+        object.retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "change" | "files" | "overwrite" | "target_ref"
+            )
+        });
+    }
+}
+
+fn frozen(canonical: &str) -> Result<FrozenRecord, AgentError> {
+    #[derive(Deserialize)]
+    struct Input {
+        record: FrozenRecord,
+    }
+    serde_json::from_str::<Input>(canonical)
+        .map(|input| input.record)
+        .map_err(|_| invalid("The restore has no frozen change record."))
+}
+
+pub fn review_restore_input(canonical: Option<&str>) -> Option<RestoreChangesReview> {
+    let input =
+        canonical.filter(|s| s.len() <= crate::dynamic_run::MAX_PERMISSION_EXACT_INPUT_BYTES)?;
+    let record = frozen(input).ok()?;
+    desk_agent_protocol::exec::validate_restore_changes(&record.recovery_id, &record.entries)
+        .ok()?;
+    let root_paths = record
+        .entries
+        .iter()
+        .map(|entry| match &entry.root {
+            ExecSnapshotRoot::Cwd { path } => Some(path.clone()),
+            ExecSnapshotRoot::Grant {
+                directory_request_id,
+                ..
+            } => record.grant_paths.get(directory_request_id).cloned(),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(RestoreChangesReview {
+        root_paths,
+        source_result_call_id: record.source_result_call_id,
+        entries: record.entries,
+    })
+}
+
+pub(crate) fn restore_source_envelope_ids(
+    _session: &PersistedAgentSession,
+    device: &str,
+    call: &ToolCall,
+) -> Result<Vec<String>, AgentError> {
+    let record = frozen(&call.arguments_json)?;
+    if record.device != device {
+        return Err(unavailable());
+    }
+    let mut ids = BTreeSet::from([record.source_envelope_id]);
+    for sources in record.overwrite_sources {
+        ids.extend([sources.read_envelope_id, sources.conflict_envelope_id]);
+    }
+    Ok(ids.into_iter().collect())
+}
+
+pub fn partition_restore_entries(
+    session: &PersistedAgentSession,
+    device: &str,
+    entries: &[RestoreChangeEntry],
+    commands_enabled: bool,
+    now: u64,
+) -> (Vec<RestoreChangeEntry>, Vec<RestoreChangeEntry>) {
+    let grants = crate::file_scope::TrustedDirectoryGrants::from_session(session, device, now);
+    entries
+        .iter()
+        .cloned()
+        .partition(|entry| match &entry.root {
+            ExecSnapshotRoot::Cwd { .. } => commands_enabled,
+            ExecSnapshotRoot::Grant {
+                directory_request_id,
+                directory,
+            } => grants.find(directory_request_id, directory).is_some(),
+        })
+}
+
+pub(super) fn build(
+    session: &PersistedAgentSession,
+    device: &str,
+    call: &ToolCall,
+    commands_enabled: bool,
+    now: u64,
+    dispatch: bool,
+) -> Result<TextMutationPreflight, AgentError> {
+    let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+    let capability = registry
+        .capability_for_tool(RESTORE_CHANGES_TOOL)
+        .ok_or_else(unavailable)?;
+    let provider = registry
+        .provider_for_capability(&capability.wire.capability_id)
+        .ok_or_else(unavailable)?;
+    let json: Value = serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
+    let alias = json["change"].as_str().ok_or_else(unavailable)?;
+    let binding = crate::change_handles::resolve(session, alias, device)?;
+    let canonical_input_json = canonical_tool_permission_input_json(RESTORE_CHANGES_TOOL, json)
+        .map_err(|_| unavailable())?;
+    check_input_budget(&canonical_input_json)?;
+    let record = frozen(&canonical_input_json)?;
+    if record.device != device
+        || record.recovery_id != binding.recovery_id
+        || record.source_result_call_id != binding.source_call_id
+    {
+        return Err(unavailable());
+    }
+    check_restore_budget(&record.recovery_id, &record.entries)?;
+    let (active, revoked) =
+        partition_restore_entries(session, device, &record.entries, commands_enabled, now);
+    if !revoked.is_empty() && (!dispatch || active.is_empty()) {
+        let reason = revoked
+            .iter()
+            .map(|entry| {
+                let root = match &entry.root {
+                    ExecSnapshotRoot::Cwd { path } => path.as_str(),
+                    ExecSnapshotRoot::Grant {
+                        directory_request_id,
+                        ..
+                    } => directory_request_id.as_str(),
+                };
+                format!("{root} / {:?}: revoked", entry.rel_path)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(error(
+            AgentErrorKind::PermissionDenied,
+            format!("Original restore authorization revoked: {reason}."),
+            false,
+            true,
+        ));
+    }
+    let target = active.first().ok_or_else(unavailable)?.target.clone();
+    let resource_scope = restore_resources(&record.entries);
+    let mut valid_until_unix_ms = u64::MAX;
+    for read in active.iter().filter_map(|e| e.overwrite.as_ref()) {
+        let expiry = desk_utils::datetime::parse_rfc3339(&read.file.expires_at)
+            .ok()
+            .and_then(|dt| u64::try_from(desk_utils::datetime::unix_millis(dt)).ok())
+            .filter(|expiry| *expiry > now)
+            .ok_or_else(|| {
+                invalid("The approved overwrite read has expired. Read the file again.")
+            })?;
+        valid_until_unix_ms = valid_until_unix_ms.min(expiry);
+    }
+    let action = FilePatchAction::RestoreChanges {
+        recovery_id: record.recovery_id,
+        entries: active,
+    };
+    Ok(TextMutationPreflight {
+        capability: capability.clone(),
+        provider_id: provider.wire.provider_id.clone(),
+        surface: ProductSurface::OssPersonalOwner,
+        operation_scope: canonical_compiled_scope(
+            &capability.wire.authorization_hint.resources,
+            capability.wire.effect,
+        )
+        .ok_or_else(unavailable)?
+        .operations,
+        resource_scope,
+        target,
+        action,
+        canonical_input_digest_sha256: format!(
+            "{:x}",
+            Sha256::digest(canonical_input_json.as_bytes())
+        ),
+        canonical_input_json,
+        valid_until_unix_ms,
+    })
+}
+
+pub(super) fn restore_resources(entries: &[RestoreChangeEntry]) -> Vec<String> {
+    let mut references = Vec::new();
+    for entry in entries {
+        if !references.contains(&entry.target) {
+            references.push(entry.target.clone());
+        }
+        if let Some(version) = &entry.overwrite
+            && !references.contains(&version.file)
+        {
+            references.push(version.file.clone());
+        }
+    }
+    fresh_object_resource_scope(&references)
+}
+
+pub(super) fn frozen_resources(
+    call: &ToolCall,
+    target: &ObjectRef,
+    recovery_id: &str,
+    entries: &[RestoreChangeEntry],
+) -> Result<Vec<String>, AgentError> {
+    let record = frozen(&call.arguments_json)?;
+    if record.recovery_id != recovery_id || entries.is_empty() || &entries[0].target != target {
+        return Err(unavailable());
+    }
+    // A dispatched action may omit roots revoked after approval, in original order.
+    let mut approved = record.entries.iter();
+    if !entries
+        .iter()
+        .all(|entry| approved.any(|other| other == entry))
+    {
+        return Err(unavailable());
+    }
+    Ok(restore_resources(&record.entries))
+}
+
+pub fn validate_restore_completion(
+    target: &ObjectRef,
+    action: &ComputerActionKind,
+    completed: &ComputerActionCompleted,
+) -> Result<(), AgentError> {
+    let ComputerActionKind::File(FilePatchAction::RestoreChanges { entries, .. }) = action else {
+        return Err(unavailable());
+    };
+    if entries.first().map(|entry| &entry.target) != Some(target) {
+        return Err(unavailable());
+    }
+    let Some(ComputerActionOutput::RestoreChanges(output)) = &completed.output else {
+        return if completed.output.is_none()
+            && matches!(
+                completed.result,
+                ComputerActionResultClass::DefinitelyNotStarted
+                    | ComputerActionResultClass::Failed
+                    | ComputerActionResultClass::OutcomeUnknown
+            )
+            && completed
+                .facts
+                .iter()
+                .all(|fact| !fact.changed && !fact.verified)
+        {
+            Ok(())
+        } else {
+            Err(unavailable())
+        };
+    };
+    output.validate_for(entries).map_err(|_| unavailable())?;
+    let changed = output.results.iter().any(|result| {
+        matches!(
+            result.outcome,
+            desk_agent_protocol::exec::CommandChangeRestoreOutcome::Restored
+                | desk_agent_protocol::exec::CommandChangeRestoreOutcome::OutcomeUnknown
+        )
+    });
+    let verified = output.verified();
+    let class = if verified {
+        ComputerActionResultClass::Verified
+    } else {
+        ComputerActionResultClass::OutcomeUnknown
+    };
+    if completed.result != class
+        || completed.facts.len() != 1
+        || completed.facts[0].index != 0
+        || completed.facts[0].changed != changed
+        || completed.facts[0].verified != verified
+    {
+        return Err(unavailable());
+    }
+    Ok(())
+}
+
+/// Add the host's undispatched entries after validating the original device receipt.
+pub fn settle_restore_completion(
+    canonical: &str,
+    completed: &ComputerActionCompleted,
+) -> Result<ComputerActionCompleted, AgentError> {
+    use desk_agent_protocol::exec::{CommandChangeRestoreOutcome, RestoreChangeResult};
+    let mut settled = completed.clone();
+    let Some(ComputerActionOutput::RestoreChanges(output)) = &mut settled.output else {
+        return Ok(settled);
+    };
+    let approved = review_restore_input(Some(canonical))
+        .ok_or_else(|| invalid("frozen approval is unavailable"))?;
+    let mut executed = std::mem::take(&mut output.results).into_iter().peekable();
+    for entry in approved.entries {
+        if executed
+            .peek()
+            .is_some_and(|result| result.root == entry.root && result.rel_path == entry.rel_path)
+        {
+            output
+                .results
+                .push(executed.next().expect("matched an executed entry"));
+        } else {
+            output.results.push(RestoreChangeResult {
+                root: entry.root,
+                authorization_source: entry.authorization_source,
+                rel_path: entry.rel_path,
+                outcome: CommandChangeRestoreOutcome::Revoked,
+            });
+        }
+    }
+    if executed.next().is_some() {
+        return Err(invalid("restore receipt does not match approval order"));
+    }
+    Ok(settled)
+}
+
+#[cfg(test)]
+mod tests;

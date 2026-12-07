@@ -702,7 +702,7 @@ pub(super) async fn build_request(
                                         item.canonical_input_json.as_deref(),
                                         now,
                                     )?;
-                                    crate::provider_preflight::text_file::validate_command_restore_permission_input(
+                                    crate::provider_preflight::text_file::validate_restore_permission_input(
                                         session,
                                         providers,
                                         &item.tool_name,

@@ -170,8 +170,16 @@ impl ActionResultOrigin {
             .ok_or_else(invalid)?;
         let selected = session.has_admitted_agent_input()
             && crate::request_devices::selected_action_descriptor(capability);
-        let recorded_native = |raw: &str| {
-            let mut arguments: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let recorded_native = |candidate: &crate::chat::ToolCallRef| {
+            let original = ToolCall {
+                id: candidate.id.clone(),
+                name: candidate.name.clone(),
+                arguments_json: candidate.arguments_json.clone(),
+            };
+            let inferred = crate::request_devices::infer_single_target(&original, session).ok()?;
+            let recorded = inferred.as_ref().unwrap_or(&original);
+            let mut arguments: serde_json::Value =
+                serde_json::from_str(&recorded.arguments_json).ok()?;
             let explicit = match arguments.as_object_mut()?.remove("target_ref") {
                 Some(value) => Some(
                     session
@@ -196,7 +204,7 @@ impl ActionResultOrigin {
                         }
                         let projected;
                         let arguments = if selected {
-                            projected = recorded_native(&candidate.arguments_json);
+                            projected = recorded_native(candidate);
                             let Some(arguments) = projected.as_deref() else {
                                 return false;
                             };
@@ -243,6 +251,12 @@ impl ActionResultOrigin {
             crate::model_message_labels::ServerResultSource::FreezeActionResultOrigin,
             false,
         )?;
+        // The host has already admitted this target. Source binding uses the
+        // same device-scoped identity as the eventual receipt.
+        let source_object_id = format!("{target_device_id}:{}", call.id);
+        if let Some(envelope) = source.as_mut() {
+            envelope.provenance.source_object_id = Some(source_object_id.clone());
+        }
         crate::agent_loop::bind_tool_input_envelopes(session, call, &mut source)?;
         let source = source.ok_or_else(invalid)?;
         let mut retention = source.retention;
@@ -299,7 +313,7 @@ impl ActionResultOrigin {
             tool_call_id: call.id.clone(),
             provider_id: provider.wire.provider_id.clone(),
             tool_name: call.name.clone(),
-            source_object_id: format!("{target_device_id}:{}", call.id),
+            source_object_id,
             source_envelope_ids: source.provenance.source_envelope_ids,
             sensitivity,
             retention,
@@ -383,8 +397,17 @@ impl ActionResultOrigin {
         let artifact = serde_json::from_str::<ComputerActionCompleted>(&output.content)
             .ok()
             .and_then(|completion| match completion.output {
-                Some(ComputerActionOutput::FileArtifact(artifact))
-                    if artifact.validate().is_ok() =>
+                Some(
+                    ComputerActionOutput::FileArtifact(artifact)
+                    | ComputerActionOutput::TextCreate(
+                        desk_agent_protocol::computer_use::TextCreateOutput {
+                            artifact: Some(artifact),
+                            ..
+                        },
+                    ),
+                ) if completion.result
+                    == desk_agent_protocol::computer_use::ComputerActionResultClass::Verified
+                    && artifact.validate().is_ok() =>
                 {
                     Some(artifact)
                 }

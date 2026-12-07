@@ -55,7 +55,7 @@ def protected(symbol):
     )) or ('desk_diagnose_core' in symbol and (
         any(word in symbol for word in (
             'future', 'ai_agent', 'tool_result', 'ui_model_ids', 'ui_references',
-            'file_handles', 'file_model_input', 'request_devices', 'result_model_ids', 'document_model_ids', 'agent_data_model', 'model_controls', 'model_constraints', 'model_input',
+            'change_handles', 'file_handles', 'file_model_input', 'request_devices', 'result_model_ids', 'document_model_ids', 'agent_data_model', 'model_controls', 'model_constraints', 'model_input',
             'conversation_attachment::model_read', 'provider_preflight',
         ))
         or ('ContextProtectionSet' in symbol and 'validate_references' in symbol)
@@ -82,7 +82,7 @@ def protected(symbol):
         'CommandConfirmation', 'ExecInput', 'apply_automatic_grant_failure',
         'decide_permission_request_with_authority', 'decide_with_authority',
         'agent_stack_probe', 'for_agent_turn', 'agent_data_store', 'agent_run_event_store',
-        'agent_data_request_manifest',
+        'agent_data_request_manifest', 'file_recovery_scope_store',
         'read_context_output_with_archive_on', 'manage_schedule_tool',
     ))
 

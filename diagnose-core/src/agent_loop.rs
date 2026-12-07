@@ -2605,9 +2605,6 @@ fn requested_artifact_registry_projection(
                 TextFileMutationOperation::Delete => {
                     crate::provider_preflight::text_file::DELETE_TEXT_TOOL
                 }
-                TextFileMutationOperation::Restore => {
-                    crate::provider_preflight::text_file::RESTORE_TEXT_TOOL
-                }
             };
             if output.verified
                 && !output.original_file_name.is_empty()
@@ -2621,12 +2618,6 @@ fn requested_artifact_registry_projection(
                         })
                     }
                     TextFileMutationOperation::Delete => output.updated_file.is_none(),
-                    // A restore either writes the file back or removes it.
-                    TextFileMutationOperation::Restore => {
-                        output.updated_file.as_ref().is_none_or(|file| {
-                            file.validate().is_ok() && file.file_name == output.original_file_name
-                        })
-                    }
                 }
                 && latest_user.text.contains(&output.original_file_name)
                 && source.provenance.source_provider_id == crate::ai_agent::TEXT_FILE_PROVIDER_ID
@@ -2664,7 +2655,14 @@ fn requested_artifact_registry_projection(
             }
             continue;
         }
-        let Some(ComputerActionOutput::FileArtifact(artifact)) = completion.output else {
+        let Some(
+            ComputerActionOutput::FileArtifact(artifact)
+            | ComputerActionOutput::TextCreate(desk_agent_protocol::computer_use::TextCreateOutput {
+                artifact: Some(artifact),
+                ..
+            }),
+        ) = completion.output
+        else {
             continue;
         };
         if artifact.validate().is_err()
@@ -3481,7 +3479,7 @@ pub(crate) fn bind_tool_input_envelopes(
             .map_err(|_| crate::directory_tools::unavailable())
     };
 
-    if call.name == crate::provider_preflight::text_file::RESTORE_TEXT_TOOL {
+    if call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
         source_ids.extend(
             crate::provider_preflight::text_file::restore_source_envelope_ids(
                 session,
@@ -3617,9 +3615,20 @@ pub(crate) fn bind_tool_input_envelopes(
         >(&message.text)
         .ok()
         .and_then(|completion| match completion.output {
-            Some(desk_agent_protocol::computer_use::ComputerActionOutput::FileArtifact(
-                artifact,
-            )) if artifact.validate().is_ok() => Some(artifact.file.token),
+            Some(
+                desk_agent_protocol::computer_use::ComputerActionOutput::FileArtifact(artifact)
+                | desk_agent_protocol::computer_use::ComputerActionOutput::TextCreate(
+                    desk_agent_protocol::computer_use::TextCreateOutput {
+                        artifact: Some(artifact),
+                        ..
+                    },
+                ),
+            ) if completion.result
+                == desk_agent_protocol::computer_use::ComputerActionResultClass::Verified
+                && artifact.validate().is_ok() =>
+            {
+                Some(artifact.file.token)
+            }
             _ => None,
         });
         let artifact_match = direct_artifact_id

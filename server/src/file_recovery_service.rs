@@ -59,6 +59,7 @@ pub(crate) fn project_record(vault: &LockedVault, r: Record, now: u64) -> FileRe
             RecordKind::TextEdit => "text_edit",
             RecordKind::TextDelete => "text_delete",
             RecordKind::TextRestore => "text_restore",
+            RecordKind::TextCreate => "text_create",
             RecordKind::CommandSnapshot => "command_snapshot",
             RecordKind::CommandRestore => "command_restore",
         }

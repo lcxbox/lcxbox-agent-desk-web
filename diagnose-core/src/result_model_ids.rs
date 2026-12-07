@@ -99,6 +99,7 @@ pub(crate) fn completed_artifact(
     }
     let artifact = match completed.output? {
         ComputerActionOutput::FileArtifact(artifact) => artifact,
+        ComputerActionOutput::TextCreate(output) => output.artifact?,
         ComputerActionOutput::DocumentArtifact(output) => output.artifact,
         ComputerActionOutput::TextFileMutation(output) if output.verified => output.updated_file?,
         _ => return None,
@@ -107,13 +108,20 @@ pub(crate) fn completed_artifact(
     Some(artifact)
 }
 
-fn created_artifact(text: &str) -> Option<CreatedFileArtifactOutput> {
-    let completion: ComputerActionCompleted = serde_json::from_str(text).ok()?;
-    matches!(
-        completion.output,
-        Some(ComputerActionOutput::FileArtifact(_) | ComputerActionOutput::DocumentArtifact(_))
-    )
-    .then(|| completed_artifact(completion))?
+pub(crate) fn created_artifact(
+    tool: &str,
+    completion: ComputerActionCompleted,
+) -> Option<CreatedFileArtifactOutput> {
+    let fits_tool = match &completion.output {
+        Some(ComputerActionOutput::TextCreate(create)) => {
+            tool == crate::tool_names::CREATE_TEXT_FILE && create.recovery.is_valid()
+        }
+        Some(ComputerActionOutput::FileArtifact(_) | ComputerActionOutput::DocumentArtifact(_)) => {
+            tool != crate::tool_names::CREATE_TEXT_FILE
+        }
+        _ => false,
+    };
+    fits_tool.then(|| completed_artifact(completion))?
 }
 
 /// Bind a binary document to its original creation and authenticated receipt.
@@ -151,7 +159,9 @@ pub(crate) fn created_source<'a>(
     if for_model_read {
         require_model_source(session, envelope)?;
     }
-    let artifact = created_artifact(&source.text)
+    let artifact = serde_json::from_str(&source.text)
+        .ok()
+        .and_then(|completion| created_artifact(&call.name, completion))
         .ok_or_else(|| invalid("creation receipt has no verified artifact"))?;
     let expiry = desk_utils::datetime::parse_rfc3339(&artifact.file.expires_at)
         .map_err(|_| invalid("artifact expiry is invalid"))?;
@@ -266,8 +276,6 @@ pub(crate) fn supports(tool: &str) -> bool {
         tool,
         crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
             | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
-            | crate::provider_preflight::text_file::RESTORE_TEXT_TOOL
-            | crate::provider_preflight::text_file::COMMAND_RESTORE_TOOL
             | "prepare_gmail_draft"
             | "send_gmail_message"
             | "send_slack_message"
@@ -301,7 +309,9 @@ pub(crate) fn input_envelope_ids(
         )
         .ok_or_else(|| invalid("invalid creation receipt"))?;
         let source = message.trusted_tool_result();
-        let observed = created_artifact(&source.text);
+        let observed = serde_json::from_str(&source.text)
+            .ok()
+            .and_then(|completion| created_artifact(&call.name, completion));
         if !crate::file_handles::creation_tool(&call.name)
             || !observed.is_some_and(|a| json!(a) == *expected)
         {
@@ -471,42 +481,6 @@ pub(crate) fn resolve(
         }
         object.insert("expected_sha256".into(), json!(evidence.sha256()));
     }
-    if tool == crate::provider_preflight::text_file::RESTORE_TEXT_TOOL {
-        // The receipt of the undone operation stays usable after its model
-        // window ends: the restore never sends its content anywhere.
-        if let Some(id) = object.remove("mutation_result_id") {
-            if object.contains_key("mutation_result_call_id") {
-                return Err(invalid("choose one mutation receipt"));
-            }
-            let call = id
-                .as_str()
-                .and_then(|id| selected_call(&source_locators, id))
-                .ok_or_else(|| invalid("mutation receipt unavailable"))?;
-            object.insert("mutation_result_call_id".into(), json!(call));
-        }
-        if !object.contains_key("mutation_result_call_id") {
-            return Err(invalid("mutation_result_id is required"));
-        }
-    }
-    if tool == crate::provider_preflight::text_file::COMMAND_RESTORE_TOOL {
-        // Like a text restore, the command's receipt stays usable after its
-        // model window ends.
-        if let Some(id) = object.remove("command_result_id") {
-            if object.contains_key("command_result_call_id") {
-                return Err(invalid("use only command_result_id"));
-            }
-            let id = id
-                .as_str()
-                .ok_or_else(|| invalid("result ID must be a string"))?;
-            let call = selected_call(&source_locators, id)
-                .ok_or_else(|| invalid("command_result_id is unavailable"))?
-                .to_owned();
-            object.insert("command_result_call_id".into(), json!(call));
-        }
-        if !object.contains_key("command_result_call_id") {
-            return Err(invalid("command_result_id is required"));
-        }
-    }
     if tool == "prepare_gmail_draft" {
         let labels = object
             .get("attachment")
@@ -623,23 +597,6 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value, locators: &[Resul
         object.insert("file_version_id".into(), json!(id));
         object.remove("expected_sha256");
     }
-    if tool == crate::provider_preflight::text_file::RESTORE_TEXT_TOOL {
-        for (native, model) in [
-            ("mutation_result_call_id", "mutation_result_id"),
-            ("file_result_call_id", "file_version_id"),
-        ] {
-            if let Some(call) = object.remove(native) {
-                let id = call.as_str().and_then(|call| message_id(locators, call));
-                object.insert(model.into(), json!(id));
-            }
-        }
-    }
-    if tool == crate::provider_preflight::text_file::COMMAND_RESTORE_TOOL
-        && let Some(call) = object.remove("command_result_call_id")
-    {
-        let id = call.as_str().and_then(|call| message_id(locators, call));
-        object.insert("command_result_id".into(), json!(id));
-    }
     if tool == "prepare_gmail_draft"
         && let Some(attachment) = object.get_mut("attachment").and_then(Value::as_object_mut)
     {
@@ -681,6 +638,7 @@ pub(crate) fn preserves_explicit_evidence(tool: &str, original: &Value, resolved
     let fields: &[&str] = match tool {
         crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
         | crate::provider_preflight::text_file::DELETE_TEXT_TOOL => &["expected_sha256"],
+        crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL => &["record"],
         "send_gmail_message" => &["handoff", "draft"],
         "send_slack_message" => &["handoff", "body_plain_text"],
         "create_word_report" => &["web_sources"],
@@ -725,21 +683,13 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
             }
             tool.description = tool.description.replace("one prior search_public_web call id from this same run plus 1-8 title/URL pairs copied exactly from that result", "web_search_result_id from one verified prior search_public_web result and web_source_ids from that result");
         }
-        crate::provider_preflight::text_file::RESTORE_TEXT_TOOL => {
-            if let Some(properties) = tool.parameters_schema["properties"].as_object_mut() {
-                properties.remove("mutation_result_call_id");
-                properties.remove("file_result_call_id");
-                properties.insert("mutation_result_id".into(), json!({"type":"string","minLength":1,"maxLength":32,"description":"mutation_result_id of the update, delete or restore result to undo."}));
-                properties.insert("file".into(), crate::file_model_input::file_schema());
+        crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL => {
+            if let Some(props) = tool.parameters_schema["properties"].as_object_mut() {
+                props.remove("record");
             }
-            tool.parameters_schema["required"] = json!(["mutation_result_id"]);
-        }
-        crate::provider_preflight::text_file::COMMAND_RESTORE_TOOL => {
-            if let Some(properties) = tool.parameters_schema["properties"].as_object_mut() {
-                properties.remove("command_result_call_id");
-                properties.insert("command_result_id".into(), json!({"type":"string","minLength":1,"maxLength":32,"description":"command_result_id of the exec_command or restore_command_changes result whose file_changes to undo."}));
+            if let Some(required) = tool.parameters_schema["required"].as_array_mut() {
+                required.retain(|key| key != "record");
             }
-            tool.parameters_schema["required"] = json!(["command_result_id"]);
         }
         "prepare_gmail_draft" => {
             if let Some(attachment) = tool.parameters_schema.pointer_mut("/properties/attachment") {
@@ -865,7 +815,10 @@ pub(crate) fn project_runtime_registry(
     message.replace_identifiers(format!("{PREFIX}{value}"));
 }
 
-pub(crate) fn project_result_message(message: &mut ChatMessage) {
+pub(crate) fn project_result_message(
+    message: &mut ChatMessage,
+    references: Option<&crate::ui_references::UiReferenceState>,
+) {
     if !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput) {
         return;
     }
@@ -1026,49 +979,12 @@ pub(crate) fn project_result_message(message: &mut ChatMessage) {
             content.remove("sha256");
         }
     }
-    // Any recorded text mutation, verified or with an unknown outcome, can be
-    // named by a later restore_text_file.
     if matches!(
         source.as_str(),
-        crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-            | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
-            | crate::provider_preflight::text_file::RESTORE_TEXT_TOOL
-    ) && serde_json::from_value::<ComputerActionCompleted>(original.clone()).is_ok_and(
-        |completed| {
-            matches!(
-                completed.output,
-                Some(ComputerActionOutput::TextFileMutation(_))
-            )
-        },
+        crate::exec_tools::EXEC_TOOL_NAME
+            | crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
     ) {
-        value["mutation_result_id"] = json!(message.message_id);
-    }
-    // A command result with a taken snapshot, or a command restore, can be
-    // named by a later restore_command_changes.
-    let command_changes = if source == crate::exec_tools::EXEC_TOOL_NAME {
-        Some("/Exec/file_changes")
-    } else if source == crate::provider_preflight::text_file::COMMAND_RESTORE_TOOL {
-        Some("/output/value/file_changes")
-    } else {
-        None
-    };
-    if let Some(path) = command_changes
-        && original
-            .pointer(path)
-            .and_then(|changes| {
-                serde_json::from_value::<desk_agent_protocol::exec::ExecFileChanges>(
-                    changes.clone(),
-                )
-                .ok()
-            })
-            .is_some_and(|changes| {
-                changes.snapshot == desk_agent_protocol::exec::ExecSnapshotOutcome::Taken
-            })
-    {
-        if let Some(changes) = value.pointer_mut(path) {
-            hide_internal(changes);
-        }
-        value["command_result_id"] = json!(message.message_id);
+        crate::change_handles::project_report(&mut value, references);
     }
     if let Some(handoff) = handoff(&original) {
         value = json!({"handoff_result_id":message.message_id,"verification":handoff.verification,"send_authority":handoff.send_authority,"surface":handoff.surface,"business_effect":"draft_prepared","message_sent":false});

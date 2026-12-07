@@ -252,7 +252,7 @@ impl LockedVault {
 
     /// The change an entry made: derived from the saved versions of a
     /// succeeded text operation, recorded by a completed command snapshot,
-    /// unknown otherwise (command restores report per file elsewhere).
+    /// unknown otherwise.
     fn entry_change(record: &Record, entry: &Entry) -> Option<ChangeKind> {
         match (record.kind, record.change) {
             (kind, ChangeState::Succeeded) if kind.is_text() => {
@@ -266,6 +266,11 @@ impl LockedVault {
             (RecordKind::CommandSnapshot, ChangeState::Completed) => {
                 entry.change.as_ref().map(|change| change.kind)
             }
+            (RecordKind::CommandRestore, ChangeState::Succeeded) => entry
+                .change
+                .as_ref()
+                .filter(|change| change.protected)
+                .map(|change| change.kind),
             _ => None,
         }
     }
@@ -379,16 +384,22 @@ impl LockedVault {
                 root: entry.root,
                 change: Self::entry_change(record, &entry),
                 protected: match record.kind {
-                    RecordKind::CommandSnapshot => {
+                    RecordKind::CommandRestore if record.change != ChangeState::Succeeded => false,
+                    RecordKind::CommandSnapshot | RecordKind::CommandRestore => {
                         entry.change.as_ref().is_some_and(|change| change.protected)
                     }
-                    RecordKind::CommandRestore => false,
+                    RecordKind::TextCreate => record.change == ChangeState::Succeeded,
                     RecordKind::TextEdit | RecordKind::TextDelete | RecordKind::TextRestore => true,
                 },
                 size: entry
                     .change
                     .as_ref()
-                    .filter(|_| completed_snapshot)
+                    .filter(|change| {
+                        completed_snapshot
+                            || record.kind == RecordKind::CommandRestore
+                                && record.change == ChangeState::Succeeded
+                                && change.protected
+                    })
                     .map(|change| change.size),
                 diff_available: Self::diffable(record, &entry).is_some(),
                 export_available: entry.before.is_some(),

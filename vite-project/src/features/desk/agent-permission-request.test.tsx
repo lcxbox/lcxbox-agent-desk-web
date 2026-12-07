@@ -295,13 +295,16 @@ describe('shared permission review', () => {
         });
     });
     it('shows a command restore review and denies the restore when the review is missing', async () => {
-        const restore = { itemId: 'restore', providerId: 'file.text', toolName: 'restore_command_changes', expectedEffect: 'write_artifact' as const,
+        const restore = { itemId: 'restore', providerId: 'file.text', toolName: 'restore_changes', expectedEffect: 'write_artifact' as const,
             resourceScope: [], operationScope: [] };
-        const review = { sourceResultCallId: 'call-exec', rootKind: 'cwd' as const, rootPath: '/work/repo', directoryRequestId: null,
-            executionStartedAtUnixMs: 1_700_000_000_000, executionFinishedAtUnixMs: 1_700_000_005_000,
-            files: [{ path: 'a.txt', change: 'modified' as const }], oneShot: true };
-        const { unmount } = render(<AgentPermissionRequest request={request([item({ ...restore, commandRestoreConfirmation: review })])} canDecide onDecide={vi.fn()} />);
+        const file = {path:'a.txt', rootLabel:'grant-1', authorizationSource:'directory_grant' as const, action:'rewrite_previous', overwrite:true, readCallId:'read', expectedSha256:'a'.repeat(64)};
+        const review = {sourceResultCallId:'call-exec', fileCount:1, files:[file], oneShot:true};
+        const incomplete = render(<AgentPermissionRequest request={request([item({...restore, restoreChangesConfirmation:{...review,files:[{...file,readCallId:null}]}})])} canDecide onDecide={vi.fn()} />);
+        expect(screen.getByRole('checkbox')).toBeDisabled();
+        incomplete.unmount();
+        const { unmount } = render(<AgentPermissionRequest request={request([item({ ...restore, restoreChangesConfirmation: review })])} canDecide onDecide={vi.fn()} />);
         expect(screen.getByTestId('command-restore-confirmation')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox')).toBeEnabled();
         expect(screen.queryByText('pages.aiAgent.commandRestore.missing')).not.toBeInTheDocument();
         unmount();
         const onDecide = vi.fn().mockResolvedValue(true);

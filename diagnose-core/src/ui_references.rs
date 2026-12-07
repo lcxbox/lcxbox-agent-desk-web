@@ -175,20 +175,10 @@ fn visit_references(value: &Value, visitor: &mut impl FnMut(&Value)) {
 
 /// Result fields the model copies into later calls. Each holds the message id
 /// of a verified result and is presented to the model as a `res` alias.
-const RESULT_OUTPUT_FIELDS: [&str; 4] = [
-    "search_result_id",
-    "mutation_result_id",
-    "command_result_id",
-    "handoff_result_id",
-];
+const RESULT_OUTPUT_FIELDS: [&str; 2] = ["search_result_id", "handoff_result_id"];
 
 fn visit_result_selectors(value: &mut Value, visitor: &mut impl FnMut(&mut Value)) {
-    for field in [
-        "mutation_result_id",
-        "command_result_id",
-        "web_search_result_id",
-        "handoff_result_id",
-    ] {
+    for field in ["web_search_result_id", "handoff_result_id"] {
         if let Some(id) = value.get_mut(field) {
             visitor(id);
         }
@@ -451,6 +441,19 @@ impl UiReferenceState {
         Ok(())
     }
 
+    pub(crate) fn change_alias(
+        &mut self,
+        device: &str,
+        record: &str,
+    ) -> Result<String, AgentError> {
+        let reference = serde_json::json!([device, record]);
+        self.register_entry("c", record.into(), &reference, ReferenceSource::Record)?;
+        Ok(self
+            .exact_alias("c", record, &reference)
+            .expect("registered change")
+            .clone())
+    }
+
     /// Accepted device observations and server-issued selectors allocate aliases.
     /// Ordering follows the result structure; request projection allocates no IDs.
     pub fn observe(&mut self, history: &[ChatMessage]) -> Result<bool, AgentError> {
@@ -650,7 +653,7 @@ impl UiReferenceState {
                 continue;
             }
             let mut projected = message.clone();
-            crate::result_model_ids::project_result_message(&mut projected);
+            crate::result_model_ids::project_result_message(&mut projected, Some(self));
             let Ok(value) = serde_json::from_str::<Value>(&projected.text) else {
                 continue;
             };

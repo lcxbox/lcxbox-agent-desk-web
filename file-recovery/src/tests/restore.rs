@@ -31,7 +31,7 @@ fn restore(
         matched.push(target.clone());
     }
     let record = v
-        .begin_command_restore(
+        .begin_restore(
             RestoreRequest {
                 scope: scope(),
                 conversation: "c",
@@ -41,6 +41,7 @@ fn restore(
                 files: contents
                     .iter()
                     .map(|(index, current, restored)| RestoreFile {
+                        metadata: None,
                         index: *index,
                         current: current.as_deref(),
                         restored: restored.as_deref(),
@@ -80,7 +81,12 @@ fn restore(
         applied.push(true);
     }
     let finished = v
-        .finish_command_restore(&scope(), &record.id, &applied, 3001)
+        .finish_restore(
+            &scope(),
+            &record.id,
+            &vec![RestoreSettlement::Restored; applied.len()],
+            3001,
+        )
         .unwrap();
     (finished, targets, applied)
 }
@@ -181,11 +187,13 @@ fn skipped_writes_are_dropped_from_the_restore_record() {
     let c = fs::read(tree.path("c.txt")).unwrap();
     let files = vec![
         RestoreFile {
+            metadata: None,
             index: targets[0].index,
             current: Some(&a),
             restored: Some(&a_before),
         },
         RestoreFile {
+            metadata: None,
             index: targets[1].index,
             current: Some(&c),
             restored: None,
@@ -202,35 +210,36 @@ fn skipped_writes_are_dropped_from_the_restore_record() {
     };
     // A file's shape must match its recorded change.
     let wrong = vec![RestoreFile {
+        metadata: None,
         index: targets[1].index,
         current: None,
         restored: Some(b"x"),
     }];
-    assert!(
-        v.begin_command_restore(request(wrong), 0, no_quota)
-            .is_err()
-    );
-    let record = v
-        .begin_command_restore(request(files), 0, no_quota)
-        .unwrap();
+    assert!(v.begin_restore(request(wrong), 0, no_quota).is_err());
+    let record = v.begin_restore(request(files), 0, no_quota).unwrap();
     v.transition(&scope(), &record.id, ChangeState::CommitIntent)
         .unwrap();
     let finished = v
-        .finish_command_restore(&scope(), &record.id, &[false, true], 3001)
+        .finish_restore(
+            &scope(),
+            &record.id,
+            &[RestoreSettlement::Unchanged, RestoreSettlement::Restored],
+            3001,
+        )
         .unwrap();
     assert_eq!(finished.change, ChangeState::Succeeded);
     let page = v.query_entries(&scope(), "c", &record.id, 0, 3002).unwrap();
     assert_eq!(page.total, 1);
     assert_eq!(page.entries[0].rel_path, "c.txt");
-    // Restore records list their files; per-file results are in the receipt.
-    assert_eq!(page.entries[0].change, None);
-    assert!(!page.entries[0].diff_available);
+    assert_eq!(page.entries[0].change, Some(ChangeKind::Deleted));
+    assert!(page.entries[0].diff_available);
     // Nothing applied: the record is aborted.
     let other = v
-        .begin_command_restore(
+        .begin_restore(
             RestoreRequest {
                 operation: "restore-2",
                 ..request(vec![RestoreFile {
+                    metadata: None,
                     index: targets[0].index,
                     current: Some(&a),
                     restored: Some(&a_before),
@@ -243,7 +252,7 @@ fn skipped_writes_are_dropped_from_the_restore_record() {
     v.transition(&scope(), &other.id, ChangeState::CommitIntent)
         .unwrap();
     let aborted = v
-        .finish_command_restore(&scope(), &other.id, &[false], 3002)
+        .finish_restore(&scope(), &other.id, &[RestoreSettlement::Unchanged], 3002)
         .unwrap();
     assert_eq!(aborted.change, ChangeState::Aborted);
 }
@@ -266,4 +275,151 @@ fn creating_restore_parents_never_follows_links() {
     assert!(tree.path("new/nested/dir").is_dir());
     // Existing directories are reused.
     create_directories(&root, "new/nested").unwrap();
+}
+
+#[test]
+fn overwritten_deletion_records_the_actual_displaced_content() {
+    let (_root, vault) = fixture();
+    let mut vault = vault.lock().unwrap();
+    let original = vault
+        .backup(
+            request(
+                "c",
+                "delete",
+                RecordKind::TextDelete,
+                vec![entry("notes.txt", Some(b"A"), None)],
+            ),
+            0,
+            no_quota,
+        )
+        .unwrap();
+    commit(&mut vault, &original);
+    let targets = vault
+        .restore_targets(&scope(), "c", &original.id, None, 3000)
+        .unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].expected_sha256, None);
+    let restored = vault
+        .begin_restore(
+            RestoreRequest {
+                scope: scope(),
+                conversation: "c",
+                operation: "overwrite",
+                generation: "generation",
+                source: &original.id,
+                files: vec![RestoreFile {
+                    index: 0,
+                    current: Some(b"B"),
+                    restored: Some(b"A"),
+                    metadata: Some(br#"{"mode":416}"#),
+                }],
+                now_ms: 3001,
+            },
+            0,
+            no_quota,
+        )
+        .unwrap();
+    vault
+        .transition(&scope(), &restored.id, ChangeState::CommitIntent)
+        .unwrap();
+    vault
+        .finish_restore(&scope(), &restored.id, &[RestoreSettlement::Restored], 3002)
+        .unwrap();
+    let inverse = vault
+        .restore_targets(&scope(), "c", &restored.id, None, 3003)
+        .unwrap();
+    assert_eq!(inverse[0].kind, ChangeKind::Modified);
+    assert_eq!(inverse[0].restored_sha256, Some(hash(b"B")));
+    assert_eq!(inverse[0].expected_sha256, Some(hash(b"A")));
+    let material = vault
+        .entry_material(&scope(), "c", &restored.id, 0, 3003)
+        .unwrap();
+    assert_eq!(material.before.as_deref(), Some(b"B".as_slice()));
+    assert_eq!(
+        material.metadata.as_deref(),
+        Some(br#"{"mode":416}"#.as_slice())
+    );
+}
+
+#[test]
+fn only_confirmed_members_of_a_partial_restore_can_be_restored_again() {
+    let (_root, vault) = fixture();
+    let mut vault = vault.lock().unwrap();
+    let input = vec![
+        entry("done", Some(b"A"), None),
+        entry("unknown", Some(b"B"), None),
+        entry("failed", Some(b"C"), None),
+    ];
+    let record = multi(&mut vault, "c", "partial", input);
+    vault
+        .transition(&scope(), &record.id, ChangeState::CommitIntent)
+        .unwrap();
+    let confirmed = vault
+        .finish_restore(
+            &scope(),
+            &record.id,
+            &[
+                RestoreSettlement::Restored,
+                RestoreSettlement::Unknown,
+                RestoreSettlement::Unchanged,
+            ],
+            3000,
+        )
+        .unwrap();
+    assert_eq!(confirmed.entry_count(), 2);
+    let targets = vault
+        .restore_targets(&scope(), "c", &record.id, None, 3001)
+        .unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].path, "done");
+    let unknown = vault
+        .entry_material(&scope(), "c", &record.id, 1, 3001)
+        .unwrap();
+    assert_eq!(unknown.entry.rel_path, "unknown");
+    assert_eq!(unknown.before.as_deref(), Some(b"B".as_slice()));
+}
+
+#[test]
+fn unknown_text_changes_require_overwrite_and_unknown_creation_is_ineligible() {
+    let (_root, vault) = fixture();
+    let mut vault = vault.lock().unwrap();
+    let edit = vault
+        .backup(edit("c", "edit", b"A", b"B"), 0, no_quota)
+        .unwrap();
+    let create = vault
+        .backup(
+            request(
+                "c",
+                "create",
+                RecordKind::TextCreate,
+                vec![entry("new.txt", None, Some(b"B"))],
+            ),
+            0,
+            no_quota,
+        )
+        .unwrap();
+    for record in [&edit, &create] {
+        vault
+            .transition(&scope(), &record.id, ChangeState::CommitIntent)
+            .unwrap();
+        vault
+            .finish(&scope(), &record.id, ChangeState::OutcomeUnknown)
+            .unwrap();
+    }
+    assert!(
+        vault
+            .restore_targets(&scope(), "c", &edit.id, None, 3000)
+            .unwrap()[0]
+            .requires_overwrite
+    );
+    assert!(
+        vault
+            .restore_targets(&scope(), "c", &create.id, None, 3000)
+            .is_err()
+    );
+    let page = vault
+        .query_entries(&scope(), "c", &create.id, 0, 3000)
+        .unwrap();
+    assert!(!page.entries[0].protected);
+    assert!(!page.entries[0].diff_available);
 }

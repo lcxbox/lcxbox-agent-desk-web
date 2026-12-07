@@ -152,10 +152,11 @@ pub(crate) fn project_handles(
             );
         }
     }
-    if tool == crate::tool_names::READ_TEXT_FILE
-        || tool == crate::provider_preflight::text_file::RESTORE_TEXT_TOOL
-        || TextMutationPreflight::selects_directory(tool)
-    {
+    if tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+        crate::provider_preflight::text_file::project_restore_input(value);
+        return;
+    }
+    if tool == crate::tool_names::READ_TEXT_FILE || TextMutationPreflight::selects_directory(tool) {
         project_file(value, refs);
         if let Some(fields) = value.as_object_mut() {
             fields.remove("directory_request_id");
@@ -274,7 +275,7 @@ pub(crate) fn device_directory_id(
 }
 
 pub(crate) fn uses_handles(tool: &str) -> bool {
-    tool == crate::provider_preflight::text_file::RESTORE_TEXT_TOOL
+    tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
         || tool == "prepare_gmail_draft"
         || is_read(tool)
         || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
@@ -319,26 +320,10 @@ pub(crate) fn expand_handles(
         }
         return Ok(());
     }
-    if tool == crate::provider_preflight::text_file::RESTORE_TEXT_TOOL {
-        let fields = value
-            .as_object_mut()
-            .ok_or_else(|| invalid("Restore requires a mutation result."))?;
-        if ["file_version_id", "file_result_call_id"]
-            .iter()
-            .any(|key| fields.contains_key(*key))
-        {
-            return Err(invalid("Select the current version with the file handle."));
-        }
-        if let Some(alias) = fields.remove("file") {
-            let file =
-                crate::file_handles::file(session, alias.as_str().unwrap_or(""), device, now)?;
-            let version = file
-                .version
-                .as_ref()
-                .ok_or_else(|| invalid("Read the file first to verify the current version."))?;
-            fields.insert("file_result_call_id".into(), json!(version.message_id));
-        }
-        return Ok(());
+    if tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+        return crate::provider_preflight::text_file::freeze_restore_input(
+            session, device, value, now,
+        );
     }
     let mutation = TextMutationPreflight::selects_directory(tool);
     let read = tool == crate::tool_names::READ_TEXT_FILE;

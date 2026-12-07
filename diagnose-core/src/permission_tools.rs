@@ -1475,6 +1475,15 @@ pub fn synthesized_request_matches(request: &PermissionRequest, call: &ToolCall)
             serde_json::to_value(&scope.application).ok().as_ref() == Some(&input["application"])
                 && scope.actions == actions
         })
+    } else if first.tool_name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+        first
+            .canonical_input_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .is_some_and(|mut reviewed| {
+                crate::provider_preflight::text_file::project_restore_input(&mut reviewed);
+                reviewed == input
+            })
     } else if let Some(canonical) = first.canonical_input_json.as_deref() {
         canonical_tool_permission_input_json(&call.name, input)
             .ok()

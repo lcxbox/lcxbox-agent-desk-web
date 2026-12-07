@@ -271,6 +271,7 @@ pub(crate) fn project_reported(
     Ok(ReportedProjection { projection, batch })
 }
 
+#[inline(never)]
 fn project_with_observation(
     plan: &SealedComputerActionPlan,
     tool_name: &str,
@@ -382,10 +383,10 @@ fn project_with_observation(
     } else if matches!(
         action,
         ComputerActionKind::File(
-            desk_agent_protocol::computer_use::FilePatchAction::RestoreCommandChanges { .. }
+            desk_agent_protocol::computer_use::FilePatchAction::RestoreChanges { .. }
         )
     ) {
-        desk_diagnose_core::provider_preflight::text_file::validate_command_restore_completion(
+        desk_diagnose_core::provider_preflight::text_file::validate_restore_completion(
             &plan.actions[0].target,
             action,
             completed,
@@ -431,7 +432,16 @@ fn project_with_observation(
     } else {
         None
     };
-    let content = if let Some(receipt) = exact_send_receipt {
+    let content = if matches!(
+        action,
+        ComputerActionKind::File(FilePatchAction::RestoreChanges { .. })
+    ) {
+        let settled = desk_diagnose_core::provider_preflight::text_file::settle_restore_completion(
+            canonical_input,
+            completed,
+        )?;
+        serde_json::to_string(&settled).map_err(|_| invalid())?
+    } else if let Some(receipt) = exact_send_receipt {
         serde_json::to_string(&receipt).map_err(|_| invalid())?
     } else if verified && matches!(action, ComputerActionKind::Browser(_)) {
         browser_projection(
@@ -460,6 +470,20 @@ fn validate_output(
     audience: &str,
     completed: &ComputerActionCompleted,
 ) -> Result<(), AgentError> {
+    if let ComputerActionKind::File(
+        desk_agent_protocol::computer_use::FilePatchAction::CreateTextArtifact {
+            file_name, ..
+        },
+    ) = action
+    {
+        return desk_diagnose_core::provider_preflight::validate_text_create_completion(
+            file_name,
+            completed,
+            jiff::Timestamp::now().as_millisecond(),
+        )
+        .map_err(|_| invalid());
+    }
+
     let verified = completed.result == ComputerActionResultClass::Verified;
     let Some(output) = &completed.output else {
         return if verified
@@ -507,8 +531,7 @@ fn validate_output(
         (ComputerActionKind::File(action), ComputerActionOutput::FileArtifact(artifact)) => {
             artifact.validate().map_err(|_| invalid())?;
             let expected = match action {
-                FilePatchAction::CreateTextArtifact { file_name, .. }
-                | FilePatchAction::CreateSpreadsheetArtifact { file_name, .. }
+                FilePatchAction::CreateSpreadsheetArtifact { file_name, .. }
                 | FilePatchAction::CreateSpreadsheetFormulaArtifact { file_name, .. }
                 | FilePatchAction::CreateWordReportArtifact { file_name, .. }
                 | FilePatchAction::CreateLocalCommunicationDraftArtifact { file_name, .. } => {

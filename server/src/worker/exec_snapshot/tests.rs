@@ -7,8 +7,7 @@ use crate::worker::agent::file_reference_store::{
 };
 use desk_agent_protocol::computer_use::FilePatchAction;
 use desk_agent_protocol::exec::{
-    CommandChangeRestore, CommandChangeRestoreOutcome, ExecSandboxMode, ExecShellKind,
-    ExecSnapshotRoot,
+    CommandChangeRestoreOutcome, ExecSandboxMode, ExecShellKind, ExecSnapshotRoot,
 };
 use desk_agent_protocol::{AgentErrorKind, ExecOutput, RiskLevel};
 use desk_file_recovery::{ChangeState, ScanLimits, Scope, Vault};
@@ -203,15 +202,15 @@ impl Fixture {
         &self,
         report: &ExecFileChanges,
         operation: &str,
-    ) -> desk_agent_protocol::exec::CommandChangesRestoreOutput {
+    ) -> desk_agent_protocol::exec::RestoreChangesOutput {
         let (action, target) = restore_action(report);
         let output =
             command_changes::restore(&target, &action, &self.context(operation), || Ok(()))
                 .unwrap();
-        let FilePatchAction::RestoreCommandChanges { root, entries, .. } = &action else {
+        let FilePatchAction::RestoreChanges { entries, .. } = &action else {
             unreachable!()
         };
-        output.validate_for(root, entries).unwrap();
+        output.validate_for(entries).unwrap();
         output
     }
 }
@@ -235,17 +234,35 @@ fn restore_action(
     FilePatchAction,
     desk_agent_protocol::computer_use::ObjectRef,
 ) {
-    let root = &report.roots[0];
+    use desk_agent_protocol::exec::{RestoreAuthorizationSource, RestoreChangeEntry};
+    let entries: Vec<_> = report
+        .changes
+        .iter()
+        .filter(|change| change.protected)
+        .map(|change| {
+            let root = &report.roots[usize::from(change.root)];
+            RestoreChangeEntry {
+                root: root.root.clone(),
+                authorization_source: match &root.root {
+                    ExecSnapshotRoot::Cwd { .. } => RestoreAuthorizationSource::CommandPolicy,
+                    ExecSnapshotRoot::Grant { .. } => RestoreAuthorizationSource::DirectoryGrant,
+                },
+                target: root.directory.clone(),
+                rel_path: change.path.clone(),
+                kind: change.kind,
+                before_sha256: change.before_sha256.clone(),
+                after_sha256: change.after_sha256.clone(),
+                overwrite: None,
+            }
+        })
+        .collect();
+    let target = entries[0].target.clone();
     (
-        FilePatchAction::RestoreCommandChanges {
+        FilePatchAction::RestoreChanges {
             recovery_id: report.recovery_id.clone().unwrap(),
-            root: root.root.clone(),
-            entries: report
-                .protected_entries(0)
-                .map(CommandChangeRestore::from_change)
-                .collect(),
+            entries,
         },
-        root.directory.clone(),
+        target,
     )
 }
 
@@ -544,6 +561,104 @@ async fn restore_recreates_deleted_parents_and_can_itself_be_undone() {
 }
 
 #[tokio::test]
+async fn restoring_two_roots_with_the_same_file_name_keeps_each_result_and_inverse_separate() {
+    use crate::worker::agent::file_reference_store::issue;
+    let _guard = file_store_test_lock();
+    let fixture = Fixture::new();
+    let other = fixture.outside.path().join("same.txt");
+    fixture.write("same.txt", "first");
+    std::fs::write(&other, b"second").unwrap();
+    let command = format!(
+        "printf new > same.txt && printf new > '{}'",
+        other.display()
+    );
+    let mut plan = fixture.plan(&command, 10_000);
+    plan.snapshot_roots.push(ExecSnapshotRoot::Grant {
+        directory_request_id: "second-grant".into(),
+        directory: issue(fixture.outside.path()).unwrap(),
+    });
+    let snapshot = changes_of(&fixture.run(&plan, None).await, &plan);
+    assert_eq!(snapshot.changes.len(), 2);
+    let restored = fixture.restore(&snapshot, "restore-roots");
+    assert_eq!(restored.results.len(), 2);
+    assert!(
+        restored
+            .results
+            .iter()
+            .all(|result| result.outcome == CommandChangeRestoreOutcome::Restored)
+    );
+    assert_eq!(fixture.read("same.txt").as_deref(), Some("first"));
+    assert_eq!(std::fs::read(&other).unwrap(), b"second");
+    fixture.write("same.txt", "external");
+    let undo = fixture.restore(&restored.file_changes, "undo-roots");
+    assert_eq!(
+        undo.results[0].outcome,
+        CommandChangeRestoreOutcome::Conflict
+    );
+    assert_eq!(
+        undo.results[1].outcome,
+        CommandChangeRestoreOutcome::Restored
+    );
+    assert_eq!(undo.file_changes.changes.len(), 1);
+    assert_eq!(fixture.read("same.txt").as_deref(), Some("external"));
+    assert_eq!(std::fs::read(other).unwrap(), b"new");
+}
+
+#[tokio::test]
+async fn overwrite_binds_the_approved_object_and_backs_up_the_displaced_bytes() {
+    use crate::worker::agent::file_reference_store::issue;
+    use desk_agent_protocol::exec::RestoreOverwrite;
+    use sha2::{Digest, Sha256};
+    let _guard = file_store_test_lock();
+    let fixture = Fixture::new();
+    fixture.write("notes.txt", "A");
+    let mut plan = fixture.plan("rm notes.txt", 10_000);
+    plan.snapshot_roots = vec![ExecSnapshotRoot::Grant {
+        directory_request_id: "grant".into(),
+        directory: issue(fixture.work.path()).unwrap(),
+    }];
+    let snapshot = changes_of(&fixture.run(&plan, None).await, &plan);
+    let path = fixture.work.path().join("notes.txt");
+    fixture.write("notes.txt", "B");
+    let (mut action, root) = restore_action(&snapshot);
+    let FilePatchAction::RestoreChanges { entries, .. } = &mut action else {
+        unreachable!()
+    };
+    entries[0].overwrite = Some(RestoreOverwrite {
+        file: issue(&path).unwrap(),
+        read_call_id: "read-B".into(),
+        sha256: format!("{:x}", Sha256::digest(b"B")),
+    });
+    std::fs::rename(&path, fixture.work.path().join("old-B")).unwrap();
+    fixture.write("notes.txt", "B");
+    let conflict =
+        command_changes::restore(&root, &action, &fixture.context("stale"), || Ok(())).unwrap();
+    assert_eq!(
+        conflict.results[0].outcome,
+        CommandChangeRestoreOutcome::Conflict
+    );
+    assert!(conflict.file_changes.recovery_id.is_none());
+    assert_eq!(fixture.read("notes.txt").as_deref(), Some("B"));
+    let FilePatchAction::RestoreChanges { entries, .. } = &mut action else {
+        unreachable!()
+    };
+    entries[0].overwrite.as_mut().unwrap().file = issue(&path).unwrap();
+    let restored =
+        command_changes::restore(&root, &action, &fixture.context("fresh"), || Ok(())).unwrap();
+    let FilePatchAction::RestoreChanges { entries, .. } = &action else {
+        unreachable!()
+    };
+    restored.validate_for(entries).unwrap();
+    assert_eq!(fixture.read("notes.txt").as_deref(), Some("A"));
+    let undo = fixture.restore(&restored.file_changes, "undo-B");
+    assert_eq!(
+        undo.results[0].outcome,
+        CommandChangeRestoreOutcome::Restored
+    );
+    assert_eq!(fixture.read("notes.txt").as_deref(), Some("B"));
+}
+
+#[tokio::test]
 async fn restore_skips_files_changed_after_the_command_as_conflicts() {
     let _store = file_store_test_lock();
     let fixture = Fixture::new();
@@ -557,7 +672,7 @@ async fn restore_skips_files_changed_after_the_command_as_conflicts() {
     let outcomes: Vec<_> = restored
         .results
         .iter()
-        .map(|result| (result.path.as_str(), result.outcome))
+        .map(|result| (result.rel_path.as_str(), result.outcome))
         .collect();
     assert_eq!(
         outcomes,
@@ -1040,7 +1155,7 @@ async fn an_unchanged_command_keeps_no_backup_record() {
             .any(|kept| kept.id == record)
     );
     let (mut action, target) = restore_action(&report);
-    let FilePatchAction::RestoreCommandChanges { recovery_id, .. } = &mut action else {
+    let FilePatchAction::RestoreChanges { recovery_id, .. } = &mut action else {
         unreachable!()
     };
     *recovery_id = unchanged_id;

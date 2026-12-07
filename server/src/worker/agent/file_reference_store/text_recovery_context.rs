@@ -9,8 +9,8 @@
 //! lock is released.
 use super::*;
 use desk_agent_protocol::computer_use::{
-    CreatedFileArtifactOutput, FilePatchAction, FileRecoveryDescriptor, RestoreExpectation,
-    TextFileChange, TextFileMutationOperation, TextFileMutationOutput,
+    CreatedFileArtifactOutput, FilePatchAction, FileRecoveryDescriptor, TextFileChange,
+    TextFileMutationOperation, TextFileMutationOutput,
 };
 use desk_file_recovery::{
     BackupRequest, ChangeState, EntryInput, LockedVault, Record, RecordKind, TransactionPlan,
@@ -66,6 +66,7 @@ pub(super) struct TextMutationReceipt {
     pub verified: bool,
     pub recovery: FileRecoveryDescriptor,
     pub updated_sha256: Option<String>,
+    pub updated_size_bytes: Option<u64>,
     pub file: Option<CreatedTextArtifact>,
     pub message: &'static str,
 }
@@ -375,29 +376,6 @@ pub(crate) fn execute(
             },
             TextFileMutationOperation::Delete,
         ),
-        FilePatchAction::RestoreText {
-            directory,
-            file_name,
-            recovery_id,
-            expected_current,
-        } => {
-            if target != directory {
-                return Err(conflict());
-            }
-            (
-                directory,
-                TextMutation {
-                    directory,
-                    target: TextTarget::Name(file_name),
-                    expected_sha256: match expected_current {
-                        RestoreExpectation::Sha(sha256) => Some(sha256),
-                        RestoreExpectation::Absent => None,
-                    },
-                    intent: TextIntent::Restore { recovery_id },
-                },
-                TextFileMutationOperation::Restore,
-            )
-        }
         _ => return Err(conflict()),
     };
     let receipt = super::text_mutation::mutate(mutation, context, &commit_guard)?;

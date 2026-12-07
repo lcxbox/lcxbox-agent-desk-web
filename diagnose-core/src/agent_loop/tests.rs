@@ -4410,7 +4410,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
         long.loaded_capability_detail_utf8_bytes
     );
     assert_eq!(short.loaded_capability_count, long.loaded_capability_count);
-    assert_eq!(long.capability_registry_count, 65);
+    assert_eq!(long.capability_registry_count, 64);
     assert!(long.conversation_message_count > short.conversation_message_count);
     assert!(long.session_snapshot_json_bytes > short.session_snapshot_json_bytes);
     println!(
@@ -7991,7 +7991,7 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
 
     let conversation = vec![preview, search_call, search, browser, gmail, resume];
     let mut projected_browser = conversation[4].clone();
-    crate::ui_model_ids::project_tool_message(&mut projected_browser);
+    crate::ui_model_ids::project_tool_message(&mut projected_browser, None);
     let projected_value: serde_json::Value = serde_json::from_str(&projected_browser.text).unwrap();
     assert_eq!(projected_value["page"]["page_id"], "page-gmail-1");
     assert!(projected_value["page"].get("adapter").is_none());

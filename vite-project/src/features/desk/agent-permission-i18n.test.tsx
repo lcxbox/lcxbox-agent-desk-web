@@ -47,7 +47,7 @@ describe('permission internationalization', () => {
         const request: PermissionRequestDto = {
             schemaVersion: 1, createdAt: '2026-11-18T00:00:00Z',
             requestId: 'restore', inputRevision: 1, state: 'pending', items: [{
-                itemId: 'restore', providerId: 'file.text', toolName: 'restore_command_changes',
+                itemId: 'restore', providerId: 'file.text', toolName: 'restore_changes',
                 reason: "Requested by the agent's tool call.", expectedEffect: 'write_artifact',
                 resourceScope: ['selected:sha256:abc'], operationScope: ['create_new_artifact'],
                 exportDestinations: [], suggestedMaxUses: 1, suggestedTtlSeconds: 300,
@@ -57,10 +57,10 @@ describe('permission internationalization', () => {
         render(<I18nextProvider i18n={i18n}><AgentPermissionRequest request={request} canDecide onDecide={onDecide} /></I18nextProvider>);
         expect(screen.getByText('智能体调用工具时发起的申请。')).toBeInTheDocument();
         expect(screen.queryByText("Requested by the agent's tool call.")).toBeNull();
-        expect(screen.getByText(/恢复命令修改 · 恢复文件/)).toBeInTheDocument();
+        expect(screen.getByText(/恢复文件变更 · 恢复文件/)).toBeInTheDocument();
         expect(screen.queryByText(/创建输出文件/)).toBeNull();
         // The selected-file fingerprint binds the reviewed files; it is not shown as scope.
-        expect(screen.getByText('恢复命令改动的文件')).toBeInTheDocument();
+        expect(screen.getByText('恢复所选文件')).toBeInTheDocument();
         expect(screen.getByText('本次批准只对上面显示的内容有效，内容有任何改动都需要重新申请。')).toBeInTheDocument();
         expect(screen.getByText('selected:sha256:abc')).not.toBeVisible();
         expect(screen.queryByText(/创建新文件/)).toBeNull();
@@ -68,7 +68,7 @@ describe('permission internationalization', () => {
         for (const [tool, effect, operation] of [
             ['update_text_file', '修改文件', '修改所选文件'],
             ['delete_text_file', '删除文件', '删除所选文件'],
-            ['restore_text_file', '恢复文件', '恢复所选文件'],
+            ['restore_changes', '恢复文件', '恢复所选文件'],
         ]) {
             expect(permissionEffectLabel(i18n.t, 'write_artifact', tool)).toBe(effect);
             expect(permissionOperationLabel(i18n.t, 'create_new_artifact', tool)).toBe(operation);

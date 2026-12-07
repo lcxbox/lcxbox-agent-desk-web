@@ -38,6 +38,9 @@ REQUIRED = {
         '^desk_diagnose_core::(?:ui_references::UiReferenceState|file_handles::_<impl desk_diagnose_core::ui_references::UiReferenceState>)::observe_file_history$',
         '^desk_diagnose_core::file_handles::file$',
         '^desk_diagnose_core::file_handles::remember_call$',
+        '^desk_diagnose_core::provider_preflight::text_file::restore_changes::freeze_restore_input$',
+        '^desk_diagnose_core::provider_preflight::text_file::restore_changes::review_restore_input$',
+        '^desk_diagnose_core::provider_preflight::text_file::restore_changes::settle_restore_completion$',
         '^desk_diagnose_core::session::PersistedAgentSession::encode_json_for_storage$',
         '^desk_diagnose_core::model_input::describe_error_with_schema$',
         '^desk_diagnose_core::request_devices::(?:infer_single_target|resource_devices)$',
@@ -322,12 +325,20 @@ def required_patterns(package, profile, binary=False):
             body = '(?:' + body + '|mutate)'
         return consumer.required_patterns(package, profile) + [
             r'^lcxbox_agent_desk_server::worker::agent::file_reference_store::resolve_directory_target$',
+            r'^lcxbox_agent_desk_server::worker::agent::file_reference_store::command_changes::restore$',
+            r'^lcxbox_agent_desk_server::worker::agent::file_reference_store::publication::create_recoverable$',
             '^lcxbox_agent_desk_server::worker::agent::file_reference_store::text_mutation::' + body + '$',
         ]
     if binary:
         return consumer.required_patterns(package, profile)
     patterns = list(REQUIRED[package])
     if package in ('desk-signal', 'lcxbox-agent-desk-manager'):
+        restore_host = 'desk_signal' if package == 'desk-signal' else 'lcxbox_agent_desk_manager::service'
+        patterns.append(consumer.poll(restore_host + '::file_recovery_scope_store::FileRecoveryScopeStore', 'prepare_dispatch'))
+        if package == 'desk-signal':
+            patterns.append(r'^desk_signal::remote_tool_edge::completion::project_with_observation$')
+        else:
+            patterns.append(consumer.poll(restore_host + '::capability_provider_work::ProviderWorkStore', 'accept_computer_completion'))
         patterns.append(consumer.claim_pattern(package))
         host = 'desk_signal' if package == 'desk-signal' else 'lcxbox_agent_desk_manager::service'
         store = 'SignalAgentSessionStore' if package == 'desk-signal' else 'AgentSessionStore'

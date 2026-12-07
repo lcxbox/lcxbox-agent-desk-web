@@ -4872,10 +4872,89 @@ async fn fixed_browser_uses_the_same_signal_device_action_route() {
 }
 
 async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool) {
+    desk_diagnose_core::future::boxed(|| selected_native_flow(automatic, artifact, fixed, false))
+        .await;
+}
+
+#[actix_web::test]
+async fn approved_restore_roundtrip_on_the_original_device() {
+    desk_diagnose_core::future::boxed(|| selected_native_flow(false, true, false, true)).await;
+}
+
+#[test]
+fn approved_restore_roundtrip_fits_small_stacks() {
+    for bytes in [1024 * 1024, 2 * 1024 * 1024] {
+        std::thread::Builder::new()
+            .name("signal-restore".into())
+            .stack_size(bytes)
+            .spawn(|| {
+                actix_web::rt::System::new().block_on(desk_diagnose_core::future::boxed(|| {
+                    selected_native_flow(false, true, false, true)
+                }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
+async fn confirm_file_recovery_registration(
+    frame: &SignalingModel,
+    source: &desk_signal_facade::model::connection::ConnectionState,
+    run: &str,
+) {
+    use desk_agent_protocol::{authz::AuthorizedControlPayload, file_recovery::*};
+    use desk_signal_facade::service::FileRecoveryObserver;
+    assert_eq!(frame.signaling_type, SignalingType::ManageFileRecovery);
+    let request: AuthorizedControlPayload<FileRecoveryRequest> = frame.get_data().unwrap();
+    let FileRecoveryCommand::Query {
+        conversation_id,
+        after: None,
+    } = request.inner.command
+    else {
+        panic!("expected backup registration query");
+    };
+    assert_eq!(conversation_id.as_deref(), Some(run));
+    let reply = FileRecoveryReply {
+        authority: "a".repeat(64),
+        os_user: "501".into(),
+        outcome: FileRecoveryOutcome::Page {
+            page: FileRecoveryPageDto {
+                execution_epoch: 7,
+                policy: FileRecoveryPolicyDto {
+                    retention_days: 7,
+                    max_bytes: 104_857_600,
+                },
+                used_bytes: 0,
+                reserved_bytes: 0,
+                records: vec![],
+                next_cursor: None,
+                cleanup_warning: None,
+                clock_confirmation_time_unix_ms: None,
+                oldest_pending_at_unix_ms: None,
+                oldest_pending_record: None,
+            },
+        },
+    };
+    let reply = SignalingModel::success_response(
+        &frame.request_id,
+        SignalingType::FileRecoveryManaged,
+        None,
+        None,
+        Some(&reply),
+    )
+    .unwrap();
+    desk_signal_facade::service::file_recovery::global_hub()
+        .on_file_recovery_reply(source, &reply)
+        .await;
+}
+
+async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, restore: bool) {
     use super::permission_object::{tool_reply, tool_reply_with_id};
     use crate::controller::ai_agent_session::{PermissionDecisionBody, decide_permission_on};
     use desk_agent_protocol::{Capability, browser_control::*, computer_use::*};
     use desk_signal_facade::{model::os::OperationSystemEnum, service::ComputerActionObserver};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
 
@@ -4952,15 +5031,22 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
                 ]
                 .into_iter()
                 .chain(artifact.then_some(Capability::FileArtifactCreateConfirmed))
+                .chain(restore.then_some(Capability::FilePatchConfirmed))
                 .map(|capability| ComputerUseCapabilityReadiness {
                     capability,
                     adapter: ComputerUseAdapterRef {
-                        kind: if capability == Capability::FileArtifactCreateConfirmed {
+                        kind: if matches!(
+                            capability,
+                            Capability::FileArtifactCreateConfirmed
+                                | Capability::FilePatchConfirmed
+                        ) {
                             ComputerUseAdapterKind::FileSystem
                         } else {
                             ComputerUseAdapterKind::BrowserExtension
                         },
-                        version: if capability == Capability::FileArtifactCreateConfirmed {
+                        version: if capability == Capability::FilePatchConfirmed {
+                            desk_diagnose_core::ai_agent::TEXT_FILE_ADAPTER_VERSION
+                        } else if capability == Capability::FileArtifactCreateConfirmed {
                             desk_diagnose_core::ai_agent::FILE_ARTIFACT_ADAPTER_VERSION
                         } else {
                             "1.7.0"
@@ -4981,6 +5067,33 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
         )
         .unwrap();
 
+    let mut targets = vec![target.to_owned()];
+    let mut other_edge = None;
+    if restore {
+        let peer = format!("{target}-peer");
+        crate::device_code_store::get_or_create(&db, &peer)
+            .await
+            .unwrap();
+        other_edge = Some(
+            register_request_device(
+                &connections,
+                &peer,
+                "Second device",
+                OperationSystemEnum::Mac,
+            )
+            .await
+            .into_body(),
+        );
+        let cache = crate::computer_use_readiness::global_computer_use_readiness_cache();
+        let readiness = cache
+            .get_fresh(&connection_id, jiff::Timestamp::now())
+            .unwrap()
+            .readiness;
+        cache
+            .update(&format!("live-{peer}"), readiness, jiff::Timestamp::now())
+            .unwrap();
+        targets.push(peer);
+    }
     let owner = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID;
     let actor = owner.to_string();
     let client = "selected-browser-test";
@@ -4998,7 +5111,7 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
             &actor,
             &personal_selection_key(&run),
             0,
-            vec![target.into()],
+            targets.clone(),
         )
         .await
         .unwrap();
@@ -5046,11 +5159,14 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
     } else {
         "browser_open_page"
     };
-    let exact = if artifact {
+    let mut exact = if artifact {
         json!({"file_name":"selected.txt","content_utf8":"owner content"})
     } else {
         json!({"target":{"url":"https://example.com/"}})
     };
+    if restore {
+        exact["target_ref"] = json!(target);
+    }
     let gateway = actix_web::rt::spawn(async move {
         // The model calls the tool directly; the missing grant becomes the proposal.
         capture_one_openai_request_with_reply(&listener, |body| {
@@ -5094,7 +5210,28 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
             })
             .await;
         }
-        let reply = memory_sse(json!({"content":"Selected browser page observed"}), "stop");
+        if restore {
+            capture_one_openai_request_with_reply(&listener, |body| {
+                let request: Value = serde_json::from_slice(body).unwrap();
+                let created = request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .find(|m| m["role"] == "tool" && m["tool_call_id"] == "call-proposal")
+                    .unwrap();
+                let result: Value =
+                    serde_json::from_str(created["content"].as_str().unwrap()).unwrap();
+                assert_eq!(result["change"], "c1", "{result}");
+                tool_reply_with_id(
+                    "call-undo",
+                    "restore_changes",
+                    json!({"change":result["change"]}),
+                )
+            })
+            .await;
+        }
+        let reply = memory_sse(json!({"content":"Selected device action finished"}), "stop");
         capture_openai_answer_with_title(&listener, &reply).await
     });
     run_turn(
@@ -5110,7 +5247,9 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
         owner,
         storage.into(),
         AiAgentAsk {
-            question: if artifact {
+            question: if restore {
+                "Create selected.txt, then undo its creation"
+            } else if artifact {
                 "Create selected.txt with owner content in the approved directory"
             } else {
                 "Open example.com and inspect the page"
@@ -5119,89 +5258,107 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
             client_message_id: "browser-input".into(),
             conversation_id: Some(client.into()),
             client_timezone: "UTC".into(),
-            target_refs: if fixed { vec![] } else { vec![target.into()] },
+            target_refs: if fixed { vec![] } else { targets },
             ..Default::default()
         },
     )
     .await;
     let store = crate::agent_session_store::SignalAgentSessionStore::new(db.clone());
-    let session = store
-        .read_snapshot_for_subject(&run, &actor, storage)
+    let approve = async |expected_tool: &str| {
+        let session = tokio::time::timeout(MODEL_IO_TIMEOUT, async {
+            loop {
+                let session = store
+                    .read_snapshot_for_subject(&run, &actor, storage)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if session
+                    .permission_requests
+                    .last()
+                    .is_some_and(|r| r.items[0].tool_name == expected_tool)
+                {
+                    break session;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
         .await
-        .unwrap()
-        .unwrap();
-    let request = session
-        .permission_requests
-        .last()
-        .expect("selected browser permission was saved");
-    assert_eq!(request.selected_device_id(), Some(target));
-    let item = &request.items[0];
-    let decision: PermissionDecisionBody = serde_json::from_value(json!({
+        .expect("approval persisted");
+        let request = session
+            .permission_requests
+            .last()
+            .expect("selected browser permission was saved");
+        assert_eq!(request.selected_device_id(), Some(target));
+        let item = &request.items[0];
+        let decision: PermissionDecisionBody = serde_json::from_value(json!({
         "conversation":client, "connection":if fixed { Some(&connection_id) } else { None }, "requestId":request.request_id, "items":[{
             "itemId":item.item_id, "decision":"approve","resource_scope":item.resource_scope,
             "operation_scope":item.operation_scope,"ttl_seconds":60,"max_uses":1
         }]
     }))
     .unwrap();
-    if automatic {
-        use crate::config::ConfigConnection;
-        let reviewer = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = reviewer.local_addr().unwrap();
-        let mut config = crate::approval_model_provider::ApprovalModelConfig {
-            enabled: true,
-            ..Default::default()
-        };
-        config.gateway.wire_protocol =
-            Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
-        config.gateway.model = Some("browser-reviewer".into());
-        config.gateway.base_url = Some(format!("http://{address}"));
-        config.gateway.api_key = Some("test-only-key".into());
-        db.config_context()
-            .update::<_, sea_orm::DbErr, _>(|file| {
-                file.approval_gateway = config;
-                Ok(Some(()))
+        if automatic {
+            use crate::config::ConfigConnection;
+            let reviewer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = reviewer.local_addr().unwrap();
+            let mut config = crate::approval_model_provider::ApprovalModelConfig {
+                enabled: true,
+                ..Default::default()
+            };
+            config.gateway.wire_protocol =
+                Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
+            config.gateway.model = Some("browser-reviewer".into());
+            config.gateway.base_url = Some(format!("http://{address}"));
+            config.gateway.api_key = Some("test-only-key".into());
+            db.config_context()
+                .update::<_, sea_orm::DbErr, _>(|file| {
+                    file.approval_gateway = config;
+                    Ok(Some(()))
+                })
+                .await
+                .unwrap();
+            let now = jiff::Timestamp::now().as_millisecond() as u64;
+            crate::agent_approval_store::discover_default_review_roots(&db, 0, 64, now)
+                .await
+                .unwrap();
+            let (pending, _) =
+                crate::agent_approval_store::pending_permission_reviews(&db, 0, 64, now)
+                    .await
+                    .unwrap();
+            let review = pending
+                .into_iter()
+                .find(|review| review.request_id == request.request_id)
+                .expect("the original device browser permission is eligible for AI review");
+            assert_eq!(review.target_device_id, target);
+            let (_, applied) = tokio::time::timeout(MODEL_IO_TIMEOUT, async {
+                tokio::join!(
+                    capture_one_openai_request_with_reply(&reviewer, |body| {
+                        super::desktop_permission::concrete_review_reply(body, true)
+                    }),
+                    crate::approval_dispatch::process_pending_permission_review(
+                        db.clone(),
+                        connections.clone(),
+                        review
+                    ),
+                )
             })
             .await
             .unwrap();
-        let now = jiff::Timestamp::now().as_millisecond() as u64;
-        crate::agent_approval_store::discover_default_review_roots(&db, 0, 64, now)
-            .await
-            .unwrap();
-        let (pending, _) = crate::agent_approval_store::pending_permission_reviews(&db, 0, 64, now)
-            .await
-            .unwrap();
-        let review = pending
-            .into_iter()
-            .find(|review| review.request_id == request.request_id)
-            .expect("the original device browser permission is eligible for AI review");
-        assert_eq!(review.target_device_id, target);
-        let (_, applied) = tokio::time::timeout(MODEL_IO_TIMEOUT, async {
-            tokio::join!(
-                capture_one_openai_request_with_reply(&reviewer, |body| {
-                    super::desktop_permission::concrete_review_reply(body, true)
-                }),
-                crate::approval_dispatch::process_pending_permission_review(
-                    db.clone(),
-                    connections.clone(),
-                    review
-                ),
-            )
-        })
-        .await
-        .unwrap();
-        assert!(applied);
-    } else {
-        let response = decide_permission_on(&db, connections.clone(), web::Json(decision))
-            .await
-            .unwrap();
-        let payload: Value = serde_json::from_slice(
-            &actix_web::body::to_bytes(response.into_body())
+            assert!(applied);
+        } else {
+            let response = decide_permission_on(&db, connections.clone(), web::Json(decision))
                 .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(payload["data"]["state"], "approved", "{payload}");
-    }
+                .unwrap();
+            let payload: Value = serde_json::from_slice(
+                &actix_web::body::to_bytes(response.into_body())
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(payload["data"]["state"], "approved", "{payload}");
+        }
+    };
+    approve(name).await;
     let source = connections
         .read()
         .await
@@ -5214,7 +5371,12 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
     );
 
     let mut opened = None;
-    for step in 0..if artifact { 1 } else { 2 } {
+    for step in 0..if artifact && !restore { 1 } else { 2 } {
+        let restoring = restore && step == 1;
+        if restoring {
+            approve("restore_changes").await;
+        }
+
         let frame = match tokio::time::timeout(
             MODEL_IO_TIMEOUT,
             receive_device_frame_from(&mut edge),
@@ -5241,9 +5403,23 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
                 );
             }
         };
+        let frame = if artifact {
+            confirm_file_recovery_registration(&frame, &source, &run).await;
+            tokio::time::timeout(MODEL_IO_TIMEOUT, receive_device_frame_from(&mut edge))
+                .await
+                .expect("registered device received file action")
+        } else {
+            frame
+        };
         assert_eq!(frame.signaling_type, SignalingType::DispatchComputerAction);
         let wrapper: desk_agent_protocol::authz::AuthorizedControlPayload<serde_json::Value> =
             frame.get_data().unwrap();
+        if artifact {
+            let registration = wrapper.authz.file_recovery_registration.as_ref().unwrap();
+            assert_eq!(registration.execution_epoch, 7);
+            assert_eq!(registration.authority, "a".repeat(64));
+            assert_eq!(registration.os_user, "501");
+        }
         let plan: SealedComputerActionPlan = serde_json::from_value(wrapper.inner).unwrap();
         assert_eq!(plan.device_id, target);
         if artifact {
@@ -5251,7 +5427,9 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
         } else {
             assert_eq!(plan.actions[0].target, surface);
         }
-        let output = if artifact {
+        let output = if restoring {
+            desk_diagnose_core::provider_preflight::text_file::restore_fixture::restored(&plan)
+        } else if artifact {
             let ComputerActionKind::File(FilePatchAction::CreateTextArtifact {
                 file_name,
                 content_utf8,
@@ -5262,26 +5440,28 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
             assert_eq!(file_name, "selected.txt");
             assert_eq!(content_utf8, "owner content");
             let digest = format!("{:x}", Sha256::digest(content_utf8.as_bytes()));
-            ComputerActionOutput::FileArtifact(CreatedFileArtifactOutput {
-                file: ObjectRef {
-                    token: "created-on-selected-device".into(),
-                    snapshot_id: "created-snapshot".into(),
-                    object_kind: ObjectKind::File,
-                    expires_at: desk_utils::datetime::rfc3339(
-                        jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
-                    ),
-                },
-                file_name: file_name.clone(),
-                media_type: "text/plain;charset=utf-8".into(),
-                size_bytes: content_utf8.len() as u64,
-                digest_sha256: digest.clone(),
-                content: desk_agent_protocol::data_lineage::ContentRef::Artifact {
-                    artifact_id: "created-on-selected-device".into(),
-                    sha256: digest,
-                    size_bytes: content_utf8.len() as u64,
+            desk_diagnose_core::provider_preflight::text_file::restore_fixture::created(
+                CreatedFileArtifactOutput {
+                    file: ObjectRef {
+                        token: "created-on-selected-device".into(),
+                        snapshot_id: "created-snapshot".into(),
+                        object_kind: ObjectKind::File,
+                        expires_at: desk_utils::datetime::rfc3339(
+                            jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
+                        ),
+                    },
+                    file_name: file_name.clone(),
                     media_type: "text/plain;charset=utf-8".into(),
+                    size_bytes: content_utf8.len() as u64,
+                    digest_sha256: digest.clone(),
+                    content: desk_agent_protocol::data_lineage::ContentRef::Artifact {
+                        artifact_id: "created-on-selected-device".into(),
+                        sha256: digest,
+                        size_bytes: content_utf8.len() as u64,
+                        media_type: "text/plain;charset=utf-8".into(),
+                    },
                 },
-            })
+            )
         } else {
             let ComputerActionKind::Browser(action) = &plan.actions[0].action else {
                 panic!("expected browser action")
@@ -5342,7 +5522,7 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
             result: ComputerActionResultClass::Verified,
             facts: vec![ComputerActionStepFact {
                 index: 0,
-                changed: step == 0,
+                changed: step == 0 || restoring,
                 verified: true,
                 summary: "Browser fixture".into(),
             }],
@@ -5365,6 +5545,33 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
         .await
         .unwrap()
         .unwrap();
+    if let Some(peer) = &mut other_edge {
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                receive_device_frame_from(peer)
+            )
+            .await
+            .is_err(),
+            "the peer received an action for the original device"
+        );
+    }
+    if restore {
+        let row = crate::entity::agent_session::Entity::find()
+            .filter(crate::entity::agent_session::Column::ConversationId.eq(&run))
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let session =
+            desk_diagnose_core::session::PersistedAgentSession::decode_boxed_json(&row.state_json)
+                .unwrap();
+        desk_diagnose_core::provider_preflight::text_file::restore_fixture::assert_reversible(
+            &session,
+            target,
+            jiff::Timestamp::now().as_millisecond() as u64,
+        );
+    }
     assert!(String::from_utf8_lossy(&last).contains(if artifact {
         "selected.txt"
     } else {

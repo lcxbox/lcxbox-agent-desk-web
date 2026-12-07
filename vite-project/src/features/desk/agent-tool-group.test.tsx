@@ -57,7 +57,7 @@ describe('agent tool activity summary', () => {
     it('shows a not-executed result through its localized summary', () => {
         render(<AgentToolGroup
             messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-            tools={[{ callId: 'call-1', name: 'restore_command_changes', status: 'failed', argumentsJson: '{}',
+            tools={[{ callId: 'call-1', name: 'restore_changes', status: 'failed', argumentsJson: '{}',
                 output: 'not executed: the owner refused this call' }]}
             renderMessage={() => <div>Details</div>} />);
         expect(screen.getByText('pages.aiAgent.notExecuted.format')).toBeTruthy();
@@ -71,7 +71,7 @@ describe('agent tool activity summary', () => {
         ]) {
             const { unmount } = render(<AgentToolGroup
                 messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-                tools={[{ callId: 'call-1', name: 'restore_text_file', status: 'failed', argumentsJson: '{}', output }]}
+                tools={[{ callId: 'call-1', name: 'restore_changes', status: 'failed', argumentsJson: '{}', output }]}
                 renderMessage={() => <div>Details</div>} />);
             expect(screen.getByText('pages.aiAgent.workspace.toolGroupOutcomeUnknown')).toBeTruthy();
             expect(screen.queryByText('pages.aiAgent.workspace.toolGroupFailed')).toBeNull();

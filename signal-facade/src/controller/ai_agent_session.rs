@@ -9,7 +9,9 @@ pub use desk_agent_protocol::ai_agent::{MainRequestReceipt, MainRequestState};
 use desk_agent_protocol::communication::{
     CommunicationChannel, CommunicationDraftHandoff, GmailWebExactSendInput, SlackWebExactSendInput,
 };
-use desk_agent_protocol::computer_use::{ComputerActionCompleted, ComputerActionOutput};
+use desk_agent_protocol::computer_use::{
+    ComputerActionCompleted, ComputerActionOutput, ComputerActionResultClass, TextCreateOutput,
+};
 use desk_agent_protocol::data_lineage::{ContentRef, DataEnvelope};
 use desk_diagnose_core::chat::ChatMessage;
 use desk_diagnose_core::context_attachment::{
@@ -1576,10 +1578,17 @@ pub fn build_evidence_summary(
             continue;
         };
         let completion = serde_json::from_str::<ComputerActionCompleted>(&message.text).ok();
-        match completion.and_then(|completion| completion.output) {
-            Some(ComputerActionOutput::FileArtifact(artifact))
-                if artifact.validate().is_ok() && artifacts.len() < MAX_EVIDENCE_RECEIPTS =>
-            {
+        match completion.map(|completion| (completion.result, completion.output)) {
+            Some((
+                ComputerActionResultClass::Verified,
+                Some(
+                    ComputerActionOutput::FileArtifact(artifact)
+                    | ComputerActionOutput::TextCreate(TextCreateOutput {
+                        artifact: Some(artifact),
+                        ..
+                    }),
+                ),
+            )) if artifact.validate().is_ok() && artifacts.len() < MAX_EVIDENCE_RECEIPTS => {
                 artifacts.push(EvidenceArtifactDto {
                     source_envelope_id: source_envelope_id.clone(),
                     artifact_id: artifact.file.token,
@@ -1589,7 +1598,7 @@ pub fn build_evidence_summary(
                     digest_sha256: artifact.digest_sha256,
                 });
             }
-            Some(ComputerActionOutput::CommunicationHandoff(handoff))
+            Some((_, Some(ComputerActionOutput::CommunicationHandoff(handoff))))
                 if handoff.validate().is_ok() && handoff_receipts.len() < MAX_EVIDENCE_RECEIPTS =>
             {
                 handoff_receipts.push(EvidenceHandoffReceiptDto {
@@ -2025,7 +2034,7 @@ pub struct GrantRequestItemDto {
     pub launch_confirmation: Option<LaunchConfirmationDto>,
     pub application_scope: Option<desk_agent_protocol::computer_use::UiApplicationScope>,
     pub text_file_confirmation: Option<TextFileConfirmationDto>,
-    pub command_restore_confirmation: Option<CommandRestoreConfirmationDto>,
+    pub restore_changes_confirmation: Option<RestoreChangesConfirmationDto>,
     pub wayland_output_confirmation: Option<WaylandOutputConfirmationDto>,
 }
 
@@ -2033,10 +2042,10 @@ mod wayland_output_confirmation;
 pub use wayland_output_confirmation::WaylandOutputConfirmationDto;
 
 mod text_file_confirmation;
-pub use text_file_confirmation::{TextFileConfirmationDto, TextFileRestoreDto};
+pub use text_file_confirmation::TextFileConfirmationDto;
 
-mod command_restore_confirmation;
-pub use command_restore_confirmation::{CommandRestoreConfirmationDto, CommandRestoreFileDto};
+mod restore_changes_confirmation;
+pub use restore_changes_confirmation::{RestoreChangeFileDto, RestoreChangesConfirmationDto};
 
 impl PermissionRequestDto {
     pub fn with_decision(
@@ -2167,14 +2176,11 @@ impl PermissionRequestDto {
                     return (None, None);
                 }
                 if item.tool_name
-                    == desk_diagnose_core::provider_preflight::text_file::COMMAND_RESTORE_TOOL
+                    == desk_diagnose_core::provider_preflight::text_file::RESTORE_CHANGES_TOOL
                 {
                     return (
                         None,
-                        command_restore_confirmation::project(
-                            item.canonical_input_json.as_deref(),
-                            messages,
-                        ),
+                        restore_changes_confirmation::project(item.canonical_input_json.as_deref()),
                     );
                 }
                 (
@@ -2190,7 +2196,7 @@ impl PermissionRequestDto {
         let mut dto = Self::from(request);
         for (item, (text, command_restore)) in dto.items.iter_mut().zip(reviews) {
             item.text_file_confirmation = text;
-            item.command_restore_confirmation = command_restore;
+            item.restore_changes_confirmation = command_restore;
         }
         for (item, exec_request_id) in dto.items.iter_mut().zip(interactive_ids) {
             if let (Some(interactive), Some(exec_request_id)) = (
@@ -2546,7 +2552,7 @@ impl From<desk_diagnose_core::dynamic_run::PermissionRequest> for PermissionRequ
                         command_confirmation,
                         launch_confirmation,
                         text_file_confirmation: None,
-                        command_restore_confirmation: None,
+                        restore_changes_confirmation: None,
                     }
                 })
                 .collect(),
@@ -3892,10 +3898,7 @@ mod command_snapshot_card_tests {
     use super::*;
     use desk_agent_protocol::capability_provider::CapabilityEffect;
     use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
-    use desk_agent_protocol::exec::{
-        ExecFileChange, ExecFileChangeKind, ExecFileChangeRoot, ExecFileChanges,
-        ExecSnapshotOutcome, ExecSnapshotRoot, ExecSnapshotRootKind,
-    };
+    use desk_agent_protocol::exec::ExecSnapshotRootKind;
     use desk_diagnose_core::dynamic_run::{
         GrantRequestItem, PermissionRequest, PermissionRequestState,
     };
@@ -4080,38 +4083,18 @@ mod command_snapshot_card_tests {
     }
 
     #[test]
-    fn command_restore_card_lists_files_and_execution_window() {
-        let changes = ExecFileChanges {
-            snapshot: ExecSnapshotOutcome::Taken,
-            recovery_id: Some("c".repeat(64)),
-            started_at_unix_ms: 500,
-            finished_at_unix_ms: 700,
-            roots: vec![ExecFileChangeRoot {
-                root: ExecSnapshotRoot::Cwd {
-                    path: "/repo".into(),
-                },
-                directory: directory(),
-            }],
-            changes: vec![ExecFileChange {
-                path: "src/main.rs".into(),
-                root: 0,
-                kind: ExecFileChangeKind::Modified,
-                before_sha256: Some("a".repeat(64)),
-                after_sha256: Some("b".repeat(64)),
-                size_bytes: 4,
-                protected: true,
-            }],
-            truncated: false,
-        };
-        let text = serde_json::json!({"Exec":{
-            "started":true,"exit_code":0,"termination_signal":null,"failure":null,"diagnostics":[],
-            "streams":{"type":"split","stdout":"","stderr":"","stdout_truncated":false,"stderr_truncated":false,"stdout_total_bytes":0,"stderr_total_bytes":0},
-            "duration_ms":200,"redactions":[],"file_changes":changes
-        }})
-        .to_string();
-        let owner = desk_diagnose_core::model_message_labels::model_bound_user_message(
+    fn evidence_summary_retains_only_verified_text_create_artifacts() {
+        let media = "text/plain;charset=utf-8";
+        let digest = "a".repeat(64);
+        let artifact = serde_json::json!({
+            "file":{"token":"file","snapshot_id":"snapshot","object_kind":"file","expires_at":"2030-01-01T00:00:00Z"},
+            "file_name":"notes.txt","size_bytes":1,"digest_sha256":digest,"media_type":media,
+            "content":{"kind":"artifact","artifact_id":"file","sha256":digest,"size_bytes":1,"media_type":media}
+        });
+        let recovery = serde_json::json!({"recovery_id":"c".repeat(64), "created_at_unix_ms":1, "expires_at_unix_ms":2, "cleanup_pending":false});
+        let source = desk_diagnose_core::model_message_labels::model_bound_user_message(
             "owner".into(),
-            "Format the code".into(),
+            "Create a file".into(),
             desk_agent_protocol::data_lineage::DestinationIdentity::Model {
                 connection_id: "model".into(),
                 connection_revision: 1,
@@ -4120,49 +4103,68 @@ mod command_snapshot_card_tests {
             },
         )
         .unwrap();
-        let mut receipt = ChatMessage::tool_result("receipt", "command-call", text.clone());
-        receipt.data_envelope = desk_diagnose_core::model_message_labels::named_envelope(
-            &desk_diagnose_core::model_content::ModelContent::builder()
-                .unverified(&desk_diagnose_core::model_content::Unverified::new(&text))
-                .build(),
-            owner.data_envelope.as_ref(),
-            "command-call",
-            "exec_command",
-            false,
-        )
-        .unwrap();
-        let proposal = ChatMessage::agent_tool_calls(
-            "proposal",
-            "",
-            vec![desk_diagnose_core::chat::ToolCallRef {
-                id: "command-call".into(),
-                name: "exec_command".into(),
-                arguments_json: "{}".into(),
-            }],
-        );
+        let mut result = ChatMessage::tool_result("receipt", "create-call", "");
+        result.data_envelope = source.data_envelope;
+        for (state, file, count) in [
+            ("verified", artifact.clone(), 1),
+            ("outcome_unknown", artifact, 0),
+            ("outcome_unknown", serde_json::Value::Null, 0),
+        ] {
+            result.text = serde_json::json!({"work_id":"w","action_request_id":"request","execution_generation":"generation",
+                "result":state,"facts":[],"message":null,"output":{"kind":"text_create","value":{"artifact":file,"recovery":recovery}}}).to_string();
+            let summary = build_evidence_summary(std::slice::from_ref(&result), &[]);
+            assert_eq!(summary.artifacts.len(), count);
+            if count > 0 {
+                assert_eq!(summary.artifacts[0].file_name, "notes.txt");
+            }
+        }
+    }
+
+    #[test]
+    fn restore_card_displays_each_root_and_actual_overwrite_action() {
+        let target = directory();
+        let file = ObjectRef {
+            object_kind: ObjectKind::File,
+            ..target.clone()
+        };
+        let entry = serde_json::json!({"root":{"kind":"grant", "directory_request_id":"directory-1","directory":target},
+            "target":target, "authorization_source":"directory_grant","rel_path":"a","kind":"deleted",
+            "before_sha256":"a".repeat(64), "after_sha256":null,
+            "overwrite":{"read_call_id":"read","file":file,"sha256":"b".repeat(64)}});
+        let mut second = entry.clone();
+        second["root"]["directory_request_id"] = serde_json::json!("directory-2");
+        second["root"]["directory"]["token"] = serde_json::json!("second-root");
+        second["target"]["token"] = serde_json::json!("second-root");
+        second["overwrite"] = serde_json::Value::Null;
+        let canonical = serde_json::json!({"change":"c1","record":{"device":"device","recovery_id":"c".repeat(64),
+            "source_result_call_id":"mutation","source_envelope_id":"source","grant_paths":{"directory-1":"/data/team","directory-2":"/data/archive"},"overwrite_sources":[{"read_message_id":"read-message","read_envelope_id":"read-envelope","conflict_message_id":"conflict-message","conflict_envelope_id":"conflict-envelope"}],"entries":[entry,second]}});
         let restore = item(
-            desk_diagnose_core::provider_preflight::text_file::COMMAND_RESTORE_TOOL,
+            desk_diagnose_core::provider_preflight::text_file::RESTORE_CHANGES_TOOL,
             desk_diagnose_core::ai_agent::TEXT_FILE_PROVIDER_ID,
-            r#"{"command_result_call_id":"command-call","root":0}"#.into(),
+            canonical.to_string(),
         );
-        let dto =
-            PermissionRequestDto::with_file_evidence(request(restore), "run", &[proposal, receipt]);
-        let card = dto.items[0].command_restore_confirmation.as_ref().unwrap();
-        assert!(dto.items[0].text_file_confirmation.is_none());
-        assert_eq!(card.root_kind, ExecSnapshotRootKind::Cwd);
-        assert_eq!(card.root_path.as_deref(), Some("/repo"));
-        assert_eq!(card.execution_started_at_unix_ms, 500);
-        assert_eq!(card.execution_finished_at_unix_ms, 700);
-        assert_eq!(card.files.len(), 1);
-        assert_eq!(card.files[0].change, ExecFileChangeKind::Modified);
-        // Without the source result there is nothing reviewable to show.
-        let unknown = item(
-            desk_diagnose_core::provider_preflight::text_file::COMMAND_RESTORE_TOOL,
+        let dto = PermissionRequestDto::with_file_evidence(request(restore), "run", &[]);
+        let card = dto.items[0].restore_changes_confirmation.as_ref().unwrap();
+        assert_eq!(card.file_count, 2);
+        assert_eq!(card.files[0].path, card.files[1].path);
+        assert_eq!(card.files[1].root_label, "/data/archive");
+        let row = &card.files[0];
+        assert_eq!(row.root_label, "/data/team");
+        assert_eq!(row.action, "rewrite_previous");
+        assert!(row.overwrite);
+        assert_eq!(row.read_call_id.as_deref(), Some("read"));
+        assert_eq!(row.expected_sha256, Some("b".repeat(64)));
+    }
+
+    #[test]
+    fn restore_card_refuses_unfrozen_inputs() {
+        let restore = item(
+            desk_diagnose_core::provider_preflight::text_file::RESTORE_CHANGES_TOOL,
             desk_diagnose_core::ai_agent::TEXT_FILE_PROVIDER_ID,
-            r#"{"command_result_call_id":"missing","root":0}"#.into(),
+            r#"{"change":"c1"}"#.into(),
         );
-        let dto = PermissionRequestDto::with_file_evidence(request(unknown), "run", &[]);
-        assert!(dto.items[0].command_restore_confirmation.is_none());
+        let dto = PermissionRequestDto::with_file_evidence(request(restore), "run", &[]);
+        assert!(dto.items[0].restore_changes_confirmation.is_none());
     }
 }
 

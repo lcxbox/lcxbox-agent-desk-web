@@ -69,11 +69,10 @@ Model results retain business text, outcomes, times, coverage and usable referen
 | `browser_activate_element` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `inspect_files` | `ReadContext.FileMetadataInspect` | 1 | inline | externalized_attachment |
 | `read_text_file` | `ReadContext.FileContentRead` | 1 | inline | externalized_attachment |
-| `create_text_file` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
+| `create_text_file` | `ComputerActionCompleted<TextCreateOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `update_text_file` | `ComputerActionCompleted<TextFileMutationOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `delete_text_file` | `ComputerActionCompleted<TextFileMutationOutput>` | 1 | inline | background_completion | externalized_attachment |
-| `restore_text_file` | `ComputerActionCompleted<TextFileMutationOutput>` | 1 | inline | background_completion | externalized_attachment |
-| `restore_command_changes` | `ComputerActionCompleted<CommandChangesRestoreOutput>` | 1 | inline | background_completion | externalized_attachment |
+| `restore_changes` | `ComputerActionCompleted<RestoreChangesOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `inspect_spreadsheets` | `ReadContext.SpreadsheetFileInspect` | 1 | inline | externalized_attachment |
 | `preview_spreadsheet_merge` | `ReadContext.SpreadsheetMergePreview` | 1 | inline | externalized_attachment |
 | `create_workbook` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |

@@ -75,7 +75,7 @@ use desk_diagnose_core::capability_grant::{
 use desk_diagnose_core::chat::ToolCall;
 use desk_diagnose_core::chunk::ByteReassembler;
 use desk_diagnose_core::permission_tools::canonical_tool_permission_input_json;
-use desk_diagnose_core::provider_preflight::text_file::COMMAND_RESTORE_TOOL;
+use desk_diagnose_core::provider_preflight::text_file::RESTORE_CHANGES_TOOL;
 use desk_diagnose_core::provider_registry::ProviderRegistry;
 use desk_diagnose_core::read_tools::build_read_operation;
 use desk_diagnose_core::seam::{
@@ -923,9 +923,9 @@ fn semantic_action_target_kind(action: &ComputerActionKind) -> Option<ObjectKind
         ComputerActionKind::File(
             FilePatchAction::UpdateText { .. } | FilePatchAction::DeleteText { .. },
         ) => Some(ObjectKind::File),
-        ComputerActionKind::File(
-            FilePatchAction::RestoreText { .. } | FilePatchAction::RestoreCommandChanges { .. },
-        ) => Some(ObjectKind::Directory),
+        ComputerActionKind::File(FilePatchAction::RestoreChanges { .. }) => {
+            Some(ObjectKind::Directory)
+        }
         ComputerActionKind::UiInApplication { .. } => Some(ObjectKind::UiElement),
         ComputerActionKind::BackgroundInput { .. } => Some(ObjectKind::Window),
         ComputerActionKind::RawInput(_) => Some(ObjectKind::Application),
@@ -2730,11 +2730,7 @@ impl SignalAiAgentTools {
         plan: &SealedComputerActionPlan,
     ) -> Result<Option<desk_agent_protocol::authz::FileRecoveryRegistration>, AgentError> {
         if !plan.actions.iter().any(|step| {
-            desk_diagnose_core::provider_preflight::text_file::is_text_mutation(&step.action)
-                || matches!(
-                    step.action,
-                    ComputerActionKind::File(FilePatchAction::RestoreCommandChanges { .. })
-                )
+            desk_diagnose_core::provider_preflight::text_file::uses_file_recovery(&step.action)
         }) {
             return Ok(None);
         }
@@ -2877,9 +2873,9 @@ impl SignalAiAgentTools {
                 &call.name,
             ) {
                 Some(desk_diagnose_core::provider_preflight::text_file::TextMutationPreflight::from_device_session(&desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await }).await?, &self.target_device_id, ProductSurface::OssPersonalOwner, call, now_unix_ms).inspect_err(|error| { self.observed(call).input_error(error); })?)
-            } else if call.name == COMMAND_RESTORE_TOOL {
+            } else if call.name == RESTORE_CHANGES_TOOL {
                 Some(
-                    desk_diagnose_core::future::boxed(|| self.command_restore_preflight(call, now_unix_ms))
+                    desk_diagnose_core::future::boxed(|| self.restore_changes_preflight(call, now_unix_ms))
                         .await
                         .inspect_err(|error| {
                             self.observed(call).input_error(error);
@@ -2982,10 +2978,10 @@ impl SignalAiAgentTools {
         }))
     }
 
-    /// `restore_command_changes` against the authoritative session and the
+    /// `restore_changes` against the authoritative session and the
     /// target device's current command policy (a policy that is unavailable or
     /// disallows commands leaves working-directory roots unrestorable).
-    async fn command_restore_preflight(
+    async fn restore_changes_preflight(
         &self,
         call: &ToolCall,
         now_unix_ms: u64,
@@ -3008,7 +3004,7 @@ impl SignalAiAgentTools {
         })
         .await
         .is_ok_and(|policy| policy.commands_enabled);
-        desk_diagnose_core::provider_preflight::text_file::TextMutationPreflight::command_restore(
+        desk_diagnose_core::provider_preflight::text_file::TextMutationPreflight::restore_dispatch(
             &session,
             &self.target_device_id,
             ProductSurface::OssPersonalOwner,
@@ -3116,8 +3112,7 @@ impl SignalAiAgentTools {
             }
             desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL
             | desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL
-            | desk_diagnose_core::provider_preflight::text_file::RESTORE_TEXT_TOOL
-            | COMMAND_RESTORE_TOOL => {
+            | RESTORE_CHANGES_TOOL => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let input = shared_text.as_ref().expect("text mutation preflight");
@@ -3129,12 +3124,16 @@ impl SignalAiAgentTools {
                                 vec![directory.clone(), input.target().clone()],
                                 "recoverable text file change",
                             ),
-                            FilePatchAction::RestoreText { directory, .. } => {
-                                (vec![directory.clone()], "recoverable text file change")
-                            }
-                            FilePatchAction::RestoreCommandChanges { .. } => (
-                                vec![input.target().clone()],
-                                "recoverable command change restore",
+                            FilePatchAction::RestoreChanges { entries, .. } => (
+                                entries
+                                    .iter()
+                                    .flat_map(|entry| {
+                                        std::iter::once(entry.target.clone()).chain(
+                                            entry.overwrite.iter().map(|read| read.file.clone()),
+                                        )
+                                    })
+                                    .collect(),
+                                "file change restore",
                             ),
                             _ => unreachable!(),
                         };
@@ -3908,14 +3907,6 @@ impl SignalAiAgentTools {
             plan.expires_at=sea_orm::prelude::DateTimeUtc::from_timestamp_millis(expiry as i64).expect("bounded expiry").to_rfc3339();
         }
 
-        plan.validate().map_err(|validation_error| {
-            error(
-                AgentErrorKind::Internal,
-                format!("failed to seal semantic UI plan: {validation_error}"),
-                false,
-                false,
-            )
-        })?;
         let target = {
             let map = desk_diagnose_core::future::boxed(|| async { self.connections.read().await }).await;
             map.get(&self.target_connection_id).cloned()
@@ -3944,8 +3935,23 @@ impl SignalAiAgentTools {
                 false,
             ));
         }
+        let registration = desk_diagnose_core::future::boxed(|| self.prepare_file_recovery_registration(&plan)).await?;
+        if call.name == RESTORE_CHANGES_TOOL {
+            let current = desk_diagnose_core::future::boxed(|| self.restore_changes_preflight(call, jiff::Timestamp::now().as_millisecond() as u64)).await?;
+            plan.actions[0].target = current.target().clone();
+            plan.actions[0].action = ComputerActionKind::File(current.action().clone());
+        }
+
+        plan.validate().map_err(|validation_error| {
+            error(
+                AgentErrorKind::Internal,
+                format!("failed to seal semantic UI plan: {validation_error}"),
+                false,
+                false,
+            )
+        })?;
         let authz = AuthorizationBlock {
-            file_recovery_registration: desk_diagnose_core::future::boxed(|| async { self.prepare_file_recovery_registration(&plan).await }).await?,
+            file_recovery_registration: registration,
             version: AUTHORIZATION_BLOCK_VERSION,
             exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,
             scope: AgentScope {
@@ -7020,8 +7026,7 @@ impl ToolSeam for SignalAiAgentTools {
                 | "patch_excel_copy"
                 | desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL
                 | desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL
-                | desk_diagnose_core::provider_preflight::text_file::RESTORE_TEXT_TOOL
-                | COMMAND_RESTORE_TOOL
+                | RESTORE_CHANGES_TOOL
                 | "launch_application"
         ) {
             return self.authorize_and_execute_semantic_action(call, ctx).await;
@@ -7340,8 +7345,17 @@ impl ToolSeam for SignalAiAgentTools {
         let created_artifact = serde_json::from_str::<ComputerActionCompleted>(&output.content)
             .ok()
             .and_then(|completion| match completion.output {
-                Some(ComputerActionOutput::FileArtifact(artifact))
-                    if artifact.validate().is_ok() =>
+                Some(
+                    ComputerActionOutput::FileArtifact(artifact)
+                    | ComputerActionOutput::TextCreate(
+                        desk_agent_protocol::computer_use::TextCreateOutput {
+                            artifact: Some(artifact),
+                            ..
+                        },
+                    ),
+                ) if completion.result
+                    == desk_agent_protocol::computer_use::ComputerActionResultClass::Verified
+                    && artifact.validate().is_ok() =>
                 {
                     Some(artifact)
                 }
@@ -7526,32 +7540,14 @@ mod tests {
     }
     #[test]
     fn file_restores_target_the_directory_they_restore_into() {
-        let directory = ObjectRef {
-            token: "directory".into(),
-            snapshot_id: "generation".into(),
-            object_kind: ObjectKind::Directory,
-            expires_at: String::new(),
+        let action = FilePatchAction::RestoreChanges {
+            recovery_id: "a".repeat(64),
+            entries: vec![],
         };
-        for action in [
-            FilePatchAction::RestoreText {
-                directory,
-                file_name: "notes.txt".into(),
-                recovery_id: "recovery".into(),
-                expected_current: desk_agent_protocol::computer_use::RestoreExpectation::Absent,
-            },
-            FilePatchAction::RestoreCommandChanges {
-                recovery_id: "recovery".into(),
-                root: desk_agent_protocol::exec::ExecSnapshotRoot::Cwd {
-                    path: "/repo".into(),
-                },
-                entries: vec![],
-            },
-        ] {
-            assert_eq!(
-                semantic_action_target_kind(&ComputerActionKind::File(action)),
-                Some(ObjectKind::Directory)
-            );
-        }
+        assert_eq!(
+            semantic_action_target_kind(&ComputerActionKind::File(action)),
+            Some(ObjectKind::Directory)
+        );
     }
 
     #[test]

@@ -59,7 +59,7 @@ describe('tool call transcript', () => {
     });
 
     it('marks a fixed outcome-unknown text as unknown rather than failed', () => {
-        render(<AgentToolCall running={false} tool={{ ...tool, name: 'restore_text_file', status: 'failed',
+        render(<AgentToolCall running={false} tool={{ ...tool, name: 'restore_changes', status: 'failed',
             output: 'Execution did not return a conclusive receipt. Read the current target state before choosing the next action.' }} />);
         expect(screen.getByRole('img', { name: 'pages.aiAgent.toolCall.outcomeUnknown' })).toBeTruthy();
         expect(screen.queryByRole('img', { name: 'pages.aiAgent.toolCall.failure' })).toBeNull();

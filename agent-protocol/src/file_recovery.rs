@@ -173,7 +173,7 @@ pub struct FileRecoveryPolicyDto {
 pub struct FileRecoveryRecordDto {
     pub recovery_id: String,
     pub conversation_id: String,
-    /// `text_edit`, `text_delete`, `text_restore`, `command_snapshot` or
+    /// `text_create`, `text_edit`, `text_delete`, `text_restore`, `command_snapshot` or
     /// `command_restore`.
     pub kind: String,
     /// The command of a command snapshot, at most 1 KiB including an

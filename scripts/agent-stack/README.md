@@ -46,6 +46,7 @@ cargo test -p lcxbox-agent-desk-manager --lib --features desk-diagnose-core/stac
 cargo test -p lcxbox-agent-desk-manager --lib --features desk-diagnose-core/stack-budget agent_data_store::tests::retrieval_native::memory_mutation:: -- --test-threads=1
 LADM_TEST_REDIS_URL=redis://127.0.0.1:6379/15 cargo test -p lcxbox-agent-desk-manager --lib --features desk-diagnose-core/stack-budget automatic_ui_review_with_command_history_fits_small_stacks -- --ignored --nocapture
 LADM_TEST_REDIS_URL=redis://127.0.0.1:6379/15 cargo test -p lcxbox-agent-desk-manager --lib --features desk-diagnose-core/stack-budget personal_selected_directory_snapshot_resumes_on_the_manager_device_node -- --ignored --nocapture
+LADM_TEST_REDIS_URL=redis://127.0.0.1:6379/15 cargo test -p lcxbox-agent-desk-manager --lib --features desk-diagnose-core/stack-budget approved_restore_roundtrip_fits_small_stacks -- --ignored --nocapture
 ```
 
 两边宿主库的 debug 和 release 都测量会话领取的 `claim_turn`、`claim_existing`、`claim_new` 以及共享定时任务 `manage_on`、`create_task_on` 的实际 poll。每份 JSON 标记 Cargo 目标种类、工具链、profile 和 workspace 锁文件。
@@ -54,6 +55,8 @@ LADM_TEST_REDIS_URL=redis://127.0.0.1:6379/15 cargo test -p lcxbox-agent-desk-ma
 - Manager 库包含上述业务 poll。debug 二进制测量驱动库的 `run` 和 `serve`，运行器的 Tokio 启动实例在库中测量。release 二进制还生成五个运行器的具体 poll 和两种并发流的轮询实例；子智能体邮箱与主会话唤醒两条流按候选行类型和扫描方法辨认，优化内联后取剩余的 `Fuse`、`BufferUnordered` 具体轮询，两者都内联时取扫描循环 `next()` future（`Next<BufferUnordered<…>>`）的具体 poll。优化内联时按具体 future 类型检查 `Instrumented<F>::poll`。
 
 文件工具新增的必检帧覆盖会话句柄查找、写入版本与来源冻结、回执登记、设备推断和参数纠错说明。直接调用与审批中的准确参数共用 `resolve_device_input`，release 将 `expand_handles` 内联时检查这个直接调用者。两宿主测量实际保存会话的 `SessionSeam::save` poll。Manager 库同时检查浏览器提问入口 `run_browser_ai_agent` 的实际 poll。设备端另测子目录解析和文本变更时的版本核对。
+
+统一恢复检查冻结条目、审批投影、宿主合并撤权回执、备份注册、设备恢复和可撤销创建的实际执行帧。两宿主的 `approved_restore_roundtrip_fits_small_stacks` 分别在 1 MiB 和 2 MiB 线程上从创建、审批暂停和会话重载走到恢复及再次选择新记录。Manager 用隔离 Redis 验证跨节点派发，OSS 的用例包含在常规宿主库测试中。
 
 权限审批的分派、批准备、领取、结算及拆分出的事务阶段分别检查。debug 在两边宿主库检查分派本体。release 的存储阶段仍在宿主库，OSS 分派由 server 的具体 boxed poll 驱动，Manager 分派由库中承载该 future 的 `ManagerDrain::admitted` 具体 poll 驱动。
 

@@ -1299,24 +1299,10 @@ pub enum FilePatchAction {
         directory: ObjectRef,
         expected_sha256: String,
     },
-    /// Put a file back to the state before a recorded AI update, deletion or
-    /// restore. The current state is backed up first.
-    RestoreText {
-        directory: ObjectRef,
-        file_name: String,
+    /// Restore exactly the frozen entries of one recovery record.
+    RestoreChanges {
         recovery_id: String,
-        expected_current: RestoreExpectation,
-    },
-    /// Undo protected changes an AI command (or an earlier restore of one)
-    /// made under one snapshot root. The step target is the root's
-    /// device-issued directory reference. Each file is restored only while it
-    /// is still in the state the change produced; the current state is backed
-    /// up first into a new recovery record.
-    RestoreCommandChanges {
-        /// Recovery record of the command's snapshot.
-        recovery_id: String,
-        root: crate::exec::ExecSnapshotRoot,
-        entries: Vec<crate::exec::CommandChangeRestore>,
+        entries: Vec<crate::exec::RestoreChangeEntry>,
     },
 }
 
@@ -1346,18 +1332,6 @@ pub struct TextEdit {
     pub replace_all: bool,
 }
 
-/// The state a restore expects the file to be in now.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(tag = "kind", content = "sha256", rename_all = "snake_case")]
-pub enum RestoreExpectation {
-    /// The file exists with this SHA-256.
-    Sha(String),
-    /// The file does not exist.
-    Absent,
-}
-
 /// Device facts, not authorization. A recovery location must be retained even
 /// when a mutation crossed the commit point but could not be verified.
 #[derive(
@@ -1367,7 +1341,6 @@ pub enum RestoreExpectation {
 pub enum TextFileMutationOperation {
     Update,
     Delete,
-    Restore,
 }
 
 #[derive(
@@ -1398,21 +1371,19 @@ impl FileRecoveryDescriptor {
 #[serde(deny_unknown_fields)]
 pub struct TextFileMutationOutput {
     pub operation: TextFileMutationOperation,
-    /// The file an update or deletion acted on, or the directory of a restore.
+    /// The file an update or deletion acted on.
     pub original: ObjectRef,
     /// The approved directory of the dispatched action. A later restore
     /// re-selects this directory by its approval; the device echoes it only.
     pub directory: ObjectRef,
     pub original_file_name: String,
-    /// The state before this operation; absent only when a restore recreated
-    /// a missing file.
+    /// Size and digest of the state before this update or deletion.
     pub original_size_bytes: u64,
     pub original_sha256: Option<String>,
     /// The backup of the state before this operation.
     pub recovery: FileRecoveryDescriptor,
     pub verified: bool,
-    /// Content SHA-256 after an update, or after a restore that wrote the
-    /// file; absent when the file was removed or the outcome is unverified.
+    /// Verified content SHA-256 after a successful update.
     pub updated_sha256: Option<String>,
     // Reference registration may fail after a successful filesystem commit.
     pub updated_file: Option<CreatedFileArtifactOutput>,
@@ -1449,8 +1420,7 @@ impl TextFileMutationOutput {
         action.validate_text_mutation()?;
         let directory = match action {
             FilePatchAction::UpdateText { directory, .. }
-            | FilePatchAction::DeleteText { directory, .. }
-            | FilePatchAction::RestoreText { directory, .. } => directory,
+            | FilePatchAction::DeleteText { directory, .. } => directory,
             _ => return Err(invalid()),
         };
         if &self.directory != directory {
@@ -1479,26 +1449,6 @@ impl TextFileMutationOutput {
                     return Err(invalid());
                 }
                 false
-            }
-            FilePatchAction::RestoreText {
-                directory,
-                file_name,
-                expected_current,
-                ..
-            } => {
-                let current = match expected_current {
-                    RestoreExpectation::Sha(sha256) => Some(sha256),
-                    RestoreExpectation::Absent => None,
-                };
-                if self.operation != TextFileMutationOperation::Restore
-                    || target != directory
-                    || &self.original_file_name != file_name
-                    || self.original_sha256.as_ref() != current
-                    || (current.is_none() && self.original_size_bytes != 0)
-                {
-                    return Err(invalid());
-                }
-                true
             }
             _ => return Err(invalid()),
         };
@@ -1529,20 +1479,18 @@ impl TextFileMutationOutput {
 }
 
 impl FilePatchAction {
-    /// Validate a `RestoreCommandChanges` body; other actions are rejected.
-    pub fn validate_command_restore(&self) -> Result<(), ComputerUseValidationError> {
-        let Self::RestoreCommandChanges {
+    pub fn validate_restore_changes(&self) -> Result<(), ComputerUseValidationError> {
+        let Self::RestoreChanges {
             recovery_id,
-            root,
             entries,
         } = self
         else {
             return Err(ComputerUseValidationError::InvalidContextReference(
-                "not a command change restore",
+                "not a restore",
             ));
         };
-        crate::exec::validate_command_restore(recovery_id, root, entries).map_err(|_| {
-            ComputerUseValidationError::InvalidContextReference("invalid command change restore")
+        crate::exec::validate_restore_changes(recovery_id, entries).map_err(|_| {
+            ComputerUseValidationError::InvalidContextReference("invalid restore entries")
         })
     }
 
@@ -1559,24 +1507,6 @@ impl FilePatchAction {
                 directory,
                 expected_sha256,
             } => (directory, Some(expected_sha256), None),
-            Self::RestoreText {
-                directory,
-                file_name,
-                recovery_id,
-                expected_current,
-            } => {
-                let current = match expected_current {
-                    RestoreExpectation::Sha(sha256) => Some(sha256),
-                    RestoreExpectation::Absent => None,
-                };
-                if !is_file_name(file_name)
-                    || !is_sha256(recovery_id)
-                    || current.is_some_and(|sha256| !is_sha256(sha256))
-                {
-                    return Err(invalid());
-                }
-                (directory, None, None)
-            }
             _ => return Ok(()),
         };
         if directory.object_kind != ObjectKind::Directory
@@ -1683,9 +1613,7 @@ impl ComputerActionKind {
             }
             Self::File(FilePatchAction::DeleteText { .. }) => Capability::FileDeleteConfirmed,
             Self::File(
-                FilePatchAction::UpdateText { .. }
-                | FilePatchAction::RestoreText { .. }
-                | FilePatchAction::RestoreCommandChanges { .. },
+                FilePatchAction::UpdateText { .. } | FilePatchAction::RestoreChanges { .. },
             ) => Capability::FilePatchConfirmed,
             Self::Browser(request) => match &request.action {
                 BrowserAction::TakeSnapshot { .. } | BrowserAction::WaitFor { .. } => {
@@ -2119,8 +2047,7 @@ fn validate_actions(
                             | FilePatchAction::CreateSpreadsheetFormulaArtifact { .. }
                             | FilePatchAction::CreateWordReportArtifact { .. }
                             | FilePatchAction::CreateLocalCommunicationDraftArtifact { .. }
-                            | FilePatchAction::RestoreText { .. }
-                            | FilePatchAction::RestoreCommandChanges { .. }
+                            | FilePatchAction::RestoreChanges { .. }
                     ),
                     ObjectKind::Directory
                 )
@@ -2178,6 +2105,14 @@ fn validate_actions(
         }
         validate_live_document_action(&step.action)?;
         if let ComputerActionKind::File(action) = &step.action {
+            if let FilePatchAction::RestoreChanges { entries, .. } = action {
+                action.validate_restore_changes()?;
+                if entries.first().map(|entry| &entry.target) != Some(&step.target) {
+                    return Err(ComputerUseValidationError::InvalidContextReference(
+                        "restore target differs from first entry",
+                    ));
+                }
+            }
             action.validate_text_mutation()?;
         }
         if let ComputerActionKind::DocumentConversion(action) = &step.action {
@@ -2557,9 +2492,19 @@ pub enum ComputerActionOutput {
     BatchDocumentArtifact(BatchDocumentArtifact),
     FileArtifact(CreatedFileArtifactOutput),
     TextFileMutation(TextFileMutationOutput),
-    CommandChangesRestore(crate::exec::CommandChangesRestoreOutput),
+    RestoreChanges(crate::exec::RestoreChangesOutput),
+    TextCreate(TextCreateOutput),
     ApplicationLaunch(crate::application_launch::LaunchApplicationResult),
     DocumentArtifact(crate::document_conversion::DocumentArtifactOutput),
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct TextCreateOutput {
+    /// Issued only after the published file was read back and verified.
+    pub artifact: Option<CreatedFileArtifactOutput>,
+    pub recovery: FileRecoveryDescriptor,
 }
 
 #[derive(
@@ -3196,23 +3141,6 @@ mod tests {
             serde_json::from_str::<TextEdit>(r#"{"old_text":"a","new_text":"b"}"#).unwrap(),
             edit("a", "b")
         );
-        let restore = |file_name: &str, expected_current| FilePatchAction::RestoreText {
-            directory: directory.clone(),
-            file_name: file_name.into(),
-            recovery_id: "b".repeat(64),
-            expected_current,
-        };
-        assert!(
-            restore("notes.txt", RestoreExpectation::Absent)
-                .validate_text_mutation()
-                .is_ok()
-        );
-        for (name, expected) in [
-            ("../notes.txt", RestoreExpectation::Absent),
-            ("notes.txt", RestoreExpectation::Sha("short".into())),
-        ] {
-            assert!(restore(name, expected).validate_text_mutation().is_err());
-        }
         let deletion = FilePatchAction::DeleteText {
             directory,
             expected_sha256: "partial-read".into(),

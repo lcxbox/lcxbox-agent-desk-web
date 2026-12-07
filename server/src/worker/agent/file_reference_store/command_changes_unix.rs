@@ -102,14 +102,23 @@ fn read_all(file: &File) -> std::io::Result<Vec<u8>> {
 }
 
 /// Current content of `path` beneath the root; `None` when it is absent.
-pub(super) fn read(root: &Root, path: &str) -> std::io::Result<Option<Vec<u8>>> {
+pub(super) fn read(root: &Root, path: &str) -> std::io::Result<Option<ObservedFile>> {
     let (parent, leaf) = match parent(root, path, false) {
         Ok(found) => found,
         Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(cause) => return Err(cause),
     };
     open_leaf(&parent, leaf)?
-        .map(|file| read_all(&file))
+        .map(|file| {
+            let stat = file.metadata()?;
+            Ok(ObservedFile {
+                bytes: read_all(&file)?,
+                identity: identity_from_metadata(&stat),
+                metadata: Some(serde_json::to_vec(
+                    &serde_json::json!({"mode": stat.mode() & 0o777}),
+                )?),
+            })
+        })
         .transpose()
 }
 
@@ -193,7 +202,9 @@ pub(super) fn apply(
     root: &Root,
     path: &str,
     expected: Option<&str>,
+    identity: Option<&FileIdentity>,
     content: Option<&[u8]>,
+    metadata: Option<&[u8]>,
     stage_name: &str,
 ) -> Applied {
     let (parent, leaf) = match parent(root, path, expected.is_none()) {
@@ -205,17 +216,17 @@ pub(super) fn apply(
         Ok(current) => current,
         Err(_) => return Applied::Conflict,
     };
-    match (&current, expected) {
-        (None, None) => {}
-        (Some(file), Some(sha256)) => match read_all(file) {
-            Ok(bytes) if digest(&bytes) == sha256 => {}
-            _ => return Applied::Conflict,
-        },
-        _ => return Applied::Conflict,
+    if current.is_some() != expected.is_some() {
+        return Applied::Conflict;
     }
+    let matches_approved = |file: &File| {
+        identity.is_none_or(|id| unix_file_identity(file).as_ref().ok() == Some(id))
+            && read_all(file).is_ok_and(|bytes| Some(digest(&bytes).as_str()) == expected)
+            && names(&parent, leaf, file)
+    };
     let applied = match (current, content) {
         (Some(file), None) => {
-            if !names(&parent, leaf, &file) {
+            if !matches_approved(&file) {
                 return Applied::Conflict;
             }
             unlink(&parent, leaf)
@@ -228,14 +239,22 @@ pub(super) fn apply(
             if stage(&parent, stage_name, content, Some(mode)).is_err() {
                 return Applied::NotStarted;
             }
-            if !names(&parent, leaf, &file) {
+            if !matches_approved(&file) {
                 let _ = unlink(&parent, stage_name);
                 return Applied::Conflict;
             }
             rename_replace(&parent, stage_name, leaf)
         }
         (None, Some(content)) => {
-            if stage(&parent, stage_name, content, None).is_err() {
+            if stage(
+                &parent,
+                stage_name,
+                content,
+                metadata
+                    .map(|value| super::super::text_recovery_context::recreated_mode(Some(value))),
+            )
+            .is_err()
+            {
                 return Applied::NotStarted;
             }
             match rename_no_replace(&parent, stage_name, leaf) {
