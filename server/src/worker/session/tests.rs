@@ -371,7 +371,7 @@ fn outbound_dispatch_routes_directory_created_to_its_typed_variant() {
 /// `handle_manager_terminal_start` (success_response with the
 /// original request_id) gets routed onto
 /// `WorkerToService::TerminalStarted` carrying the request_id +
-/// connection_id; daemon's send_manager_response rebuilds it
+/// connection_id; the daemon rebuilds it
 /// back to the browser as a SignalingType::TerminalStarted
 /// response with that same id.
 #[test]
@@ -882,6 +882,33 @@ fn a_locked_host_answers_a_dropped_command_as_not_started() {
 /// A central recovery or read that the daemon let through but that reaches
 /// the worker after it has seen the lock is answered with its typed refusal,
 /// under the id it was dispatched with, rather than dropped.
+#[tokio::test]
+async fn failed_storage_task_preserves_dispatch_and_returns_unavailable() {
+    use desk_agent_protocol::file_recovery::*;
+    let request = desk_ipc_protocol::message::FileRecoveryRequestPayload {
+        request_id: "dispatch".into(),
+        connection_id: None,
+        authority: "owner".into(),
+        actor_id: "7".into(),
+        device_id: "device".into(),
+        request: FileRecoveryRequest {
+            expected_authority: None,
+            expected_os_user: None,
+            command: FileRecoveryCommand::RetryCleanup,
+        },
+    };
+    let result =
+        super::runtime::file_recovery_answer(request, |_| panic!("failed storage task")).await;
+    assert_eq!(result.request_id, "dispatch");
+    assert_eq!(result.reply.authority, "owner");
+    assert!(matches!(
+        result.reply.outcome,
+        FileRecoveryOutcome::Unavailable {
+            reason: FileRecoveryFailure::StorageUnavailable
+        }
+    ));
+}
+
 #[test]
 fn a_locked_worker_refuses_central_recovery_and_reads_with_their_typed_answers() {
     use desk_agent_protocol::file_recovery::{
@@ -905,7 +932,7 @@ fn a_locked_worker_refuses_central_recovery_and_reads_with_their_typed_answers()
         &recovery
     ));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    super::runtime::reject_locked_central_request(&tx, &recovery);
+    super::runtime::reject_locked_central_request(&tx, &recovery, &mut Default::default());
     match rx.try_recv().unwrap() {
         WorkerToService::FileRecoveryManaged(reply) => {
             assert_eq!(reply.request_id, "dispatch-1");
@@ -926,7 +953,7 @@ fn a_locked_worker_refuses_central_recovery_and_reads_with_their_typed_answers()
             envelope: remote_read_envelope(),
         });
     assert!(!crate::worker::session::survives_remote_access_lock(&read));
-    super::runtime::reject_locked_central_request(&tx, &read);
+    super::runtime::reject_locked_central_request(&tx, &read, &mut Default::default());
     match rx.try_recv().unwrap() {
         WorkerToService::RemoteReadCompleted(reply) => {
             assert_eq!(reply.request_id, "dispatch-2");
@@ -938,7 +965,11 @@ fn a_locked_worker_refuses_central_recovery_and_reads_with_their_typed_answers()
         }
         other => panic!("expected a read refusal, got {other:?}"),
     }
-    super::runtime::reject_locked_central_request(&tx, &ServiceToWorker::Shutdown);
+    super::runtime::reject_locked_central_request(
+        &tx,
+        &ServiceToWorker::Shutdown,
+        &mut Default::default(),
+    );
     assert!(rx.try_recv().is_err());
 }
 

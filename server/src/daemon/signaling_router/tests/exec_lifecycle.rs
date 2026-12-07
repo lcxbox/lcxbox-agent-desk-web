@@ -32,11 +32,7 @@ use desk_agent_protocol::exec_lifecycle::{ExecState, ExecStateReplyPayload};
 /// can be inspected.
 pub(super) async fn audited_ctx(
     exec_supported: bool,
-) -> (
-    RouterContext,
-    broadcast::Receiver<String>,
-    RecordingAuditSink,
-) {
+) -> (RouterContext, TestUpstream, RecordingAuditSink) {
     let (mut ctx, rx) = make_ctx_with_rx().await;
     ctx.exec_supported = exec_supported;
     ctx.settings.write().await.ai_policy.exec_enabled = true;
@@ -63,7 +59,7 @@ pub(super) fn exec_control_model(request_id: &str, action: ExecControlAction) ->
 }
 
 /// Read the one `ExecStateReply` the router emitted.
-pub(super) fn expect_state_reply(rx: &mut broadcast::Receiver<String>) -> ExecStateReplyPayload {
+pub(super) fn expect_state_reply(rx: &mut TestUpstream) -> ExecStateReplyPayload {
     loop {
         let text = rx.try_recv().expect("no frame was sent");
         let frame: SignalingModel = serde_json::from_str(&text).unwrap();
@@ -536,6 +532,8 @@ pub(super) async fn resolve_exec_from_other_connection_is_denied_and_keeps_pendi
     assert_eq!(ctx.exec_approvals.len(), 1);
 
     // A ResolveExec from a *different* connection must not consume or run it.
+    let mut foreign_link = TestUpstream::new(&ctx.upstreams, "other-center");
+    assert!(ctx.upstreams.claim("conn-attacker", "other-center"));
     let foreign = SignalingModel::new(
         "r2",
         SignalingType::ResolveExecution,
@@ -559,7 +557,8 @@ pub(super) async fn resolve_exec_from_other_connection_is_denied_and_keeps_pendi
         1,
         "foreign approve must not evict"
     );
-    let res = read_response(&mut rx)
+    assert!(rx.try_recv().is_err());
+    let res = read_response(&mut foreign_link)
         .get_data::<ExecResultPayload>()
         .expect("ExecutionCompleted");
     assert!(matches!(res.outcome, AgentOutcome::Err(_)));
@@ -602,7 +601,7 @@ pub(super) async fn approve_rejects_when_blocklist_changes_after_preview() {
         .unwrap();
     let exec_request_id = read_preview(&mut rx).exec_request_id.unwrap();
 
-    route(
+    route_from_test_link(
         &command_blocklist_sync_model(
             vec![custom_blocklist_rule(
                 "custom.get_child_item",

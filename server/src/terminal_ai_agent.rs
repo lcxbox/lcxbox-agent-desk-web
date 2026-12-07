@@ -10,17 +10,16 @@
 use desk_agent_protocol::terminal_ai_agent::TerminalAiAgentEvent;
 use desk_diagnose_core::terminal_ai_agent::{AgentStreamSink, TerminalAgentFrameSink};
 use desk_signal_facade::model::signal::{SignalingModel, SignalingType};
-use tokio::sync::broadcast;
 
 /// Forwards each [`TerminalAiAgentEvent`] the shared [`AgentStreamSink`] emits
 /// to the asking control end: it serializes the notification-style frame
-/// (`response_state = None`) and broadcasts it over the daemon's outbound lane.
-pub struct SignalingAgentFrames {
-    outbound_tx: broadcast::Sender<String>,
+/// (`response_state = None`) and routes it to the requesting control end.
+pub struct SignalingAgentFrames<F> {
+    send: F,
     to_connection_id: Option<String>,
 }
 
-impl TerminalAgentFrameSink for SignalingAgentFrames {
+impl<F: Fn(&SignalingModel)> TerminalAgentFrameSink for SignalingAgentFrames<F> {
     fn emit(&self, event: TerminalAiAgentEvent) {
         let data = match serde_json::to_value(&event) {
             Ok(v) => v,
@@ -37,32 +36,25 @@ impl TerminalAgentFrameSink for SignalingAgentFrames {
             Some(data),
             None,
         );
-        match serde_json::to_string(&frame) {
-            Ok(text) => {
-                let _ = self.outbound_tx.send(text);
-            }
-            Err(e) => {
-                log::warn!("[agent] failed to serialise TerminalAiAgentEvent frame: {e}")
-            }
-        }
+        (self.send)(&frame);
     }
 }
 
 /// The daemon's agent stream sink: the shared lifecycle→frame mapping wired to
 /// the signaling outbound lane. The frame mapping itself lives in
 /// [`desk_diagnose_core::terminal_ai_agent`] so it cannot drift from the manager.
-pub type AgentTurnSink = AgentStreamSink<SignalingAgentFrames>;
+pub type AgentTurnSink<F> = AgentStreamSink<SignalingAgentFrames<F>>;
 
 /// Build a [`AgentTurnSink`] that streams a single request's frames back to the
 /// asking control end (`to_connection_id`).
-pub fn agent_signaling_sink(
-    outbound_tx: broadcast::Sender<String>,
+pub fn agent_signaling_sink<F: Fn(&SignalingModel)>(
+    send: F,
     to_connection_id: Option<String>,
     request_id: String,
-) -> AgentTurnSink {
+) -> AgentTurnSink<F> {
     AgentStreamSink::new(
         SignalingAgentFrames {
-            outbound_tx,
+            send,
             to_connection_id,
         },
         request_id,
@@ -79,8 +71,12 @@ mod tests {
     /// uses to report that agent is centralized.
     #[tokio::test]
     async fn sink_emits_error_frame_to_control_end() {
-        let (tx, mut rx) = broadcast::channel(8);
-        let mut sink = agent_signaling_sink(tx, Some("conn-1".into()), "req-1".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sink = agent_signaling_sink(
+            |frame| tx.send(frame.clone()).unwrap(),
+            Some("conn-1".into()),
+            "req-1".into(),
+        );
         sink.emit_error(AgentError {
             kind: AgentErrorKind::UnsupportedCapability,
             message: "centralized".to_string(),
@@ -89,8 +85,8 @@ mod tests {
             error_code: None,
         });
 
-        let text = rx.try_recv().expect("a frame was broadcast");
-        let model: SignalingModel = serde_json::from_str(&text).unwrap();
+        let model = rx.try_recv().unwrap();
+        assert_eq!(model.to_connection_id.as_deref(), Some("conn-1"));
         assert_eq!(model.signaling_type, SignalingType::TerminalAiAgentUpdated);
         let event = model
             .get_data_with_type::<TerminalAiAgentEvent>()

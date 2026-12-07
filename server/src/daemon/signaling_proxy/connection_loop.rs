@@ -53,7 +53,6 @@ pub(super) async fn maintain_proxy_connection(
     router_ctx: &RouterContext,
     signaling_url: String,
     auth_token: String,
-    mut outbound_rx: broadcast::Receiver<String>,
     // True only on the manager link (`remote_mgr_handle`); a fatal device-quota
     // `Error` then stops auto-reconnect. Never set for the local loopback or the
     // remote-signaling link.
@@ -72,6 +71,41 @@ pub(super) async fn maintain_proxy_connection(
     credential_scopes: &crate::daemon::manager_credential_scope::ManagerCredentialScopeRegistry,
     exec_pty_carriers: Arc<crate::daemon::exec_pty_carrier::ExecPtyCarrierRegistry>,
 ) -> Result<ProxyConnectionOutcome, Box<dyn std::error::Error>> {
+    // Whether the host refuses a plaintext dial to a *public* signaling / manager
+    // address. Loopback / private / LAN targets (the local loopback link, a
+    // self-hosted server on a LAN) stay reachable over plaintext regardless; only
+    // an internet-routable plaintext target is refused when this is on.
+    let require_secure_signaling = {
+        let s = settings.read().await;
+        s.system.require_secure_signaling
+    };
+
+    // Guard the outbound dial: the metadata floor is always blocked, and a
+    // plaintext (`ws://`) scheme to a public address is refused when
+    // `require_secure_signaling` is on. Normalize the URL exactly as the dial
+    // does and guard the (possibly literal) target first, then resolve once
+    // through the guard. Each attempt dials one fixed candidate, so the secret
+    // declaration it registers describes exactly the address it reaches; a
+    // fallback to the next candidate registers that candidate's declaration.
+    // `allow_private` is always true here: signaling legitimately reaches LAN /
+    // loopback targets.
+    let url_clean = guard_and_clean_signaling_url(&signaling_url, require_secure_signaling)?;
+    let recovery_lane = match remote_access_central_link {
+        RemoteAccessCentralLink::Manager => "manager",
+        RemoteAccessCentralLink::RemoteSignal => "remote-signal",
+        RemoteAccessCentralLink::Local => "local-signal",
+        RemoteAccessCentralLink::None => "untrusted",
+    };
+    let identity =
+        crate::daemon::file_recovery_authority::bind(recovery_lane, &url_clean, &auth_token)
+            .ok_or("invalid signaling authority")?;
+    let (connection_tx, mut connection_rx) = tokio::sync::mpsc::unbounded_channel();
+    let _registration = router_ctx.upstreams.register(
+        Arc::from(identity.as_str()),
+        remote_access_central_link == RemoteAccessCentralLink::Manager,
+        connection_tx.clone(),
+    );
+
     let display_name = {
         let s = settings.read().await;
         s.desk.display_name.clone()
@@ -81,15 +115,6 @@ pub(super) async fn maintain_proxy_connection(
     let client_id = {
         let s = settings.read().await;
         s.system.get_client_id().map_err(|e| format!("{e}"))?
-    };
-
-    // Whether the host refuses a plaintext dial to a *public* signaling / manager
-    // address. Loopback / private / LAN targets (the local loopback link, a
-    // self-hosted server on a LAN) stay reachable over plaintext regardless; only
-    // an internet-routable plaintext target is refused when this is on.
-    let require_secure_signaling = {
-        let s = settings.read().await;
-        s.system.require_secure_signaling
     };
 
     // Every upstream link registers as a normal `Server` connection. Temporary
@@ -133,16 +158,6 @@ pub(super) async fn maintain_proxy_connection(
             .with_root_certificates(Arc::new(root_store))
             .with_no_client_auth(),
     );
-    // Guard the outbound dial: the metadata floor is always blocked, and a
-    // plaintext (`ws://`) scheme to a public address is refused when
-    // `require_secure_signaling` is on. Normalize the URL exactly as the dial
-    // does and guard the (possibly literal) target first, then resolve once
-    // through the guard. Each attempt dials one fixed candidate, so the secret
-    // declaration it registers describes exactly the address it reaches; a
-    // fallback to the next candidate registers that candidate's declaration.
-    // `allow_private` is always true here: signaling legitimately reaches LAN /
-    // loopback targets.
-    let url_clean = guard_and_clean_signaling_url(&signaling_url, require_secure_signaling)?;
     let scheme_is_tls = signaling_scheme_is_tls(&url_clean);
     let (target_host, target_port) = dial_host_and_port(&url_clean)?;
     let guard = crate::transport_guard::TransportGuardResolver::system(
@@ -224,21 +239,9 @@ pub(super) async fn maintain_proxy_connection(
     let pty_link_id = crate::daemon::exec_pty_carrier::PtyCarrierLinkId::new();
     let (pty_binary_tx, mut pty_binary_rx) =
         tokio::sync::mpsc::channel(crate::daemon::exec_pty_carrier::CARRIER_OUTPUT_QUEUE_CAP);
-    let recovery_lane = match remote_access_central_link {
-        RemoteAccessCentralLink::Manager => "manager",
-        RemoteAccessCentralLink::RemoteSignal => "remote-signal",
-        RemoteAccessCentralLink::Local => "local-signal",
-        RemoteAccessCentralLink::None => "untrusted",
-    };
-    // Replies meant for this connection alone (see `RouterContext::connection_tx`).
-    let (connection_tx, mut connection_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let effective_router_ctx = RouterContext {
         connection_tx: Some(connection_tx),
-        file_recovery_authority: crate::daemon::file_recovery_authority::bind(
-            recovery_lane,
-            &url_clean,
-            &auth_token,
-        ),
+        file_recovery_authority: Some(identity),
         admission_origin: match remote_access_central_link {
             RemoteAccessCentralLink::Manager => {
                 crate::daemon::pc_manager::AdmissionOrigin::Manager(
@@ -283,16 +286,6 @@ pub(super) async fn maintain_proxy_connection(
     let mut agent_capability_reconcile = tokio::time::interval(Duration::from_secs(2));
     agent_capability_reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ai_policy_changes = router_ctx.settings_coordinator.subscribe_ai_policy();
-    let mut remote_access_commands = if remote_access_central_link != RemoteAccessCentralLink::None
-    {
-        router_ctx
-            .host_control_hub
-            .remote_access_coordinator()
-            .map(|coordinator| coordinator.subscribe_central_commands())
-    } else {
-        None
-    };
-
     // Close a race where the manager link is disabled after `connect()` but
     // before this read loop parks on the gate: read the current value first and
     // bail out immediately if the link should no longer be up.
@@ -315,16 +308,8 @@ pub(super) async fn maintain_proxy_connection(
                     Some(Ok(frame)) => {
                         match frame {
                             awc::ws::Frame::Text(text) => {
-                                let text_str = match std::str::from_utf8(&text) {
-                                    Ok(s) => s.to_string(),
-                                    Err(e) => {
-                                        error!("[Proxy] Invalid UTF-8 from WS: {e}");
-                                        continue;
-                                    }
-                                };
+                                let Some(model) = parse_inbound(&text, router_ctx) else { continue };
                                 if let Some(link) = manager_credential_link.as_ref()
-                                    && let Ok(model) =
-                                        serde_json::from_str::<SignalingModel>(&text_str)
                                     && outstanding_heartbeat.as_ref().is_some_and(|heartbeat| {
                                         is_correlated_heartbeat_ack(
                                             &model,
@@ -419,21 +404,13 @@ pub(super) async fn maintain_proxy_connection(
                                         };
                                     }
                                 }
-                                if remote_access_link_is_primary(
-                                    &settings,
-                                    remote_access_central_link,
-                                )
-                                .await
-                                    && consume_remote_access_ack(
-                                        &text_str,
-                                        &router_ctx.host_control_hub,
-                                    )
-                                    .await
-                                {
+                                if consume_remote_access_ack(
+                                    &model, &router_ctx.host_control_hub, &settings, remote_access_central_link,
+                                ).await {
                                     continue;
                                 }
-                                match handle_inbound_signaling_text(
-                                    text_str,
+                                match handle_inbound_frame(
+                                    model,
                                     router_ctx,
                                     fatal_quota_reject_enabled,
                                 )
@@ -556,28 +533,6 @@ pub(super) async fn maintain_proxy_connection(
                 }
             }
 
-            outbound = outbound_rx.recv() => {
-                match outbound {
-                    Ok(msg) => {
-                        #[cfg(target_os = "linux")]
-                        if !router_ctx.worker_mgr.turn_query_allowed_on(&msg, router_ctx.file_recovery_authority.as_deref()) {
-                            continue;
-                        }
-                        if let Err(e) = sink.send(awc::ws::Message::Text(msg.into())).await {
-                            error!("[Proxy] WS send error: {e}");
-                            break;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        warn!("[Proxy] Outbound channel lagged by {n} messages");
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {
-                        info!("[Proxy] Outbound broadcast channel closed");
-                        break;
-                    }
-                }
-            }
-
             private = connection_rx.recv() => {
                 // The context holds a sender for as long as this loop runs.
                 let Some(text) = private else {
@@ -685,16 +640,6 @@ pub(super) async fn maintain_proxy_connection(
                     && let Err(error) = sink.send(awc::ws::Message::Text(frame.into())).await
                 {
                     error!("[remote-access] central mirror send failed: {error}");
-                    break;
-                }
-            }
-
-            command = receive_remote_access_command(&mut remote_access_commands), if remote_access_central_link != RemoteAccessCentralLink::None => {
-                if remote_access_link_is_primary(&settings, remote_access_central_link).await
-                    && let Some(command) = command
-                    && let Err(error) = sink.send(awc::ws::Message::Text(command.into())).await
-                {
-                    error!("[remote-access] peer eviction send failed: {error}");
                     break;
                 }
             }

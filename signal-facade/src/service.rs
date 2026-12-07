@@ -756,16 +756,11 @@ impl<U: SignalingUser> SignalingHandler<U> {
             }
             return Ok(());
         }
-        // No pending request-callback matched here. The daemon fans every
-        // browser-bound frame out to all of the host's upstream links, so a
-        // response can reach a central that neither owns the origin callback nor
-        // holds the target connection. Such a copy is not an error (see
-        // `classify_unmatched_forward`).
+        // A response may outlive its callback or the browser it targets.
         match classify_unmatched_forward(signaling_model, ignore_connection_not_found) {
             UnmatchedForward::Drop => {
                 log::debug!(
-                    "Dropping orphaned {} response (no local callback, no target); it is a \
-                     broadcast copy destined for another upstream",
+                    "Dropping {} response without a pending callback or a target",
                     signaling_model.signaling_type
                 );
                 Ok(())

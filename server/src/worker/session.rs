@@ -136,7 +136,22 @@ mod connection;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod file_recovery;
 mod file_recovery_quota;
+#[cfg(test)]
+pub(crate) fn locked_worker_reply(message: &ServiceToWorker) -> WorkerToService {
+    assert!(runtime::remote_access_blocks(
+        &AtomicBool::new(true),
+        message
+    ));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    runtime::reject_locked_central_request(&tx, message, &mut Default::default());
+    let result = rx.try_recv().unwrap();
+    assert!(rx.try_recv().is_err());
+    result
+}
+
 mod input_window_admission;
+#[cfg(test)]
+pub(crate) use input_window_admission::tests::lock_parked_plan;
 #[cfg(unix)]
 mod unix_user_paths;
 #[cfg(windows)]

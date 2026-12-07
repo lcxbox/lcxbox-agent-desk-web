@@ -46,7 +46,7 @@ pub(super) async fn locked_gate_rejects_request_before_pc_or_session_creation() 
         ));
     let model = make_request_remote_model("conn-locked");
 
-    route(&model, &ctx)
+    route_from_test_link(&model, &ctx)
         .await
         .expect("locked request is handled");
 
@@ -71,7 +71,7 @@ pub(super) async fn request_remote_without_a_stamp_is_refused() {
     ctx.inbound_request_remote_authz = None;
     let model = make_request_remote_model("conn-unstamped");
 
-    route(&model, &ctx)
+    route_from_test_link(&model, &ctx)
         .await
         .expect("unstamped request is handled");
 
@@ -89,7 +89,7 @@ pub(super) async fn request_remote_before_capabilities_is_answered_with_the_reas
     let (ctx, mut rx) = make_ctx_with_rx().await;
     let model = make_request_remote_model("conn-no-caps");
 
-    assert!(route(&model, &ctx).await.is_err());
+    assert!(route_from_test_link(&model, &ctx).await.is_err());
 
     let response = read_response(&mut rx);
     assert_eq!(
@@ -128,7 +128,7 @@ pub(super) async fn request_remote_before_wayland_authorization_is_answered_with
         });
     let model = make_request_remote_model("conn-no-portal");
 
-    assert!(route(&model, &ctx).await.is_err());
+    assert!(route_from_test_link(&model, &ctx).await.is_err());
 
     let response = read_response(&mut rx);
     assert_eq!(
@@ -152,7 +152,7 @@ pub(super) async fn tombstone_rejects_late_request_after_host_disconnect() {
         .await;
     let model = make_request_remote_model("conn-terminated");
 
-    route(&model, &ctx)
+    route_from_test_link(&model, &ctx)
         .await
         .expect("tombstoned request is handled");
 
@@ -171,7 +171,9 @@ pub(super) async fn file_manager_purpose_is_stored_and_only_promotes_to_desktop(
         "conn-file-purpose",
         RemoteSessionPurpose::FileManager,
     );
-    route(&model, &ctx).await.expect("file manager request");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("file manager request");
 
     let pc = ctx
         .pc_registry
@@ -220,7 +222,7 @@ pub(super) async fn request_remote_skips_ensure_when_feature_disabled() {
     let label_before = supervisor.state_label().await;
 
     let model = make_request_remote_model("conn-disabled");
-    route(&model, &ctx)
+    route_from_test_link(&model, &ctx)
         .await
         .expect("route must succeed even when ensure is skipped");
     assert!(ctx.pc_registry.contains("conn-disabled").await);
@@ -242,7 +244,7 @@ pub(super) async fn request_remote_skips_ensure_when_no_supervisor() {
         .set_worker_capabilities(MediaCapabilities::default());
 
     let model = make_request_remote_model("conn-no-supervisor");
-    route(&model, &ctx)
+    route_from_test_link(&model, &ctx)
         .await
         .expect("route must succeed without supervisor");
     assert!(ctx.pc_registry.contains("conn-no-supervisor").await);
@@ -262,7 +264,9 @@ pub(super) async fn request_remote_invokes_ensure_when_enabled_and_supervisor_at
     ctx.virtual_display = Some(supervisor.clone());
 
     let model = make_request_remote_model("conn-enabled");
-    route(&model, &ctx).await.expect("route must succeed");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must succeed");
     assert!(ctx.pc_registry.contains("conn-enabled").await);
     assert_eq!(
         supervisor.state_label().await,
@@ -287,7 +291,7 @@ pub(super) async fn request_remote_continues_when_provider_not_supported() {
         .set_worker_capabilities(MediaCapabilities::default());
 
     let model = make_request_remote_model("conn-unavailable");
-    route(&model, &ctx)
+    route_from_test_link(&model, &ctx)
         .await
         .expect("route must continue even when provider is unavailable");
     assert!(ctx.pc_registry.contains("conn-unavailable").await);
@@ -321,7 +325,7 @@ pub(super) async fn physical_auto_uses_the_same_single_desktop_session_gate() {
         ).unwrap()),
         None,
     );
-    route(&model, &ctx).await.unwrap();
+    route_from_test_link(&model, &ctx).await.unwrap();
     let response = read_response(&mut rx);
     assert_eq!(
         response.response_state.unwrap().error_code,
@@ -350,7 +354,9 @@ pub(super) async fn auto_request_rejected_when_multiple_pcs() {
             auto: true,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
     let response = read_response(&mut rx);
     let state = response.response_state.expect("must have error state");
     assert_eq!(
@@ -394,7 +400,9 @@ pub(super) async fn auto_request_passes_even_when_server_desk_setting_false() {
             auto: true,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
 
     match worker_rx
         .try_recv()
@@ -435,7 +443,9 @@ pub(super) async fn auto_request_substitutes_zero_refresh_with_cached() {
             auto: true,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
 
     match worker_rx.try_recv().expect("IPC must have been dispatched") {
         ServiceToWorker::SetVirtualDisplayMode(p) => {
@@ -472,7 +482,9 @@ pub(super) async fn auto_request_falls_back_to_60_when_cache_zero() {
             auto: true,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
 
     match worker_rx.try_recv().expect("IPC must have been dispatched") {
         ServiceToWorker::SetVirtualDisplayMode(p) => {
@@ -498,7 +510,9 @@ pub(super) async fn manual_zero_refresh_still_invalid() {
             auto: false,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
     let response = read_response(&mut rx);
     let state = response.response_state.expect("must have error state");
     assert_eq!(
@@ -525,7 +539,9 @@ pub(super) async fn manual_request_unaffected_by_auto_throttle() {
             auto: true,
         },
     );
-    route(&auto_model, &ctx).await.expect("auto must succeed");
+    route_from_test_link(&auto_model, &ctx)
+        .await
+        .expect("auto must succeed");
     let _ = worker_rx.try_recv();
 
     // Now a manual request right after — throttle MUST be bypassed.
@@ -538,7 +554,7 @@ pub(super) async fn manual_request_unaffected_by_auto_throttle() {
             auto: false,
         },
     );
-    route(&manual_model, &ctx)
+    route_from_test_link(&manual_model, &ctx)
         .await
         .expect("manual must succeed");
     match worker_rx
@@ -570,7 +586,9 @@ pub(super) async fn manual_request_unaffected_by_multi_pc_guard() {
             auto: false,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
     assert!(
         matches!(
             worker_rx.try_recv(),
@@ -603,7 +621,9 @@ pub(super) async fn auto_throttle_tight_setting_drops_second_request() {
                 auto: true,
             },
         );
-        route(&model, &ctx).await.expect("route must not error");
+        route_from_test_link(&model, &ctx)
+            .await
+            .expect("route must not error");
     }
     assert!(
         matches!(
@@ -642,7 +662,9 @@ pub(super) async fn auto_throttle_zero_setting_allows_back_to_back() {
                 auto: true,
             },
         );
-        route(&model, &ctx).await.expect("route must not error");
+        route_from_test_link(&model, &ctx)
+            .await
+            .expect("route must not error");
     }
     assert!(
         matches!(
@@ -690,7 +712,9 @@ pub(super) async fn idempotent_cold_cache_dispatches_ipc_normally() {
             auto: true,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
     assert!(
         matches!(
             worker_rx.try_recv(),
@@ -719,7 +743,9 @@ pub(super) async fn idempotent_exact_match_short_circuits_no_ipc() {
             auto: true,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
 
     // Browser sees a fully-formed success response with the cached
     // dimensions echoed back.
@@ -778,7 +804,9 @@ pub(super) async fn idempotent_hit_does_not_consume_throttle_slot() {
             auto: true,
         },
     );
-    route(&hit, &ctx).await.expect("route must not error");
+    route_from_test_link(&hit, &ctx)
+        .await
+        .expect("route must not error");
     assert!(
         worker_rx.try_recv().is_err(),
         "idempotent hit must not dispatch worker IPC",
@@ -796,7 +824,9 @@ pub(super) async fn idempotent_hit_does_not_consume_throttle_slot() {
             auto: true,
         },
     );
-    route(&real, &ctx).await.expect("route must not error");
+    route_from_test_link(&real, &ctx)
+        .await
+        .expect("route must not error");
     match worker_rx
         .try_recv()
         .expect("second auto must reach worker — throttle slot must NOT have been consumed")
@@ -827,7 +857,9 @@ pub(super) async fn idempotent_miss_on_width_dispatches_ipc() {
             auto: true,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
     assert!(matches!(
         worker_rx.try_recv(),
         Ok(ServiceToWorker::SetVirtualDisplayMode(_))
@@ -852,7 +884,9 @@ pub(super) async fn idempotent_miss_on_refresh_dispatches_ipc() {
             auto: false,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
     assert!(matches!(
         worker_rx.try_recv(),
         Ok(ServiceToWorker::SetVirtualDisplayMode(_))
@@ -879,7 +913,9 @@ pub(super) async fn idempotent_hits_when_zero_refresh_resolves_to_cached() {
             auto: true,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
     let response = read_response(&mut rx);
     let state = response
         .response_state
@@ -929,7 +965,9 @@ pub(super) async fn idempotent_does_not_short_circuit_after_reattach() {
             auto: true,
         },
     );
-    route(&model, &ctx).await.expect("route must not error");
+    route_from_test_link(&model, &ctx)
+        .await
+        .expect("route must not error");
     match worker_rx
         .try_recv()
         .expect("post-reattach same-dims request must dispatch IPC, not fake-Applied")

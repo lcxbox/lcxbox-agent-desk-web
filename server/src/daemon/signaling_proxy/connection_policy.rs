@@ -4,7 +4,7 @@ use super::*;
 
 /// Outcome of handling one inbound signaling frame on a proxy link.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum InboundOutcome {
+pub(in crate::daemon) enum InboundOutcome {
     /// Keep the connection running.
     Continue,
     /// A fatal registration rejection arrived on the manager link: stop the
@@ -168,12 +168,17 @@ pub(super) fn pending_remote_access_frame(hub: &HostControlHub) -> Option<String
     .ok()
 }
 
-pub(super) async fn consume_remote_access_ack(text: &str, hub: &HostControlHub) -> bool {
-    let Ok(model) = serde_json::from_str::<SignalingModel>(text) else {
-        return false;
-    };
+pub(super) async fn consume_remote_access_ack(
+    model: &SignalingModel,
+    hub: &HostControlHub,
+    settings: &web::Data<SharedSettings>,
+    link: RemoteAccessCentralLink,
+) -> bool {
     match model.signaling_type {
         SignalingType::RemoteAccessLockUpdated => {
+            if !remote_access_link_is_primary(settings, link).await {
+                return true;
+            }
             let Ok(ack) = model
                 .get_data::<desk_signal_facade::model::remote_access::RemoteAccessLockUpdatedData>(
             ) else {

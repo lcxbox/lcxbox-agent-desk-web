@@ -4,7 +4,7 @@
 //! same rules apply to Linux and Windows resident workers.
 use super::resident_global_control;
 use crate::daemon::exec_capacity::ExecCapacity;
-use crate::daemon::reply_routes::ReplyRoutes;
+
 use crate::daemon::worker_manager::WorkerIncarnation;
 use crate::daemon::worker_manager::resident_request_routes::ResidentRequestRoutes;
 use desk_ipc_protocol::message::{WorkerKey, WorkerToService};
@@ -25,9 +25,14 @@ pub(super) fn resident_output_admitted(
     owns_connection: impl Fn(&str) -> bool,
     is_virtual_display_worker: bool,
     exec_capacity: &ExecCapacity,
+    exec_pending: &super::EdgeExecPending,
     requests: &ResidentRequestRoutes,
-    reply_routes: &ReplyRoutes,
 ) -> bool {
+    if let Some(admitted) =
+        central_exec_reply_admitted(message, Some(key), incarnation, exec_pending)
+    {
+        return admitted;
+    }
     if resident_global_control(message) {
         return true;
     }
@@ -54,89 +59,78 @@ pub(super) fn resident_output_admitted(
                 SignalingType::DisplaySettingsChanged,
             )
         }
-        // An error reply to a connection-less request names no connection.
-        // (A worker answers a physical-mode restore with `PhysicalDisplayMode`,
-        // never with an error, so this does not consume that route.)
-        WorkerToService::SignalingError(payload) if payload.connection_id.is_empty() => requests
-            .admit_reply(
-                &payload.request_id,
-                key,
-                incarnation,
-                payload.signaling_type,
-            ),
         _ => match message.connection_id() {
             Some(connection_id) => owns_connection(connection_id),
-            None => connection_less_reply_admitted(
-                message,
-                key,
-                incarnation,
-                exec_capacity,
-                requests,
-                reply_routes,
-            ),
+            None => match message {
+                WorkerToService::ExecOutputRead(payload) => central_execution_of(
+                    exec_capacity,
+                    &payload.execution_generation,
+                    key,
+                    incarnation,
+                ),
+                _ => false,
+            },
         },
     }
 }
 
-fn connection_less_reply_admitted(
+/// Only the worker instance that received a central command can report its
+/// progress or result. Browser executions continue through connection ownership.
+pub(super) fn central_exec_reply_admitted(
     message: &WorkerToService,
-    key: &WorkerKey,
+    key: Option<&WorkerKey>,
     incarnation: WorkerIncarnation,
-    exec_capacity: &ExecCapacity,
-    requests: &ResidentRequestRoutes,
-    reply_routes: &ReplyRoutes,
-) -> bool {
-    match message {
-        WorkerToService::ExecSpawnReport(payload) => {
-            central_execution_of(exec_capacity, &payload.request_id, key, incarnation)
-        }
-        WorkerToService::ExecHeartbeat(payload) => {
-            central_execution_of(exec_capacity, &payload.request_id, key, incarnation)
-        }
-        WorkerToService::ExecutionCompleted(payload) => {
-            central_execution_of(exec_capacity, &payload.request_id, key, incarnation)
-        }
-        WorkerToService::ExecOutputRead(payload) => central_execution_of(
-            exec_capacity,
-            &payload.execution_generation,
-            key,
-            incarnation,
-        ),
-        // Answered under the dispatch id, from the worker instance that took
-        // the dispatch; the route stays until that answer or the worker's end.
-        WorkerToService::FileRecoveryManaged(payload) => {
-            reply_routes.is_bound_to(&payload.request_id, key, incarnation)
-        }
-        WorkerToService::TerminalCommandsListed(payload) => requests.admit_reply(
-            &payload.request_id,
-            key,
-            incarnation,
-            SignalingType::TerminalCommandsListed,
-        ),
-        WorkerToService::RemoteReadCompleted(payload) => {
-            reply_routes.is_bound_to(&payload.request_id, key, incarnation)
-        }
-        WorkerToService::ComputerActionStarted(payload) => requests.admit_reply(
-            &payload.request_id,
-            key,
-            incarnation,
-            SignalingType::ComputerActionStarted,
-        ),
-        WorkerToService::ComputerActionCompleted(payload) => requests.admit_reply(
-            &payload.request_id,
-            key,
-            incarnation,
-            SignalingType::ComputerActionCompleted,
-        ),
-        // A stop request's answer, under the stop request's own id.
-        WorkerToService::ComputerActionStateReported(payload) => requests.admit_reply(
-            &payload.request_id,
-            key,
-            incarnation,
-            SignalingType::ComputerActionStateReported,
-        ),
-        _ => false,
+    pending: &super::EdgeExecPending,
+) -> Option<bool> {
+    let generation = match message {
+        WorkerToService::ExecSpawnReport(payload) => &payload.request_id,
+        WorkerToService::ExecHeartbeat(payload) => &payload.request_id,
+        WorkerToService::ExecutionCompleted(payload) => &payload.request_id,
+        _ => return None,
+    };
+    let routes = pending.lock().unwrap();
+    let route = routes.get(generation);
+    if message.connection_id().is_some() {
+        return route.is_some().then_some(false);
     }
+    Some(
+        route
+            .and_then(|route| route.worker.as_ref())
+            .is_some_and(|worker| {
+                worker.worker_key.as_ref() == key && worker.incarnation == incarnation
+            }),
+    )
+}
+
+/// Requester-bound IPC frames cannot be completed by another worker instance.
+pub(super) fn requester_reply(message: &WorkerToService) -> Option<(&str, SignalingType, bool)> {
+    let (id, kind, error) = match message {
+        WorkerToService::FileRecoveryManaged(p) if p.connection_id.is_none() => {
+            (&p.request_id, SignalingType::FileRecoveryManaged, false)
+        }
+        WorkerToService::RemoteReadCompleted(p) => {
+            (&p.request_id, SignalingType::RemoteToolOutputUpdated, false)
+        }
+        WorkerToService::ComputerActionStarted(p) if p.connection_id.is_none() => {
+            (&p.request_id, SignalingType::ComputerActionStarted, false)
+        }
+        WorkerToService::ComputerActionCompleted(p) if p.connection_id.is_none() => {
+            (&p.request_id, SignalingType::ComputerActionCompleted, false)
+        }
+        WorkerToService::ComputerActionStateReported(p) if p.connection_id.is_none() => (
+            &p.request_id,
+            SignalingType::ComputerActionStateReported,
+            false,
+        ),
+        WorkerToService::TerminalCommandsListed(p) if p.connection_id.is_none() => {
+            (&p.request_id, SignalingType::TerminalCommandsListed, false)
+        }
+        WorkerToService::SignalingError(p) if p.connection_id.is_empty() => {
+            (&p.request_id, p.signaling_type, true)
+        }
+        _ => return None,
+    };
+    Some((id, kind, error))
 }
 
 /// A central execution dispatched to this worker. A daemon-run root PTY never

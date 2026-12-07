@@ -1,7 +1,4 @@
-//! A worker's answer to a central request reaches only the upstream connection
-//! that asked. Each upstream is modelled as a connection loop sees it: its own
-//! connection channel plus its subscription to the shared broadcast lane, both
-//! of which the loop writes to its WebSocket.
+//! Exercise requester isolation across local signaling, remote signaling and Manager sockets.
 use super::super::tests::make_router_ctx;
 use super::*;
 use crate::daemon::worker_manager::WorkerIncarnation;
@@ -17,7 +14,7 @@ use tokio::sync::mpsc;
 struct Upstream {
     ctx: RouterContext,
     connection_rx: mpsc::UnboundedReceiver<String>,
-    broadcast_rx: broadcast::Receiver<String>,
+    _registration: crate::daemon::upstreams::Registration,
 }
 
 impl Upstream {
@@ -27,16 +24,13 @@ impl Upstream {
         while let Ok(text) = self.connection_rx.try_recv() {
             written.push(text);
         }
-        while let Ok(text) = self.broadcast_rx.try_recv() {
-            written.push(text);
-        }
         written
     }
 }
 
 /// The three upstream links of one host, derived from the shared context the
 /// way `maintain_proxy_connection` derives each connection's context.
-async fn upstreams(base: &RouterContext, outbound_tx: &broadcast::Sender<String>) -> Vec<Upstream> {
+async fn upstreams(base: &RouterContext) -> Vec<Upstream> {
     use crate::daemon::pc_manager::AdmissionOrigin;
     let manager_link =
         crate::daemon::manager_credential_scope::ManagerCredentialScopeRegistry::default()
@@ -65,31 +59,106 @@ async fn upstreams(base: &RouterContext, outbound_tx: &broadcast::Sender<String>
     .into_iter()
     .map(|(lane, url, admission_origin, manager_credential_link)| {
         let (connection_tx, connection_rx) = mpsc::unbounded_channel();
+        let identity =
+            crate::daemon::file_recovery_authority::bind(lane, url, &format!("{lane}-credential"))
+                .unwrap();
+        let registration = base.upstreams.register(
+            Arc::from(identity.as_str()),
+            lane == "manager",
+            connection_tx.clone(),
+        );
         Upstream {
             ctx: RouterContext {
                 connection_tx: Some(connection_tx),
-                file_recovery_authority: crate::daemon::file_recovery_authority::bind(
-                    lane,
-                    url,
-                    &format!("{lane}-credential"),
-                ),
+                file_recovery_authority: Some(identity),
                 admission_origin,
                 manager_credential_link,
                 ..base.clone()
             },
             connection_rx,
-            broadcast_rx: outbound_tx.subscribe(),
+            _registration: registration,
         }
     })
     .collect()
 }
 
+#[tokio::test]
+async fn browser_ownership_precedes_control_acknowledgements_and_authorization() {
+    let (ctx, _default_socket) = make_router_ctx().await;
+    let mut links = upstreams(&ctx).await;
+    let browser = "controller-on-remote-signal";
+    let text = |kind, source: Option<&str>, data| {
+        serde_json::to_string(&SignalingModel::new(
+            "correlation",
+            kind,
+            source.map(str::to_owned),
+            None,
+            data,
+            None,
+        ))
+        .unwrap()
+    };
+
+    for kind in [
+        SignalingType::HeartbeatAcknowledged,
+        SignalingType::RemoteAccessLockUpdated,
+        SignalingType::RemotePeerTerminationResolved,
+        SignalingType::ConnectionRemoved,
+    ] {
+        let forged = text(kind, Some(browser), None);
+        assert!(parse_inbound(forged.as_bytes(), &links[0].ctx).is_none());
+        assert!(ctx.upstreams.owner_of(browser).is_none());
+    }
+    let claim = text(
+        SignalingType::SelectAiAgentSession,
+        Some(browser),
+        Some(serde_json::json!({})),
+    );
+    assert!(parse_inbound(claim.as_bytes(), &links[1].ctx).is_some());
+    assert!(parse_inbound(claim.as_bytes(), &links[2].ctx).is_none());
+    let denied = text(
+        SignalingType::ExecuteEdgePlan,
+        None,
+        Some(serde_json::json!({
+            "inner": { "session_connection_id": browser },
+        })),
+    );
+    // Even the early rejection of a malformed authorization envelope must not run.
+    handle_inbound_signaling_text(denied.clone(), &links[2].ctx, true).await;
+    assert!(links[2].written().is_empty());
+    handle_inbound_signaling_text(denied, &links[1].ctx, false).await;
+    let reply = links[1].written();
+    assert_eq!(reply.len(), 1);
+    let reply = parse(&reply[0]);
+    assert_eq!(reply.request_id, "correlation");
+    assert_eq!(reply.signaling_type, SignalingType::EdgeExecutionCompleted);
+    assert!(links[0].written().is_empty());
+    assert!(links[2].written().is_empty());
+
+    let session = desk_ipc_protocol::message::SessionKey {
+        platform_session_id: "selected".into(),
+        session_generation: 7,
+    };
+    ctx.worker_mgr
+        .bind_connection_target(browser, &session)
+        .unwrap();
+    let removed = text(SignalingType::ConnectionRemoved, Some(browser), None);
+    handle_inbound_signaling_text(removed.clone(), &links[2].ctx, true).await;
+    assert_eq!(ctx.worker_mgr.connection_target(browser), Some(session));
+    handle_inbound_signaling_text(removed, &links[1].ctx, false).await;
+    assert!(ctx.worker_mgr.connection_target(browser).is_none());
+    assert!(!ctx.upstreams.owner_of(browser).unwrap().active);
+    for link in &links {
+        assert!(parse_inbound(claim.as_bytes(), &link.ctx).is_none());
+    }
+}
+
 /// A host whose remote access is unlocked, with one active worker.
 async fn host() -> (
     RouterContext,
-    broadcast::Sender<String>,
     mpsc::UnboundedReceiver<ServiceToWorker>,
     String,
+    WorkerIncarnation,
 ) {
     let host = locked_host().await;
     host.0
@@ -102,20 +171,248 @@ async fn host() -> (
 /// A host as it starts: remote access is locked until its stored state is read.
 async fn locked_host() -> (
     RouterContext,
-    broadcast::Sender<String>,
     mpsc::UnboundedReceiver<ServiceToWorker>,
     String,
+    WorkerIncarnation,
 ) {
-    let (base, outbound_tx) = make_router_ctx().await;
+    let (base, _) = make_router_ctx().await;
     let (worker_tx, worker_rx) = mpsc::unbounded_channel();
-    base.worker_mgr.install_active_for_test(worker_tx).await;
+    let worker = base.worker_mgr.install_active_for_test(worker_tx).await;
     let audience = base
         .settings
         .write()
         .await
         .system
         .get_or_generate_client_id();
-    (base, outbound_tx, worker_rx, audience)
+    (base, worker_rx, audience, worker)
+}
+
+async fn worker_output(
+    ctx: &RouterContext,
+    incarnation: WorkerIncarnation,
+    message: WorkerToService,
+) {
+    handle_worker_message(
+        ctx,
+        &crate::daemon::exec_pty_carrier::ExecPtyCarrierRegistry::new(),
+        &mut WorkerOutputState::default(),
+        crate::daemon::worker_manager::WorkerMessage {
+            worker_key: None,
+            incarnation,
+            message,
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn all_three_sockets_receive_readiness_but_only_manager_receives_support_codes() {
+    let (ctx, _worker_rx, _, worker) = host().await;
+    let mut links = upstreams(&ctx).await;
+    let readiness = crate::worker::agent::computer_use_broker::ComputerUseBroker::new().readiness(
+        &crate::model::settings::ComputerUseSettings::default(),
+        false,
+        false,
+    );
+    worker_output(
+        &ctx,
+        worker,
+        WorkerToService::ComputerUseReadinessUpdated(
+            desk_ipc_protocol::message::ComputerUseReadinessPayload { readiness },
+        ),
+    )
+    .await;
+    for link in &mut links {
+        let frames = link.written();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            parse(&frames[0]).signaling_type,
+            SignalingType::ComputerUseReadinessUpdated
+        );
+    }
+
+    {
+        let mut settings = ctx.settings.write().await;
+        settings.system.manager_url = Some("wss://manager.example".into());
+        settings.system.manager_api_token = Some("test".into());
+        settings.system.manager_enabled = Some(true);
+    }
+    assert!(ctx.support_link_state.request_start());
+    let receive_and_stop = async {
+        let frame = links[2].connection_rx.recv().await.unwrap();
+        let request = parse(&frame);
+        assert_eq!(request.signaling_type, SignalingType::RequestSupportCode);
+        assert!(
+            ctx.support_link_state
+                .settle_request(&request.request_id)
+                .await
+        );
+        ctx.support_link_state
+            .set_snapshot("test-only-code".into(), 42)
+            .await;
+        ctx.support_link_state.request_stop();
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            serve_support_session(&ctx.settings, &ctx.upstreams, &ctx.support_link_state),
+            receive_and_stop
+        );
+    })
+    .await
+    .unwrap();
+    let frames = links[2].written();
+    assert_eq!(frames.len(), 1);
+    let frame = parse(&frames[0]);
+    assert_eq!(frame.signaling_type, SignalingType::RevokeSupportCode);
+    assert_eq!(
+        frame
+            .get_data::<desk_signal_facade::model::support::RevokeSupportCodeData>()
+            .unwrap()
+            .code,
+        "test-only-code"
+    );
+    assert!(links[0].written().is_empty());
+    assert!(links[1].written().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn only_the_issuing_authority_receives_the_worker_turn_query() {
+    use desk_agent_protocol::{
+        computer_turn::ComputerActionTurnQuery, computer_use::ComputerActionTurnScope,
+    };
+    let (ctx, _rx, _, worker) = host().await;
+    let mut links = upstreams(&ctx).await;
+    let query = desk_ipc_protocol::message::ComputerTurnQueryPayload {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        authority: links[1].ctx.file_recovery_authority.clone().unwrap(),
+        control_generation: 1,
+        query: ComputerActionTurnQuery {
+            actor_id: "7".into(),
+            scope: ComputerActionTurnScope {
+                conversation_id: "conversation".into(),
+                turn_id: "turn".into(),
+                input_revision: 1,
+                lease_token: 2,
+            },
+        },
+    };
+    worker_output(
+        &ctx,
+        worker,
+        WorkerToService::ComputerTurnQuery(query.clone()),
+    )
+    .await;
+    let frames = links[1].written();
+    assert_eq!(frames.len(), 1);
+    let frame = parse(&frames[0]);
+    assert_eq!(frame.signaling_type, SignalingType::QueryComputerActionTurn);
+    assert_eq!(frame.request_id, query.request_id);
+    assert_eq!(
+        frame.get_data::<ComputerActionTurnQuery>().unwrap(),
+        query.query
+    );
+    assert!(links[0].written().is_empty());
+    assert!(links[2].written().is_empty());
+}
+
+#[tokio::test]
+async fn device_lock_evicts_the_local_browser_while_manager_acknowledges_the_lock() {
+    use crate::daemon::remote_access::{
+        RemoteAccessCoordinator, RemoteAccessGate, RemoteAccessStateStore,
+    };
+    use desk_signal_facade::model::remote_access::{
+        RemoteAccessLockUpdatedData, TerminateRemotePeerData,
+    };
+    let (ctx, _socket) = make_router_ctx().await;
+    let directory = tempfile::tempdir().unwrap();
+    let store = RemoteAccessStateStore::new(directory.path().join("lock.json"));
+    let gate = RemoteAccessGate::new(store.load_or_initialize());
+    let coordinator = Arc::new(RemoteAccessCoordinator::new(
+        store,
+        gate,
+        ctx.host_control_hub.host_activity(),
+    ));
+    ctx.host_control_hub
+        .install_remote_access_coordinator(coordinator.clone())
+        .ok()
+        .unwrap();
+    assert!(coordinator.attach_runtime(
+        ctx.pc_registry.clone(),
+        ctx.worker_mgr.clone(),
+        None,
+        Arc::downgrade(&ctx.host_control_hub)
+    ));
+    {
+        let mut settings = ctx.settings.write().await;
+        settings.system.manager_url = Some("wss://manager.example".into());
+        settings.system.manager_api_token = Some("test".into());
+        settings.system.manager_enabled = Some(true);
+    }
+    let mut links = upstreams(&ctx).await;
+    let id = "local-browser";
+    assert!(
+        ctx.upstreams
+            .claim(id, links[0].ctx.file_recovery_authority.as_deref().unwrap())
+    );
+    ctx.pc_registry
+        .record_admission(id, crate::daemon::pc_manager::Admission::OwnerFull)
+        .await;
+    coordinator.lock().await.unwrap();
+    let frames = links[0].written();
+    assert_eq!(frames.len(), 1);
+    let frame = parse(&frames[0]);
+    assert_eq!(frame.signaling_type, SignalingType::TerminateRemotePeer);
+    assert_eq!(
+        frame
+            .get_data::<TerminateRemotePeerData>()
+            .unwrap()
+            .target_connection_id,
+        id
+    );
+    assert!(ctx.upstreams.owner_of(id).unwrap().active);
+    assert!(links[1].written().is_empty());
+    assert!(links[2].written().is_empty());
+
+    let request = coordinator.pending_central_request().unwrap();
+    let ack = RemoteAccessLockUpdatedData {
+        request_id: request.request_id.clone(),
+        lock_id: request.lock_id.clone(),
+        state_version: request.state_version,
+        locked: true,
+        generation: 1,
+    };
+    let response = SignalingModel::success_response(
+        &request.request_id,
+        SignalingType::RemoteAccessLockUpdated,
+        None,
+        None,
+        Some(&ack),
+    )
+    .unwrap();
+    let text = serde_json::to_vec(&response).unwrap();
+    let msg = parse_inbound(&text, &links[0].ctx).unwrap();
+    assert!(
+        consume_remote_access_ack(
+            &msg,
+            &ctx.host_control_hub,
+            &ctx.settings,
+            RemoteAccessCentralLink::Local
+        )
+        .await
+    );
+    assert!(coordinator.pending_central_request().is_some());
+    let msg = parse_inbound(&text, &links[2].ctx).unwrap();
+    assert!(
+        consume_remote_access_ack(
+            &msg,
+            &ctx.host_control_hub,
+            &ctx.settings,
+            RemoteAccessCentralLink::Manager
+        )
+        .await
+    );
+    assert!(coordinator.pending_central_request().is_none());
 }
 
 fn manage_recovery(request_id: &str, audience: &str, grants: &[&str]) -> String {
@@ -201,14 +498,73 @@ async fn ask_recovery(
     }
 }
 
+#[tokio::test]
+async fn locked_retransmissions_preserve_inflight_recovery_and_read_on_their_socket() {
+    let (mut base, mut worker_rx, audience, worker) = host().await;
+    base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
+    base.settings.write().await.ai_agent.enabled = true;
+    let mut links = upstreams(&base).await;
+    let recovery_id = uuid::Uuid::new_v4().to_string();
+    let read_id = uuid::Uuid::new_v4().to_string();
+    let recovery = ask_recovery(&links[0], &mut worker_rx, &recovery_id, &audience).await;
+    let request = remote_read_frame(&read_id);
+    handle_inbound_signaling_text(request.clone(), &links[0].ctx, false).await;
+    let read_dispatch = dispatched_read(&mut worker_rx);
+    base.host_control_hub
+        .remote_access_gate()
+        .initialize_from_store(crate::daemon::remote_access::RemoteAccessState::locked(
+            2,
+            "lock".into(),
+            desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            false,
+        ));
+    handle_inbound_signaling_text(
+        manage_recovery(&recovery_id, &audience, &[MANAGEMENT_GRANT]),
+        &links[0].ctx,
+        false,
+    )
+    .await;
+    handle_inbound_signaling_text(request, &links[0].ctx, false).await;
+    assert!(worker_rx.try_recv().is_err());
+    assert!(links.iter_mut().all(|link| link.written().is_empty()));
+    worker_output(
+        &base,
+        worker,
+        WorkerToService::FileRecoveryManaged(recovery_reply(
+            &recovery.request_id,
+            "original-recovery",
+        )),
+    )
+    .await;
+    let frames = links[0].written();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(parse(&frames[0]).request_id, recovery_id);
+    assert!(frames[0].contains("original-recovery"));
+    worker_output(
+        &base,
+        worker,
+        WorkerToService::RemoteReadCompleted(RemoteReadCompletedPayload {
+            request_id: read_dispatch,
+            result: desk_ipc_protocol::message::RemoteReadResult::Output(b"original-read".to_vec()),
+        }),
+    )
+    .await;
+    let frames = links[0].written();
+    assert!(!frames.is_empty());
+    assert!(
+        matches!(read_responses(&frames).as_slice(), [RemoteToolResponse::Chunk(chunk)] if chunk.request_id == read_id)
+    );
+    assert!(links[1..].iter_mut().all(|link| link.written().is_empty()));
+}
+
 fn parse(text: &str) -> SignalingModel {
     serde_json::from_str(text).unwrap()
 }
 
 #[tokio::test]
 async fn a_recovery_reply_reaches_only_the_upstream_that_asked() {
-    let (base, outbound_tx, mut worker_rx, audience) = host().await;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let (base, mut worker_rx, audience, worker) = host().await;
+    let mut upstreams = upstreams(&base).await;
     for requester in 0..upstreams.len() {
         let request_id = uuid::Uuid::new_v4().to_string();
         let marker = format!("recovery-marker-{}", uuid::Uuid::new_v4());
@@ -228,7 +584,12 @@ async fn a_recovery_reply_reaches_only_the_upstream_that_asked() {
             "dispatched under its own id"
         );
 
-        relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, &marker));
+        worker_output(
+            &base,
+            worker,
+            WorkerToService::FileRecoveryManaged(recovery_reply(&delivered.request_id, &marker)),
+        )
+        .await;
 
         for (index, upstream) in upstreams.iter_mut().enumerate() {
             let written = upstream.written();
@@ -247,7 +608,12 @@ async fn a_recovery_reply_reaches_only_the_upstream_that_asked() {
             }
         }
         // The route was consumed: a repeated reply goes nowhere.
-        relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, &marker));
+        worker_output(
+            &base,
+            worker,
+            WorkerToService::FileRecoveryManaged(recovery_reply(&delivered.request_id, &marker)),
+        )
+        .await;
         assert!(
             upstreams
                 .iter_mut()
@@ -258,8 +624,8 @@ async fn a_recovery_reply_reaches_only_the_upstream_that_asked() {
 
 #[tokio::test]
 async fn a_late_recovery_reply_for_an_ended_connection_is_dropped() {
-    let (base, outbound_tx, mut worker_rx, audience) = host().await;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let (base, mut worker_rx, audience, worker) = host().await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     let marker = format!("recovery-marker-{}", uuid::Uuid::new_v4());
     let delivered = ask_recovery(&upstreams[0], &mut worker_rx, &request_id, &audience).await;
@@ -268,7 +634,12 @@ async fn a_late_recovery_reply_for_an_ended_connection_is_dropped() {
     let ended = upstreams.remove(0);
     drop(ended);
 
-    relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, &marker));
+    worker_output(
+        &base,
+        worker,
+        WorkerToService::FileRecoveryManaged(recovery_reply(&delivered.request_id, &marker)),
+    )
+    .await;
     for upstream in &mut upstreams {
         assert!(upstream.written().is_empty());
     }
@@ -285,8 +656,8 @@ async fn a_late_recovery_reply_for_an_ended_connection_is_dropped() {
 /// reply must not complete the new request.
 #[tokio::test]
 async fn a_late_recovery_reply_never_completes_a_newer_request_with_the_same_id() {
-    let (base, outbound_tx, mut worker_rx, audience) = host().await;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let (base, mut worker_rx, audience, worker) = host().await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     let old_marker = format!("old-marker-{}", uuid::Uuid::new_v4());
     let new_marker = format!("new-marker-{}", uuid::Uuid::new_v4());
@@ -295,14 +666,24 @@ async fn a_late_recovery_reply_never_completes_a_newer_request_with_the_same_id(
     let new = ask_recovery(&upstreams[1], &mut worker_rx, &request_id, &audience).await;
     assert_ne!(old.request_id, new.request_id);
 
-    relay_file_recovery_managed(&base, recovery_reply(&old.request_id, &old_marker));
+    worker_output(
+        &base,
+        worker,
+        WorkerToService::FileRecoveryManaged(recovery_reply(&old.request_id, &old_marker)),
+    )
+    .await;
     assert!(
         upstreams
             .iter_mut()
             .all(|upstream| upstream.written().is_empty())
     );
 
-    relay_file_recovery_managed(&base, recovery_reply(&new.request_id, &new_marker));
+    worker_output(
+        &base,
+        worker,
+        WorkerToService::FileRecoveryManaged(recovery_reply(&new.request_id, &new_marker)),
+    )
+    .await;
     let written = upstreams[1].written();
     assert_eq!(written.len(), 1);
     assert_eq!(parse(&written[0]).request_id, request_id);
@@ -322,10 +703,10 @@ fn retired(incarnation: WorkerIncarnation) -> crate::daemon::worker_manager::Ret
 /// learns the worker is gone, the id is free again, and nobody else hears.
 #[tokio::test]
 async fn a_retired_worker_ends_its_unanswered_recovery_requests() {
-    let (base, outbound_tx, _, audience) = host().await;
+    let (base, _, audience, _) = host().await;
     let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
     let worker = base.worker_mgr.install_active_for_test(worker_tx).await;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     let delivered = ask_recovery(&upstreams[2], &mut worker_rx, &request_id, &audience).await;
 
@@ -361,7 +742,12 @@ async fn a_retired_worker_ends_its_unanswered_recovery_requests() {
     assert!(upstreams[1].written().is_empty());
 
     // Its backlog finds nothing, and the id can be asked again.
-    relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, "late"));
+    worker_output(
+        &base,
+        worker,
+        WorkerToService::FileRecoveryManaged(recovery_reply(&delivered.request_id, "late")),
+    )
+    .await;
     assert!(
         upstreams
             .iter_mut()
@@ -374,9 +760,9 @@ async fn a_retired_worker_ends_its_unanswered_recovery_requests() {
 /// failure, which the central's waiter accepts, and only to the asking upstream.
 #[tokio::test]
 async fn a_locked_host_refuses_recovery_only_to_the_upstream_that_asked() {
-    let (base, outbound_tx, mut worker_rx, audience) = locked_host().await;
+    let (base, mut worker_rx, audience, _) = locked_host().await;
     assert!(base.host_control_hub.remote_access_gate().is_locked());
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(
         manage_recovery(&request_id, &audience, &[MANAGEMENT_GRANT]),
@@ -409,8 +795,8 @@ async fn a_locked_host_refuses_recovery_only_to_the_upstream_that_asked() {
 
 #[tokio::test]
 async fn a_second_upstream_cannot_claim_a_pending_recovery_reply() {
-    let (base, outbound_tx, mut worker_rx, audience) = host().await;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let (base, mut worker_rx, audience, worker) = host().await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     let marker = format!("recovery-marker-{}", uuid::Uuid::new_v4());
     let delivered = ask_recovery(&upstreams[0], &mut worker_rx, &request_id, &audience).await;
@@ -435,7 +821,12 @@ async fn a_second_upstream_cannot_claim_a_pending_recovery_reply() {
         }
     ));
 
-    relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, &marker));
+    worker_output(
+        &base,
+        worker,
+        WorkerToService::FileRecoveryManaged(recovery_reply(&delivered.request_id, &marker)),
+    )
+    .await;
     assert!(upstreams[0].written()[0].contains(&marker));
     assert!(upstreams[1].written().is_empty());
     assert!(upstreams[2].written().is_empty());
@@ -443,8 +834,8 @@ async fn a_second_upstream_cannot_claim_a_pending_recovery_reply() {
 
 #[tokio::test]
 async fn a_refused_recovery_request_is_answered_only_to_its_upstream() {
-    let (base, outbound_tx, mut worker_rx, audience) = host().await;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let (base, mut worker_rx, audience, _) = host().await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(
         manage_recovery(&request_id, &audience, &["ai.agent"]),
@@ -590,10 +981,10 @@ fn read_responses(written: &[String]) -> Vec<RemoteToolResponse> {
 #[tokio::test]
 async fn a_session_worker_read_reaches_only_the_upstream_that_asked() {
     use base64::Engine as _;
-    let (mut base, outbound_tx, mut worker_rx, _) = host().await;
+    let (mut base, mut worker_rx, _, worker) = host().await;
     base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
     base.settings.write().await.ai_agent.enabled = true;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     for requester in 0..upstreams.len() {
         let request_id = uuid::Uuid::new_v4().to_string();
         let marker = format!("read-marker-{}", uuid::Uuid::new_v4());
@@ -606,15 +997,17 @@ async fn a_session_worker_read_reaches_only_the_upstream_that_asked() {
         let dispatch_id = dispatched_read(&mut worker_rx);
         assert_ne!(dispatch_id, request_id, "dispatched under its own id");
 
-        relay_remote_read_completed(
+        worker_output(
             &base,
-            RemoteReadCompletedPayload {
+            worker,
+            WorkerToService::RemoteReadCompleted(RemoteReadCompletedPayload {
                 request_id: dispatch_id,
                 result: desk_ipc_protocol::message::RemoteReadResult::Output(
                     marker.clone().into_bytes(),
                 ),
-            },
-        );
+            }),
+        )
+        .await;
 
         for (index, upstream) in upstreams.iter_mut().enumerate() {
             let written = upstream.written();
@@ -641,22 +1034,24 @@ async fn a_session_worker_read_reaches_only_the_upstream_that_asked() {
 
 #[tokio::test]
 async fn a_late_session_worker_read_for_an_ended_connection_is_dropped() {
-    let (mut base, outbound_tx, mut worker_rx, _) = host().await;
+    let (mut base, mut worker_rx, _, worker) = host().await;
     base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
     base.settings.write().await.ai_agent.enabled = true;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[1].ctx, false).await;
     let dispatch_id = dispatched_read(&mut worker_rx);
     drop(upstreams.remove(1));
 
-    relay_remote_read_completed(
+    worker_output(
         &base,
-        RemoteReadCompletedPayload {
+        worker,
+        WorkerToService::RemoteReadCompleted(RemoteReadCompletedPayload {
             request_id: dispatch_id,
             result: desk_ipc_protocol::message::RemoteReadResult::Output(b"late".to_vec()),
-        },
-    );
+        }),
+    )
+    .await;
     for upstream in &mut upstreams {
         assert!(upstream.written().is_empty());
     }
@@ -666,10 +1061,10 @@ async fn a_late_session_worker_read_for_an_ended_connection_is_dropped() {
 /// straight back on the asking connection.
 #[tokio::test]
 async fn an_in_process_read_reaches_only_the_upstream_that_asked() {
-    let (mut base, outbound_tx, _worker_rx, _) = host().await;
+    let (mut base, _worker_rx, _, _) = host().await;
     base.settings.write().await.ai_agent.enabled = true;
     in_process_reads(&mut base, None);
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     for requester in 0..upstreams.len() {
         let request_id = uuid::Uuid::new_v4().to_string();
         handle_inbound_signaling_text(
@@ -704,11 +1099,11 @@ async fn an_in_process_read_reaches_only_the_upstream_that_asked() {
 /// finishes.
 #[tokio::test]
 async fn a_blocked_in_process_read_does_not_hold_up_its_connection() {
-    let (mut base, outbound_tx, mut worker_rx, audience) = host().await;
+    let (mut base, mut worker_rx, audience, worker) = host().await;
     base.settings.write().await.ai_agent.enabled = true;
     let hold = Arc::new(tokio::sync::Semaphore::new(0));
     in_process_reads(&mut base, Some(hold.clone()));
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     // The local signaling link of Default, then a remote link of DeskServer.
     for requester in [0, 1] {
         let first = uuid::Uuid::new_v4().to_string();
@@ -729,7 +1124,15 @@ async fn a_blocked_in_process_read_does_not_hold_up_its_connection() {
         let recovery = uuid::Uuid::new_v4().to_string();
         let delivered =
             ask_recovery(&upstreams[requester], &mut worker_rx, &recovery, &audience).await;
-        relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, "other-work"));
+        worker_output(
+            &base,
+            worker,
+            WorkerToService::FileRecoveryManaged(recovery_reply(
+                &delivered.request_id,
+                "other-work",
+            )),
+        )
+        .await;
         let written = upstreams[requester].written();
         assert_eq!(written.len(), 1);
         assert_eq!(parse(&written[0]).request_id, recovery);
@@ -757,11 +1160,11 @@ async fn a_blocked_in_process_read_does_not_hold_up_its_connection() {
 /// dropped; no other upstream receives it.
 #[tokio::test]
 async fn a_blocked_in_process_read_for_an_ended_connection_is_dropped() {
-    let (mut base, outbound_tx, _worker_rx, _) = host().await;
+    let (mut base, _worker_rx, _, _) = host().await;
     base.settings.write().await.ai_agent.enabled = true;
     let hold = Arc::new(tokio::sync::Semaphore::new(0));
     let invoker = in_process_reads(&mut base, Some(hold.clone()));
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     tokio::time::timeout(
         Duration::from_secs(5),
@@ -779,9 +1182,9 @@ async fn a_blocked_in_process_read_for_an_ended_connection_is_dropped() {
 
 #[tokio::test]
 async fn a_refused_read_is_answered_only_to_its_upstream() {
-    let (base, outbound_tx, _worker_rx, _) = host().await;
+    let (base, _worker_rx, _, _) = host().await;
     // AI Agent is off by default: the read is refused before it runs.
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx, false).await;
     let responses = read_responses(&upstreams[2].written());
@@ -798,23 +1201,25 @@ async fn a_refused_read_is_answered_only_to_its_upstream() {
 #[tokio::test]
 async fn a_multi_chunk_read_reaches_the_requester_whole_and_in_order() {
     use base64::Engine as _;
-    let (mut base, outbound_tx, mut worker_rx, _) = host().await;
+    let (mut base, mut worker_rx, _, worker) = host().await;
     base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
     base.settings.write().await.ai_agent.enabled = true;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false).await;
     let dispatch_id = dispatched_read(&mut worker_rx);
     let limit = desk_agent_protocol::remote_tool::REMOTE_TOOL_CHUNK_PAYLOAD_LIMIT;
     let output: Vec<u8> = (0..limit * 2 + 17).map(|i| (i % 251) as u8).collect();
 
-    relay_remote_read_completed(
+    worker_output(
         &base,
-        RemoteReadCompletedPayload {
+        worker,
+        WorkerToService::RemoteReadCompleted(RemoteReadCompletedPayload {
             request_id: dispatch_id,
             result: desk_ipc_protocol::message::RemoteReadResult::Output(output.clone()),
-        },
-    );
+        }),
+    )
+    .await;
 
     let responses = read_responses(&upstreams[0].written());
     assert_eq!(responses.len(), 3);
@@ -842,12 +1247,12 @@ async fn a_multi_chunk_read_reaches_the_requester_whole_and_in_order() {
 /// requester gets a typed read error, nobody else hears.
 #[tokio::test]
 async fn a_retired_worker_ends_its_unanswered_reads() {
-    let (mut base, outbound_tx, _, _) = host().await;
+    let (mut base, _, _, _) = host().await;
     let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
     let worker = base.worker_mgr.install_active_for_test(worker_tx).await;
     base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
     base.settings.write().await.ai_agent.enabled = true;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[1].ctx, false).await;
     dispatched_read(&mut worker_rx);
@@ -868,9 +1273,9 @@ async fn a_retired_worker_ends_its_unanswered_reads() {
 /// only to the asking upstream.
 #[tokio::test]
 async fn a_locked_host_refuses_a_read_only_to_the_upstream_that_asked() {
-    let (base, outbound_tx, mut worker_rx, _) = locked_host().await;
+    let (base, mut worker_rx, _, _) = locked_host().await;
     base.settings.write().await.ai_agent.enabled = true;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx, false).await;
     assert!(worker_rx.try_recv().is_err());
@@ -892,11 +1297,11 @@ async fn a_locked_host_refuses_a_read_only_to_the_upstream_that_asked() {
 #[tokio::test]
 async fn in_process_reads_beyond_the_device_limit_are_refused_as_retryable() {
     use crate::agent_adapter::remote_read::MAX_CONCURRENT_EDGE_READS;
-    let (mut base, outbound_tx, mut worker_rx, audience) = host().await;
+    let (mut base, mut worker_rx, audience, worker) = host().await;
     base.settings.write().await.ai_agent.enabled = true;
     let hold = Arc::new(tokio::sync::Semaphore::new(0));
     let invoker = in_process_reads(&mut base, Some(hold.clone()));
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     for _ in 0..MAX_CONCURRENT_EDGE_READS {
         let request_id = uuid::Uuid::new_v4().to_string();
         handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false)
@@ -919,7 +1324,12 @@ async fn in_process_reads_beyond_the_device_limit_are_refused_as_retryable() {
     // The refused id is free again, and other work is still answered.
     let recovery = uuid::Uuid::new_v4().to_string();
     let delivered = ask_recovery(&upstreams[1], &mut worker_rx, &recovery, &audience).await;
-    relay_file_recovery_managed(&base, recovery_reply(&delivered.request_id, "other-work"));
+    worker_output(
+        &base,
+        worker,
+        WorkerToService::FileRecoveryManaged(recovery_reply(&delivered.request_id, "other-work")),
+    )
+    .await;
     assert!(upstreams[1].written()[0].contains("other-work"));
 
     hold.add_permits(MAX_CONCURRENT_EDGE_READS);
@@ -941,11 +1351,11 @@ async fn in_process_reads_beyond_the_device_limit_are_refused_as_retryable() {
 /// ignored, and the original read answers once.
 #[tokio::test]
 async fn an_in_process_read_holds_its_id_until_it_answers() {
-    let (mut base, outbound_tx, _worker_rx, _) = host().await;
+    let (mut base, _worker_rx, _, _) = host().await;
     base.settings.write().await.ai_agent.enabled = true;
     let hold = Arc::new(tokio::sync::Semaphore::new(0));
     let invoker = in_process_reads(&mut base, Some(hold.clone()));
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false).await;
 
@@ -986,13 +1396,13 @@ fn terminated_frame(frame: String, connection_id: &str) -> String {
 /// is refused with its typed failure, to the asking upstream only.
 #[tokio::test]
 async fn a_request_from_a_terminated_connection_is_refused_only_to_its_upstream() {
-    let (mut base, outbound_tx, mut worker_rx, audience) = host().await;
+    let (mut base, mut worker_rx, audience, _) = host().await;
     base.settings.write().await.ai_agent.enabled = true;
     in_process_reads(&mut base, None);
     base.pc_registry
         .tombstone_connection("terminated-browser")
         .await;
-    let mut upstreams = upstreams(&base, &outbound_tx).await;
+    let mut upstreams = upstreams(&base).await;
 
     let recovery = uuid::Uuid::new_v4().to_string();
     handle_inbound_signaling_text(

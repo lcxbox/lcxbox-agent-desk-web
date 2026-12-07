@@ -287,3 +287,38 @@ async fn an_action_that_expires_while_queued_opens_no_file() {
     );
     control.shutdown().await;
 }
+
+/// Returns the production worker answer to a plan requeued after the device locked.
+pub(crate) async fn lock_parked_plan(
+    payload: desk_ipc_protocol::message::ComputerActionPlanPayload,
+) -> desk_ipc_protocol::message::WorkerToService {
+    use desk_ipc_protocol::message::ServiceToWorker;
+    let (control, gate) = control(false);
+    let mut waits = ColdStartWaits::default();
+    let plan = payload.plan.clone();
+    let (requeue_tx, mut requeue_rx) = tokio::sync::mpsc::unbounded_channel();
+    let locked = std::sync::atomic::AtomicBool::new(false);
+    let need = crate::worker::agent::computer_use_writer::plan_input_monitor_need(&plan);
+    assert_ne!(need, InputMonitorNeed::None);
+    waits.begin(&plan, need, control.window(), move || {
+        requeue_tx
+            .send(ServiceToWorker::ComputerActionPlan(payload))
+            .unwrap();
+    });
+    locked.store(true, Ordering::Release);
+    open_gate(&gate);
+    let message = requeue_rx.recv().await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    if super::super::runtime::remote_access_blocks(&locked, &message) {
+        super::super::runtime::reject_locked_central_request(&tx, &message, &mut waits);
+    } else {
+        panic!("a locked, requeued plan reached preflight");
+    }
+    let answer = rx
+        .try_recv()
+        .expect("a locked plan must answer its dispatch");
+    assert!(rx.try_recv().is_err());
+    assert!(waits.finish(&plan).is_none());
+    control.shutdown().await;
+    answer
+}

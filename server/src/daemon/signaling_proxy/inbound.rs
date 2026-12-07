@@ -19,29 +19,61 @@ pub(super) fn is_manager_only(t: SignalingType) -> bool {
     )
 }
 
-/// Inbound-text dispatcher pulled out of `maintain_proxy_connection`
-/// so the parse / route sequence is reusable for tests and the
-/// per-frame logic stays out of the WS select loop.
-///
-/// Parses the inbound text once, applies the stamp checks
-/// ([`gate_authz_frame`] and the admission-frame gates), and hands the model to
-/// [`signaling_router::route`]. The router exhaustively dispatches:
-/// PC / SDP / ICE types are handled inline, worker-bound types ride
-/// dedicated `ServiceToWorker::*` typed IPC variants, and
-/// daemon-emitted notifications are trace-logged + dropped.
-pub(super) async fn handle_inbound_signaling_text(
-    text_str: String,
+/// Apply ownership before heartbeat, lock acknowledgement or authorization handling.
+pub(super) fn parse_inbound(bytes: &[u8], ctx: &RouterContext) -> Option<SignalingModel> {
+    let model: SignalingModel = serde_json::from_slice(bytes)
+        .inspect_err(|_| warn!("[Proxy] Dropping malformed signaling text"))
+        .ok()?;
+    let identity = ctx.file_recovery_authority.as_deref();
+    if model.signaling_type == SignalingType::ExecuteEdgePlan
+        && let Some(anchor) = model
+            .get_raw_data()
+            .as_ref()
+            .and_then(|data| data.pointer("/inner/session_connection_id"))
+            .and_then(serde_json::Value::as_str)
+        && let Some(owner) = ctx.upstreams.owner_of(anchor)
+        && Some(owner.identity.as_ref()) != identity
+    {
+        warn!("[Proxy] Dropping execution with foreign session anchor");
+        return None;
+    }
+    let source = model.from_connection_id.as_deref();
+    let admitted = match model.signaling_type {
+        SignalingType::HeartbeatAcknowledged
+        | SignalingType::RemoteAccessLockUpdated
+        | SignalingType::RemotePeerTerminationResolved => source.is_none(),
+        SignalingType::ConnectionRemoved => source
+            .zip(identity)
+            .is_some_and(|(id, identity)| ctx.upstreams.end(id, identity)),
+        _ => source
+            .is_none_or(|id| identity.is_some_and(|identity| ctx.upstreams.claim(id, identity))),
+    };
+    if !admitted {
+        log::debug!(
+            "[Proxy] Dropping {:?} outside the upstream's browser scope",
+            model.signaling_type
+        );
+    }
+    admitted.then_some(model)
+}
+
+#[cfg(test)]
+pub(in crate::daemon) async fn handle_inbound_signaling_text(
+    text: String,
+    ctx: &RouterContext,
+    fatal_quota_reject_enabled: bool,
+) -> InboundOutcome {
+    let Some(model) = parse_inbound(text.as_bytes(), ctx) else {
+        return InboundOutcome::Continue;
+    };
+    handle_inbound_frame(model, ctx, fatal_quota_reject_enabled).await
+}
+
+pub(super) async fn handle_inbound_frame(
+    parsed: SignalingModel,
     router_ctx: &RouterContext,
     fatal_quota_reject_enabled: bool,
 ) -> InboundOutcome {
-    let parsed = match serde_json::from_str::<SignalingModel>(&text_str) {
-        Ok(m) => m,
-        Err(_) => {
-            warn!("[Proxy] Dropping malformed signaling text");
-            return InboundOutcome::Continue;
-        }
-    };
-
     // Manager-link registration rejection: an `Error(-1)` carrying a device-quota
     // fatal code. Intercept before the router (which swallows `Error` frames) so the
     // caller can stop the auto-reconnect storm. Only honoured on the manager link;
@@ -86,7 +118,7 @@ pub(super) async fn handle_inbound_signaling_text(
             EdgeExecGateOutcome::Denied { request_id, reason } => {
                 warn!("[Proxy] EdgeExecRequest denied ({reason}); replying denied result");
                 signaling_router::send_edge_execution_completed(
-                    &router_ctx.outbound_tx,
+                    router_ctx.connection_tx.as_ref(),
                     &request_id,
                     desk_agent_protocol::edge_exec::EdgeExecDisposition::RejectedBeforeDispatch {
                         error: desk_agent_protocol::edge_exec::EdgeExecDisposition::safe_error(
@@ -219,7 +251,7 @@ pub(super) async fn handle_inbound_signaling_text(
 /// authoritative answer is always a state query against the ledger. Dropping one
 /// therefore costs nothing an upstream would act on.
 pub(crate) fn send_exec_lifecycle(
-    outbound_tx: &tokio::sync::broadcast::Sender<String>,
+    ctx: &RouterContext,
     execution_generation: &str,
     to_connection_id: Option<String>,
     event: ExecLifecycleEvent,
@@ -245,7 +277,16 @@ pub(crate) fn send_exec_lifecycle(
     );
     match serde_json::to_string(&frame) {
         Ok(text) => {
-            let _ = outbound_tx.send(text);
+            if let Some(browser) = frame.to_connection_id.as_deref() {
+                ctx.upstreams.to_browser(browser, text);
+            } else if let Some(route) = ctx
+                .edge_exec_pending
+                .lock()
+                .unwrap()
+                .get(execution_generation)
+            {
+                let _ = route.connection.send(text);
+            }
         }
         Err(e) => log::warn!("[exec-lifecycle] could not serialise the frame: {e}"),
     }

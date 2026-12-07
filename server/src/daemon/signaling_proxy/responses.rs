@@ -29,7 +29,7 @@ pub(super) async fn send_media_capabilities_notifications(
     worker_key: Option<&desk_ipc_protocol::message::WorkerKey>,
     caps: &desk_ipc_protocol::message::MediaCapabilities,
     external_changes: &[String],
-    outbound_tx: &broadcast::Sender<String>,
+    upstreams: &crate::daemon::upstreams::Upstreams,
 ) {
     for connection_id in registry.all_connection_ids().await {
         if let Some(key) = worker_key
@@ -49,7 +49,7 @@ pub(super) async fn send_media_capabilities_notifications(
             physical_display_external_changes: external_changes.to_vec(),
         };
         send_terminal_notification(
-            outbound_tx,
+            upstreams,
             "MediaCapabilitiesStateChanged",
             &connection_id,
             SignalingType::MediaCapabilitiesStateChanged,
@@ -100,7 +100,7 @@ pub(super) async fn dispatch_attach_result(
 ///
 /// Kept as a free function so the routing logic can be unit-tested
 /// without spinning up a signaling-proxy task. The call site in the
-/// proxy loop only deals with the serialisation + outbound broadcast.
+/// proxy loop only deals with the delivery to the requesting browser.
 /// The browser reply to a physical display mode result. `None` for a result
 /// without a connection: the restore after the last connection left, which
 /// only completes the supervisor operation.
@@ -187,84 +187,6 @@ pub(super) fn build_virtual_display_response(
             connection_id,
             DeskErrorCode::INVALID_STATE,
             &reason,
-        ),
-    }
-}
-
-/// Rebuild the outbound `Manager*` response `SignalingModel` (with the
-/// `request_id` echoed for correlation) and broadcast it to the
-/// browser via `outbound_tx`. Build / serialise failures are
-/// non-fatal — log + drop, no panic on the bus.
-///
-/// `from_connection_id` is left `None` (the daemon is the responder
-/// here, not a peer browser); `to_connection_id` is `Option<String>`
-/// because manager-plane / `ListTerminalCommands` requests can be HTTP-API-
-/// triggered without an originating browser PC — in that case the
-/// signal/manager server matches the response by `request_id` alone
-/// (see `signal-facade::model::connection::request_callback_map`).
-pub(super) fn send_manager_response<T>(
-    outbound_tx: &broadcast::Sender<String>,
-    type_name: &'static str,
-    request_id: &str,
-    connection_id: &Option<String>,
-    signaling_type: SignalingType,
-    data: Option<&T>,
-) where
-    T: serde::Serialize + ?Sized,
-{
-    match SignalingModel::success_response(
-        request_id,
-        signaling_type,
-        None,
-        connection_id.clone(),
-        data,
-    ) {
-        Ok(model) => match serde_json::to_string(&model) {
-            Ok(text) => {
-                let _ = outbound_tx.send(text);
-            }
-            Err(e) => warn!(
-                "[SignalingProxy] Failed to serialise {type_name} response for {connection_id:?}: \
-                 {e} (request_id={request_id})"
-            ),
-        },
-        Err(e) => warn!(
-            "[SignalingProxy] Failed to build {type_name} response model for {connection_id:?}: \
-             {e} (request_id={request_id})"
-        ),
-    }
-}
-
-/// Build a server-initiated `new_request` `SignalingModel` (no `request_id`
-/// correlation — the daemon mints a fresh one inside `new_request`)
-/// for terminal-plane notifications (`TerminalOutputProduced`,
-/// `TerminalClosed`) and broadcast it to the browser via
-/// `outbound_tx`. Build / serialise failures are non-fatal —
-/// log + drop, no panic on the bus. Mirrors the shape
-/// `service::terminal` used to construct directly when worker still
-/// owned the WS path.
-pub(super) fn send_terminal_notification<T>(
-    outbound_tx: &broadcast::Sender<String>,
-    type_name: &'static str,
-    connection_id: &str,
-    signaling_type: SignalingType,
-    data: Option<&T>,
-) where
-    T: serde::Serialize + ?Sized,
-{
-    match SignalingModel::new_request(signaling_type, Some(connection_id.to_string()), data) {
-        Ok(model) => match serde_json::to_string(&model) {
-            Ok(text) => {
-                let _ = outbound_tx.send(text);
-            }
-            Err(e) => warn!(
-                "[SignalingProxy] Failed to serialise {type_name} notification for \
-                 {connection_id}: {e}"
-            ),
-        },
-        Err(e) => warn!(
-            "[SignalingProxy] Failed to build {type_name} notification model for \
-             {connection_id}: {e}"
         ),
     }
 }

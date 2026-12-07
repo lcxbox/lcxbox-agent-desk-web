@@ -70,18 +70,23 @@ async fn application_policy_timeout_or_inexact_ack_retires_the_worker() {
     }
 }
 
-/// Workers retired because one did not acknowledge a local policy are not
-/// announced as retired, so the central requests they held end here: each
-/// requester still connected receives its recorded failure once.
+/// Policy failure retires the workers removed by shutdown, answering their
+/// pending requests and reporting their identities for command settlement.
 #[tokio::test]
 async fn retiring_workers_on_an_unacknowledged_policy_ends_their_central_requests() {
     let (manager, _worker_rx) = test_manager();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    manager.install_active_for_test(tx).await;
+    let mut retired = manager.take_retired_worker_receiver().unwrap();
+    let incarnation = manager.install_active_for_test(tx).await;
     let (connection, mut connection_rx) = tokio::sync::mpsc::unbounded_channel();
     let dispatch_id = manager
         .reply_routes()
-        .register("central-request", &connection, "worker-lost".into())
+        .register(
+            "central-request",
+            &connection,
+            desk_signal_facade::model::signal::SignalingType::FileRecoveryManaged,
+            "worker-lost".into(),
+        )
         .unwrap();
     manager
         .send_to_worker(ServiceToWorker::ManageFileRecovery(
@@ -128,6 +133,14 @@ async fn retiring_workers_on_an_unacknowledged_policy_ends_their_central_request
     );
     assert_eq!(connection_rx.try_recv().unwrap(), "worker-lost");
     assert!(connection_rx.try_recv().is_err());
+    assert_eq!(
+        retired.try_recv().unwrap(),
+        RetiredWorker {
+            worker_key: None,
+            incarnation
+        }
+    );
+    assert!(retired.try_recv().is_err());
     assert!(manager.reply_routes().take(&dispatch_id).is_none());
 }
 

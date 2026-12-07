@@ -474,8 +474,26 @@ pub(super) async fn handle_list_terminal_inbound(
     ctx: &RouterContext,
     model: &SignalingModel,
 ) -> Result<(), RouterError> {
+    let dispatch_id = if model.from_connection_id.is_none() {
+        let kind = SignalingType::TerminalCommandsListed;
+        let lost = SignalingModel::error(
+            &model.request_id,
+            kind,
+            None,
+            None,
+            DeskErrorCode::FEATURE_UNAVAILABLE,
+            "the terminal worker exited",
+        )
+        .expect("terminal worker loss");
+        let Some(id) = register_central_reply(ctx, model, kind, lost) else {
+            return Ok(());
+        };
+        id
+    } else {
+        model.request_id.clone()
+    };
     let payload = ListTerminalCommandsPayload {
-        request_id: model.request_id.clone(),
+        request_id: dispatch_id.clone(),
         connection_id: optional_from_connection_id(model),
     };
     let dispatch = match ctx.worker_mgr.resolve_session_target(
@@ -494,6 +512,9 @@ pub(super) async fn handle_list_terminal_inbound(
                 .await
         }
         Err(error) => {
+            if model.from_connection_id.is_none() {
+                ctx.worker_mgr.reply_routes().take(&dispatch_id);
+            }
             emit_session_target_error(
                 ctx,
                 model,
@@ -504,7 +525,16 @@ pub(super) async fn handle_list_terminal_inbound(
         }
     };
     if let Err(e) = dispatch {
-        log::warn!("[router] failed to send typed ListTerminalCommands: {e}");
+        if model.from_connection_id.is_none() {
+            ctx.worker_mgr.reply_routes().take(&dispatch_id);
+        }
+        emit_error_response(
+            ctx,
+            model,
+            DeskErrorCode::FEATURE_UNAVAILABLE,
+            "the terminal worker is unavailable",
+        );
+        log::debug!("[router] failed to send typed ListTerminalCommands: {e}");
     }
     Ok(())
 }

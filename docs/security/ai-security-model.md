@@ -124,17 +124,13 @@ is stopped or a newer turn has started, a late read does not reach the device an
 late stop records no stop intent. Output read in a scheduled run is sent to the
 model only under that turn's egress authorization.
 
-Reading the output of a running command returns a bounded tail that the device
-redacts line by line before returning it, and the answer goes only to the
-upstream connection that asked.
-
-Results of the agent's device reads, and file-backup records and exports, also
-go only to the upstream connection that sent the request, including when the
-request is refused. A reply that arrives after that connection has closed is
-dropped and never answers a later request, even one with the same ID. If the
-worker process handling the request exits first, that connection receives a
-failure instead. A host in Default or DeskServer mode runs at most eight device
-reads at once; a read beyond that is refused at once with a retryable error.
+The host sends command progress and results, status and output reads, desktop action replies,
+and file-backup records and exports only to the requester. A running command returns a bounded
+tail of its output, redacted line by line. Replies owed to a server connection are discarded
+if it disconnects, even if a new connection reuses the request ID. If the device worker exits
+before it answers, the requester receives a failure. For an unfinished desktop action the
+reported outcome is unknown. Default and DeskServer hosts allow eight concurrent device
+reads. Additional reads return a retryable error immediately.
 
 Reclamation has these limits:
 

@@ -114,6 +114,30 @@ pub struct RetiredWorker {
     pub incarnation: WorkerIncarnation,
 }
 
+/// A running in-process worker can return or unwind without first being
+/// retired by its manager. Explicit removal already handles its own notice.
+struct InprocessExit {
+    manager: WorkerManager,
+    incarnation: WorkerIncarnation,
+}
+
+impl InprocessExit {
+    async fn observe(self, run: impl std::future::Future<Output = ()>) {
+        run.await;
+    }
+}
+
+impl Drop for InprocessExit {
+    fn drop(&mut self) {
+        if self.manager.current_incarnation.load(Ordering::Acquire) == self.incarnation.0 {
+            self.manager.settle_unannounced_end(RetiredWorker {
+                worker_key: None,
+                incarnation: self.incarnation,
+            });
+        }
+    }
+}
+
 pub type RetiredWorkerReceiver = mpsc::UnboundedReceiver<RetiredWorker>;
 
 /// The session id a worker without a keyed identity is initialised with;
@@ -2067,8 +2091,11 @@ impl WorkerManager {
         };
         let init_for_worker = init_payload;
         let hub = host_control_hub;
-        let manager = self.clone();
-        let inprocess_task = actix_web::rt::spawn(async move {
+        let exit = InprocessExit {
+            manager: self.clone(),
+            incarnation,
+        };
+        let inprocess_task = actix_web::rt::spawn(exit.observe(async move {
             let session = crate::worker::session::WorkerSession::new();
             if let Err(e) = session
                 .run_with_transports(
@@ -2086,8 +2113,7 @@ impl WorkerManager {
                 error!("In-process worker exited with error: {e}");
             }
             info!("In-process worker task exited");
-            manager.settle_unannounced_end(Some((None, incarnation)));
-        });
+        }));
 
         // Pre-populate the file_sender slot for in-process mode: there
         // is no async accept step, so the daemon→worker file sender is
@@ -3482,16 +3508,12 @@ impl WorkerManager {
         &self.reply_routes
     }
 
-    /// Settle what a worker instance left unanswered when it ends while the
-    /// host keeps running without a [`RetiredWorker`] notice: an in-process
-    /// worker whose task returned, or (`None`) every worker retired after an
-    /// unacknowledged local policy. Requester-bound central requests end with
-    /// their recorded failure.
-    fn settle_unannounced_end(&self, worker: Option<(Option<&WorkerKey>, WorkerIncarnation)>) {
-        match worker {
-            Some((key, incarnation)) => self.reply_routes.end_worker(key, incarnation),
-            None => self.reply_routes.end_all_workers(),
-        }
+    /// Close the retired instance's requester routes and notify the command
+    /// dispatcher when an in-process task ends or a policy update retires it.
+    fn settle_unannounced_end(&self, retired: RetiredWorker) {
+        self.reply_routes
+            .end_worker(retired.worker_key.as_ref(), retired.incarnation);
+        self.announce_retired(retired.worker_key, retired.incarnation);
     }
 
     /// Send to `worker`, and record that a requester-bound central dispatch
@@ -3511,6 +3533,15 @@ impl WorkerManager {
                 Some(payload.request_id.clone())
             }
             ServiceToWorker::InvokeRemoteRead(payload) => Some(payload.request_id.clone()),
+            ServiceToWorker::ComputerActionPlan(p) if p.connection_id.is_none() => {
+                Some(p.request_id.clone())
+            }
+            ServiceToWorker::ComputerActionCancel(p) if p.connection_id.is_none() => {
+                Some(p.request_id.clone())
+            }
+            ServiceToWorker::ListTerminalCommands(p) if p.connection_id.is_none() => {
+                Some(p.request_id.clone())
+            }
             _ => None,
         };
         worker.ipc_tx.send(msg).map_err(|_| ())?;
@@ -3712,9 +3743,7 @@ impl WorkerManager {
     /// the session user.
     pub async fn send_to_central_worker(&self, msg: ServiceToWorker) -> Result<(), String> {
         use crate::daemon::session_target::{SessionCapability, SessionTargetSelectionError};
-        if self.session_targeting_enabled.load(Ordering::Acquire)
-            && let ServiceToWorker::ComputerActionCancel(cancel) = &msg
-        {
+        if let ServiceToWorker::ComputerActionCancel(cancel) = &msg {
             let generation = cancel.cancel.execution_generation.clone();
             return self.send_to_action_worker(&generation, msg).await;
         }
@@ -3737,7 +3766,7 @@ impl WorkerManager {
         }
     }
 
-    /// Deliver a stop request only to the resident worker that received the
+    /// Deliver a stop request only to the worker instance that received the
     /// action and still runs it, never to a replacement.
     async fn send_to_action_worker(
         &self,
@@ -3747,16 +3776,17 @@ impl WorkerManager {
         let inner = self.inner.lock().await;
         let finished = || "the Computer Action has finished or its worker was replaced".to_string();
         let (key, incarnation) = self
-            .resident_requests
-            .dispatched_action_worker(generation)
+            .reply_routes
+            .action_worker(generation)
             .ok_or_else(finished)?;
-        let worker = inner
-            .resident_workers
-            .get(&key)
-            .filter(|worker| worker.incarnation == incarnation)
-            .ok_or_else(finished)?;
-        self.deliver_to_resident(&key, worker, msg)
-            .map_err(|()| format!("failed to send to resident worker {key:?}"))
+        let worker = match key.as_ref() {
+            Some(key) => inner.resident_workers.get(key),
+            None => inner.active_worker.as_ref(),
+        }
+        .filter(|worker| worker.incarnation == incarnation)
+        .ok_or_else(finished)?;
+        self.send_bound(key.as_ref(), worker, msg)
+            .map_err(|()| "failed to send to the original action worker".to_owned())
     }
 
     /// Route capture and human-input traffic through the currently active
@@ -4050,8 +4080,9 @@ impl WorkerManager {
             failed |= !acknowledged;
         }
         if failed {
-            self.shutdown_all().await;
-            self.settle_unannounced_end(None);
+            for retired in self.shutdown_all().await {
+                self.settle_unannounced_end(retired);
+            }
             return Err("Local Computer Use policy was saved, but a worker did not acknowledge it. Workers were retired; restart the host before retrying.".into());
         }
         Ok(())
@@ -4397,12 +4428,17 @@ impl WorkerManager {
         });
     }
 
-    pub async fn shutdown_all(&self) {
+    pub async fn shutdown_all(&self) -> Vec<RetiredWorker> {
+        let mut retired = Vec::new();
         let mut inner = self.inner.lock().await;
         if let Some(mut worker) = inner.active_worker.take() {
             info!("Shutting down worker: {}", worker.pipe_name);
             let _ = worker.ipc_tx.send(ServiceToWorker::Shutdown);
             self.retire_worker(&mut worker);
+            retired.push(RetiredWorker {
+                worker_key: None,
+                incarnation: worker.incarnation,
+            });
             if let Some(mut proc) = worker.process_handle.take() {
                 match tokio::time::timeout(Duration::from_secs(3), proc.wait()).await {
                     Ok(()) => info!("Worker exited gracefully"),
@@ -4432,7 +4468,12 @@ impl WorkerManager {
                     }
                 }
             }
+            retired.push(RetiredWorker {
+                worker_key: Some(key),
+                incarnation: worker.incarnation,
+            });
         }
+        retired
     }
 
     async fn launch_worker_process(

@@ -75,7 +75,7 @@ pub async fn update_exclusive_after_control_change(
     }
 }
 
-/// Emit an error response back to the browser via `outbound_tx`. The
+/// Emit an error response to the requesting browser. The
 /// browser's pending request matches on `request_id` + `signaling_type`.
 /// Build / serialise failures are non-fatal — log and drop.
 pub(super) fn emit_error_response(
@@ -94,16 +94,7 @@ pub(super) fn emit_error_response(
         code,
         message,
     ) {
-        Ok(error_model) => match serde_json::to_string(&error_model) {
-            Ok(text) => {
-                let _ = ctx.outbound_tx.send(text);
-            }
-            Err(e) => log::warn!(
-                "[router] failed to serialise {:?} error response: {e} (request_id={})",
-                model.signaling_type,
-                model.request_id,
-            ),
-        },
+        Ok(error_model) => ctx.reply(&error_model),
         Err(e) => log::warn!(
             "[router] failed to build {:?} error response: {e} (request_id={})",
             model.signaling_type,
@@ -128,15 +119,7 @@ pub(super) fn emit_standard_error_response(
         code,
         message,
     ) {
-        Ok(error_model) => match serde_json::to_string(&error_model) {
-            Ok(text) => {
-                let _ = ctx.outbound_tx.send(text);
-            }
-            Err(error) => log::warn!(
-                "[router] failed to serialise protocol Error: {error} (request_id={})",
-                model.request_id,
-            ),
-        },
+        Ok(error_model) => ctx.reply(&error_model),
         Err(error) => log::warn!(
             "[router] failed to build protocol Error: {error} (request_id={})",
             model.request_id,
@@ -175,16 +158,7 @@ pub(super) fn emit_applied_response(
         model.from_connection_id.clone(),
         Some(&payload),
     ) {
-        Ok(reply) => match serde_json::to_string(&reply) {
-            Ok(text) => {
-                let _ = ctx.outbound_tx.send(text);
-            }
-            Err(e) => log::warn!(
-                "[router] failed to serialise idempotent ChangeDisplaySettings reply: {e} \
-                 (request_id={})",
-                model.request_id,
-            ),
-        },
+        Ok(reply) => ctx.reply(&reply),
         Err(e) => log::warn!(
             "[router] failed to build idempotent ChangeDisplaySettings reply: {e} \
              (request_id={})",
@@ -771,13 +745,12 @@ fn send_settings_applied(
         Some(payload),
     )
     .map_err(DeskError::from)?;
-    let text = serde_json::to_string(&reply).map_err(DeskError::from)?;
-    let _ = ctx.outbound_tx.send(text);
+    ctx.reply(&reply);
     Ok(())
 }
 
 fn send_audio_state_snapshot(
-    outbound: &broadcast::Sender<String>,
+    outbound: &crate::daemon::upstreams::Upstreams,
     connection_id: &str,
     payload: &SystemAudioCaptureStateData,
 ) {
@@ -787,7 +760,7 @@ fn send_audio_state_snapshot(
         Some(payload),
     ) && let Ok(text) = serde_json::to_string(&model)
     {
-        let _ = outbound.send(text);
+        outbound.to_browser(connection_id, text);
     }
 }
 
@@ -1053,7 +1026,7 @@ pub(super) fn spawn_initial_audio_authorization(ctx: &RouterContext, connection_
     let worker_mgr = ctx.worker_mgr.clone();
     let policy = ctx.policy.clone();
     let hub = Arc::clone(&ctx.host_control_hub);
-    let outbound = ctx.outbound_tx.clone();
+    let outbound = ctx.upstreams.clone();
     tokio::spawn(async move {
         let Some(pc) = registry.get(&connection_id).await else {
             return;
@@ -1907,7 +1880,7 @@ pub(super) async fn handle_apply_remote_session_settings_inbound(
 
             if audio_changed {
                 send_audio_state_snapshot(
-                    &ctx.outbound_tx,
+                    &ctx.upstreams,
                     connection_id,
                     &SystemAudioCaptureStateData {
                         connection_epoch: request.connection_epoch.clone(),

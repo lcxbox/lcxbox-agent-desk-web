@@ -16,7 +16,7 @@ fn background_input() -> desk_agent_protocol::ExecInput {
 /// authorization, allowing one command of each kind.
 async fn background_ctx() -> (
     RouterContext,
-    broadcast::Receiver<String>,
+    TestUpstream,
     tokio::sync::mpsc::UnboundedReceiver<ServiceToWorker>,
 ) {
     let (mut ctx, rx, ipc_rx) = make_ctx_with_attached_supervisor().await;
@@ -250,11 +250,10 @@ async fn private_reply(
 }
 
 /// A read of a running background command asks its worker for the tail and
-/// answers on the asking connection only; the broadcast to every upstream
-/// carries nothing.
+/// returns the answer only on the requesting central connection.
 #[tokio::test]
 async fn an_output_read_answers_only_the_asking_connection() {
-    let (mut ctx, mut broadcast_rx, mut ipc_rx) = background_ctx().await;
+    let (mut ctx, mut other_rx, mut ipc_rx) = background_ctx().await;
     let (connection_tx, mut connection_rx) = tokio::sync::mpsc::unbounded_channel();
     ctx.connection_tx = Some(connection_tx);
     dispatch(&ctx, "bg-1", &background_input()).await;
@@ -293,7 +292,7 @@ async fn an_output_read_answers_only_the_asking_connection() {
     assert_eq!(reply.output_tail, Some(tail));
     assert!(reply.result_json.is_none());
     assert!(
-        broadcast_rx.try_recv().is_err(),
+        other_rx.try_recv().is_err(),
         "the output reached the other upstreams"
     );
 }
@@ -302,7 +301,7 @@ async fn an_output_read_answers_only_the_asking_connection() {
 /// alone: no worker is asked and the stored result is not attached.
 #[tokio::test]
 async fn an_output_read_after_the_slot_is_released_carries_state_only() {
-    let (mut ctx, mut broadcast_rx, mut ipc_rx) = background_ctx().await;
+    let (mut ctx, mut other_rx, mut ipc_rx) = background_ctx().await;
     let (connection_tx, mut connection_rx) = tokio::sync::mpsc::unbounded_channel();
     ctx.connection_tx = Some(connection_tx);
     ctx.exec_ledger
@@ -325,5 +324,109 @@ async fn an_output_read_after_the_slot_is_released_carries_state_only() {
     assert!(reply.output_tail.is_none());
     assert!(reply.result_json.is_none());
     assert!(ipc_rx.try_recv().is_err(), "a worker was asked");
-    assert!(broadcast_rx.try_recv().is_err());
+    assert!(other_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn pending_browser_output_reads_follow_reconnect_and_stop_after_removal() {
+    use crate::daemon::exec_capacity::ExecBinding;
+    use crate::daemon::exec_pty_carrier::ExecPtyCarrierRegistry;
+    use crate::daemon::signaling_proxy::{WorkerOutputState, handle_worker_message};
+    use crate::daemon::worker_manager::WorkerMessage;
+    use desk_ipc_protocol::message::{ExecOutputReadPayload, WorkerToService};
+
+    for removed in [false, true] {
+        let (mut ctx, mut local) = make_ctx_with_rx().await;
+        let mut manager = TestUpstream::new(&ctx.upstreams, "manager");
+        let (socket, mut old_rx) = tokio::sync::mpsc::unbounded_channel();
+        let original = ctx
+            .upstreams
+            .register("remote".into(), false, socket.clone());
+        ctx.connection_tx = Some(socket);
+        assert!(ctx.upstreams.claim("browser", "remote"));
+
+        let (worker, mut ipc) = tokio::sync::mpsc::unbounded_channel();
+        let incarnation = ctx.worker_mgr.install_active_for_test(worker).await;
+        let target = ctx
+            .worker_mgr
+            .exec_worker_target_for_connection(Some("browser"))
+            .await
+            .unwrap();
+        ctx.exec_capacity
+            .try_admit("gen", ExecRunMode::Foreground, 1, Duration::from_secs(60))
+            .unwrap();
+        ctx.exec_capacity
+            .bind(
+                "gen",
+                ExecBinding {
+                    target,
+                    owner_connection_id: Some("browser".into()),
+                    daemon_pty: false,
+                },
+            )
+            .unwrap();
+        ctx.exec_ledger
+            .reserve("task", "gen", "fp", None)
+            .await
+            .unwrap();
+        ctx.exec_ledger.mark_running("gen", None).await.unwrap();
+
+        let mut read = read_output_model("gen");
+        read.from_connection_id = Some("browser".into());
+        handle_exec_control_inbound(&ctx, &read).await.unwrap();
+        let ServiceToWorker::ReadExecOutput(request) =
+            tokio::time::timeout(Duration::from_secs(10), ipc.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("expected a read on the bound worker");
+        };
+        assert_eq!(request.execution_generation, "gen");
+        if removed {
+            assert!(ctx.upstreams.end("browser", "remote"));
+            assert!(!ctx.upstreams.claim("browser", "manager"));
+        }
+        drop(original);
+        let mut current = TestUpstream::new(&ctx.upstreams, "remote");
+        ctx.connection_tx = None;
+        let tail = ExecOutputTail {
+            stdout: "browser-only-tail".into(),
+            stdout_total_bytes: 17,
+            ..Default::default()
+        };
+        handle_worker_message(
+            &ctx,
+            &ExecPtyCarrierRegistry::new(),
+            &mut WorkerOutputState::default(),
+            WorkerMessage {
+                incarnation,
+                worker_key: None,
+                message: WorkerToService::ExecOutputRead(ExecOutputReadPayload {
+                    request_id: request.request_id,
+                    execution_generation: request.execution_generation,
+                    tail: Some(tail.clone()),
+                }),
+            },
+        )
+        .await;
+
+        // The spawned reader retained the original sender. Its closure proves
+        // the task finished sending, including when every recipient must be empty.
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), old_rx.recv())
+                .await
+                .unwrap(),
+            None
+        );
+        if !removed {
+            let response = private_reply(&mut current).await;
+            assert_eq!(response.state, ExecState::Running);
+            assert_eq!(response.output_tail, Some(tail));
+            assert!(response.result_json.is_none());
+        }
+        for socket in [&mut current, &mut manager, &mut local] {
+            assert!(socket.try_recv().is_err());
+        }
+    }
 }

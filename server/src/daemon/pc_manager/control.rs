@@ -19,7 +19,7 @@ use super::*;
 /// payloads the user has authorised.
 pub async fn handle_require_control(
     registry: &PcRegistry,
-    outbound: &OutboundSink,
+    outbound: &Upstreams,
     policy: &Arc<crate::model::policy_access::PolicyAccess>,
     host_control_hub: &Arc<HostControlHub>,
     model: &SignalingModel,
@@ -188,7 +188,7 @@ pub async fn handle_require_control(
 /// or media pipeline.
 pub async fn handle_release_control(
     registry: &PcRegistry,
-    outbound: &OutboundSink,
+    outbound: &Upstreams,
     model: &SignalingModel,
 ) -> Result<ControlOutcome, DeskError> {
     let from_connection_id = model.check_and_get_from_connection_id()?;

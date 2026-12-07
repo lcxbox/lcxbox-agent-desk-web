@@ -39,8 +39,8 @@ fn admitted(
         |connection| connection == "owned",
         false,
         capacity,
+        &Default::default(),
         requests,
-        &ReplyRoutes::default(),
     )
 }
 
@@ -98,26 +98,41 @@ fn spawn_failed(generation: &str) -> WorkerToService {
 #[test]
 fn central_execution_output_comes_only_from_its_dispatched_worker() {
     let capacity = ExecCapacity::new();
-    let requests = ResidentRequestRoutes::default();
-    bound(&capacity, "g1", &key("a"), None, false);
-    assert!(admitted(&heartbeat("g1"), &key("a"), &capacity, &requests));
-    assert!(!admitted(&heartbeat("g1"), &key("b"), &capacity, &requests));
-    assert!(!resident_output_admitted(
+    let pending = super::super::EdgeExecPending::default();
+    let (connection, _rx) = tokio::sync::mpsc::unbounded_channel();
+    pending.lock().unwrap().insert(
+        "g1".into(),
+        super::super::EdgeExecRoute {
+            connection,
+            worker: Some(crate::daemon::worker_manager::RetiredWorker {
+                worker_key: Some(key("a")),
+                incarnation: incarnation(),
+            }),
+        },
+    );
+    let from = |message: &WorkerToService, key: &WorkerKey, incarnation| {
+        resident_output_admitted(
+            message,
+            key,
+            incarnation,
+            |_| true,
+            false,
+            &capacity,
+            &pending,
+            &Default::default(),
+        )
+    };
+    // The foreground capacity entry may already have expired. A spawn report
+    // and later beats still belong to the worker, until its final result.
+    assert!(from(&spawn_failed("g1"), &key("a"), incarnation()));
+    assert!(from(&heartbeat("g1"), &key("a"), incarnation()));
+    assert!(!from(&heartbeat("g1"), &key("b"), incarnation()));
+    assert!(!from(
         &heartbeat("g1"),
         &key("a"),
-        WorkerIncarnation::for_test(INCARNATION + 1),
-        |_| true,
-        false,
-        &capacity,
-        &requests,
-        &ReplyRoutes::default(),
+        WorkerIncarnation::for_test(INCARNATION + 1)
     ));
-    assert!(!admitted(
-        &heartbeat("unbound"),
-        &key("a"),
-        &capacity,
-        &requests
-    ));
+    assert!(!from(&heartbeat("unbound"), &key("a"), incarnation()));
 }
 
 /// An output read is answered only by the worker running that execution:
@@ -137,21 +152,6 @@ fn an_output_read_comes_only_from_the_dispatched_worker() {
     assert!(admitted(&read("g1"), &key("a"), &capacity, &requests));
     assert!(!admitted(&read("g1"), &key("b"), &capacity, &requests));
     assert!(!admitted(&read("unbound"), &key("a"), &capacity, &requests));
-}
-
-#[test]
-fn a_failed_spawn_still_admits_the_result_that_follows() {
-    let capacity = ExecCapacity::new();
-    let requests = ResidentRequestRoutes::default();
-    bound(&capacity, "g1", &key("a"), None, false);
-    assert!(admitted(
-        &spawn_failed("g1"),
-        &key("a"),
-        &capacity,
-        &requests
-    ));
-    // Admission does not consume the binding; the result after it still passes.
-    assert!(admitted(&heartbeat("g1"), &key("a"), &capacity, &requests));
 }
 
 #[test]
@@ -176,8 +176,8 @@ fn root_pty_and_browser_owned_executions_take_no_connection_less_worker_output()
 
 #[test]
 fn connection_less_replies_need_the_recorded_route_and_type() {
-    let capacity = ExecCapacity::new();
-    let requests = ResidentRequestRoutes::default();
+    let routes = ReplyRoutes::default();
+    let (connection, _rx) = tokio::sync::mpsc::unbounded_channel();
     let listed = |request_id: &str| {
         WorkerToService::TerminalCommandsListed(TerminalCommandsListedPayload {
             request_id: request_id.into(),
@@ -197,36 +197,43 @@ fn connection_less_replies_need_the_recorded_route_and_type() {
             error_message: None,
         })
     };
-    let record = |request_id: &str| {
-        crate::daemon::worker_manager::resident_request_routes::record_for_test(
-            &requests,
-            request_id,
-            key("a"),
-            incarnation(),
-            crate::daemon::worker_manager::resident_request_routes::ExpectedReply::single_for_test(
+    let record = |id: &str| {
+        let id = routes
+            .register(
+                id,
+                &connection,
                 SignalingType::TerminalCommandsListed,
-            ),
-        )
+                "lost".into(),
+            )
+            .unwrap();
+        routes.bind_worker(&id, Some(&key("a")), incarnation());
+        id
     };
-    assert!(!admitted(&listed("t1"), &key("a"), &capacity, &requests));
-    record("t1");
-    assert!(!admitted(&listed("t1"), &key("b"), &capacity, &requests));
-    assert!(admitted(&listed("t1"), &key("a"), &capacity, &requests));
-    // Answered once.
-    assert!(!admitted(&listed("t1"), &key("a"), &capacity, &requests));
-
-    record("t2");
+    let admitted = |message: &WorkerToService, key: &WorkerKey| {
+        requester_reply(message).is_some_and(|(id, kind, error)| {
+            routes.is_bound_to(id, Some(key), incarnation(), kind, error)
+        })
+    };
+    assert!(!admitted(&listed("t1"), &key("a")));
+    let id = record("t1");
+    assert!(!admitted(&listed(&id), &key("b")));
+    assert!(admitted(&listed(&id), &key("a")));
+    assert_eq!(
+        routes
+            .for_reply(&id, SignalingType::TerminalCommandsListed, false)
+            .unwrap()
+            .request_id,
+        "t1"
+    );
+    assert!(!admitted(&listed(&id), &key("a")));
+    let id = record("t2");
     assert!(!admitted(
-        &error("t2", SignalingType::FileRecoveryManaged),
-        &key("a"),
-        &capacity,
-        &requests
+        &error(&id, SignalingType::FileRecoveryManaged),
+        &key("a")
     ));
     assert!(admitted(
-        &error("t2", SignalingType::TerminalCommandsListed),
-        &key("a"),
-        &capacity,
-        &requests
+        &error(&id, SignalingType::TerminalCommandsListed),
+        &key("a")
     ));
 }
 
@@ -264,48 +271,30 @@ fn connection_output_and_worker_requests_keep_their_own_checks() {
     assert!(admitted(&quota, &key("a"), &capacity, &requests));
 }
 
-fn route(
-    requests: &ResidentRequestRoutes,
-    request_id: &str,
-    terminal: SignalingType,
-    interim: Option<SignalingType>,
-) {
-    crate::daemon::worker_manager::resident_request_routes::record_for_test(
-        requests,
-        request_id,
-        key("a"),
-        incarnation(),
-        crate::daemon::worker_manager::resident_request_routes::ExpectedReply { terminal, interim },
-    );
-}
-
 /// A central read or recovery is answered under its dispatch id, only by the
 /// worker instance the dispatch was handed to, for as long as it is pending.
 #[test]
 fn a_central_read_answer_needs_its_route_and_worker() {
     use desk_ipc_protocol::message::{RemoteReadCompletedPayload, RemoteReadResult};
-    let capacity = ExecCapacity::new();
-    let requests = ResidentRequestRoutes::default();
     let reply_routes = ReplyRoutes::default();
     let (connection, _connection_rx) = tokio::sync::mpsc::unbounded_channel();
     let dispatch = reply_routes
-        .register("central-read", &connection, "lost".into())
+        .register(
+            "central-read",
+            &connection,
+            SignalingType::RemoteToolOutputUpdated,
+            "lost".into(),
+        )
         .unwrap();
     let answer = WorkerToService::RemoteReadCompleted(RemoteReadCompletedPayload {
         request_id: dispatch.clone(),
         result: RemoteReadResult::Output(b"{}".to_vec()),
     });
     let from = |key: &WorkerKey, incarnation: WorkerIncarnation| {
-        resident_output_admitted(
-            &answer,
-            key,
-            incarnation,
-            |_| false,
-            false,
-            &capacity,
-            &requests,
-            &reply_routes,
-        )
+        let (id, kind, error) = requester_reply(&answer).unwrap();
+        reply_routes
+            .from_worker(id, kind, error, Some(key), incarnation)
+            .is_some()
     };
     // Not yet handed to a worker.
     assert!(!from(&key("a"), incarnation()));
@@ -317,7 +306,6 @@ fn a_central_read_answer_needs_its_route_and_worker() {
     assert!(!from(&key("b"), incarnation()));
     assert!(from(&key("a"), incarnation()));
     // Answered: the route is gone and a repeat is refused.
-    reply_routes.take(&dispatch);
     assert!(!from(&key("a"), incarnation()));
 }
 
@@ -331,8 +319,13 @@ fn a_central_action_reports_start_and_completion_and_a_stop_its_state() {
         ComputerActionCompletedPayload, ComputerActionStartedPayload,
         ComputerActionStateReportedPayload,
     };
-    let capacity = ExecCapacity::new();
-    let requests = ResidentRequestRoutes::default();
+    let routes = ReplyRoutes::default();
+    let (connection, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let admitted = |message: &WorkerToService, key: &WorkerKey| {
+        requester_reply(message).is_some_and(|(id, kind, error)| {
+            routes.is_bound_to(id, Some(key), incarnation(), kind, error)
+        })
+    };
     let started = WorkerToService::ComputerActionStarted(ComputerActionStartedPayload {
         request_id: "gen-1".into(),
         connection_id: None,
@@ -358,9 +351,21 @@ fn a_central_action_reports_start_and_completion_and_a_stop_its_state() {
             output: None,
         },
     });
+    assert!(!admitted(&started, &key("a")));
+    assert!(routes.occupy("gen-1", &connection, "lost".into()));
+    routes.bind_worker("gen-1", Some(&key("a")), incarnation());
+    let stop = routes
+        .register(
+            "stop-1",
+            &connection,
+            SignalingType::ComputerActionStateReported,
+            "lost".into(),
+        )
+        .unwrap();
+    routes.bind_worker(&stop, Some(&key("a")), incarnation());
     let stopped =
         WorkerToService::ComputerActionStateReported(ComputerActionStateReportedPayload {
-            request_id: "stop-1".into(),
+            request_id: stop.clone(),
             connection_id: None,
             state: ComputerActionStateReport {
                 work_id: "w".into(),
@@ -370,26 +375,26 @@ fn a_central_action_reports_start_and_completion_and_a_stop_its_state() {
                 result: None,
             },
         });
-    for unrouted in [&started, &completed, &stopped] {
-        assert!(!admitted(unrouted, &key("a"), &capacity, &requests));
-    }
-    route(
-        &requests,
-        "gen-1",
-        SignalingType::ComputerActionCompleted,
-        Some(SignalingType::ComputerActionStarted),
+    assert!(!admitted(&started, &key("b")));
+    assert!(admitted(&started, &key("a")));
+    assert!(
+        routes
+            .for_reply("gen-1", SignalingType::ComputerActionStarted, false)
+            .is_some()
     );
-    route(
-        &requests,
-        "stop-1",
-        SignalingType::ComputerActionStateReported,
-        None,
+    assert!(
+        routes
+            .for_reply("gen-1", SignalingType::ComputerActionStarted, true)
+            .is_none()
     );
-    assert!(!admitted(&started, &key("b"), &capacity, &requests));
-    assert!(admitted(&started, &key("a"), &capacity, &requests));
-    assert!(admitted(&stopped, &key("a"), &capacity, &requests));
-    assert!(admitted(&completed, &key("a"), &capacity, &requests));
-    assert!(!admitted(&completed, &key("a"), &capacity, &requests));
+    assert!(admitted(&stopped, &key("a")));
+    assert!(admitted(&completed, &key("a")));
+    assert!(
+        routes
+            .for_reply("gen-1", SignalingType::ComputerActionCompleted, false)
+            .is_some()
+    );
+    assert!(!admitted(&completed, &key("a")));
 }
 
 fn attach_result() -> WorkerToService {
@@ -415,8 +420,8 @@ fn from_worker(message: &WorkerToService, is_virtual_display_worker: bool) -> bo
         |_| false,
         is_virtual_display_worker,
         &ExecCapacity::new(),
+        &Default::default(),
         &ResidentRequestRoutes::default(),
-        &ReplyRoutes::default(),
     )
 }
 

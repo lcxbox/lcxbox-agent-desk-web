@@ -7,9 +7,23 @@ use desk_agent_protocol::exec::{ExecRequestId, ExecResultPayload};
 use desk_ipc_protocol::message::{DesktopTarget, ServiceToWorker, SessionKey, WorkerKey};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::broadcast;
+use tokio::sync::mpsc;
 
 const SLOT_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn pending_route(ctx: &RouterContext, generation: &str, binding: &ExecBinding) {
+    let worker = (!binding.daemon_pty).then(|| RetiredWorker {
+        worker_key: binding.target.worker_key.clone(),
+        incarnation: binding.target.source_incarnation,
+    });
+    ctx.edge_exec_pending.lock().unwrap().insert(
+        generation.into(),
+        super::super::EdgeExecRoute {
+            connection: ctx.connection_tx.clone().unwrap(),
+            worker,
+        },
+    );
+}
 
 fn worker_key(session: &str) -> WorkerKey {
     WorkerKey {
@@ -55,7 +69,7 @@ async fn running_execution(
             )
             .unwrap()
     );
-    ctx.exec_capacity.bind(generation, binding).unwrap();
+    ctx.exec_capacity.bind(generation, binding.clone()).unwrap();
     ctx.exec_ledger
         .reserve(&format!("task-{generation}"), generation, "fp", None)
         .await
@@ -67,10 +81,7 @@ async fn running_execution(
             .unwrap()
     );
     if central {
-        ctx.edge_exec_pending
-            .lock()
-            .unwrap()
-            .insert(generation.to_string());
+        pending_route(ctx, generation, &binding);
     }
 }
 
@@ -90,7 +101,7 @@ async fn next_retired(rx: &mut RetiredWorkerReceiver) -> RetiredWorker {
         .expect("the manager keeps the sender")
 }
 
-fn frames(rx: &mut broadcast::Receiver<String>) -> Vec<SignalingModel> {
+fn frames(rx: &mut mpsc::UnboundedReceiver<String>) -> Vec<SignalingModel> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .map(|text| serde_json::from_str(&text).unwrap())
         .collect()
@@ -99,6 +110,40 @@ fn frames(rx: &mut broadcast::Receiver<String>) -> Vec<SignalingModel> {
 fn edge_result(frame: &SignalingModel) -> EdgeExecResultPayload {
     assert_eq!(frame.signaling_type, SignalingType::EdgeExecutionCompleted);
     frame.get_data::<EdgeExecResultPayload>().unwrap()
+}
+
+async fn query_from_connection(
+    ctx: &RouterContext,
+    generation: &str,
+    rx: &mut mpsc::UnboundedReceiver<String>,
+) -> desk_agent_protocol::exec_lifecycle::ExecStateReplyPayload {
+    use desk_agent_protocol::exec_lifecycle::{ExecControlAction, ExecControlPayload};
+    ctx.host_control_hub
+        .remote_access_gate()
+        .initialize_from_store(crate::daemon::remote_access::RemoteAccessState::unlocked(1));
+    let frame = SignalingModel::new(
+        "query",
+        SignalingType::ControlExecution,
+        None,
+        None,
+        Some(
+            serde_json::to_value(ExecControlPayload {
+                execution_generation: generation.into(),
+                action: ExecControlAction::QueryState,
+            })
+            .unwrap(),
+        ),
+        None,
+    );
+    signaling_router::route(&frame, ctx).await.unwrap();
+    let response = frames(rx);
+    assert_eq!(response.len(), 1);
+    assert_eq!(response[0].request_id, "query");
+    assert_eq!(
+        response[0].signaling_type,
+        SignalingType::ExecutionStateReported
+    );
+    response[0].get_data().unwrap()
 }
 
 fn worker_result(generation: &str, connection_id: Option<&str>) -> ExecResultIpcPayload {
@@ -132,12 +177,94 @@ fn worker_result(generation: &str, connection_id: Option<&str>) -> ExecResultIpc
     }
 }
 
+#[tokio::test]
+async fn anonymous_worker_output_belongs_to_its_command_and_origin() {
+    use super::super::{WorkerOutputState, handle_worker_message};
+    use crate::daemon::worker_manager::WorkerMessage;
+    use desk_ipc_protocol::message::{
+        ExecHeartbeatPayload, ExecSpawnReport, ExecSpawnReportPayload, WorkerToService,
+    };
+
+    let (ctx, mut outbound) = super::super::tests::make_router_ctx().await;
+    assert!(ctx.upstreams.claim("browser", "test-center"));
+    let (tx, _ipc) = mpsc::unbounded_channel();
+    let old = ctx.worker_mgr.install_active_for_test(tx.clone()).await;
+    running_execution(&ctx, "old", central_binding(None, old), true).await;
+    let current = ctx.worker_mgr.install_active_for_test(tx).await;
+    let binding = central_binding(None, current);
+    let mut root = binding.clone();
+    root.daemon_pty = true;
+    running_execution(&ctx, "root", root, true).await;
+    running_execution(&ctx, "central", binding, true).await;
+    let carriers = ExecPtyCarrierRegistry::new();
+    let mut state = WorkerOutputState::default();
+    for (generation, browser) in [("old", None), ("root", None), ("central", Some("browser"))] {
+        for message in [
+            WorkerToService::ExecSpawnReport(ExecSpawnReportPayload {
+                request_id: generation.into(),
+                connection_id: browser.map(str::to_owned),
+                report: ExecSpawnReport::Failed {
+                    reason: "wrong origin".into(),
+                },
+            }),
+            WorkerToService::ExecHeartbeat(ExecHeartbeatPayload {
+                request_id: generation.into(),
+                connection_id: browser.map(str::to_owned),
+                running_ms: 1,
+            }),
+            WorkerToService::ExecutionCompleted(worker_result(generation, browser)),
+        ] {
+            handle_worker_message(
+                &ctx,
+                &carriers,
+                &mut state,
+                WorkerMessage {
+                    incarnation: current,
+                    worker_key: None,
+                    message,
+                },
+            )
+            .await;
+        }
+        assert!(frames(&mut outbound).is_empty(), "{generation}");
+        assert!(
+            ctx.edge_exec_pending
+                .lock()
+                .unwrap()
+                .contains_key(generation)
+        );
+        assert_eq!(
+            ledger_state(&ctx, generation).await,
+            State::Running.as_str()
+        );
+        assert!(ctx.exec_capacity.binding(generation).is_some());
+    }
+    handle_worker_message(
+        &ctx,
+        &carriers,
+        &mut state,
+        WorkerMessage {
+            incarnation: current,
+            worker_key: None,
+            message: WorkerToService::ExecutionCompleted(worker_result("central", None)),
+        },
+    )
+    .await;
+    let answers = frames(&mut outbound);
+    assert_eq!(answers.len(), 1);
+    assert_eq!(edge_result(&answers[0]).request_id, "central");
+    assert_eq!(
+        ledger_state(&ctx, "central").await,
+        State::Terminal.as_str()
+    );
+}
+
 /// A resident worker that fails is removed through the real recovery path,
 /// and only the central executions of that worker instance settle: once, as
 /// an unknown outcome, with their slots kept until their deadlines.
 #[tokio::test]
 async fn a_failed_resident_worker_settles_only_its_own_central_executions() {
-    let (ctx, _) = super::super::tests::make_router_ctx().await;
+    let (ctx, mut outbound) = super::super::tests::make_router_ctx().await;
     let mut retired_rx = ctx.worker_mgr.take_retired_worker_receiver().unwrap();
     let carriers = ExecPtyCarrierRegistry::new();
     let failed = worker_key("session-1");
@@ -182,7 +309,6 @@ async fn a_failed_resident_worker_settles_only_its_own_central_executions() {
         true,
     )
     .await;
-    let mut outbound = ctx.outbound_tx.subscribe();
 
     ctx.worker_mgr.handle_worker_transport_failure(
         Some(failed.clone()),
@@ -232,9 +358,9 @@ async fn a_failed_resident_worker_settles_only_its_own_central_executions() {
     }
     {
         let pending = ctx.edge_exec_pending.lock().unwrap();
-        assert!(!pending.contains("lost"));
+        assert!(!pending.contains_key("lost"));
         for central in ["root-pty", "other-worker", "other-incarnation", "legacy"] {
-            assert!(pending.contains(central), "{central}");
+            assert!(pending.contains_key(central), "{central}");
         }
     }
     assert_eq!(ctx.exec_capacity.binding("lost"), None);
@@ -254,12 +380,11 @@ async fn a_failed_resident_worker_settles_only_its_own_central_executions() {
 /// identified by its incarnation alone.
 #[tokio::test]
 async fn a_retired_anonymous_worker_settles_its_central_executions() {
-    let (ctx, _) = super::super::tests::make_router_ctx().await;
+    let (ctx, mut outbound) = super::super::tests::make_router_ctx().await;
     let carriers = ExecPtyCarrierRegistry::new();
     let (tx, _worker_rx) = tokio::sync::mpsc::unbounded_channel();
     let incarnation = ctx.worker_mgr.install_active_for_test(tx).await;
     running_execution(&ctx, "lost", central_binding(None, incarnation), true).await;
-    let mut outbound = ctx.outbound_tx.subscribe();
 
     settle_retired_worker(
         &ctx,
@@ -287,12 +412,11 @@ async fn a_retired_anonymous_worker_settles_its_central_executions() {
 /// departed-worker settlement to answer.
 #[tokio::test]
 async fn a_real_result_first_leaves_nothing_to_settle() {
-    let (ctx, _) = super::super::tests::make_router_ctx().await;
+    let (ctx, mut outbound) = super::super::tests::make_router_ctx().await;
     let carriers = ExecPtyCarrierRegistry::new();
     let key = worker_key("session-1");
     let incarnation = WorkerIncarnation::for_test(3);
     running_execution(&ctx, "gen", central_binding(Some(&key), incarnation), true).await;
-    let mut outbound = ctx.outbound_tx.subscribe();
 
     relay_execution_completed(&ctx, worker_result("gen", None)).await;
     settle_retired_worker(
@@ -325,12 +449,11 @@ async fn a_real_result_first_leaves_nothing_to_settle() {
 /// result is dropped: no second answer, and the recorded outcome stands.
 #[tokio::test]
 async fn a_settled_execution_drops_a_late_central_result() {
-    let (ctx, _) = super::super::tests::make_router_ctx().await;
+    let (ctx, mut outbound) = super::super::tests::make_router_ctx().await;
     let carriers = ExecPtyCarrierRegistry::new();
     let key = worker_key("session-1");
     let incarnation = WorkerIncarnation::for_test(3);
     running_execution(&ctx, "gen", central_binding(Some(&key), incarnation), true).await;
-    let mut outbound = ctx.outbound_tx.subscribe();
 
     settle_retired_worker(
         &ctx,
@@ -365,11 +488,11 @@ async fn a_settled_execution_drops_a_late_central_result() {
 /// connection as `ExecutionCompleted`.
 #[tokio::test]
 async fn a_browser_result_still_reaches_its_connection() {
-    let (ctx, _) = super::super::tests::make_router_ctx().await;
+    let (ctx, mut outbound) = super::super::tests::make_router_ctx().await;
+    assert!(ctx.upstreams.claim("browser", "test-center"));
     let mut binding = central_binding(None, WorkerIncarnation::for_test(3));
     binding.owner_connection_id = Some("browser".into());
     running_execution(&ctx, "gen", binding, false).await;
-    let mut outbound = ctx.outbound_tx.subscribe();
 
     relay_execution_completed(&ctx, worker_result("gen", Some("browser"))).await;
 
@@ -395,7 +518,7 @@ async fn queued_background(ctx: &RouterContext, generation: &str, binding: ExecB
             .try_admit(generation, BG, 1, SLOT_TIMEOUT)
             .unwrap()
     );
-    ctx.exec_capacity.bind(generation, binding).unwrap();
+    ctx.exec_capacity.bind(generation, binding.clone()).unwrap();
     ctx.exec_capacity.enqueue(generation, || Ok(())).unwrap();
     ctx.exec_ledger
         .reserve(&format!("task-{generation}"), generation, "fp", None)
@@ -405,10 +528,7 @@ async fn queued_background(ctx: &RouterContext, generation: &str, binding: ExecB
         .mark_running(generation, None)
         .await
         .unwrap();
-    ctx.edge_exec_pending
-        .lock()
-        .unwrap()
-        .insert(generation.to_string());
+    pending_route(ctx, generation, &binding);
 }
 
 /// Turning the command switch off cancels a queued background command on its
@@ -416,7 +536,7 @@ async fn queued_background(ctx: &RouterContext, generation: &str, binding: ExecB
 /// still relayed and only then frees the slot.
 #[tokio::test]
 async fn a_switch_off_cancels_queued_background_commands_and_keeps_their_results() {
-    let (ctx, _) = super::super::tests::make_router_ctx().await;
+    let (ctx, mut outbound) = super::super::tests::make_router_ctx().await;
     // A commit persists, so the settings need a file of their own.
     let dir = tempfile::tempdir().unwrap();
     {
@@ -462,7 +582,6 @@ async fn a_switch_off_cancels_queued_background_commands_and_keeps_their_results
         "the stopping command still counts"
     );
 
-    let mut outbound = ctx.outbound_tx.subscribe();
     relay_execution_completed(&ctx, worker_result("bg", None)).await;
     let sent = frames(&mut outbound);
     assert_eq!(sent.len(), 1);
@@ -481,7 +600,7 @@ async fn a_switch_off_cancels_queued_background_commands_and_keeps_their_results
 /// their slots back at once, so a new worker can take them.
 #[tokio::test]
 async fn a_retired_worker_releases_its_background_slots() {
-    let (ctx, _) = super::super::tests::make_router_ctx().await;
+    let (ctx, _outbound) = super::super::tests::make_router_ctx().await;
     let carriers = ExecPtyCarrierRegistry::new();
     let (tx, _worker_rx) = tokio::sync::mpsc::unbounded_channel();
     let incarnation = ctx.worker_mgr.install_active_for_test(tx).await;
@@ -516,4 +635,159 @@ async fn a_retired_worker_releases_its_background_slots() {
     ctx.exec_capacity
         .bind("next", central_binding(None, replacement))
         .unwrap();
+}
+
+#[tokio::test]
+async fn retirement_still_answers_once_after_foreground_capacity_was_reclaimed() {
+    let (mut ctx, mut sent) = super::super::tests::make_router_ctx().await;
+    let (audit_tx, mut audit_rx) = mpsc::unbounded_channel();
+    let _audit = ctx
+        .upstreams
+        .register("audit-manager".into(), true, audit_tx);
+    ctx.audit = Arc::new(crate::worker::agent::audit_sink::RemoteAuditSink::new(
+        Arc::clone(&ctx.upstreams),
+        Arc::new(crate::daemon::manager_link_gate::ManagerLinkGate::new(true)),
+    ));
+    let incarnation = WorkerIncarnation::for_test(4);
+    running_execution(&ctx, "expired", central_binding(None, incarnation), true).await;
+    ctx.exec_capacity.expire_foreground_for_test("expired");
+    ctx.exec_capacity
+        .try_admit(
+            "next",
+            desk_agent_protocol::exec::ExecRunMode::Foreground,
+            1,
+            SLOT_TIMEOUT,
+        )
+        .unwrap();
+    assert!(ctx.exec_capacity.binding("expired").is_none());
+    let retired = RetiredWorker {
+        worker_key: None,
+        incarnation,
+    };
+    let carriers = ExecPtyCarrierRegistry::new();
+    settle_retired_worker(&ctx, &carriers, retired.clone()).await;
+    settle_retired_worker(&ctx, &carriers, retired).await;
+    assert_eq!(
+        ledger_state(&ctx, "expired").await,
+        State::Indeterminate.as_str()
+    );
+    let replies = frames(&mut sent);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        edge_result(&replies[0]).disposition,
+        EdgeExecDisposition::outcome_lost_with_worker()
+    );
+    let audit = frames(&mut audit_rx);
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].signaling_type, SignalingType::ReportAiAuditEvent);
+    drop(sent);
+    let mut new_link = crate::daemon::upstreams::TestUpstream::new(&ctx.upstreams, "test-center");
+    ctx.connection_tx = Some(new_link.sender.clone());
+    let reply = query_from_connection(&ctx, "expired", &mut new_link).await;
+    assert_eq!(
+        reply.state,
+        desk_agent_protocol::exec_lifecycle::ExecState::Indeterminate
+    );
+}
+
+#[tokio::test]
+async fn a_reconnected_central_does_not_receive_the_old_commands_result() {
+    let (mut ctx, old) = super::super::tests::make_router_ctx().await;
+    running_execution(
+        &ctx,
+        "old",
+        central_binding(None, WorkerIncarnation::for_test(4)),
+        true,
+    )
+    .await;
+    drop(old);
+    let (tx, mut reconnected) = mpsc::unbounded_channel();
+    let _new_link = ctx
+        .upstreams
+        .register("test-center".into(), true, tx.clone());
+    ctx.connection_tx = Some(tx);
+    relay_execution_completed(&ctx, worker_result("old", None)).await;
+    assert_eq!(ledger_state(&ctx, "old").await, State::Terminal.as_str());
+    assert!(reconnected.try_recv().is_err());
+    let reply = query_from_connection(&ctx, "old", &mut reconnected).await;
+    assert_eq!(
+        reply.state,
+        desk_agent_protocol::exec_lifecycle::ExecState::Terminal
+    );
+    assert_eq!(
+        serde_json::from_str::<AgentOutcome>(reply.result_json.as_deref().unwrap()).unwrap(),
+        worker_result("old", None).result.outcome
+    );
+}
+
+#[tokio::test]
+async fn a_policy_failure_settles_the_removed_workers_even_if_a_replacement_is_already_running() {
+    let (ctx, mut connection) = super::super::tests::make_router_ctx().await;
+    let mut notices = ctx.worker_mgr.take_retired_worker_receiver().unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let old = ctx.worker_mgr.install_active_for_test(tx).await;
+    running_execution(&ctx, "original", central_binding(None, old), true).await;
+    let policy = ctx
+        .settings
+        .read()
+        .await
+        .computer_use
+        .local_policy(Default::default());
+    let publish = ctx
+        .worker_mgr
+        .publish_local_policy(policy, Duration::from_secs(5));
+    let install_during_publish = async {
+        let ServiceToWorker::UpdateComputerUseLocalPolicy(mut policy) = rx.recv().await.unwrap()
+        else {
+            panic!("expected policy");
+        };
+        let late_key = worker_key("appeared-during-policy-check");
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let late = ctx
+            .worker_mgr
+            .install_resident_for_test(late_key.clone(), tx)
+            .await;
+        running_execution(&ctx, "late", central_binding(Some(&late_key), late), true).await;
+        policy.revision += 1;
+        ctx.worker_mgr.note_local_policy_applied(policy);
+    };
+    let (result, ()) = tokio::join!(publish, install_during_publish);
+    assert!(result.is_err());
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let new = ctx.worker_mgr.install_active_for_test(tx).await;
+    running_execution(&ctx, "replacement", central_binding(None, new), true).await;
+    let carriers = ExecPtyCarrierRegistry::new();
+    for _ in 0..2 {
+        settle_retired_worker(&ctx, &carriers, notices.try_recv().unwrap()).await;
+    }
+    assert!(notices.try_recv().is_err());
+    let mut settled: Vec<_> = frames(&mut connection)
+        .into_iter()
+        .map(|frame| {
+            let result = edge_result(&frame);
+            assert_eq!(
+                result.disposition,
+                EdgeExecDisposition::outcome_lost_with_worker()
+            );
+            result.request_id
+        })
+        .collect();
+    settled.sort();
+    assert_eq!(settled, ["late", "original"]);
+    for generation in settled {
+        assert_eq!(
+            ledger_state(&ctx, &generation).await,
+            State::Indeterminate.as_str()
+        );
+    }
+    assert_eq!(
+        ledger_state(&ctx, "replacement").await,
+        State::Running.as_str()
+    );
+    relay_execution_completed(&ctx, worker_result("replacement", None)).await;
+    assert_eq!(
+        ledger_state(&ctx, "replacement").await,
+        State::Terminal.as_str()
+    );
+    assert_eq!(frames(&mut connection).len(), 1);
 }

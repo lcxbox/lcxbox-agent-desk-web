@@ -59,16 +59,14 @@ pub(super) fn resolve_exec_model(
 
 /// A ctx where execution is supported by the worker mode and the device's
 /// command switch has the given value.
-pub(super) async fn exec_enabled_ctx(
-    commands_enabled: bool,
-) -> (RouterContext, broadcast::Receiver<String>) {
+pub(super) async fn exec_enabled_ctx(commands_enabled: bool) -> (RouterContext, TestUpstream) {
     let (mut ctx, rx) = make_ctx_with_rx().await;
     ctx.exec_supported = true;
     ctx.settings.write().await.ai_policy.exec_enabled = commands_enabled;
     (ctx, rx)
 }
 
-pub(super) fn read_preview(rx: &mut broadcast::Receiver<String>) -> ExecPreview {
+pub(super) fn read_preview(rx: &mut TestUpstream) -> ExecPreview {
     read_response(rx)
         .get_data::<ExecPreview>()
         .expect("ExecPreview payload")
@@ -237,7 +235,7 @@ pub(super) async fn synced_operator_template_becomes_executable_via_confirm_exec
         .unwrap();
     assert!(!read_preview(&mut rx).executable);
 
-    route(
+    route_from_test_link(
         &command_template_sync_model(vec![SyncedCommandTemplate {
             template_id: "get_disk".into(),
             argv: vec!["Get-Disk".into()],
@@ -311,7 +309,7 @@ pub(super) async fn synced_custom_blocklist_rule_blocks_a_whitelisted_command() 
         .unwrap();
     assert!(read_preview(&mut rx).executable);
 
-    route(
+    route_from_test_link(
         &command_blocklist_sync_model(
             vec![custom_blocklist_rule("custom.spooler", "get-service")],
             Some(1),
@@ -336,7 +334,7 @@ pub(super) async fn synced_custom_blocklist_rule_blocks_a_whitelisted_command() 
 #[tokio::test]
 pub(super) async fn blocklist_sync_without_revision_is_dropped() {
     let (ctx, _rx) = exec_enabled_ctx(true).await;
-    route(
+    route_from_test_link(
         &command_blocklist_sync_model(vec![custom_blocklist_rule("custom.x", "get-service")], None),
         &ctx,
     )

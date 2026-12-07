@@ -668,6 +668,8 @@ pub async fn handle_connection_removed(
             "peer_signaling_closed",
         )
         .await;
+    } else {
+        worker_mgr.clear_connection_target(from_connection_id);
     }
     Ok(())
 }

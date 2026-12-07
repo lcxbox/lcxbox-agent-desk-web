@@ -63,6 +63,10 @@ impl ColdStartWaits {
         });
     }
 
+    pub(super) fn discard(&mut self, generation: &str) {
+        self.waits.remove(generation);
+    }
+
     /// Match a cancel with the same key a writer lease uses. A parked action
     /// that is cancelled never starts.
     pub(super) fn cancel(
@@ -149,4 +153,4 @@ pub(super) fn admit_unexpired(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

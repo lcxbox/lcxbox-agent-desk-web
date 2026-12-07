@@ -17,7 +17,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
     // an unauthorized plan.
     let Some(authz) = ctx.inbound_authz.clone() else {
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(
@@ -38,7 +38,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
         Ok(p) => p,
         Err(e) => {
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 &request_id,
                 EdgeExecDisposition::RejectedBeforeDispatch {
                     error: agent_error(
@@ -57,7 +57,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
     };
     if !ctx.settings.read().await.ai_agent.enabled {
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(
@@ -74,7 +74,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
     let carrier_id = payload.carrier_id().map(str::to_string);
     if payload.plan().io_mode.is_pty() != carrier_id.as_ref().is_some_and(|id| !id.is_empty()) {
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(
@@ -90,7 +90,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
     // A background task outlives every carrier, so it never runs in a PTY.
     if payload.plan().run_mode.is_background() && payload.plan().io_mode.is_pty() {
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(
@@ -122,7 +122,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
         let plan = payload.plan();
         if plan.execution_generation != request_id {
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 &request_id,
                 EdgeExecDisposition::RejectedBeforeDispatch {
                     error: agent_error(
@@ -137,7 +137,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
         }
         if plan.exec_request_id.0.is_empty() {
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 &request_id,
                 EdgeExecDisposition::RejectedBeforeDispatch {
                     error: agent_error(
@@ -152,7 +152,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
         }
         if plan.approval_id.0.is_empty() {
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 &request_id,
                 EdgeExecDisposition::RejectedBeforeDispatch {
                     error: agent_error(
@@ -173,7 +173,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
     let execution_available = ctx.exec_supported || ctx.worker_mgr.uses_session_targeting();
     if !execution_available {
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(
@@ -192,7 +192,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
     let local_policy = ctx.settings.read().await.ai_policy.clone();
     if !local_policy.exec_enabled {
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(
@@ -216,7 +216,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
             || authz.actor.user_id.is_none())
     {
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(
@@ -242,7 +242,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
         || authz.actor.user_id.is_none())
     {
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(
@@ -267,7 +267,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
     if let Some(reason) = pep_secret_checks(plan, secrets, ctx.receives_secrets) {
         log::warn!("[edge-exec] PEP rejected plan for request {request_id}: {reason}");
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(AgentErrorKind::PermissionDenied, &reason, false, true),
@@ -293,7 +293,7 @@ pub(super) async fn handle_edge_exec_request_inbound(
     if let Some(reason) = rejection {
         log::warn!("[edge-exec] PEP rejected plan for request {request_id}: {reason}");
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             &request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(AgentErrorKind::RiskBlocked, &reason, false, true),
@@ -385,6 +385,30 @@ pub(super) async fn dispatch_edge_exec_plan(
     // ambiguous target is definitely not dispatched and must not consume or
     // poison this execution generation. Portable/DeskServer keep returning
     // `None` here and use their anonymous single-worker adapter.
+    if let Some(anchor) = session_connection_id {
+        let owner = ctx.upstreams.owner_of(anchor);
+        if owner.as_ref().is_some_and(|owner| {
+            Some(owner.identity.as_ref()) != ctx.file_recovery_authority.as_deref()
+        }) {
+            log::warn!("[edge-exec] dropping a command anchored to another upstream");
+            return;
+        }
+        if ctx.worker_mgr.uses_session_targeting() && !owner.is_some_and(|owner| owner.active) {
+            send_edge_execution_completed(
+                ctx.connection_tx.as_ref(),
+                request_id,
+                EdgeExecDisposition::RejectedBeforeDispatch {
+                    error: agent_error(
+                        AgentErrorKind::SessionUnavailable,
+                        "agent session target unavailable",
+                        true,
+                        true,
+                    ),
+                },
+            );
+            return;
+        }
+    }
     let selected_session = match ctx.worker_mgr.resolve_session_target_for_connection(
         crate::daemon::session_target::SessionCapability::Agent,
         session_connection_id,
@@ -392,7 +416,7 @@ pub(super) async fn dispatch_edge_exec_plan(
         Ok(session) => session,
         Err(error) => {
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 request_id,
                 EdgeExecDisposition::RejectedBeforeDispatch {
                     error: agent_error(
@@ -410,7 +434,7 @@ pub(super) async fn dispatch_edge_exec_plan(
     let pty_capabilities = current_exec_pty_capabilities(&ctx.settings).await;
     if let Some(reason) = pty_dispatch_refusal(&plan, pty_capabilities) {
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             request_id,
             EdgeExecDisposition::RejectedBeforeDispatch {
                 error: agent_error(AgentErrorKind::UnsupportedCapability, reason, false, true),
@@ -432,7 +456,7 @@ pub(super) async fn dispatch_edge_exec_plan(
                 ))
             });
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 request_id,
                 EdgeExecDisposition::Executed { outcome },
             );
@@ -442,7 +466,7 @@ pub(super) async fn dispatch_edge_exec_plan(
             // `ExecutionStateUnknown` rather than a pre-dispatch variant: only the
             // pre-dispatch ones assert the change did not run, and this one cannot.
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 request_id,
                 EdgeExecDisposition::ExecutionStateUnknown { reason },
             );
@@ -450,7 +474,7 @@ pub(super) async fn dispatch_edge_exec_plan(
         }
         ExecAdmission::Refused(reason) => {
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 request_id,
                 EdgeExecDisposition::RejectedBeforeDispatch {
                     error: agent_error(AgentErrorKind::PermissionDenied, &reason, false, true),
@@ -460,7 +484,7 @@ pub(super) async fn dispatch_edge_exec_plan(
         }
         ExecAdmission::AtCapacity(reason) => {
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 request_id,
                 EdgeExecDisposition::HostAtCapacity {
                     error: agent_error(AgentErrorKind::HostAtCapacity, &reason, true, true),
@@ -489,7 +513,7 @@ pub(super) async fn dispatch_edge_exec_plan(
                 log::error!("[exec-ledger] could not record unavailable original worker: {error}");
             }
             send_edge_execution_completed(
-                &ctx.outbound_tx,
+                ctx.connection_tx.as_ref(),
                 request_id,
                 EdgeExecDisposition::DispatchFailedBeforeWorker {
                     error: agent_error(AgentErrorKind::SessionUnavailable, &reason, true, true),
@@ -499,12 +523,13 @@ pub(super) async fn dispatch_edge_exec_plan(
         }
     };
 
+    let daemon_pty = cfg!(target_os = "linux") && plan.requires_root_pty_containment();
     if let Err(error) = ctx.exec_capacity.bind(
         &plan.execution_generation,
         crate::daemon::exec_capacity::ExecBinding {
             target: target.clone(),
             owner_connection_id: None,
-            daemon_pty: cfg!(target_os = "linux") && plan.requires_root_pty_containment(),
+            daemon_pty,
         },
     ) {
         ctx.exec_capacity.release(&plan.execution_generation);
@@ -521,7 +546,7 @@ pub(super) async fn dispatch_edge_exec_plan(
             );
         }
         send_edge_execution_completed(
-            &ctx.outbound_tx,
+            ctx.connection_tx.as_ref(),
             request_id,
             EdgeExecDisposition::DispatchFailedBeforeWorker {
                 error: agent_error(AgentErrorKind::SessionUnavailable, &error, true, true),
@@ -532,9 +557,19 @@ pub(super) async fn dispatch_edge_exec_plan(
 
     // Register the in-flight correlation BEFORE sending so a fast worker reply
     // cannot race ahead of the marker.
-    if let Ok(mut pending) = ctx.edge_exec_pending.lock() {
-        pending.insert(request_id.to_string());
-    }
+    let connection = ctx
+        .connection_tx
+        .as_ref()
+        .expect("edge command came from a signaling link")
+        .clone();
+    let worker = (!daemon_pty).then(|| crate::daemon::worker_manager::RetiredWorker {
+        worker_key: target.worker_key.clone(),
+        incarnation: target.source_incarnation,
+    });
+    ctx.edge_exec_pending.lock().unwrap().insert(
+        request_id.to_string(),
+        crate::daemon::signaling_proxy::EdgeExecRoute { connection, worker },
+    );
     #[cfg(target_os = "linux")]
     if plan.requires_root_pty_containment() {
         let dispatch = dispatch_root_edge_exec_pty(
@@ -550,10 +585,12 @@ pub(super) async fn dispatch_edge_exec_plan(
         if let Err(error) = dispatch {
             // Only the taker of the correlation answers the central: a worker lost
             // between binding and this failure may already have been answered for.
-            let answer_owed = crate::daemon::signaling_proxy::take_edge_exec_correlation(
+            let Some(route) = crate::daemon::signaling_proxy::take_edge_exec_correlation(
                 &ctx.edge_exec_pending,
                 request_id,
-            );
+            ) else {
+                return;
+            };
             match ctx
                 .exec_ledger
                 .mark_terminal(
@@ -571,20 +608,18 @@ pub(super) async fn dispatch_edge_exec_plan(
                 ),
             }
             ctx.exec_capacity.release(request_id);
-            if answer_owed {
-                send_edge_execution_completed(
-                    &ctx.outbound_tx,
-                    request_id,
-                    EdgeExecDisposition::DispatchFailedBeforeWorker {
-                        error: agent_error(
-                            AgentErrorKind::SessionUnavailable,
-                            &format!("root PTY unavailable: {error}"),
-                            true,
-                            true,
-                        ),
-                    },
-                );
-            }
+            send_edge_execution_completed(
+                Some(&route.connection),
+                request_id,
+                EdgeExecDisposition::DispatchFailedBeforeWorker {
+                    error: agent_error(
+                        AgentErrorKind::SessionUnavailable,
+                        &format!("root PTY unavailable: {error}"),
+                        true,
+                        true,
+                    ),
+                },
+            );
         }
         return;
     }
@@ -658,10 +693,12 @@ pub(super) async fn dispatch_edge_exec_plan(
     if let Err(e) = dispatch {
         // Only the taker of the correlation answers the central: a worker lost
         // between binding and this failure may already have been answered for.
-        let answer_owed = crate::daemon::signaling_proxy::take_edge_exec_correlation(
+        let Some(route) = crate::daemon::signaling_proxy::take_edge_exec_correlation(
             &ctx.edge_exec_pending,
             request_id,
-        );
+        ) else {
+            return;
+        };
         // Nothing was started, so the slot is free again immediately.
         ctx.exec_capacity.release(request_id);
         if let Err(ledger_error) = ctx
@@ -676,21 +713,64 @@ pub(super) async fn dispatch_edge_exec_plan(
                 "[exec-ledger] could not record pre-worker dispatch failure: {ledger_error}"
             );
         }
-        if answer_owed {
-            send_edge_execution_completed(
-                &ctx.outbound_tx,
-                request_id,
-                EdgeExecDisposition::DispatchFailedBeforeWorker {
-                    error: agent_error(
-                        AgentErrorKind::SessionUnavailable,
-                        &format!("worker unavailable: {e}"),
-                        true,
-                        true,
-                    ),
-                },
-            );
-        }
+        send_edge_execution_completed(
+            Some(&route.connection),
+            request_id,
+            EdgeExecDisposition::DispatchFailedBeforeWorker {
+                error: agent_error(
+                    AgentErrorKind::SessionUnavailable,
+                    &format!("worker unavailable: {e}"),
+                    true,
+                    true,
+                ),
+            },
+        );
     }
+}
+
+/// Enqueue the start before the PTY can finish. Only later heartbeats depend
+/// on the task scheduler.
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn start_root_pty_progress(
+    ctx: &RouterContext,
+    generation: &str,
+    containment_identity: String,
+    mut done: tokio::sync::watch::Receiver<bool>,
+) {
+    use crate::daemon::signaling_proxy::inbound::send_exec_lifecycle;
+    use desk_agent_protocol::exec_lifecycle::ExecLifecycleEvent;
+    send_exec_lifecycle(
+        ctx,
+        generation,
+        None,
+        ExecLifecycleEvent::Accepted {
+            containment_identity: Some(containment_identity),
+        },
+    );
+    let ctx = ctx.clone();
+    let generation = generation.to_owned();
+    tokio::spawn(async move {
+        let began = std::time::Instant::now();
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(10));
+        heartbeat.tick().await;
+        loop {
+            tokio::select! {
+                _ = heartbeat.tick() => {
+                    send_exec_lifecycle(
+                        &ctx, &generation, None,
+                        ExecLifecycleEvent::Heartbeat {
+                            running_ms: began.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                        },
+                    );
+                }
+                changed = done.changed() => {
+                    if changed.is_err() || *done.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
 }
 
 #[cfg(target_os = "linux")]
@@ -748,11 +828,8 @@ async fn dispatch_root_edge_exec_pty(
     let task_request_id = request_id.to_string();
     let carrier = link.registry.clone();
     tokio::spawn(async move {
-        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let started_callback = Arc::clone(&started);
-        let (done_tx, mut done_rx) = tokio::sync::watch::channel(false);
-        let start_outbound = task_ctx.outbound_tx.clone();
-        let start_request = task_request_id.clone();
+        let mut started = false;
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         let result = crate::daemon::linux_exec_pty::run_root_pty(
             payload.clone(),
             registration,
@@ -760,40 +837,9 @@ async fn dispatch_root_edge_exec_pty(
             carrier.clone(),
             control_rx,
             Arc::clone(&task_ctx.exec_ledger),
-            move |containment_identity| {
-                started_callback.store(true, std::sync::atomic::Ordering::Release);
-                tokio::spawn(async move {
-                    crate::daemon::signaling_proxy::inbound::send_exec_lifecycle(
-                        &start_outbound,
-                        &start_request,
-                        None,
-                        desk_agent_protocol::exec_lifecycle::ExecLifecycleEvent::Accepted {
-                            containment_identity: Some(containment_identity),
-                        },
-                    );
-                    let began = std::time::Instant::now();
-                    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(10));
-                    heartbeat.tick().await;
-                    loop {
-                        tokio::select! {
-                            _ = heartbeat.tick() => {
-                                crate::daemon::signaling_proxy::inbound::send_exec_lifecycle(
-                                    &start_outbound,
-                                    &start_request,
-                                    None,
-                                    desk_agent_protocol::exec_lifecycle::ExecLifecycleEvent::Heartbeat {
-                                        running_ms: began.elapsed().as_millis().min(u64::MAX as u128) as u64,
-                                    },
-                                );
-                            }
-                            changed = done_rx.changed() => {
-                                if changed.is_err() || *done_rx.borrow() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                });
+            |containment_identity| {
+                started = true;
+                start_root_pty_progress(&task_ctx, &task_request_id, containment_identity, done_rx);
             },
         )
         .await;
@@ -812,8 +858,7 @@ async fn dispatch_root_edge_exec_pty(
                     false,
                     true,
                 ));
-                let spawn_failure =
-                    (!started.load(std::sync::atomic::Ordering::Acquire)).then_some(error);
+                let spawn_failure = (!started).then_some(error);
                 (outcome, spawn_failure)
             }
         };
@@ -858,11 +903,12 @@ async fn dispatch_root_edge_exec_pty(
                 .with_task_id(Some(&task_request_id)),
             )
             .await;
-        if let Ok(mut pending) = task_ctx.edge_exec_pending.lock() {
-            pending.remove(&task_request_id);
-        }
+        let route = crate::daemon::signaling_proxy::take_edge_exec_correlation(
+            &task_ctx.edge_exec_pending,
+            &task_request_id,
+        );
         send_edge_execution_completed(
-            &task_ctx.outbound_tx,
+            route.as_ref().map(|route| &route.connection),
             &task_request_id,
             EdgeExecDisposition::Executed { outcome },
         );
@@ -1163,6 +1209,44 @@ pub(super) async fn handle_computer_action_inbound(
         );
         return Ok(());
     }
+    if model.from_connection_id.is_none() {
+        use desk_agent_protocol::computer_use::{
+            ComputerActionCompleted, ComputerActionResultClass,
+        };
+        let Some(connection) = &ctx.connection_tx else {
+            return Ok(());
+        };
+        let lost = ComputerActionCompleted {
+            work_id: plan.work_id.clone(),
+            action_request_id: plan.action_request_id.clone(),
+            execution_generation: plan.execution_generation.clone(),
+            result: ComputerActionResultClass::OutcomeUnknown,
+            facts: Vec::new(),
+            message: Some("the worker running the Computer Action exited".into()),
+            output: None,
+        };
+        let frame = SignalingModel::new(
+            &model.request_id,
+            SignalingType::ComputerActionCompleted,
+            None,
+            None,
+            Some(serde_json::to_value(lost).expect("Computer Action completion")),
+            None,
+        );
+        if !ctx.worker_mgr.reply_routes().occupy(
+            &model.request_id,
+            connection,
+            serde_json::to_string(&frame).expect("worker loss reply"),
+        ) {
+            emit_error_response(
+                ctx,
+                model,
+                DeskErrorCode::INVALID_STATE,
+                "Computer Action generation is already running",
+            );
+            return Ok(());
+        }
+    }
     let file_recovery = file_recovery_context(ctx, authz);
     let payload = ComputerActionPlanPayload {
         turn_authority: ctx.file_recovery_authority.clone(),
@@ -1179,6 +1263,9 @@ pub(super) async fn handle_computer_action_inbound(
         )
         .await
     {
+        if model.from_connection_id.is_none() {
+            ctx.worker_mgr.reply_routes().take(&model.request_id);
+        }
         emit_computer_action_rejected(
             ctx,
             model,
@@ -1242,8 +1329,35 @@ pub(super) async fn handle_computer_action_cancel_inbound(
         reject();
         return Ok(());
     }
+    let dispatch_id = if model.from_connection_id.is_none() {
+        use desk_agent_protocol::computer_use::{
+            ComputerActionPhase, ComputerActionResultClass, ComputerActionStateReport,
+        };
+        let lost = ComputerActionStateReport {
+            work_id: cancel.work_id.clone(),
+            action_request_id: cancel.action_request_id.clone(),
+            execution_generation: cancel.execution_generation.clone(),
+            phase: ComputerActionPhase::OutcomeUnknown,
+            result: Some(ComputerActionResultClass::OutcomeUnknown),
+        };
+        let kind = SignalingType::ComputerActionStateReported;
+        let frame = SignalingModel::new(
+            &model.request_id,
+            kind,
+            None,
+            None,
+            Some(serde_json::to_value(lost).expect("Computer Action state")),
+            None,
+        );
+        let Some(id) = register_central_reply(ctx, model, kind, frame) else {
+            return Ok(());
+        };
+        id
+    } else {
+        model.request_id.clone()
+    };
     let payload = ComputerActionCancelPayload {
-        request_id: model.request_id.clone(),
+        request_id: dispatch_id.clone(),
         connection_id: model.from_connection_id.clone(),
         approved_actor_id: actor.to_string(),
         cancel,
@@ -1257,6 +1371,9 @@ pub(super) async fn handle_computer_action_cancel_inbound(
         .await
         .is_err()
     {
+        if model.from_connection_id.is_none() {
+            ctx.worker_mgr.reply_routes().take(&dispatch_id);
+        }
         emit_error_response(
             ctx,
             model,
@@ -1298,9 +1415,7 @@ fn emit_computer_action_rejected(ctx: &RouterContext, model: &SignalingModel, me
             "Invalid sealed Computer Action plan",
         ),
     };
-    if let Ok(reply) = reply
-        && let Ok(text) = serde_json::to_string(&reply)
-    {
-        let _ = ctx.outbound_tx.send(text);
+    if let Ok(reply) = reply {
+        ctx.reply(&reply);
     }
 }

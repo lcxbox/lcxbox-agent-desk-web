@@ -59,6 +59,7 @@ A host trusts every signaling server it is configured to connect to — the mana
 
 - Remote-access, terminal, and AI control frames must carry a central's stamp, which the host validates against its own identity, the request, and the expiry. Unstamped ones are dropped.
 - Command template and blocklist syncs, AI Agent settings, support codes, and access-grant revocations are accepted only on the manager link.
+- The host replies to the server that sent the request. It forwards browser traffic through the server that owns the browser connection and drops requests from another server using that connection ID. All connected servers receive device readiness updates. Only the manager receives audit events and support-code requests.
 - Put a manager only in `manager_url`. In `signaling_url` it would bypass the credential proof and lease below.
 
 ## Notes
