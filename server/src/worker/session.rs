@@ -136,6 +136,7 @@ mod connection;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod file_recovery;
 mod file_recovery_quota;
+mod input_window_admission;
 #[cfg(unix)]
 mod unix_user_paths;
 #[cfg(windows)]

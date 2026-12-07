@@ -28,7 +28,13 @@ pub struct MacosInputOwnershipMonitor {
 }
 
 impl MacosInputOwnershipMonitor {
+    /// Install the passive tap. Without Input Monitoring permission it fails
+    /// before creating the tap, so a start never shows the system prompt; the
+    /// prompt comes only from the explicit permission request.
     pub fn start(broker: &Arc<ComputerUseBroker>) -> Result<Self, String> {
+        if !crate::macos_permissions::input_monitoring_granted() {
+            return Err("macOS Input Monitoring permission is not granted".into());
+        }
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let broker = Arc::downgrade(broker);
         let thread_broker = broker.clone();
@@ -74,16 +80,11 @@ impl MacosInputOwnershipMonitor {
             .map_err(|error| format!("cannot start macOS input ownership thread: {error}"))?;
 
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(run_loop)) => {
-                if let Some(broker) = broker.upgrade() {
-                    broker.set_input_ownership_ready(true);
-                }
-                Ok(Self {
-                    run_loop,
-                    join: Some(join),
-                    broker,
-                })
-            }
+            Ok(Ok(run_loop)) => Ok(Self {
+                run_loop,
+                join: Some(join),
+                broker,
+            }),
             Ok(Err(error)) => {
                 let _ = join.join();
                 Err(error)

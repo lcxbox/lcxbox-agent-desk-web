@@ -102,6 +102,28 @@ test('completion must match the queued session, id, kind, and generation', () =>
     assert.equal(broker.getCompletion(failed.id).result.error.code, 'office_inspection_failed');
 });
 
+test('a read the task pane refused for a changed workbook completes as that failure', () => {
+    const broker = new ReadActionBroker();
+    broker.addSession('paired');
+    const action = broker.enqueue('paired', { id: 'inspect-changed', kind: 'inspect_selection', generation: 1 });
+    broker.next('paired');
+    broker.complete('paired', action.id, {
+        kind: action.kind,
+        generation: action.generation,
+        result: { status: 'Failed', error: { code: 'document_changed' } },
+    });
+    assert.deepEqual(broker.getCompletion(action.id).result, {
+        status: 'Failed', error: { code: 'document_changed' },
+    });
+    // The task pane then revokes its pairing; nothing of that session remains.
+    broker.enqueue('paired', { id: 'inspect-queued', kind: 'inspect_selection', generation: 1 });
+    broker.removeSession('paired');
+    assert.equal(broker.pendingCount('paired'), 0);
+    assert.throws(() => broker.next('paired'), /session_not_found/);
+    assert.throws(() => validateInspectResult({ status: 'Failed', error: { code: 'workbook_swapped' } }),
+        /result_failure_invalid/);
+});
+
 test('removing stale sessions also removes queued and inflight reads', () => {
     const broker = new ReadActionBroker();
     broker.addSession('active');
