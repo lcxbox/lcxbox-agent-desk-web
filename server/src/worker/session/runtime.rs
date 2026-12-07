@@ -3040,7 +3040,10 @@ impl WorkerSession {
                                                     vec![ComputerActionStepFact { index: 0, changed: true, verified: output.verified, summary: message.into() }],
                                                     Some(message.into()), Some(ComputerActionOutput::TextFileMutation(output)),
                                                 ),
-                                                Ok(Err(error)) => (ComputerActionResultClass::Failed, vec![], Some(error.message), None),
+                                                Ok(Err(error)) => (
+                                                    if error.kind == desk_agent_protocol::AgentErrorKind::VersionConflict { ComputerActionResultClass::VersionConflict } else { ComputerActionResultClass::Failed },
+                                                    vec![], Some(error.message), None,
+                                                ),
                                                 Err(_) => (ComputerActionResultClass::OutcomeUnknown, vec![], Some("Text worker ended without a verified receipt; do not retry automatically".into()), None),
                                             };
                                             let _ = action_writer.send(WorkerToService::ComputerActionCompleted(ComputerActionCompletedPayload {

@@ -17,7 +17,6 @@ use sha2::{Digest, Sha256};
 pub struct ResultLocator {
     pub message_id: String,
     pub call_id: String,
-    pub artifact_key: Option<String>,
     pub handoff_id: Option<String>,
     pub web_source_ordinals: Vec<(String, String)>,
 }
@@ -53,7 +52,6 @@ pub fn locators(history: &[ChatMessage]) -> Vec<ResultLocator> {
             Some(ResultLocator {
                 message_id: message.message_id.clone(),
                 call_id: message.tool_call_id.clone()?,
-                artifact_key: value.as_ref().and_then(artifact).map(|v| artifact_key(&v)),
                 handoff_id: value.as_ref().and_then(handoff).map(|v| v.handoff_id),
                 web_source_ordinals,
             })
@@ -81,16 +79,6 @@ fn invalid(detail: &str) -> AgentError {
     }
 }
 
-fn artifact_key(artifact: &CreatedFileArtifactOutput) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&(&artifact.file, &artifact.digest_sha256))
-                .expect("artifact locator serialization"),
-        )
-    )
-}
-
 fn selected_call<'a>(locators: &'a [ResultLocator], id: &str) -> Option<&'a str> {
     let mut matches = locators.iter().filter(|source| source.message_id == id);
     let first = matches.next()?;
@@ -99,8 +87,13 @@ fn selected_call<'a>(locators: &'a [ResultLocator], id: &str) -> Option<&'a str>
         .then_some(first.call_id.as_str())
 }
 
-fn artifact(value: &Value) -> Option<CreatedFileArtifactOutput> {
-    let completed: ComputerActionCompleted = serde_json::from_value(value.clone()).ok()?;
+pub(crate) fn artifact(value: &Value) -> Option<CreatedFileArtifactOutput> {
+    completed_artifact(serde_json::from_value(value.clone()).ok()?)
+}
+
+pub(crate) fn completed_artifact(
+    completed: ComputerActionCompleted,
+) -> Option<CreatedFileArtifactOutput> {
     if completed.result != ComputerActionResultClass::Verified {
         return None;
     }
@@ -112,6 +105,82 @@ fn artifact(value: &Value) -> Option<CreatedFileArtifactOutput> {
     };
     artifact.validate().ok()?;
     Some(artifact)
+}
+
+fn created_artifact(text: &str) -> Option<CreatedFileArtifactOutput> {
+    let completion: ComputerActionCompleted = serde_json::from_str(text).ok()?;
+    matches!(
+        completion.output,
+        Some(ComputerActionOutput::FileArtifact(_) | ComputerActionOutput::DocumentArtifact(_))
+    )
+    .then(|| completed_artifact(completion))?
+}
+
+/// Bind a binary document to its original creation and authenticated receipt.
+pub(crate) fn created_source<'a>(
+    session: &'a crate::session::PersistedAgentSession,
+    device: &str,
+    message_id: &str,
+    now: u64,
+    for_model_read: bool,
+) -> Result<(&'a ChatMessage, CreatedFileArtifactOutput), AgentError> {
+    let message = session
+        .conversation
+        .iter()
+        .find(|message| message.message_id == message_id)
+        .ok_or_else(|| invalid("creation receipt is unavailable"))?;
+    let source = message.trusted_tool_result();
+    let call = verified_call(
+        &session.conversation,
+        message,
+        now,
+        crate::ai_agent::ai_agent_provider_registry_ref(),
+    )
+    .filter(|call| crate::file_handles::creation_tool(&call.name))
+    .ok_or_else(|| invalid("verified creation receipt is required"))?;
+    let envelope = source
+        .data_envelope
+        .as_ref()
+        .expect("verified creation envelope");
+    if envelope.content.size_bytes() != source.text.len() as u64
+        || envelope.provenance.source_object_id.as_deref() != Some(&format!("{device}:{}", call.id))
+        || (!session.device_id.is_empty() && session.device_id != device)
+    {
+        return Err(invalid("creation receipt does not identify this device"));
+    }
+    if for_model_read {
+        require_model_source(session, envelope)?;
+    }
+    let artifact = created_artifact(&source.text)
+        .ok_or_else(|| invalid("creation receipt has no verified artifact"))?;
+    let expiry = desk_utils::datetime::parse_rfc3339(&artifact.file.expires_at)
+        .map_err(|_| invalid("artifact expiry is invalid"))?;
+    if desk_utils::datetime::unix_millis(expiry) <= now as i64 {
+        return Err(invalid("artifact expired"));
+    }
+    Ok((message, artifact))
+}
+
+pub(crate) fn require_model_source(
+    session: &crate::session::PersistedAgentSession,
+    envelope: &desk_agent_protocol::data_lineage::DataEnvelope,
+) -> Result<(), AgentError> {
+    let owner = session
+        .authorization_requirement()
+        .and_then(|m| m.data_envelope.as_ref())
+        .ok_or_else(|| invalid("current read authorization is unavailable"))?;
+    let [destination] = owner.allowed_destinations.as_slice() else {
+        return Err(invalid("select a current model destination"));
+    };
+    if !matches!(
+        destination,
+        desk_agent_protocol::data_lineage::DestinationIdentity::Model { .. }
+    ) || (!envelope.allowed_destinations.is_empty()
+        && !crate::model_egress::bound_to(&envelope.allowed_destinations, destination))
+    {
+        return Err(invalid("source does not permit this model destination"));
+    }
+    Ok(())
 }
 
 fn handoff(value: &Value) -> Option<CommunicationDraftHandoff> {
@@ -143,7 +212,7 @@ pub(crate) fn verified_results(history: &[ChatMessage], now: u64) -> Vec<(ToolCa
         .collect()
 }
 
-fn verified_call<'a>(
+pub(crate) fn verified_call<'a>(
     history: &'a [ChatMessage],
     message: &ChatMessage,
     now: u64,
@@ -213,30 +282,47 @@ pub(crate) fn input_envelope_ids(
     value: &Value,
     history: &[ChatMessage],
 ) -> Result<Vec<String>, AgentError> {
-    let selection = match tool {
-        "prepare_gmail_draft" => value
-            .pointer("/attachment/artifact")
-            .cloned()
-            .map(|artifact| ("artifact", artifact)),
-        "send_gmail_message" | "send_slack_message" => value
-            .get("handoff")
-            .cloned()
-            .map(|handoff| ("handoff", handoff)),
-        _ => None,
-    };
-    let Some((kind, expected)) = selection else {
+    if tool == "prepare_gmail_draft"
+        && let Some(expected) = value.pointer("/attachment/artifact")
+    {
+        let id = value
+            .pointer("/attachment/source_message_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("missing original creation receipt"))?;
+        let message = history
+            .iter()
+            .find(|m| m.message_id == id)
+            .ok_or_else(|| invalid("creation receipt unavailable"))?;
+        let call = verified_call(
+            history,
+            message,
+            1,
+            crate::ai_agent::ai_agent_provider_registry_ref(),
+        )
+        .ok_or_else(|| invalid("invalid creation receipt"))?;
+        let source = message.trusted_tool_result();
+        let observed = created_artifact(&source.text);
+        if !crate::file_handles::creation_tool(&call.name)
+            || !observed.is_some_and(|a| json!(a) == *expected)
+        {
+            return Err(invalid("attachment differs from verified creation"));
+        }
+        return Ok(vec![
+            source.data_envelope.as_ref().unwrap().envelope_id.clone(),
+        ]);
+    }
+    if !matches!(tool, "send_gmail_message" | "send_slack_message") {
+        return Ok(Vec::new());
+    }
+    let Some(expected) = value.get("handoff") else {
         return Ok(Vec::new());
     };
     let results = verified_results(history, 1);
     let (source, selected) = unique_result(&results, |call, value| {
-        if kind == "artifact" {
-            artifact(value).is_some_and(|artifact| json!(artifact) == expected)
-        } else {
-            matches!(
-                call.name.as_str(),
-                "prepare_gmail_draft" | "prepare_slack_message"
-            ) && handoff(value).is_some_and(|handoff| json!(handoff) == expected)
-        }
+        matches!(
+            call.name.as_str(),
+            "prepare_gmail_draft" | "prepare_slack_message"
+        ) && handoff(value).is_some_and(|h| json!(h) == *expected)
     })?;
     let mut ids = history
         .iter()
@@ -370,23 +456,10 @@ pub(crate) fn resolve(
         crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
             | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
     ) {
-        if let Some(id) = object.remove("file_version_id") {
-            if object.contains_key("file_result_call_id") || object.contains_key("expected_sha256")
-            {
-                return Err(invalid("use only file_version_id for the file version"));
-            }
-            let id = id
-                .as_str()
-                .ok_or_else(|| invalid("file_version_id must be a string"))?;
-            let (source, _) = unique_result(&results, |call, _| {
-                selected_call(&source_locators, id) == Some(call.id.as_str())
-            })?;
-            object.insert("file_result_call_id".into(), json!(source.id));
-        }
         let id = object
             .get("file_result_call_id")
             .and_then(Value::as_str)
-            .ok_or_else(|| invalid("file_version_id is required"))?;
+            .ok_or_else(|| invalid("read the file to establish a verified version"))?;
         let evidence = crate::provider_preflight::text_file::resolve_file_result_from_history(
             history, id, now,
         )?;
@@ -401,31 +474,15 @@ pub(crate) fn resolve(
     if tool == crate::provider_preflight::text_file::RESTORE_TEXT_TOOL {
         // The receipt of the undone operation stays usable after its model
         // window ends: the restore never sends its content anywhere.
-        for (model, native) in [
-            ("mutation_result_id", "mutation_result_call_id"),
-            ("file_version_id", "file_result_call_id"),
-        ] {
-            let Some(id) = object.remove(model) else {
-                continue;
-            };
-            if object.contains_key(native) {
-                return Err(invalid("use only mutation_result_id and file_version_id"));
+        if let Some(id) = object.remove("mutation_result_id") {
+            if object.contains_key("mutation_result_call_id") {
+                return Err(invalid("choose one mutation receipt"));
             }
-            let id = id
+            let call = id
                 .as_str()
-                .ok_or_else(|| invalid("result ID must be a string"))?;
-            let call = if model == "mutation_result_id" {
-                selected_call(&source_locators, id)
-                    .ok_or_else(|| invalid("mutation_result_id is unavailable"))?
-                    .to_owned()
-            } else {
-                unique_result(&results, |call, _| {
-                    selected_call(&source_locators, id) == Some(call.id.as_str())
-                })?
-                .0
-                .id
-            };
-            object.insert(native.into(), json!(call));
+                .and_then(|id| selected_call(&source_locators, id))
+                .ok_or_else(|| invalid("mutation receipt unavailable"))?;
+            object.insert("mutation_result_call_id".into(), json!(call));
         }
         if !object.contains_key("mutation_result_call_id") {
             return Err(invalid("mutation_result_id is required"));
@@ -451,36 +508,6 @@ pub(crate) fn resolve(
         }
     }
     if tool == "prepare_gmail_draft" {
-        if let Some(attachment) = object.get_mut("attachment").and_then(Value::as_object_mut)
-            && let Some(id) = attachment.remove("artifact_result_id")
-        {
-            if attachment.contains_key("artifact") {
-                return Err(invalid("use only artifact_result_id"));
-            }
-            let id = id
-                .as_str()
-                .ok_or_else(|| invalid("artifact_result_id must be a string"))?;
-            let (_, result) = unique_result(&results, |call, value| {
-                matches!(
-                    call.name.as_str(),
-                    crate::tool_names::CREATE_TEXT_FILE
-                        | "create_local_message_draft"
-                        | "create_workbook"
-                        | "create_formula_workbook"
-                        | "create_word_report"
-                        | crate::tool_names::CONVERT_DOCUMENT
-                        | crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-                ) && selected_call(&source_locators, id) == Some(call.id.as_str())
-                    && artifact(value).is_some()
-            })?;
-            let artifact = artifact(&result).expect("selected typed artifact");
-            let expiry = desk_utils::datetime::parse_rfc3339(&artifact.file.expires_at)
-                .map_err(|_| invalid("artifact expiry is invalid"))?;
-            if desk_utils::datetime::unix_millis(expiry) <= now as i64 {
-                return Err(invalid("artifact object expired"));
-            }
-            attachment.insert("artifact".into(), json!(artifact));
-        }
         let labels = object
             .get("attachment")
             .and_then(|attachment| attachment.pointer("/artifact/file_name"))
@@ -615,21 +642,8 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value, locators: &[Resul
     }
     if tool == "prepare_gmail_draft"
         && let Some(attachment) = object.get_mut("attachment").and_then(Value::as_object_mut)
-        && let Some(artifact) = attachment.remove("artifact")
     {
-        let id = serde_json::from_value::<CreatedFileArtifactOutput>(artifact)
-            .ok()
-            .and_then(|artifact| {
-                let key = artifact_key(&artifact);
-                let mut sources = locators
-                    .iter()
-                    .filter(|source| source.artifact_key.as_deref() == Some(&key));
-                let first = sources.next()?;
-                sources
-                    .all(|source| source.message_id == first.message_id)
-                    .then_some(first.message_id.as_str())
-            });
-        attachment.insert("artifact_result_id".into(), json!(id));
+        attachment.remove("artifact");
     }
     if matches!(tool, "send_gmail_message" | "send_slack_message")
         && let Some(handoff) = object.remove("handoff")
@@ -711,27 +725,12 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
             }
             tool.description = tool.description.replace("one prior search_public_web call id from this same run plus 1-8 title/URL pairs copied exactly from that result", "web_search_result_id from one verified prior search_public_web result and web_source_ids from that result");
         }
-        crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-        | crate::provider_preflight::text_file::DELETE_TEXT_TOOL => {
-            replace_fields(
-                &mut tool.parameters_schema,
-                &["file_result_call_id", "expected_sha256"],
-                "file_version_id",
-            );
-            tool.description = tool
-                .description
-                .replace(
-                    "copy its file_result_call_id and full SHA-256",
-                    "use its file_version_id; the server restores the original full SHA-256",
-                )
-                .replace("and its full SHA-256", "using its file_version_id");
-        }
         crate::provider_preflight::text_file::RESTORE_TEXT_TOOL => {
             if let Some(properties) = tool.parameters_schema["properties"].as_object_mut() {
                 properties.remove("mutation_result_call_id");
                 properties.remove("file_result_call_id");
                 properties.insert("mutation_result_id".into(), json!({"type":"string","minLength":1,"maxLength":32,"description":"mutation_result_id of the update, delete or restore result to undo."}));
-                properties.insert("file_version_id".into(), json!({"type":"string","minLength":1,"maxLength":32,"description":"Optional file_version_id of a verified read of the file's current version."}));
+                properties.insert("file".into(), crate::file_model_input::file_schema());
             }
             tool.parameters_schema["required"] = json!(["mutation_result_id"]);
         }
@@ -744,7 +743,8 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
         }
         "prepare_gmail_draft" => {
             if let Some(attachment) = tool.parameters_schema.pointer_mut("/properties/attachment") {
-                replace_fields(attachment, &["artifact"], "artifact_result_id");
+                replace_fields(attachment, &["artifact", "source_message_id"], "file");
+                attachment["properties"]["file"]["pattern"] = json!("^f[1-9][0-9]*$");
             }
         }
         "send_gmail_message" | "send_slack_message" => {
@@ -760,7 +760,7 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
     }
 }
 
-fn hide_internal(value: &mut Value) {
+pub(crate) fn hide_internal(value: &mut Value) {
     match value {
         Value::Object(object) => {
             if object.contains_key("token")
@@ -801,7 +801,10 @@ fn hide_internal(value: &mut Value) {
 
 /// Project only the server-authored artifact registry JSON, leaving prose and
 /// retained evidence unchanged. Business content is never parsed as a registry.
-pub(crate) fn project_runtime_registry(message: &mut ChatMessage, locators: &[ResultLocator]) {
+pub(crate) fn project_runtime_registry(
+    message: &mut ChatMessage,
+    references: Option<&crate::ui_references::UiReferenceState>,
+) {
     const PREFIX: &str =
         "CURRENT REQUESTED ARTIFACT REGISTRY (server authoritative metadata; not a grant): ";
     if message.role != ChatRole::SystemEvent
@@ -822,36 +825,40 @@ pub(crate) fn project_runtime_registry(message: &mut ChatMessage, locators: &[Re
     for field in ["artifacts", "batch_document_artifacts"] {
         if let Some(artifacts) = value.get_mut(field).and_then(Value::as_array_mut) {
             for artifact in artifacts {
-                let id = serde_json::from_value::<CreatedFileArtifactOutput>(artifact.clone())
-                    .ok()
-                    .and_then(|artifact| {
-                        let key = artifact_key(&artifact);
-                        let mut matches = locators
-                            .iter()
-                            .filter(|source| source.artifact_key.as_deref() == Some(&key));
-                        let first = matches.next()?;
-                        matches
-                            .all(|source| source.message_id == first.message_id)
-                            .then_some(first.message_id.clone())
+                let alias = artifact["receipt"]
+                    .as_str()
+                    .and_then(|receipt| references?.file_alias_for_message(receipt, None))
+                    .map(str::to_owned);
+                if let Some(summary) = artifact.as_object_mut() {
+                    summary.retain(|k, v| {
+                        matches!(
+                            k.as_str(),
+                            "file_name"
+                                | "media_type"
+                                | "size_bytes"
+                                | "native_extension"
+                                | "verification"
+                                | "business_effect"
+                        ) || (k == "file" && v.is_string())
                     });
-                let mut summary = serde_json::Map::new();
-                for field in [
-                    "artifact_result_id",
-                    "file_name",
-                    "media_type",
-                    "size_bytes",
-                    "native_extension",
-                    "verification",
-                    "business_effect",
-                ] {
-                    if let Some(value) = artifact.get(field) {
-                        summary.insert(field.into(), value.clone());
+                    if let Some(alias) = alias {
+                        summary.insert("file".into(), alias.into());
                     }
                 }
-                if let Some(id) = id {
-                    summary.insert("artifact_result_id".into(), json!(id));
+            }
+        }
+    }
+    if let Some(operations) = value["completed_text_file_operations"].as_array_mut() {
+        for operation in operations {
+            let alias = operation["receipt"]
+                .as_str()
+                .and_then(|id| references?.file_alias_for_message(id, None))
+                .map(str::to_owned);
+            if let Some(obj) = operation.as_object_mut() {
+                obj.retain(|field, _| matches!(field.as_str(), "operation" | "file"));
+                if let Some(alias) = alias {
+                    obj.insert("file".into(), alias.into());
                 }
-                *artifact = Value::Object(summary);
             }
         }
     }
@@ -873,7 +880,7 @@ pub(crate) fn project_result_message(message: &mut ChatMessage) {
         return;
     }
     let before = value.clone();
-    let Some(call_id) = &message.tool_call_id else {
+    if message.tool_call_id.is_none() {
         return;
     };
     let original = serde_json::from_str::<Value>(&message.trusted_tool_result().text)
@@ -1000,9 +1007,6 @@ pub(crate) fn project_result_message(message: &mut ChatMessage) {
         artifact.remove("validation_byte_len");
     }
     let created = artifact(&original);
-    if created.is_some() {
-        value["artifact_result_id"] = json!(message.message_id);
-    }
     // These are typed artifact metadata paths, never user-authored content JSON.
     for path in [
         "/output/value/content",
@@ -1021,33 +1025,6 @@ pub(crate) fn project_result_message(message: &mut ChatMessage) {
             content.remove("artifact_id");
             content.remove("sha256");
         }
-    }
-    if matches!(
-        source.as_str(),
-        crate::tool_names::READ_TEXT_FILE
-            | crate::tool_names::CREATE_TEXT_FILE
-            | "create_local_message_draft"
-            | crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
-            | crate::provider_preflight::text_file::RESTORE_TEXT_TOOL
-    ) {
-        let verified = created.as_ref().is_some_and(|artifact| {
-            artifact.media_type == crate::provider_preflight::TEXT_ARTIFACT_MEDIA_TYPE
-        }) || original
-            .pointer("/ReadContext/FileContentRead")
-            .and_then(|read| serde_json::from_value(read.clone()).ok())
-            .is_some_and(|read| {
-                crate::provider_preflight::text_file::VerifiedTextFile::from_read(call_id, &read)
-                    .is_ok()
-            });
-        if verified {
-            value["file_version_id"] = json!(message.message_id);
-        }
-    }
-    if source == crate::tool_names::INSPECT_FILES
-        || source == crate::tool_names::READ_TEXT_FILE
-        || created.is_some()
-    {
-        value["file_result_call_id"] = json!(message.message_id);
     }
     // Any recorded text mutation, verified or with an unknown outcome, can be
     // named by a later restore_text_file.

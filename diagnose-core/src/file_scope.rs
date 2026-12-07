@@ -159,6 +159,7 @@ pub fn approve_for_test(
             &subject,
             revision,
             DirectoryProposal {
+                source_directory_handle: None,
                 request_id: request_id.into(),
                 requested_path: path.clone(),
                 canonical_path: path,
@@ -342,6 +343,8 @@ pub enum DirectoryConsentSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DirectoryProposal {
+    #[serde(default)]
+    pub source_directory_handle: Option<String>,
     pub request_id: String,
     pub requested_path: String,
     pub canonical_path: String,

@@ -207,8 +207,6 @@ async fn browser_wire_case_inner() {
         None,
         None,
         vec![],
-        vec![],
-        vec![],
         Some(fixture.plan.actions[0].target.clone()),
         None,
         "inspect selected browser page".into(),

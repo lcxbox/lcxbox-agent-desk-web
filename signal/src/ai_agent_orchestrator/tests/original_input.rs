@@ -2723,7 +2723,7 @@ enum SelectedReadScenario {
 
 async fn run_selected_device_reads(scenario: SelectedReadScenario) {
     use super::desktop_permission::concrete_review_reply;
-    use super::permission_object::{tool_reply, tool_reply_with_id};
+    use super::permission_object::tool_reply_with_id;
     use crate::config::ConfigConnection;
     use crate::controller::ai_agent_session::{PermissionDecisionBody, decide_permission_on};
     use desk_agent_protocol::{Capability, computer_use::*};
@@ -2770,6 +2770,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
     let cases = if files {
         vec![
             ("selected-file-device", "inspect_files"),
+            ("selected-file-peer", "inspect_files"),
             ("selected-file-device", "inspect_spreadsheets"),
             ("selected-file-device", "preview_document"),
         ]
@@ -2912,36 +2913,31 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             )
             .unwrap();
     }
-    let needs_title = move |name: &str| {
+    let needs_title = move |target: &str, name: &str| {
         if files {
-            name == "inspect_files"
+            name == "inspect_files" && target == "selected-file-device"
         } else {
             !window || name != "read_current_screen"
         }
     };
     let (title_sent, mut titles) = tokio::sync::mpsc::unbounded_channel();
     let model_cases = cases.clone();
-    let (file_result, mut model_file_results) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let directory_request = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
-    let model_directory_request = directory_request.clone();
     let gateway = actix_web::rt::spawn(async move {
-        let mut model_file_result = None;
+        let mut listed_files = std::collections::BTreeMap::<(String, String), String>::new();
         for (target, name) in model_cases {
-            if name == "inspect_spreadsheets" {
-                model_file_result = Some(
-                    model_file_results
-                        .recv()
-                        .await
-                        .expect("verified directory listing"),
-                );
-            }
+            let read_id = format!("proposal-{target}-{name}");
+            let directory = if target == "selected-file-peer" {
+                "d2"
+            } else {
+                "d1"
+            };
             if name == "inspect_files" {
                 capture_one_openai_request_with_reply(&listener, |body| {
                     let request: Value = serde_json::from_slice(body).unwrap();
                     let tool = request["tools"].as_array().unwrap().iter().find(|tool| tool["function"]["name"] == "request_directory").expect("directory proposal tool is callable");
                     assert!(tool["function"]["parameters"]["properties"].get("target_ref").is_some());
                     assert!(!tool["function"]["parameters"]["required"].as_array().unwrap().contains(&json!("target_ref")));
-                    tool_reply("request_directory", json!({"target_ref":target,"path":"/fixture-folder","purpose":"List the chosen directory"}))
+                    tool_reply_with_id(&format!("directory-{target}"), "request_directory", json!({"target_ref":target,"path":"/fixture-folder","purpose":"List the chosen directory"}))
                 }).await;
             }
             // Read the proposed ID after the owner decision has reached the loop.
@@ -2949,25 +2945,56 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             let exact = match (window, name) {
                 (_, "inspect_files") => json!({}),
                 (_, "inspect_spreadsheets") => {
-                    json!({"sources":[{"file_result_call_id":model_file_result.as_deref().expect("verified directory listing"), "entry_name":"selected.xlsx"}]})
+                    json!({"sources":[{"file":listed_files[&(target.into(), "selected.xlsx".into())]}]})
                 }
                 (_, "preview_document") => {
-                    json!({"source":{"file_result_call_id":model_file_result.as_deref().expect("verified directory listing"), "entry_name":"notes.txt"}})
+                    json!({"source":{"file":listed_files[&(target.into(), "notes.txt".into())]}})
                 }
                 (true, "read_current_screen") => json!({"window_id":"w1"}),
                 (true, "inspect_desktop_ui") => json!({"queries":["Calendar"]}),
                 _ => json!({}),
             };
+            if name == "inspect_spreadsheets" {
+                capture_one_openai_request_with_reply(&listener, |_| {
+                    let mut wrong = exact.clone();
+                    wrong["target_ref"] = json!("selected-file-peer");
+                    tool_reply_with_id("wrong-file-device", name, wrong)
+                })
+                .await;
+            }
+            if name == "inspect_spreadsheets" {
+                capture_one_openai_request_with_reply(&listener, |body| {
+                    let request: Value = serde_json::from_slice(body).unwrap();
+                    assert!(
+                        request["messages"].as_array().unwrap().iter().any(
+                            |m| m["role"] == "tool" && m["tool_call_id"] == "wrong-file-device"
+                        )
+                    );
+                    let other =
+                        &listed_files[&("selected-file-peer".into(), "selected.xlsx".into())];
+                    assert_ne!(exact["sources"][0]["file"], json!(other));
+                    let mut mixed = exact.clone();
+                    mixed["sources"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"file":other}));
+                    tool_reply_with_id("mixed-file-devices", name, mixed)
+                })
+                .await;
+            }
             capture_one_openai_request_with_reply(&listener, |body| {
                 let request: Value = serde_json::from_slice(body).unwrap();
+                if name == "inspect_spreadsheets" {
+                    assert!(
+                        request["messages"].as_array().unwrap().iter().any(|m| {
+                            m["tool_call_id"] == "mixed-file-devices" && m["role"] == "tool"
+                        }),
+                        "the mismatched device must return to the model before any approval"
+                    );
+                }
                 if name == "inspect_files" {
-                    let id = model_directory_request
-                        .lock()
-                        .unwrap()
-                        .clone()
-                        .expect("confirmed directory proposal");
-                    directory_exact = Some(json!({"directory_request_id":id}));
-                    assert!(request["messages"].to_string().contains(&id));
+                    directory_exact = Some(json!({"directory":directory}));
+                    assert!(request["messages"].to_string().contains(directory));
                 }
                 assert!(
                     request["tools"]
@@ -2977,10 +3004,12 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                         .any(|t| t["function"]["name"] == name),
                     "{name} is callable before approval"
                 );
-                // The direct call carries the device; its missing grant becomes the proposal.
+                // A directory or file handle identifies the device for the direct read.
                 let mut direct = directory_exact.as_ref().unwrap_or(&exact).clone();
-                direct["target_ref"] = json!(target);
-                tool_reply_with_id(&format!("proposal-{name}"), name, direct)
+                if !files {
+                    direct["target_ref"] = json!(target);
+                }
+                tool_reply_with_id(&read_id, name, direct)
             })
             .await;
             // Once approved, the server runs the paused read; the next model
@@ -2998,7 +3027,24 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                         "{messages}"
                     );
                     assert!(!messages.contains("data:image/png;base64,"), "{messages}");
-                } else if files {
+                } else if name == "inspect_files" {
+                    let listing: Value = request["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|m| m["role"] == "tool" && m["tool_call_id"] == read_id)
+                        .and_then(|m| serde_json::from_str(m["content"].as_str()?).ok())
+                        .expect("model received the directory listing");
+                    assert_eq!(listing["directory"], directory);
+                    for entry in listing["entries"].as_array().unwrap() {
+                        if let Some(file) = entry["file"].as_str() {
+                            assert!(file.starts_with('f'));
+                            listed_files.insert(
+                                (target.into(), entry["name"].as_str().unwrap().to_string()),
+                                file.to_string(),
+                            );
+                        }
+                    }
                     assert!(messages.contains("fixture-folder"), "{messages}");
                 } else if live {
                     assert!(
@@ -3014,6 +3060,8 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 }
                 let answer = if name == "preview_document" {
                     "Selected preview complete."
+                } else if target == "selected-file-peer" {
+                    "Second directory listed."
                 } else if matches!(name, "read_current_screen" | "inspect_spreadsheets") {
                     second_answer
                 } else {
@@ -3022,7 +3070,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 memory_sse(json!({"content":answer}), "stop")
             })
             .await;
-            if needs_title(name) {
+            if needs_title(target, name) {
                 capture_one_openai_request_with_reply(&listener, |body| {
                     let request: Value = serde_json::from_slice(body).unwrap();
                     assert!(
@@ -3049,6 +3097,11 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
         let actor = owner.to_string();
         let run = derive_agent_conversation_key(&actor, AgentConversationScope::Personal, &intent);
         let store = crate::agent_session_store::SignalAgentSessionStore::new(db.clone());
+        let targets = if files {
+            vec!["selected-file-device".into(), "selected-file-peer".into()]
+        } else {
+            vec![target.into()]
+        };
         if files && index == 0 {
             use desk_agent_data_store::device_roster::{personal_selection_key, replace};
             replace(
@@ -3056,7 +3109,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 &actor,
                 &personal_selection_key(&run),
                 0,
-                vec![target.into()],
+                targets.clone(),
             )
             .await
             .unwrap();
@@ -3156,7 +3209,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             owner,
             String::new(),
             AiAgentAsk {
-                target_refs: vec![target.into()],
+                target_refs: targets,
                 selected_attachment_ids: attachment_ids,
                 question: if terminal {
                     "Read the selected terminal output"
@@ -3178,7 +3231,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 ..Default::default()
             },
         );
-        if files && index == 0 {
+        if name == "inspect_files" {
             let decide_directory = async {
                 use desk_agent_protocol::ai_agent::{
                     AiAgentConversationTarget, AiAgentObjectContextUpdate,
@@ -3201,7 +3254,8 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                     if let Some(record) = snapshot
                         .file_scope
                         .records()
-                        .first()
+                        .iter()
+                        .find(|r| r.device_id == target)
                         .filter(|_| snapshot.decision_pause.is_some())
                     {
                         assert_eq!(record.device_id, target);
@@ -3216,7 +3270,6 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 };
-                *directory_request.lock().unwrap() = Some(id.clone());
                 assert!(
                     apply_object_context_update(
                         db.clone(),
@@ -3224,7 +3277,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                         target.into(),
                         &AiAgentObjectContextUpdate {
                             conversation_id: intent.clone(),
-                            client_request_id: "confirm-selected-directory".into(),
+                            client_request_id: format!("confirm-selected-directory-{index}"),
                             conversation_target: AiAgentConversationTarget::SelectableDevices,
                             operation: AiAgentObjectContextOperation::DecideDirectory {
                                 directory_request_id: id,
@@ -3266,8 +3319,14 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             .find(|request| request.state.can_user_decide())
         else {
             panic!(
-                "expected one permission request: {:?}",
-                pending.messages.last()
+                "{name}: missing permission; tool results: {:?}",
+                pending
+                    .messages
+                    .iter()
+                    .rev()
+                    .filter_map(|m| Some((m.tool_call_id.as_deref()?, &m.text)))
+                    .take(4)
+                    .collect::<Vec<_>>()
             );
         };
         assert_eq!(request.selected_device_id(), Some(target));
@@ -3352,7 +3411,9 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
         .unwrap();
         let expected_answer = if name == "preview_document" {
             "Selected preview complete."
-        } else if index == 1 {
+        } else if target == "selected-file-peer" {
+            "Second directory listed."
+        } else if name == "inspect_spreadsheets" || (!files && index == 1) {
             second_answer
         } else {
             "Selected device read complete."
@@ -3364,7 +3425,8 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                     .await
                     .unwrap()
                     .unwrap();
-                if latest_committed_answer(&snapshot).as_deref() == Some(expected_answer)
+                if (!snapshot.active
+                    && latest_committed_answer(&snapshot).as_deref() == Some(expected_answer))
                     || snapshot.terminal_error.is_some()
                 {
                     break snapshot;
@@ -3380,7 +3442,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             "{:?}",
             snapshot.terminal_error
         );
-        if needs_title(name) {
+        if needs_title(target, name) {
             assert_eq!(
                 tokio::time::timeout(MODEL_IO_TIMEOUT, titles.recv())
                     .await
@@ -3388,17 +3450,6 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 Some(name),
                 "the synthetic title request must finish before sending the next input",
             );
-        }
-        if files && index == 0 {
-            let listing = snapshot
-                .messages
-                .iter()
-                .find(|message| {
-                    message.tool_call_id.as_deref() == Some("proposal-inspect_files")
-                        && message.tool_ok == Some(true)
-                })
-                .expect("verified directory listing");
-            file_result.send(listing.message_id.clone()).unwrap();
         }
         if name == "preview_document" {
             let now = jiff::Timestamp::now().as_millisecond() as u64;
@@ -3468,6 +3519,91 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
     gateway.await.unwrap();
 }
 
+#[actix_web::test]
+async fn child_directory_resolver_on_signal_preserves_target_and_privacy_codes() {
+    use desk_agent_protocol::{
+        AgentError, AgentErrorKind, ContextKind, computer_use::FileDirectoryResolveParams,
+        remote_tool::*,
+    };
+    use desk_signal_facade::{model::os::OperationSystemEnum, service::RemoteToolObserver};
+    use desk_utils::error::DeskErrorCode;
+    let connections = SharedConnectionMap::new_oss();
+    let id = "signal-directory-test";
+    let mut peer = register_request_device(&connections, id, id, OperationSystemEnum::Mac)
+        .await
+        .into_body();
+    let target = FileDirectoryResolveParams::Child {
+        parent: ObjectRef {
+            token: "owner-parent".into(),
+            snapshot_id: "snapshot".into(),
+            object_kind: ObjectKind::Directory,
+            expires_at: String::new(),
+        },
+        parent_path: "/Users/example".into(),
+        name: "Documents".into(),
+    };
+    let connection = format!("live-{id}");
+    for (kind, code) in [
+        (
+            AgentErrorKind::Timeout,
+            DeskErrorCode::MAC_PRIVACY_PROMPT_PENDING,
+        ),
+        (
+            AgentErrorKind::PermissionDenied,
+            DeskErrorCode::MAC_PRIVACY_ACCESS_DENIED,
+        ),
+    ] {
+        let call = crate::remote_tool_edge::directory::resolve_candidate(
+            &connections,
+            &connection,
+            "owner",
+            id,
+            &target,
+        );
+        let device = async {
+            let frame = receive_device_frame_from(&mut peer).await;
+            let request: RemoteToolRequest = frame.get_data().unwrap();
+            assert_eq!(request.envelope.target.device_id, id);
+            assert_eq!(
+                request.envelope.operation.input.kind,
+                ContextKind::FileDirectoryResolve(target.clone())
+            );
+            let source = connections
+                .read()
+                .await
+                .current_oss_server(id)
+                .unwrap()
+                .clone();
+            let output = RemoteToolResponse::Error(RemoteToolResponseError {
+                request_id: request.request_id,
+                error: AgentError {
+                    kind,
+                    message: "protected directory".into(),
+                    error_code: Some(code.code()),
+                    safe_for_model: false,
+                    retryable: false,
+                },
+            });
+            let response = SignalingModel::new(
+                "directory-error",
+                SignalingType::RemoteToolOutputUpdated,
+                None,
+                None,
+                Some(serde_json::to_value(output).unwrap()),
+                None,
+            );
+            crate::remote_tool_edge::SignalRemoteToolObserver::new(
+                crate::remote_tool_edge::global_remote_tool_pending(),
+            )
+            .on_remote_tool_response(&source, &response)
+            .await;
+        };
+        let (result, ()) = tokio::join!(call, device);
+        let error = result.unwrap_err();
+        assert_eq!((error.kind, error.error_code), (kind, Some(code.code())));
+    }
+}
+
 async fn respond_to_selected_desktop(
     connections: &SharedConnectionMap,
     target: &str,
@@ -3495,10 +3631,14 @@ async fn respond_to_selected_desktop(
         let ContextKind::FileDirectoryResolve(input) = read.envelope.operation.input.kind else {
             panic!("expected metadata-only directory resolution")
         };
-        assert_eq!(input.path, "/fixture-folder");
+        let desk_agent_protocol::computer_use::FileDirectoryResolveParams::Path { path } = input
+        else {
+            panic!("expected directory path")
+        };
+        assert_eq!(path, "/fixture-folder");
         (
             ReadContextOutput::FileDirectoryResolve(FileDirectoryResolveOutput {
-                canonical_path: input.path,
+                canonical_path: path,
                 directory: ObjectRef {
                     token: "fixture-directory-token".into(),
                     snapshot_id: "fixture-directory-snapshot".into(),
@@ -3532,6 +3672,7 @@ async fn respond_to_selected_desktop(
                 ]
                 .into_iter()
                 .map(|(name, file)| DirectoryEntryProjection {
+                    exact_name: Some(name.into()),
                     object_ref: Some(file),
                     parent_snapshot_id: root.snapshot_id.clone(),
                     display_name: name.into(),
@@ -4704,6 +4845,7 @@ mod activation_failure;
 mod attachment_baseline;
 mod background_service;
 mod command_exemption;
+mod legacy_file_calls;
 mod retention;
 
 mod question_schedule;
@@ -4877,6 +5019,7 @@ async fn selected_browser_on_signal(automatic: bool, artifact: bool, fixed: bool
                     expected_revision: 0,
                     mutation: FileScopeMutation::Select {
                         proposal: DirectoryProposal {
+                            source_directory_handle: None,
                             request_id: "selected-output".into(),
                             requested_path: "/output".into(),
                             canonical_path: "/output".into(),

@@ -733,6 +733,7 @@ mod tests {
                     .file_scope_subject("owner", "device", "server-run")
                     .unwrap();
                 let proposal = DirectoryProposal {
+                    source_directory_handle: None,
                     request_id: "server-directory".into(),
                     requested_path: "/private/requested-path".into(),
                     canonical_path: "/private/canonical-path".into(),

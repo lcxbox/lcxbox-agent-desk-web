@@ -2,6 +2,25 @@
 use super::*;
 use desk_file_recovery::windows::FileKind;
 
+pub(super) fn open_child_directory(
+    stored: &StoredFile,
+    name: &str,
+    _: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<OpenedFile, AgentError> {
+    let (parent, _ancestors, _) =
+        windows_path_anchor::open_anchored(&stored.path, FileKind::Directory)?;
+    if parent.identity != stored.identity {
+        return Err(error(
+            AgentErrorKind::InvalidInput,
+            "parent directory identity changed",
+            false,
+        ));
+    }
+    let (child, _, _) =
+        windows_path_anchor::open_anchored(&stored.path.join(name), FileKind::Directory)?;
+    Ok(child)
+}
+
 pub(super) fn enumerate_directory(
     stored: &StoredFile,
     opened: &OpenedFile,
@@ -102,9 +121,11 @@ pub(super) fn enumerate_directory_from(
             }
             scanned += 1;
             let display_name = String::from_utf16_lossy(&name_utf16);
-            let exact_name_matches = filter.file_name.as_deref().is_none_or(|requested| {
-                String::from_utf16(&name_utf16).ok().as_deref() == Some(requested)
-            });
+            let exact_name = String::from_utf16(&name_utf16).ok();
+            let exact_name_matches = filter
+                .file_name
+                .as_deref()
+                .is_none_or(|requested| exact_name.as_deref() == Some(requested));
             let reparse = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
             if display_name != "." && display_name != ".." && !reparse && exact_name_matches {
                 let is_directory = info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
@@ -137,11 +158,13 @@ pub(super) fn enumerate_directory_from(
                 } else {
                     matched += 1;
                     rows.push(DirectoryEntryProjection {
-                        object_ref: if is_directory {
-                            None
-                        } else {
-                            Some(issue_child(stored, &name_utf16, info.FileId as u64)?)
+                        object_ref: match exact_name.as_deref() {
+                            Some(name) if !is_directory => {
+                                Some(issue_child(stored, name, info.FileId as u64)?)
+                            }
+                            _ => None,
                         },
+                        exact_name,
                         parent_snapshot_id: stored.snapshot_id.clone(),
                         display_name: display_name.chars().take(512).collect(),
                         is_directory,
@@ -166,19 +189,8 @@ pub(super) fn enumerate_directory_from(
     }
 }
 
-fn issue_child(
-    stored: &StoredFile,
-    name_utf16: &[u16],
-    expected_id: u64,
-) -> Result<ObjectRef, AgentError> {
-    let name = String::from_utf16(name_utf16).map_err(|_| {
-        error(
-            AgentErrorKind::InvalidInput,
-            "child file name is not valid Unicode",
-            false,
-        )
-    })?;
-    let path = stored.path.join(&name);
+fn issue_child(stored: &StoredFile, name: &str, expected_id: u64) -> Result<ObjectRef, AgentError> {
+    let path = stored.path.join(name);
     let (child, _ancestors, _) = windows_path_anchor::open_anchored(&path, FileKind::File)?;
     if child.identity.primary != stored.identity.primary || child.identity.secondary != expected_id
     {

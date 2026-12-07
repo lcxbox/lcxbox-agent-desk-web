@@ -55,7 +55,7 @@ def protected(symbol):
     )) or ('desk_diagnose_core' in symbol and (
         any(word in symbol for word in (
             'future', 'ai_agent', 'tool_result', 'ui_model_ids', 'ui_references',
-            'result_model_ids', 'document_model_ids', 'agent_data_model', 'model_controls', 'model_constraints', 'model_input',
+            'file_handles', 'file_model_input', 'request_devices', 'result_model_ids', 'document_model_ids', 'agent_data_model', 'model_controls', 'model_constraints', 'model_input',
             'conversation_attachment::model_read', 'provider_preflight',
         ))
         or ('ContextProtectionSet' in symbol and 'validate_references' in symbol)
@@ -74,7 +74,8 @@ def protected(symbol):
     ))) or ('schedule_executor' in symbol and any(word in symbol for word in (
         'process_goal', 'scan_goals_once', 'scan_once',
     ))) or any(word in symbol for word in (
-        'owner_question', 'decision_resume', 'wake_for_decision', 'agent_loop', 'ai_agent_orchestrator', 'remote_tool_edge', 'remote_tool_routing',
+        'lcxbox_agent_desk_manager::service::ai_agent::run_browser_ai_agent',
+        ' as desk_diagnose_core::seam::SessionSeam>::save', 'owner_question', 'decision_resume', 'wake_for_decision', 'agent_loop', 'ai_agent_orchestrator', 'remote_tool_edge', 'remote_tool_routing',
         'agent_model', 'agent_model', 'SignalModelSeam', 'capability_provider_work', 'capability_grant_store',
         'agent_approval_concrete', 'approval_reviewer', 'manager_provider_tools', 'agent_subagent_store',
         'PersistedAgentSession', 'SessionManagementMetadata', 'retire_unsupported', 'conversation_title', 'load_title_limit', 'store_title',

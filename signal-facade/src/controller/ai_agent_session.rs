@@ -850,8 +850,6 @@ fn attachment_kind_name(kind: ContextAttachmentKind) -> &'static str {
         ContextAttachmentKind::OfficeDocument => "office_document",
         ContextAttachmentKind::Worksheet => "worksheet",
         ContextAttachmentKind::Range => "range",
-        ContextAttachmentKind::File => "file",
-        ContextAttachmentKind::DirectorySelection => "directory_selection",
         ContextAttachmentKind::TerminalSessionRef => "terminal_session_ref",
         ContextAttachmentKind::CurrentScreen => "current_screen",
         ContextAttachmentKind::ExternalSourceSet => "external_source_set",

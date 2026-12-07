@@ -180,7 +180,6 @@ pub(super) fn permission_request(
             &native.name,
             &mut input,
             session,
-            original,
             &target.device_id,
             now,
         )?;
@@ -210,7 +209,6 @@ pub(super) fn permission_request(
                 &native.name,
                 Some(&native.arguments_json),
                 now,
-                original,
             )?;
         }
         if !crate::application_ui::supports(&native.name) {

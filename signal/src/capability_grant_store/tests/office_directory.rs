@@ -31,6 +31,7 @@ async fn set_directory(db: &DatabaseConnection, directory: &ObjectRef, revoke: b
                 &subject,
                 0,
                 DirectoryProposal {
+                    source_directory_handle: None,
                     request_id: "output".into(),
                     requested_path: "D:\\输出".into(),
                     canonical_path: "\\\\?\\D:\\输出".into(),

@@ -60,11 +60,14 @@ describe('run history', () => {
         expect(screen.queryByText('Succeeded')).not.toBeInTheDocument();
         expect(screen.getByText('Running')).toBeInTheDocument();
     });
-    it('renders the closed failure reason independently from the terminal status', async () => {
-        const failed = { ...run('failed', 'failed'), issue: { kind: 'agent', error: 'permission_denied' } };
+    it.each([
+        ['permission_denied', 'Permission denied.'],
+        ['version_conflict', 'The file changed. Read its current version before requesting approval again.'],
+    ])('renders the %s failure reason independently from the terminal status', async (error, message) => {
+        const failed = { ...run('failed', 'failed'), issue: { kind: 'agent', error } };
         const request = vi.fn().mockResolvedValue({ result: 'runs', schedule_id: 'task-1', runs: [failed], next_cursor: null });
         render(<RunHistory client={{ request } as unknown as ScheduleClient} scheduleId="task-1" connected zone="UTC" />);
-        expect(await screen.findByText('Reason: Permission denied.')).toBeInTheDocument();
+        expect(await screen.findByText(`Reason: ${message}`)).toBeInTheDocument();
         expect(screen.getByText('Failed')).toBeInTheDocument();
     });
     it('opens the selected occurrence conversation without executing the task', async () => {

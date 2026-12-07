@@ -141,6 +141,7 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
             &subject,
             0,
             DirectoryProposal {
+                source_directory_handle: None,
                 request_id: "root".into(),
                 requested_path: "/work".into(),
                 canonical_path: "/work".into(),

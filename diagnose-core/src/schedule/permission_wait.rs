@@ -259,11 +259,14 @@ pub fn unfinished_pause(session: &PersistedAgentSession) -> Option<String> {
     let mut matched = None;
     for call in &proposal.tool_calls {
         if call.name == crate::directory_tools::REQUEST_DIRECTORY {
-            let input = crate::directory_tools::parse(&crate::chat::ToolCall {
-                id: call.id.clone(),
-                name: call.name.clone(),
-                arguments_json: call.arguments_json.clone(),
-            })
+            let (_, input) = crate::directory_tools::parse_with_selector(
+                &crate::chat::ToolCall {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments_json: call.arguments_json.clone(),
+                },
+                session.uses_request_device_tools(),
+            )
             .ok()?;
             use sha2::{Digest, Sha256};
             let expected_id = format!(
@@ -280,7 +283,11 @@ pub fn unfinished_pause(session: &PersistedAgentSession) -> Option<String> {
                 if record.proposal.request_id != expected_id
                     || record.proposal.source
                         != crate::file_scope::DirectoryConsentSource::ModelProposal
-                    || record.proposal.requested_path != input.path
+                    || input
+                        .path
+                        .as_ref()
+                        .is_some_and(|path| &record.proposal.requested_path != path)
+                    || record.proposal.source_directory_handle != input.directory
                     || record.proposal.purpose != input.purpose
                 {
                     continue;
@@ -446,6 +453,7 @@ mod tests {
                 &subject,
                 0,
                 DirectoryProposal {
+                    source_directory_handle: None,
                     request_id: "directory".into(),
                     requested_path: "/tmp/output".into(),
                     canonical_path: "/tmp/output".into(),

@@ -23,7 +23,7 @@ fn conflict() -> AgentError {
     )
 }
 
-fn complete_text(file: &File) -> Result<Vec<u8>, AgentError> {
+fn read_source_bytes(file: &File) -> Result<Vec<u8>, AgentError> {
     desk_file_recovery::linux::validate_source(file)
         .map_err(|e| io_error("validate Linux text source", e))?;
     let metadata = file.metadata().map_err(|_| conflict())?;
@@ -38,11 +38,10 @@ fn complete_text(file: &File) -> Result<Vec<u8>, AgentError> {
         .take(MAX_TEXT_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| conflict())?;
-    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES
-        || bytes.contains(&0)
-        || std::str::from_utf8(&bytes).is_err()
-        || unix_file_identity(file).map_err(|_| conflict())? != before
-    {
+    if unix_file_identity(file).map_err(|_| conflict())? != before {
+        return Err(text_version_conflict());
+    }
+    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
         return Err(conflict());
     }
     Ok(bytes)
@@ -172,21 +171,22 @@ fn mutate_with_submit(
     let file =
         match desk_file_recovery::linux::open_text_beneath(&parent.handle, Path::new(&file_name)) {
             Ok(file) => Some(file),
-            Err(cause)
-                if cause.kind() == std::io::ErrorKind::NotFound
-                    && request.expected_sha256.is_none() =>
-            {
-                None
-            }
+            Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return Err(conflict()),
         };
     if let (Some(file), Some(identity)) = (&file, &source_identity)
         && unix_file_identity(file).map_err(|_| conflict())? != *identity
     {
-        return Err(conflict());
+        return Err(text_version_conflict());
     }
-    let original = file.as_ref().map(complete_text).transpose()?;
+    let original = file.as_ref().map(read_source_bytes).transpose()?;
     if original.as_deref().map(digest).as_deref() != request.expected_sha256 {
+        return Err(text_version_conflict());
+    }
+    if original
+        .as_deref()
+        .is_some_and(|bytes| bytes.contains(&0) || std::str::from_utf8(bytes).is_err())
+    {
         return Err(conflict());
     }
     let mut vault = context.open_vault()?;
@@ -308,21 +308,27 @@ fn replace(
                 .map_err(|cause| io_error("sync text metadata", cause))?;
         }
         (hooks.before_commit)();
-        let unchanged = || -> Result<bool, AgentError> {
+        let verify_source = || -> Result<(), AgentError> {
             let current =
                 desk_file_recovery::linux::open_text_beneath(&parent.handle, Path::new(file_name))
-                    .map_err(|_| conflict())?;
-            Ok(
-                unix_file_identity(&current).map_err(|_| conflict())? == source_identity
-                    && digest(&complete_text(&current)?) == expected_sha256
-                    && desk_file_recovery::linux::capture_metadata(&current, &original_path)
-                        .map_err(|e| io_error("recheck Linux metadata", e))?
-                        == metadata,
-            )
+                    .map_err(recheck_text_source_error)?;
+            if unix_file_identity(&current).map_err(|_| conflict())? != source_identity
+                || digest(&read_source_bytes(&current)?) != expected_sha256
+            {
+                return Err(text_version_conflict());
+            }
+            if desk_file_recovery::linux::capture_metadata(&current, &original_path)
+                .map_err(|e| io_error("recheck Linux metadata", e))?
+                != metadata
+            {
+                return Err(conflict());
+            }
+            Ok(())
         };
-        if !unchanged()? || open_verified(&root.path)?.identity != parent.identity {
-            return Err(conflict());
+        if open_verified(&root.path)?.identity != parent.identity {
+            return Err(text_version_conflict());
         }
+        verify_source()?;
         let (destination, flags) = if staged.is_some() {
             (stage_name, libc::RENAME_EXCHANGE)
         } else {
@@ -335,9 +341,7 @@ fn replace(
         vault
             .transition(&context.scope, &saved.id, ChangeState::CommitIntent)
             .map_err(|e| io_error("save file commit intent", e))?;
-        if !unchanged()? {
-            return Err(conflict());
-        }
+        verify_source()?;
         (hooks.commit_guard)()?;
         submission_attempted = true;
         if let Err(cause) = submit(
@@ -366,7 +370,7 @@ fn replace(
                 stat.ino() == source_identity.secondary
                     && stat.dev() == source_identity.primary
                     && stat.nlink() == 1
-            }) && complete_text(old).is_ok_and(|bytes| digest(&bytes) == expected_sha256)
+            }) && read_source_bytes(old).is_ok_and(|bytes| digest(&bytes) == expected_sha256)
         });
         let target_matches = match &replacement {
             Some(bytes) => {
@@ -621,7 +625,7 @@ fn published_matches(parent: &File, file_name: &str, staged: &File, bytes: &[u8]
                 staged
                     .metadata()
                     .is_ok_and(|stage| stat.ino() == stage.ino() && stat.dev() == stage.dev())
-            }) && complete_text(&published).is_ok_and(|current| current == bytes)
+            }) && read_source_bytes(&published).is_ok_and(|current| current == bytes)
         },
     )
 }

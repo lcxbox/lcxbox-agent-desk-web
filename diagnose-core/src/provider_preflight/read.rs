@@ -126,6 +126,7 @@ impl ReadCallPreflight {
             surface,
             ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
         ) || !capability.wire.surfaces.contains(&surface)
+            || crate::file_model_input::is_read(&call.name)
             || capability.wire.execution_locality != ExecutionLocality::Edge
             || !matches!(
                 capability.wire.effect,

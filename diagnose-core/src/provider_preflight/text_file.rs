@@ -5,6 +5,7 @@ pub mod command_restore;
 pub mod read_window;
 mod restore;
 pub mod selection;
+pub use crate::file_model_input::is_read as is_file_read;
 pub use command_restore::{
     COMMAND_RESTORE_TOOL, CommandRestoreReview, review_command_restore_input,
     validate_command_restore_completion,
@@ -113,6 +114,7 @@ pub fn registered_tools() -> Vec<crate::registry::RegisteredTool> {
         let mut properties = serde_json::json!({
             "directory_request_id": {"type":"string", "minLength":1, "maxLength":256},
             "file_result_call_id": {"type":"string", "minLength":1, "maxLength":256, "description":"Exact tool call id of a verified text-file creation, read, update or restore result in this conversation."},
+            "version_message_id":{"type":"string","minLength":1,"maxLength":256},
             "expected_sha256": {"type":"string", "pattern":"^[0-9a-f]{64}$", "description":"Complete file SHA-256 copied from that device result; never a digest of truncated text."}
         });
         let mut required = vec!["file_result_call_id", "expected_sha256"];
@@ -134,19 +136,19 @@ pub fn registered_tools() -> Vec<crate::registry::RegisteredTool> {
     vec![
         tool(
             UPDATE_TEXT_TOOL,
-            "Update exactly one verified UTF-8 text file of up to 16 MiB on the controlled device. change is either write (complete new content) or edit: 1 to 32 exact edits applied in order to the result of the previous edit, all or nothing. Each old_text must match exactly once unless replace_all=true; a failure reports the failing edit and its match count and writes nothing. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Reuse a verified creation/read/update/restore result: use its file_version_id; the server binds the original file identity and content digest. A windowed or search read also supplies a usable file_version_id. If the content needed for the edit is already known, request this update directly; do not list the directory or read again merely to obtain a version. The device checks the original identity and full SHA-256, saves the previous version so restore_text_file can undo the change, and reports the filesystem operation result without rereading the written bytes. Conflict means read again and request new approval, never retry automatically.",
+            "Update exactly one verified UTF-8 text file of up to 16 MiB on the controlled device. change is either write (complete new content) or edit: 1 to 32 exact edits applied in order to the result of the previous edit, all or nothing. Each old_text must match exactly once unless replace_all=true; a failure reports the failing edit and its match count and writes nothing. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Use the observed file handle. The server freezes the verified version from a successful creation, read or update. Windowed and search reads also establish a usable version. If the content needed for the edit is already known, request this update directly; do not list the directory or read again merely to obtain a version. The device checks the original identity and full SHA-256, saves the previous version so restore_text_file can undo the change, and reports the filesystem operation result without rereading the written bytes. Conflict means read again and request new approval, never retry automatically.",
             version(false),
             Capability::FilePatchConfirmed,
         ),
         tool(
             DELETE_TEXT_TOOL,
-            "Delete exactly one verified text file of up to 16 MiB on the controlled device after saving its previous content in device-private backup storage; restore_text_file can recreate it. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Reuse a verified creation/read/update/restore result and its file_version_id; a separate read is not required just to obtain a version. Bounded UTF-8 text files only, not installers or arbitrary binary files. Never recursive, never permanent deletion. Preserve the recovery receipt; an unknown result must not be retried.",
+            "Delete exactly one verified text file of up to 16 MiB on the controlled device after saving its previous content in device-private backup storage; restore_text_file can recreate it. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Use the observed file handle from a verified creation, read or update; a separate read is not required just to obtain a version. Bounded UTF-8 text files only, not installers or arbitrary binary files. Never recursive, never permanent deletion. Preserve the recovery receipt; an unknown result must not be retried.",
             version(true),
             Capability::FileDeleteConfirmed,
         ),
         tool(
             RESTORE_TEXT_TOOL,
-            "Put one text file back to its state before a recorded AI update_text_file, delete_text_file or restore_text_file, in the same approved directory and file name. The device first saves the current state, so a restore can itself be undone. By default the file must still be exactly the version that operation produced (a deleted file must still be absent). If the file changed since, read it and pass that read's file_version_id: the restore then overwrites that version, and the approval card warns the owner. An operation with an unknown outcome also requires file_version_id. Needs a currently approved directory and one exact approval; it is never retried automatically.",
+            "Put one text file back to its state before a recorded AI update_text_file, delete_text_file or restore_text_file, in the same approved directory and file name. The device first saves the current state, so a restore can itself be undone. By default the file must still be exactly the version that operation produced (a deleted file must still be absent). If the file changed since, read it and pass its file handle: the restore then overwrites that version, and the approval card warns the owner. An operation with an unknown outcome also requires a current file handle. Needs a currently approved directory and one exact approval; it is never retried automatically.",
             serde_json::json!({"type":"object","properties":{
                 "mutation_result_call_id":{"type":"string","minLength":1,"maxLength":256,"description":"Exact tool call id of the update, delete or restore result to undo."},
                 "file_result_call_id":{"type":"string","minLength":1,"maxLength":256,"description":"Optional exact tool call id of a verified read of the file's current version."}
@@ -273,7 +275,10 @@ pub fn validate_completion(
         return if completed.output.is_none()
             && matches!(
                 completed.result,
-                Class::DefinitelyNotStarted | Class::Failed | Class::OutcomeUnknown
+                Class::VersionConflict
+                    | Class::DefinitelyNotStarted
+                    | Class::Failed
+                    | Class::OutcomeUnknown
             )
             && completed
                 .facts
@@ -327,6 +332,8 @@ struct UpdateArgs {
     #[serde(default)]
     directory_request_id: Option<String>,
     file_result_call_id: String,
+    #[serde(rename = "version_message_id")]
+    _version_message_id: Option<String>,
     expected_sha256: String,
     change: TextFileChange,
 }
@@ -337,6 +344,8 @@ struct DeleteArgs {
     #[serde(default)]
     directory_request_id: Option<String>,
     file_result_call_id: String,
+    #[serde(rename = "version_message_id")]
+    _version_message_id: Option<String>,
     expected_sha256: String,
 }
 
@@ -381,13 +390,10 @@ pub(crate) fn resolve_file_result_from_history(
     if source_calls.next().is_some() {
         return Err(unavailable());
     }
-    let supported = source_call.name == crate::tool_names::READ_TEXT_FILE
+    let supported = crate::file_handles::creation_tool(&source_call.name)
         || matches!(
             source_call.name.as_str(),
-            crate::tool_names::CREATE_TEXT_FILE
-                | "create_local_message_draft"
-                | UPDATE_TEXT_TOOL
-                | RESTORE_TEXT_TOOL
+            crate::tool_names::READ_TEXT_FILE | UPDATE_TEXT_TOOL | RESTORE_TEXT_TOOL
         );
     if !supported {
         return Err(unavailable());
@@ -440,6 +446,9 @@ pub(crate) fn resolve_file_result_from_history(
             match completion.output {
                 Some(ComputerActionOutput::FileArtifact(output)) if !mutation => {
                     VerifiedTextFile::from_artifact(result_call_id, &output)?
+                }
+                Some(ComputerActionOutput::DocumentArtifact(output)) if !mutation => {
+                    VerifiedTextFile::from_artifact(result_call_id, &output.artifact)?
                 }
                 // A restore that removed the file leaves no version to reuse.
                 Some(ComputerActionOutput::TextFileMutation(output))
@@ -632,41 +641,22 @@ pub fn validate_mutation_permission_input(
     {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            r#"A directory metadata result cannot authorize a text mutation. First request read_text_file with exact_input={"file_result_call_id":"<file_result_call_id from metadata result>","entry_name":"<exact file name>"}, then execute that read. For delete_text_file, use exact_input={"file_version_id":"<file_version_id from successful read/create/update result>"}; the server restores the complete file reference and SHA-256. update_text_file also requires change and the approved directory selector from its tool definition. If an existing successful read/create/update result already supplies the needed file and SHA-256, reuse it directly. No approval card was created; correct the source rather than asking the user to confirm again."#,
+            "Read the file first with read_text_file and its file handle. Then use the same handle for update_text_file or delete_text_file. No approval card was created.",
             false,
             true,
         ));
     }
-    let evidence = resolve_file_result(session, id, now)?;
-    TextMutationPreflight::build(session, &call, &evidence, now).map(|_| ())
+    TextMutationPreflight::from_file_version(session, &session.device_id, &call, now).map(|_| ())
 }
 
-#[cfg(test)]
-/// Read approvals also require resolvable sources before displaying a card.
+/// Read approvals require a resolvable source before displaying a card.
 pub fn validate_read_permission_input(
     session: &crate::session::PersistedAgentSession,
     tool_name: &str,
     exact_input: Option<&str>,
     now: u64,
 ) -> Result<(), AgentError> {
-    validate_read_permission_input_with_context(session, tool_name, exact_input, now, None)
-}
-
-pub fn validate_read_permission_input_with_context(
-    session: &crate::session::PersistedAgentSession,
-    tool_name: &str,
-    exact_input: Option<&str>,
-    now: u64,
-    original: Option<&crate::input_read_context::ReadContextSelection>,
-) -> Result<(), AgentError> {
-    validate_read_permission_on_device(
-        session,
-        &session.device_id,
-        tool_name,
-        exact_input,
-        now,
-        original,
-    )
+    validate_read_permission_on_device(session, &session.device_id, tool_name, exact_input, now)
 }
 
 pub fn validate_read_permission_on_device(
@@ -675,7 +665,6 @@ pub fn validate_read_permission_on_device(
     tool_name: &str,
     exact_input: Option<&str>,
     now: u64,
-    original: Option<&crate::input_read_context::ReadContextSelection>,
 ) -> Result<(), AgentError> {
     if !matches!(
         tool_name,
@@ -687,7 +676,7 @@ pub fn validate_read_permission_on_device(
     let invalid = || {
         error(
             AgentErrorKind::InvalidInput,
-            r#"File read needs a recorded source or the file selection saved with the current user input. For inspect_files select directory_request_id (omittable for a single approved directory). For read_text_file use file_result_call_id from a verified file or directory result, plus entry_name when the directory has multiple children. Other file reads use source (sources for multi-file operations) with those fields. Keep required worksheet/cell or merge parameters. Available but unselected attachments are not a source. Directory metadata permission does not authorize reading contents. No approval request was created."#,
+            "Use an approved directory handle for inspect_files and a file handle from that directory or a verified creation for file reads.",
             false,
             true,
         )
@@ -702,44 +691,18 @@ pub fn validate_read_permission_on_device(
     crate::model_input::validate_format(tool_name, &input)
         .map_err(|message| error(AgentErrorKind::InvalidInput, message, false, true))?;
     validate_read_selector(session, &call)?;
-    if uses_session_file_read(&call).map_err(|_| invalid())? {
-        let destinations = session
-            .authorization_requirement()
-            .and_then(|m| m.data_envelope.as_ref())
-            .map(|envelope| envelope.allowed_destinations.as_slice())
-            .ok_or_else(invalid)?;
-        let [destination] = destinations else {
-            return Err(invalid());
-        };
-        ResultFileRead::build_for_device(session, device_id, &call, destination, now)?;
-    } else {
-        let original = original.ok_or_else(invalid)?;
-        original.validate().map_err(|_| invalid())?;
-        let destinations = session
-            .authorization_requirement()
-            .and_then(|message| message.data_envelope.as_ref())
-            .map(|envelope| envelope.allowed_destinations.as_slice())
-            .ok_or_else(invalid)?;
-        let [destination] = destinations else {
-            return Err(invalid());
-        };
-        crate::input_read_context::validate_current_device_objects(
-            session,
-            &original.object_attachments,
-            destination,
-            now,
-            device_id,
-        )
-        .map_err(|_| invalid())?;
-        let binding = crate::input_read_context::object_read::ObjectReadBinding {
-            original,
-            device_id,
-            destination,
-            now_unix_ms: now,
-        };
-        let (_, mut input) = crate::read_tools::build_read_operation(&call)?;
-        binding.bind(&call, &mut input).map_err(|_| invalid())?;
+    if !uses_session_file_read(&call)? {
+        return Err(invalid());
     }
+    let destinations = session
+        .authorization_requirement()
+        .and_then(|message| message.data_envelope.as_ref())
+        .map(|envelope| envelope.allowed_destinations.as_slice())
+        .ok_or_else(invalid)?;
+    let [destination] = destinations else {
+        return Err(invalid());
+    };
+    ResultFileRead::build_for_device(session, device_id, &call, destination, now)?;
     Ok(())
 }
 
@@ -760,54 +723,21 @@ fn validate_read_selector(
         .filter(|m| m.role == crate::chat::ChatRole::Assistant)
         .flat_map(|m| &m.tool_calls)
         .filter(|c| c.id == id);
-    let source = sources.next().ok_or_else(|| error(AgentErrorKind::InvalidInput,
-        "file_result_call_id must be the result ID of a verified creation/read/update or metadata message in this conversation. Copy file_result_call_id from that result. Do not infer expiry from this selector error.", false, true))?;
+    let source = sources.next().ok_or_else(unavailable)?;
     if sources.next().is_some() {
         return Err(unavailable());
     }
-    let result_id = session
-        .conversation
-        .iter()
-        .find(|message| message.tool_call_id.as_deref() == Some(id.as_str()))
-        .map(|message| message.message_id.as_str())
-        .ok_or_else(unavailable)?;
     let has_entry = args.get("entry_name").is_some_and(|v| !v.is_null());
     let metadata = source.name == crate::tool_names::INSPECT_FILES;
-    let direct_file = matches!(
-        source.name.as_str(),
-        crate::tool_names::CREATE_TEXT_FILE
-            | "create_local_message_draft"
-            | crate::tool_names::READ_TEXT_FILE
-            | UPDATE_TEXT_TOOL
-            | RESTORE_TEXT_TOOL
-            | crate::tool_names::CONVERT_DOCUMENT
-    );
-    if direct_file && has_entry {
-        let example = serde_json::json!({"file_result_call_id":result_id});
+    let direct_file = crate::file_handles::creation_tool(&source.name)
+        || matches!(
+            source.name.as_str(),
+            crate::tool_names::READ_TEXT_FILE | UPDATE_TEXT_TOOL | RESTORE_TEXT_TOOL
+        );
+    if !(metadata && has_entry || direct_file && !has_entry) {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            format!(
-                "Invalid entry_name: this result ID identifies a creation/read/update result for one file, not a directory listing. Remove entry_name. Required fields: [file_result_call_id]. Corrected tool arguments (also use as permission exact_input): {example}. This is a parameter mismatch, not evidence of expiry; do not refresh directory metadata. If the existing content and verified SHA-256 already suffice for the requested update, request update_text_file directly instead of this read."
-            ),
-            false,
-            true,
-        ));
-    }
-    if metadata && !has_entry {
-        let example = serde_json::json!({"file_result_call_id":result_id,"entry_name":"<exact regular-file name from this metadata result>"});
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            format!(
-                "Missing entry_name for a metadata-result source. Required fields: [file_result_call_id, entry_name]. Tool arguments (also use as permission exact_input): {example}. Choose the exact child name from that result; do not repeat the directory listing merely to fix this missing field."
-            ),
-            false,
-            true,
-        ));
-    }
-    if !metadata && !direct_file {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "file_result_call_id must identify a verified text creation/read/update result or inspect_files result, not an unrelated result.",
+            "Choose the file handle returned by inspect_files or a verified text operation.",
             false,
             true,
         ));
@@ -911,7 +841,7 @@ fn read_evidence_on_device(
             return Err(unavailable());
         }
         let mut entries = output.directory_entries.iter().filter(|entry| {
-            entry.display_name == name
+            entry.exact_name.as_deref() == Some(name)
                 && !entry.is_directory
                 && entry.parent_snapshot_id == directory.snapshot_id
         });
@@ -955,6 +885,60 @@ pub struct ResultFileRead {
     pub valid_until_unix_ms: u64,
 }
 
+/// Office readers authenticate binary creations independently of text mutation eligibility.
+fn document_evidence(
+    session: &crate::session::PersistedAgentSession,
+    device: &str,
+    selector: &ToolCall,
+    now: u64,
+) -> Result<VerifiedTextFile, AgentError> {
+    let args: serde_json::Value =
+        serde_json::from_str(&selector.arguments_json).map_err(|_| unavailable())?;
+    if args.get("entry_name").is_some_and(|name| !name.is_null()) {
+        return read_evidence_on_device(session, device, selector, now);
+    }
+    let id = read_result_id(selector)?.ok_or_else(unavailable)?;
+    let mut messages = session
+        .conversation
+        .iter()
+        .filter(|message| message.tool_call_id.as_deref() == Some(&id));
+    let message = messages.next().ok_or_else(unavailable)?;
+    if messages.next().is_some() {
+        return Err(unavailable());
+    }
+    let alias = session
+        .ui_references
+        .file_alias_for_message(&message.message_id, None)
+        .ok_or_else(unavailable)?;
+    if crate::file_handles::file(session, alias, device, now)?
+        .created
+        .as_deref()
+        != Some(message.message_id.as_str())
+    {
+        return Err(unavailable());
+    }
+    let (source, artifact) =
+        crate::result_model_ids::created_source(session, device, &message.message_id, now, false)?;
+    let mut file = VerifiedTextFile::new(&id, &artifact.file, &artifact.digest_sha256)?;
+    file.file_name = artifact.file_name;
+    file.source_envelope_id = source
+        .trusted_tool_result()
+        .data_envelope
+        .as_ref()
+        .map(|env| env.envelope_id.clone());
+    Ok(file)
+}
+
+pub(crate) fn document_source_envelope_id(
+    session: &crate::session::PersistedAgentSession,
+    device: &str,
+    selector: &ToolCall,
+) -> Result<String, AgentError> {
+    document_evidence(session, device, selector, 1)?
+        .source_envelope_id
+        .ok_or_else(unavailable)
+}
+
 /// Recover a source identity from a completed read's original arguments while
 /// revalidating its source result and current conversation directory consent.
 pub(super) fn batch_source_file_on_device(
@@ -971,11 +955,12 @@ pub(super) fn batch_source_file_on_device(
     if selectors.len() != 1 {
         return Err(unavailable());
     }
-    Ok(
+    let evidence = if selection::supports(&call.name) {
+        document_evidence(session, device_id, &selectors[0], now)?
+    } else {
         read_evidence_on_device(session, device_id, &selectors[0], now)?
-            .reference
-            .clone(),
-    )
+    };
+    Ok(evidence.reference)
 }
 
 #[derive(Clone)]
@@ -997,92 +982,11 @@ pub fn document_source_evidence_on_device(
     if selectors.len() != 1 {
         return Err(unavailable());
     }
-    let selector = &selectors[0];
-    validate_read_selector(session, selector)?;
-    let id = read_result_id(selector)?.ok_or_else(unavailable)?;
-    let mut source_calls = session
-        .conversation
-        .iter()
-        .filter(|message| message.role == crate::chat::ChatRole::Assistant)
-        .flat_map(|message| &message.tool_calls)
-        .filter(|candidate| candidate.id == id);
-    let source_call = source_calls.next().ok_or_else(unavailable)?;
-    if source_calls.next().is_some() {
-        return Err(unavailable());
-    }
-    if source_call.name != crate::tool_names::CONVERT_DOCUMENT {
-        let evidence = read_evidence_on_device(session, device_id, selector, now)?;
-        return Ok(DocumentSourceEvidence {
-            reference: evidence.reference,
-            sha256: (!evidence.sha256.is_empty()).then_some(evidence.sha256),
-        });
-    }
-    let registry = crate::ai_agent::ai_agent_provider_registry();
-    let descriptor = registry
-        .capability_for_tool(crate::tool_names::CONVERT_DOCUMENT)
-        .ok_or_else(unavailable)?;
-    let provider = registry
-        .provider_for_capability(&descriptor.wire.capability_id)
-        .ok_or_else(unavailable)?;
-    let mut selected = None;
-    for message in &session.conversation {
-        if !matches!(
-            message.role,
-            crate::chat::ChatRole::Tool | crate::chat::ChatRole::UntrustedOutput
-        ) || message.tool_call_id.as_deref() != Some(&id)
-        {
-            continue;
-        }
-        let Some(envelope) = &message.trusted_tool_result().data_envelope else {
-            continue;
-        };
-        if envelope.validate().is_err()
-            || crate::model_egress::envelope_expires_by(envelope, now)
-            || envelope.provenance.source_tool_name != crate::tool_names::CONVERT_DOCUMENT
-            || (session.device_id.is_empty()
-                && envelope.provenance.source_object_id.as_deref()
-                    != Some(format!("{device_id}:{id}").as_str()))
-            || envelope.provenance.source_provider_id != provider.wire.provider_id
-            || envelope.content.size_bytes() != message.trusted_tool_result().text.len() as u64
-        {
-            continue;
-        }
-        let Ok(completed) = serde_json::from_str::<
-            desk_agent_protocol::computer_use::ComputerActionCompleted,
-        >(&message.trusted_tool_result().text) else {
-            continue;
-        };
-        if completed.result
-            != desk_agent_protocol::computer_use::ComputerActionResultClass::Verified
-        {
-            continue;
-        }
-        let Some(desk_agent_protocol::computer_use::ComputerActionOutput::DocumentArtifact(output)) =
-            completed.output
-        else {
-            continue;
-        };
-        output.artifact.validate().map_err(|_| unavailable())?;
-        if output.artifact.size_bytes
-            > desk_agent_protocol::document_conversion::MAX_DOCUMENT_OUTPUT_BYTES
-        {
-            return Err(unavailable());
-        }
-        let evidence = DocumentSourceEvidence {
-            reference: output.artifact.file,
-            sha256: Some(output.artifact.digest_sha256),
-        };
-        if selected
-            .as_ref()
-            .is_some_and(|prior: &DocumentSourceEvidence| {
-                prior.reference != evidence.reference || prior.sha256 != evidence.sha256
-            })
-        {
-            return Err(unavailable());
-        }
-        selected = Some(evidence);
-    }
-    selected.ok_or_else(unavailable)
+    let evidence = document_evidence(session, device_id, &selectors[0], now)?;
+    Ok(DocumentSourceEvidence {
+        reference: evidence.reference,
+        sha256: (!evidence.sha256.is_empty()).then_some(evidence.sha256),
+    })
 }
 
 pub(super) fn batch_source_files_on_device(
@@ -1099,10 +1003,14 @@ pub(super) fn batch_source_files_on_device(
         .flat_map(|message| &message.tool_calls)
         .filter(|source| tools.contains(&source.name.as_str()))
     {
+        let canonical = crate::file_handles::recorded_sources(session, &source.id);
         let call = ToolCall {
             id: source.id.clone(),
             name: source.name.clone(),
-            arguments_json: source.arguments_json.clone(),
+            arguments_json: canonical.map_or_else(
+                || source.arguments_json.clone(),
+                serde_json::Value::to_string,
+            ),
         };
         if let Ok(file) = batch_source_file_on_device(session, device_id, &call, now)
             && !files.contains(&file)
@@ -1181,7 +1089,8 @@ impl ResultFileRead {
             let mut files = selectors
                 .iter()
                 .map(|selector| {
-                    Self::build_for_device(session, device_id, selector, destination, now)
+                    let evidence = document_evidence(session, device_id, selector, now)?;
+                    Self::from_evidence(session, call, evidence, destination, now)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             for (index, file) in files.iter().enumerate() {
@@ -1243,6 +1152,16 @@ impl ResultFileRead {
             });
         }
         let evidence = read_evidence_on_device(session, device_id, call, now)?;
+        Self::from_evidence(session, call, evidence, destination, now)
+    }
+
+    fn from_evidence(
+        session: &crate::session::PersistedAgentSession,
+        call: &ToolCall,
+        evidence: VerifiedTextFile,
+        destination: &desk_agent_protocol::data_lineage::DestinationIdentity,
+        now: u64,
+    ) -> Result<Self, AgentError> {
         let source_id = evidence.source_envelope_id().ok_or_else(unavailable)?;
         let source = session
             .conversation
@@ -1575,6 +1494,34 @@ impl TextMutationPreflight {
             arguments_json: serde_json::json!({"file_result_call_id":id}).to_string(),
         };
         let evidence = read_evidence_on_device(session, device_id, &selector, now_unix_ms)?;
+        if let Some(message_id) = args
+            .get("version_message_id")
+            .and_then(serde_json::Value::as_str)
+        {
+            let alias = session
+                .ui_references
+                .file_alias_for_message(message_id, None)
+                .ok_or_else(unavailable)?;
+            let binding = crate::file_handles::file(session, alias, device_id, now_unix_ms)?;
+            if binding
+                .version
+                .as_ref()
+                .map(|version| version.message_id.as_str())
+                != Some(message_id)
+                || args["directory_request_id"] != binding.directory_request_id
+                || !session.conversation.iter().any(|m| {
+                    m.message_id == message_id
+                        && m.tool_call_id.as_deref() == Some(id)
+                        && m.trusted_tool_result()
+                            .data_envelope
+                            .as_ref()
+                            .map(|e| e.envelope_id.as_str())
+                            == evidence.source_envelope_id()
+                })
+            {
+                return Err(unavailable());
+            }
+        }
         Self::build_on_device(session, device_id, call, &evidence, now_unix_ms)
     }
 
@@ -1818,6 +1765,7 @@ mod tests {
                 &subject,
                 0,
                 DirectoryProposal {
+                    source_directory_handle: None,
                     request_id: "directory".into(),
                     requested_path: "/private/tmp/text-test".into(),
                     canonical_path: "/private/tmp/text-test".into(),
@@ -1980,12 +1928,7 @@ mod tests {
             let error =
                 validate_mutation_permission_input(&session, tool, Some(&input), 1000).unwrap_err();
             assert!(error.safe_for_model);
-            assert!(error.message.contains("entry_name"));
-            assert!(
-                error
-                    .message
-                    .contains("file_version_id from successful read/create/update result")
-            );
+            assert!(error.message.contains("read_text_file and its file handle"));
             assert!(error.message.contains("No approval card was created"));
         }
     }
@@ -2286,6 +2229,7 @@ mod tests {
                 modified_at: None,
             }],
             directory_entries: vec![DirectoryEntryProjection {
+                exact_name: Some("notes.txt".into()),
                 object_ref: Some(evidence.reference.clone()),
                 parent_snapshot_id: root.snapshot_id.clone(),
                 display_name: "notes.txt".into(),
@@ -2375,9 +2319,6 @@ mod tests {
             ..delivered
         };
         assert!(scoped.validate_output(&wrong).is_err());
-        let framed = crate::chat::frame_file_tool_result(&session.conversation[2]);
-        assert!(framed.starts_with("file_result_call_id: \"metadata\"\n"));
-        assert!(framed.ends_with(&text));
         assert_eq!(session.conversation[2].text, text);
         let mut call = ToolCall {
             id: "read-child".into(),
@@ -2445,17 +2386,7 @@ mod tests {
             1000,
         )
         .unwrap_err();
-        assert!(missing_name.message.contains("Missing entry_name"));
-        assert!(
-            missing_name
-                .message
-                .contains("Required fields: [file_result_call_id, entry_name]")
-        );
-        assert!(
-            missing_name
-                .message
-                .contains("do not repeat the directory listing")
-        );
+        assert!(missing_name.message.contains("file handle"));
         let attachments = crate::conversation_attachment::delivery::tests::Store::default();
         let mut externalized = session.clone();
         let desk_agent_protocol::OperationOutput::ReadContext(
@@ -2467,6 +2398,7 @@ mod tests {
         for index in 0..80 {
             let mut entry = large_metadata.directory_entries[0].clone();
             entry.display_name = format!("other-{index}.txt");
+            entry.exact_name = Some(entry.display_name.clone());
             entry.object_ref.as_mut().unwrap().token = format!("other-file-{index}");
             large_metadata.directory_entries.push(entry);
         }
@@ -2728,12 +2660,7 @@ mod tests {
                 arguments_json: legacy_args.to_string(),
                 ..call.clone()
             };
-            assert_eq!(
-                ResultFileRead::build(session, &legacy_call, destination, 1000)
-                    .unwrap()
-                    .files(),
-                vec![file.clone()]
-            );
+            assert!(ResultFileRead::build(session, &legacy_call, destination, 1000).is_err());
             let mut wrong_kind_args = args.clone();
             let wrong =
                 serde_json::json!({"kind":"artifact_result","file_result_call_id":"metadata"});
@@ -2895,6 +2822,22 @@ mod tests {
             receipt,
             owner,
         ];
+        session.conversation[1]
+            .data_envelope
+            .as_mut()
+            .unwrap()
+            .provenance
+            .source_object_id = Some(format!("{}:read-call", session.device_id));
+        let create = ToolCall {
+            id: "read-call".into(),
+            name: tool.into(),
+            arguments_json: serde_json::json!({"directory_request_id":"directory"}).to_string(),
+        };
+        crate::file_handles::remember_call(&mut session, &create, &create);
+        session
+            .ui_references
+            .observe_file_history(&session.conversation, &session.file_scope)
+            .unwrap();
         let verified = resolve_file_result(&session, "read-call", 1000).unwrap();
         assert!(TextMutationPreflight::build(&session, &call, &verified, 1000).is_ok());
         assert_exact_mutation_grants(&session);
@@ -2909,13 +2852,7 @@ mod tests {
         let bad = r#"{"file_result_call_id":"read-call","entry_name":"notes.txt"}"#;
         let failure = validate_read_permission_input(&session, "read_text_file", Some(bad), 1000)
             .unwrap_err();
-        assert!(failure.message.contains("Remove entry_name"));
-        assert!(failure.message.contains("not evidence of expiry"));
-        assert!(
-            failure
-                .message
-                .contains(r#"{"file_result_call_id":"receipt"}"#)
-        );
+        assert!(failure.message.contains("file handle"));
         let corrected = r#"{"file_result_call_id":"read-call"}"#;
         assert!(
             validate_read_permission_input(&session, "read_text_file", Some(corrected), 1000)

@@ -75,6 +75,7 @@ pub mod edge_registry;
 pub mod exec_classify;
 pub mod exec_tools;
 pub mod external_tools;
+pub(crate) mod file_handles;
 pub mod file_scope;
 pub mod focus_epoch;
 pub mod future;

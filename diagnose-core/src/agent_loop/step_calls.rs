@@ -445,6 +445,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 crate::model_observability::StageOutcome::Attempted,
             );
         }
+        crate::file_handles::remember_call(session, call, &resolved_call);
         let call = &resolved_call;
         let selected_device_read = crate::request_devices::is_selected_read_tool(tool, session);
 
@@ -1439,23 +1440,24 @@ pub(super) async fn run<M: FnMut() -> String>(
                     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
                     let resolved = match crate::directory_tools::parse_for_request(
                         call,
-                        session.uses_request_device_tools(),
+                        session,
+                        current_unix_ms(deps.clock)?,
                     ) {
-                        Ok((Some(reference), input)) => deps
+                        Ok((Some(reference), input, target)) => deps
                             .tools
-                            .resolve_request_device_directory(session, &reference, &input.path)
+                            .resolve_request_device_directory(session, &reference, &target)
                             .await
                             .map(|(device, resolved)| (device, input, resolved))
                             // The device resolves the path; its
                             // errors are unverified text.
                             .map_err(|error| (error, true)),
-                        Ok((None, input)) => deps
+                        Ok((None, input, target)) => deps
                             .tools
-                            .resolve_directory_candidate(&input.path)
+                            .resolve_directory_candidate(&target)
                             .await
                             .map(|resolved| (session.device_id.clone(), input, resolved))
                             .map_err(|error| (error, true)),
-                        // Parsing reads only the call.
+                        // Local validation may also resolve a session-owned directory handle.
                         Err(error) => Err((error, false)),
                     };
                     tool_observation.preflight_result(

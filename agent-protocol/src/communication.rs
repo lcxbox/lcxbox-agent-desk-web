@@ -858,6 +858,8 @@ pub struct SlackWebExactSendInput {
 )]
 #[serde(deny_unknown_fields)]
 pub struct GmailWebAttachmentInput {
+    /// Creation receipt selected when the draft was approved.
+    pub source_message_id: String,
     /// Fresh semantic reference for Gmail's reviewed file chooser control.
     pub element: BrowserElementRef,
     /// Exact edge-issued immutable artifact identity; never a native path.
@@ -1936,6 +1938,7 @@ mod tests {
         };
         with_attachment.draft.attachment_labels = vec!["report.docx".into()];
         with_attachment.attachment = Some(GmailWebAttachmentInput {
+            source_message_id: "creation-receipt".into(),
             element: upload_element,
             artifact: CreatedFileArtifactOutput {
                 file: file.clone(),

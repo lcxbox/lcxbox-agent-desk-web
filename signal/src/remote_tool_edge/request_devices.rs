@@ -30,7 +30,7 @@ impl SignalAiAgentTools {
         &self,
         session: &PersistedAgentSession,
         target_ref: &str,
-        path: &str,
+        candidate: &desk_agent_protocol::computer_use::FileDirectoryResolveParams,
     ) -> Result<
         (
             String,
@@ -56,7 +56,7 @@ impl SignalAiAgentTools {
             &connection,
             &self.actor_id,
             &held.device_id,
-            path,
+            candidate,
         )
         .await?;
         Ok((held.device_id, resolved))
@@ -310,8 +310,6 @@ impl SignalAiAgentTools {
             None,
             None,
             None,
-            Vec::new(),
-            Vec::new(),
             Vec::new(),
             None,
             None,

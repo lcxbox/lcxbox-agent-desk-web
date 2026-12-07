@@ -247,7 +247,7 @@ fn plan(
             let version = resolve_file_result_from_history(history, id, now_unix_ms)?;
             if version.file_name() != receipt.output.original_file_name {
                 return Err(invalid(
-                    "file_version_id must identify a verified version of the same file name as the operation being restored. No approval card was created.",
+                    "The file handle must identify a verified version of the same file name as the operation being restored. No approval card was created.",
                 ));
             }
             let expected = RestoreExpectation::Sha(version.sha256().into());
@@ -257,7 +257,7 @@ fn plan(
         None => (
             receipt.resulting_state.clone().ok_or_else(|| {
                 invalid(
-                    "The outcome of that operation is unknown, so the file's current version is unknown. Read the file (read_text_file) and pass that read's file_version_id with mutation_result_id. No approval card was created.",
+                    "The outcome of that operation is unknown, so the file's current version is unknown. Read the file (read_text_file) and pass its file handle with mutation_result_id. No approval card was created.",
                 )
             })?,
             false,
@@ -677,6 +677,7 @@ mod tests {
                 &subject,
                 revision,
                 DirectoryProposal {
+                    source_directory_handle: None,
                     request_id: request_id.into(),
                     requested_path: format!("/private/tmp/{token}"),
                     canonical_path: format!("/private/tmp/{token}"),
@@ -851,7 +852,7 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert!(error.message.contains("file_version_id"));
+        assert!(error.message.contains("file handle"));
         assert!(
             validate_mutation_permission_input(
                 &session,

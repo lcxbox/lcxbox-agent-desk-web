@@ -107,7 +107,7 @@ pub async fn control_ai_agent_directory(
                 &body.connection,
                 &subject.actor_id,
                 &subject.device_id,
-                path,
+                &path.as_str().into(),
             )
             .await
             {

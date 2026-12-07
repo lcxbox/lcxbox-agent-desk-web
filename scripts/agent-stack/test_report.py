@@ -19,6 +19,74 @@ def record(size, symbol='_ZN18desk_diagnose_core10agent_loop14run_inner_impl17h0
 
 
 class Reports(unittest.TestCase):
+    def test_file_handles_require_executing_core_host_and_worker_frames(self):
+        core = 'desk_diagnose_core::'
+        server = 'lcxbox_agent_desk_server::worker::agent::file_reference_store::'
+        host_save = '<desk_signal::agent_session_store::SignalAgentSessionStore as ' + core + 'seam::SessionSeam>::save'
+        for package, scope, name in [
+                ('desk-diagnose-core', report.protected, core + 'file_handles::file'),
+                ('desk-diagnose-core', report.protected, core + 'file_handles::remember_call'),
+                ('desk-diagnose-core', report.protected, core + 'file_model_input::expand_handles'),
+                ('desk-diagnose-core', report.protected, core + 'ui_references::UiReferenceState::observe_file_history'),
+                ('desk-diagnose-core', report.protected, core + 'request_devices::infer_single_target'),
+                ('desk-diagnose-core', report.protected, core + 'model_input::describe_error_with_schema'),
+                ('desk-signal', report.protected, host_save + '::{closure#0}' * 3),
+                ('lcxbox-agent-desk-server', consumer.protected, server + 'resolve_directory_target')]:
+            with self.subTest(package=package, name=name):
+                self.assertTrue(scope(name))
+                execute = symbols.execution_name(name)
+                data = {'frames': {name: 64}, 'execution_names': [execute]}
+                for profile in ('debug', 'release'):
+                    required = [p for p in gate.required_patterns(package, profile) if re.search(p, execute)]
+                    self.assertTrue(required)
+                    self.assertFalse(report.check_ceiling(data, report.HARD_FRAME_LIMIT, required))
+                    drop = 'core::ptr::drop_in_place::<' + name + '>'
+                    only_drop = {'frames': {drop: 64}, 'execution_names': []}
+                    self.assertTrue(report.check_ceiling(only_drop, report.HARD_FRAME_LIMIT, required))
+                data['frames'][name] = report.HARD_FRAME_LIMIT + 1
+                self.assertTrue(report.check_ceiling(data, report.HARD_FRAME_LIMIT, []))
+
+    def test_worker_version_check_requires_the_platform_body(self):
+        package = 'lcxbox-agent-desk-server'
+        prefix = 'lcxbox_agent_desk_server::worker::agent::file_reference_store::text_mutation::'
+        for platform, body in [('win32', 'mutate'), ('darwin', 'mutate_with_hooks'), ('linux', 'mutate_with_submit')]:
+            with mock.patch.object(gate.sys, 'platform', platform):
+                for profile in ('debug', 'release'):
+                    required = [p for p in gate.required_patterns(package, profile) if 'text_mutation' in p]
+                    self.assertEqual(len(required), 1)
+                    for candidate in ['mutate', 'mutate_with_hooks', 'mutate_with_submit']:
+                        name = prefix + candidate
+                        self.assertTrue(consumer.protected(name))
+                        data = {'frames': {name: 64}, 'execution_names': [name]}
+                        self.assertEqual(not report.check_ceiling(data, report.HARD_FRAME_LIMIT, required),
+                                         candidate == body or (profile == 'release' and candidate == 'mutate'))
+
+    def test_optimized_handle_expansion_requires_its_direct_owner(self):
+        core = 'desk_diagnose_core::'
+        name = core + 'ui_model_ids::resolve_device_input'
+        for profile in ('debug', 'release'):
+            required = [p for p in gate.required_patterns('desk-diagnose-core', profile)
+                        if 'file_model_input::expand_handles' in p]
+            self.assertEqual(len(required), 1)
+            for candidate in [name, name + '::{closure#0}', core + 'ui_model_ids::resolve_session_call_with_context']:
+                data = {'frames': {candidate: 128}, 'execution_names': [symbols.execution_name(candidate)]}
+                self.assertEqual(not report.check_ceiling(data, report.HARD_FRAME_LIMIT, required),
+                                 profile == 'release' and candidate == name)
+
+    def test_manager_browser_turn_requires_its_executing_poll(self):
+        owner = 'lcxbox_agent_desk_manager::service::ai_agent::run_browser_ai_agent'
+        pattern = consumer.poll('lcxbox_agent_desk_manager::service::ai_agent', 'run_browser_ai_agent')
+        for profile in ('debug', 'release'):
+            self.assertIn(pattern, gate.required_patterns('lcxbox-agent-desk-manager', profile))
+        poll = owner + '::{closure#0}'
+        self.assertTrue(report.protected(poll))
+        for name in [owner, 'core::ptr::drop_in_place::<' + poll + '>', poll]:
+            key = symbols.execution_name(name)
+            data = {'frames': {name: 64}, 'execution_names': [key] if key else []}
+            self.assertEqual(not report.check_ceiling(data, report.HARD_FRAME_LIMIT, [pattern]), name == poll)
+        oversized = {'frames': {poll: 132560}, 'execution_names': [symbols.execution_name(poll)]}
+        self.assertTrue(report.check_ceiling(oversized, report.HARD_FRAME_LIMIT, [pattern]))
+
     def test_consumer_tracks_the_actual_claim_poll_and_limits_wrapper_frames(self):
         raw = ('_RNCNvXsg_NtNtCsfaSKKrRj4oS_25lcxbox_agent_desk_manager7service19agent_session_store'
                'NtB7_17AgentSessionStoreNtNtCs19gHUVhkbna_18desk_diagnose_core4seam11SessionSeam10claim_turn0Bb_')

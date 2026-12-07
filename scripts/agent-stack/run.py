@@ -35,6 +35,12 @@ REQUIRED = {
         '^desk_diagnose_core::ai_agent::data_tools::(?:decode_error|parse_impl|forget_batch)$',
         '^desk_diagnose_core::ui_model_ids::project_request$',
         '^desk_diagnose_core::ui_model_ids::resolve_session_call_with_context$',
+        '^desk_diagnose_core::(?:ui_references::UiReferenceState|file_handles::_<impl desk_diagnose_core::ui_references::UiReferenceState>)::observe_file_history$',
+        '^desk_diagnose_core::file_handles::file$',
+        '^desk_diagnose_core::file_handles::remember_call$',
+        '^desk_diagnose_core::session::PersistedAgentSession::encode_json_for_storage$',
+        '^desk_diagnose_core::model_input::describe_error_with_schema$',
+        '^desk_diagnose_core::request_devices::(?:infer_single_target|resource_devices)$',
         '^desk_diagnose_core::ui_model_ids::resolve_recorded_call$',
         '^desk_diagnose_core::schedule::proposal::creation$',
         '^desk_diagnose_core::schedule::proposal::spec$',
@@ -272,6 +278,12 @@ REQUIRED['lcxbox-agent-desk-manager'].append(
 for _package, _store in [
         ('desk-signal', 'desk_signal::agent_session_store::SignalAgentSessionStore'),
         ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service::agent_session_store::AgentSessionStore')]:
+    # Signal boxes an inner async block; only its poll calls the storage encoder.
+    # Manager awaits the storage write in its original async-trait poll.
+    _save_depth = 3 if _package == 'desk-signal' else 1
+    REQUIRED[_package].append(
+        '^_<' + _store + ' as desk_diagnose_core::seam::SessionSeam>::save' +
+        r'::_\{\{closure\}\}' * _save_depth + '$')
     REQUIRED[_package].append(
         '^_<' + _store + r' as desk_diagnose_core::seam::SessionSeam>::agent_data_request_manifest::_\{\{closure\}\}$')
 
@@ -302,7 +314,17 @@ def include_v0_impl_paths(pattern, package):
 
 
 def required_patterns(package, profile, binary=False):
-    if binary or package == 'lcxbox-agent-desk-server':
+    if package == 'lcxbox-agent-desk-server':
+        # Windows checks the version in mutate. Unix owns the check in the
+        # platform helper; optimized builds may inline it into mutate.
+        body = {'darwin': 'mutate_with_hooks', 'linux': 'mutate_with_submit'}.get(sys.platform, 'mutate')
+        if profile == 'release' and body != 'mutate':
+            body = '(?:' + body + '|mutate)'
+        return consumer.required_patterns(package, profile) + [
+            r'^lcxbox_agent_desk_server::worker::agent::file_reference_store::resolve_directory_target$',
+            '^lcxbox_agent_desk_server::worker::agent::file_reference_store::text_mutation::' + body + '$',
+        ]
+    if binary:
         return consumer.required_patterns(package, profile)
     patterns = list(REQUIRED[package])
     if package in ('desk-signal', 'lcxbox-agent-desk-manager'):
@@ -327,7 +349,13 @@ def required_patterns(package, profile, binary=False):
                                                      'process_pending_permission_review') +
                                 '|' + pinned_future_poll(future) + ')')
     if package == 'lcxbox-agent-desk-manager':
+        patterns.append(consumer.poll('lcxbox_agent_desk_manager::service::ai_agent', 'run_browser_ai_agent'))
         patterns.extend(consumer.debug_dispatch_patterns(package) if profile == 'debug' else consumer.business_polls(package))
+    if package == 'desk-diagnose-core':
+        # resolve_device_input owns both direct and permission argument expansion.
+        # In optimized host builds LLVM can inline expand_handles into this frame.
+        patterns.append(r'^desk_diagnose_core::(?:file_model_input::expand_handles|ui_model_ids::resolve_device_input)$'
+                        if profile == 'release' else r'^desk_diagnose_core::file_model_input::expand_handles$')
     if package == 'desk-diagnose-core' and profile == 'debug':
         patterns.append(r'^desk_diagnose_core::agent_loop::task_permission::pause::_\{\{closure\}\}$')
     if package == 'desk-agent-protocol' and profile == 'debug':

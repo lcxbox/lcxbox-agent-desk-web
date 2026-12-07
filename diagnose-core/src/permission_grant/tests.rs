@@ -1,7 +1,4 @@
 use super::*;
-use crate::context_attachment::{
-    AttachmentBounds, AttachmentObjectRef, CONTEXT_ATTACHMENT_SCHEMA_VERSION,
-};
 use crate::dynamic_run::{
     GrantRequestItem, PERMISSION_REQUEST_SCHEMA_VERSION, PermissionDecisionItem,
     PermissionItemDecision, PermissionRequest, PermissionRequestState,
@@ -1130,77 +1127,6 @@ fn exact_external_grant_never_restores_removed_scopes_or_destinations() {
     assert!(grants[0].export_destinations.is_empty());
 }
 
-fn context_attachment(
-    id: &str,
-    client_request_id: &str,
-    incarnation: &str,
-    now_unix_ms: u64,
-) -> ContextAttachment {
-    ContextAttachment {
-        schema_version: CONTEXT_ATTACHMENT_SCHEMA_VERSION,
-        attachment_id: id.into(),
-        client_request_id: client_request_id.into(),
-        actor_id: "1".into(),
-        device_id: "device-1".into(),
-        surface: AgentSessionSurface::AiAgent,
-        kind: ContextAttachmentKind::InteractiveSession,
-        object_ref: AttachmentObjectRef {
-            opaque_token: format!("opaque-{id}"),
-            object_incarnation: incarnation.into(),
-            source_provider_id: "desktop.ui".into(),
-            source_capability_id: "desktop.ui.inspect".into(),
-        },
-        bounds: AttachmentBounds {
-            max_bytes: 1024,
-            max_objects: 16,
-        },
-        display_summary: "desktop.ui.inspect on the current interactive session".into(),
-        created_at_unix_ms: now_unix_ms,
-        expires_at_unix_ms: now_unix_ms + 60_000,
-        envelope: DataEnvelope {
-            schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
-            envelope_id: format!("envelope-{id}"),
-            content: ContentRef::EphemeralObservation {
-                observation_id: format!("observation-{id}"),
-                size_bytes: 1,
-                expires_at_unix_ms: now_unix_ms + 60_000,
-            },
-            provenance: DataProvenance {
-                source_provider_id: "desktop.ui".into(),
-                source_tool_name: "inspect_desktop_ui".into(),
-                source_object_id: Some(format!("opaque-{id}")),
-                source_envelope_ids: Vec::new(),
-            },
-            sensitivity: Sensitivity::UserContent,
-            allowed_destinations: Vec::new(),
-            retention: RetentionBoundary {
-                expires_at_unix_ms: Some(now_unix_ms + 60_000),
-                delete_with_run: false,
-            },
-        },
-        state: AttachmentState::Active,
-    }
-}
-
-#[test]
-fn directory_selection_can_back_local_draft_grants() {
-    let mut directory = context_attachment("directory", "attach-directory", "worker-1", 1);
-    directory.kind = ContextAttachmentKind::DirectorySelection;
-    directory.display_summary = "selected draft output directory".into();
-    assert!(attachment_matches_fresh_object_capability(
-        desk_agent_protocol::Capability::CommunicationLocalDraftCreateConfirmed,
-        &directory,
-    ));
-
-    let mut unsupported_file = directory;
-    unsupported_file.kind = ContextAttachmentKind::File;
-    unsupported_file.display_summary = "notes.txt".into();
-    assert!(!attachment_matches_fresh_object_capability(
-        desk_agent_protocol::Capability::CommunicationLocalDraftCreateConfirmed,
-        &unsupported_file,
-    ));
-}
-
 #[test]
 fn readiness_browser_surface_can_back_only_browser_grants() {
     let surface = ObjectRef {
@@ -1661,7 +1587,10 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
     use crate::chat::{ChatMessage, ToolCall, ToolCallRef};
     use crate::file_scope::{DirectoryConsentSource, DirectoryProposal};
     use crate::provider_preflight::{ArtifactCallPreflight, ProviderCallSubject};
-    use desk_agent_protocol::computer_use::{FileContentReadOutput, ObjectKind, ObjectRef};
+    use desk_agent_protocol::computer_use::{
+        DirectoryEntryProjection, FileMetadataInspectOutput, FileMetadataProjection, ObjectKind,
+        ObjectRef,
+    };
     use desk_agent_protocol::{OperationOutput, ReadContextOutput};
     const NOW: u64 = 1_800_000_000_000;
     let registry = crate::ai_agent::ai_agent_provider_registry();
@@ -1709,12 +1638,13 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
                 &subject,
                 0,
                 DirectoryProposal {
+                    source_directory_handle: None,
                     request_id: "directory".into(),
                     requested_path: "/private/tmp/conversion-test".into(),
                     canonical_path: "/private/tmp/conversion-test".into(),
                     purpose: "Save the requested conversion".into(),
                     source: DirectoryConsentSource::OwnerSelection,
-                    directory,
+                    directory: directory.clone(),
                 },
                 NOW,
             )
@@ -1723,29 +1653,39 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
             .file_scope
             .decide(&subject, 1, "directory", true, NOW)
             .unwrap();
-        let output = OperationOutput::ReadContext(ReadContextOutput::FileContentRead(
-            FileContentReadOutput {
-                file: ObjectRef {
-                    token: "file-object".into(),
-                    snapshot_id: "file-snapshot".into(),
-                    object_kind: ObjectKind::File,
-                    expires_at: expires(NOW + 30000),
-                },
-                display_name: "notes.md".into(),
-                content_utf8: "text".into(),
-                byte_len: 4,
-                sha256: format!("{:x}", Sha256::digest(b"text")),
-                total_lines: 1,
-                start_line: 1,
-                end_line: 1,
+        let output = OperationOutput::ReadContext(ReadContextOutput::FileMetadataInspect(
+            FileMetadataInspectOutput {
+                snapshot_id: directory.snapshot_id.clone(),
+                entries: vec![FileMetadataProjection {
+                    object_ref: directory.clone(),
+                    display_name: "source".into(),
+                    is_directory: true,
+                    byte_len: None,
+                    modified_at: None,
+                }],
+                directory_entries: vec![DirectoryEntryProjection {
+                    parent_snapshot_id: directory.snapshot_id,
+                    display_name: "notes.md".into(),
+                    exact_name: Some("notes.md".into()),
+                    is_directory: false,
+                    byte_len: Some(4),
+                    modified_at: None,
+                    object_ref: Some(ObjectRef {
+                        token: "file-object".into(),
+                        snapshot_id: "file-snapshot".into(),
+                        object_kind: ObjectKind::File,
+                        expires_at: expires(NOW + 30000),
+                    }),
+                }],
+                pagination_id: None,
                 truncated: false,
-                next_start_byte: None,
-                matches: vec![],
+                next_cursor: None,
+                pagination_consistency: None,
             },
         ));
         let text = serde_json::to_string(&output).unwrap();
         let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
-        let source_descriptor = registry.capability_for_tool("read_text_file").unwrap();
+        let source_descriptor = registry.capability_for_tool("inspect_files").unwrap();
         let source_provider = registry
             .provider_for_capability(&source_descriptor.wire.capability_id)
             .unwrap();
@@ -1761,7 +1701,7 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
             },
             provenance: DataProvenance {
                 source_provider_id: source_provider.wire.provider_id.clone(),
-                source_tool_name: "read_text_file".into(),
+                source_tool_name: "inspect_files".into(),
                 source_object_id: Some("source-read".into()),
                 source_envelope_ids: vec![],
             },
@@ -1777,12 +1717,12 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
             "",
             vec![ToolCallRef {
                 id: "source-read".into(),
-                name: "read_text_file".into(),
-                arguments_json: "{}".into(),
+                name: "inspect_files".into(),
+                arguments_json: r#"{"directory_request_id":"directory"}"#.into(),
             }],
         ));
         session.conversation.push(receipt);
-        let arguments = serde_json::json!({"directory_request_id":"directory", "source":{"kind":"artifact_result","file_result_call_id":"source-read"}, "output_name":"converted.pdf", "conversion":{"kind":"markdown_to_pdf"}});
+        let arguments = serde_json::json!({"directory_request_id":"directory", "source":{"kind":"directory_entry","file_result_call_id":"source-read","entry_name":"notes.md"}, "output_name":"converted.pdf", "conversion":{"kind":"markdown_to_pdf"}});
         let operation = ToolCall {
             id: "convert".into(),
             name: "convert_document".into(),

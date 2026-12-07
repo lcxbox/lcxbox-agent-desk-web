@@ -1,10 +1,11 @@
 use super::*;
-use desk_agent_protocol::computer_use::FileDirectoryResolveOutput;
+use desk_agent_protocol::computer_use::{FileDirectoryResolveOutput, FileDirectoryResolveParams};
 use desk_utils::error::DeskErrorCode;
 
 struct RefusedDirectory {
     error: AgentError,
     selected: bool,
+    target: FileDirectoryResolveParams,
 }
 
 #[async_trait(?Send)]
@@ -32,8 +33,9 @@ impl ToolSeam for RefusedDirectory {
 
     async fn resolve_directory_candidate(
         &self,
-        _: &str,
+        target: &FileDirectoryResolveParams,
     ) -> Result<FileDirectoryResolveOutput, AgentError> {
+        assert_eq!(target, &self.target);
         assert!(!self.selected);
         Err(self.error.clone())
     }
@@ -42,8 +44,9 @@ impl ToolSeam for RefusedDirectory {
         &self,
         _: &PersistedAgentSession,
         target: &str,
-        _: &str,
+        candidate: &FileDirectoryResolveParams,
     ) -> Result<(String, FileDirectoryResolveOutput), AgentError> {
+        assert_eq!(candidate, &self.target);
         assert!(self.selected);
         assert_eq!(target, "device");
         Err(self.error.clone())
@@ -52,7 +55,7 @@ impl ToolSeam for RefusedDirectory {
 
 #[tokio::test]
 async fn directory_privacy_errors_reach_next_model_call_as_fixed_guidance() {
-    for selected in [false, true] {
+    for (selected, child) in [(false, false), (true, false), (false, true), (true, true)] {
         for (code, kind) in [
             (
                 DeskErrorCode::MAC_PRIVACY_PROMPT_PENDING,
@@ -86,6 +89,27 @@ async fn directory_privacy_errors_reach_next_model_call_as_fixed_guidance() {
                     .unwrap();
                 args["target_ref"] = "device".into();
             }
+            let target = if child {
+                let root =
+                    crate::file_model_input::tests::approve_directory(&mut initial, "root-grant");
+                crate::file_handles::tests::list(&mut initial, "list", &root, "root-grant");
+                initial
+                    .conversation
+                    .iter_mut()
+                    .find(|m| m.message_id == "assistant-list")
+                    .unwrap()
+                    .replay_disposition = tool_meta().replay;
+                args.as_object_mut().unwrap().remove("path");
+                args["directory"] = "d2".into();
+                FileDirectoryResolveParams::Child {
+                    parent: root,
+                    parent_path: "/private/tmp/root-grant".into(),
+                    name: "child".into(),
+                }
+            } else {
+                "/tmp/work".into()
+            };
+            let before = initial.file_scope.clone();
             *sess.inner.borrow_mut() = Some(initial);
             let request = tool_use_args(
                 "directory-call",
@@ -105,6 +129,7 @@ async fn directory_privacy_errors_reach_next_model_call_as_fixed_guidance() {
                     error_code: Some(code.code()),
                 },
                 selected,
+                target,
             };
             let clock = || "2026-06-20T00:00:01Z".to_owned();
             let dependencies = deps(&sess, &model, &tools, &registry, &clock);
@@ -112,11 +137,22 @@ async fn directory_privacy_errors_reach_next_model_call_as_fixed_guidance() {
             run_agent_turn(
                 &dependencies,
                 claim(),
-                ChatMessage::text("u", ChatRole::User, "create a report"),
+                crate::model_message_labels::model_bound_user_message(
+                    "u".into(),
+                    "create a report".into(),
+                    desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+                        connection_id: "test".into(),
+                        connection_revision: 1,
+                        model_id: "test".into(),
+                        profile_revision: 1,
+                    },
+                )
+                .unwrap(),
                 &mut sink,
             )
             .await
             .unwrap();
+            assert_eq!(sess.inner.borrow().as_ref().unwrap().file_scope, before);
             let expected = format!(
                 "tool error: {}",
                 crate::device_privacy_prompt::directory_message(Some(code.code()))
@@ -128,6 +164,7 @@ async fn directory_privacy_errors_reach_next_model_call_as_fixed_guidance() {
             let result = requests[1]
                 .messages
                 .iter()
+                .rev()
                 .find(|m| m.role == ChatRole::Tool)
                 .unwrap();
             assert_eq!(

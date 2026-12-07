@@ -37,6 +37,7 @@ impl GoalStartFailure {
             AgentErrorKind::ModelUnavailable if error.retryable => Self::ModelWait,
             AgentErrorKind::ModelRejected => Self::ModelBlocked,
             AgentErrorKind::InvalidInput
+            | AgentErrorKind::VersionConflict
             | AgentErrorKind::PermissionDenied
             | AgentErrorKind::ApprovalRequired
             | AgentErrorKind::RiskBlocked

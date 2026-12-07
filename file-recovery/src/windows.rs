@@ -21,7 +21,7 @@ pub use private::{
     IndexWriteError, IndexWriteOutcome, PendingIndexFile, PendingIndexInventory, PrivateDirectory,
     PrivateDirectoryLock,
 };
-pub use source::{SourceSnapshot, StagedReplacement};
+pub use source::{SourceSnapshot, StagedReplacement, source_version_changed};
 #[path = "windows_move.rs"]
 mod movement;
 pub use movement::{MoveError, MoveOutcome, move_no_replace};

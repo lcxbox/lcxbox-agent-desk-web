@@ -383,8 +383,41 @@ fn conflicts_links_and_ambiguous_replacements_do_not_overwrite() {
         &|| std::fs::write(&path, "external change").unwrap(),
         &|| {},
     );
-    assert!(conflict.is_err());
+    assert_eq!(
+        conflict.err().unwrap().kind,
+        AgentErrorKind::VersionConflict
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "external change");
+    std::fs::write(&path, [0, 255]).unwrap();
+    let binary = issue(&path).unwrap();
+    assert_eq!(
+        mutate_text(&directory, &binary, &hash, None)
+            .err()
+            .unwrap()
+            .kind,
+        AgentErrorKind::VersionConflict
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), [0, 255]);
+    assert_ne!(
+        mutate_text(&directory, &binary, &digest(&[0, 255]), None)
+            .err()
+            .unwrap()
+            .kind,
+        AgentErrorKind::VersionConflict
+    );
+    std::fs::write(&path, "external change").unwrap();
+    let old = issue(&path).unwrap();
+    let kept = root.path().join("kept.txt");
+    std::fs::rename(&path, &kept).unwrap();
+    std::fs::write(&path, "external change").unwrap();
+    assert_eq!(
+        mutate_text(&directory, &old, &digest(b"external change"), None)
+            .err()
+            .unwrap()
+            .kind,
+        AgentErrorKind::VersionConflict
+    );
+    assert!(path.is_file());
     let fresh = issue(&path).unwrap();
     std::fs::hard_link(&path, root.path().join("alias.txt")).unwrap();
     assert!(mutate_text(&directory, &fresh, &digest(b"external change"), None).is_err());

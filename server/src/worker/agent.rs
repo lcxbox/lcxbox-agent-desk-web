@@ -749,7 +749,7 @@ async fn dispatch_read_context(
                     "directory resolution requires a session context",
                 ));
             }
-            let output = file_reference_store::resolve_directory_request(params.path).await?;
+            let output = file_reference_store::resolve_directory_request(params).await?;
             Ok(OperationOutput::ReadContext(
                 ReadContextOutput::FileDirectoryResolve(output),
             ))
@@ -1108,7 +1108,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let env = envelope_for(OperationInput::ReadContext(ReadContextInput {
             kind: ContextKind::FileDirectoryResolve(
-                desk_agent_protocol::computer_use::FileDirectoryResolveParams {
+                desk_agent_protocol::computer_use::FileDirectoryResolveParams::Path {
                     path: directory.path().to_string_lossy().into_owned(),
                 },
             ),

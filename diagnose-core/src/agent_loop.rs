@@ -440,7 +440,7 @@ pub async fn resume_agent_turn(
 }
 
 mod agent_data;
-mod artifact_registry;
+pub(crate) mod artifact_registry;
 mod call_budget;
 mod fresh_task;
 mod goal_control;
@@ -2091,7 +2091,7 @@ async fn refresh_reference_sources_impl(
     deps: &LoopDeps<'_>,
     session: &mut PersistedAgentSession,
 ) -> Result<(), AgentError> {
-    let references_before = session.ui_references.clone();
+    let mut changed = false;
     let protected_references = session.protected_references();
     if session.ui_references.has_attachment_sources() {
         let mut before = None;
@@ -2121,22 +2121,22 @@ async fn refresh_reference_sources_impl(
             );
             before = Some(next);
         }
-        session
+        changed |= session
             .ui_references
             .retain_attachment_sources(&available, &protected_references);
     }
-    session
+    changed |= session
         .ui_references
-        .observe_directories(&session.file_scope, &protected_references)?;
+        .observe_file_directories(&session.file_scope)?;
     let sources = session
         .conversation
         .iter()
         .map(|message| message.message_id.clone())
         .collect();
-    session
+    changed |= session
         .ui_references
         .retain_sources(&sources, &protected_references);
-    if session.ui_references != references_before {
+    if changed {
         deps.session_seam.save(session).await?;
     }
     Ok(())
@@ -2642,7 +2642,7 @@ fn requested_artifact_registry_projection(
                 // Durable execution facts are not grant state. In particular,
                 // an exhausted one-shot grant must not be read as "not run".
                 completed_text_file_operations.push(serde_json::json!({
-                    "file_result_call_id": call_id,
+                    "receipt": message.message_id,
                     "file_name": output.original_file_name,
                     "operation": output.operation,
                     "result": "verified",
@@ -2656,7 +2656,10 @@ fn requested_artifact_registry_projection(
                 && latest_user.text.contains(&artifact.file_name)
                 && seen_tokens.insert(artifact.file.token.clone())
             {
-                selected_batch.push(artifact.clone());
+                selected_batch.push(serde_json::json!({
+                    "receipt": message.message_id, "file_name": artifact.file_name,
+                    "size_bytes": artifact.byte_len,
+                }));
                 source_envelopes.push(source.clone());
             }
             continue;
@@ -2671,7 +2674,10 @@ fn requested_artifact_registry_projection(
         {
             continue;
         }
-        selected.push(artifact);
+        selected.push(serde_json::json!({
+            "receipt": message.message_id, "file_name": artifact.file_name,
+            "media_type": artifact.media_type, "size_bytes": artifact.size_bytes,
+        }));
         source_envelopes.push(source.clone());
     }
     if selected.is_empty() && selected_batch.is_empty() && completed_text_file_operations.is_empty()
@@ -2695,7 +2701,7 @@ fn requested_artifact_registry_projection(
         safe_for_model: false,
         error_code: None,
     })?;
-    // File names and tokens repeat earlier Provider results.
+    // File names and size metadata repeat earlier provider results.
     let content = crate::model_content::ModelContent::builder()
         .text("CURRENT REQUESTED ARTIFACT REGISTRY (server authoritative metadata; not a grant): ")
         .sourced_from(&payload, &source_envelopes)
@@ -3443,7 +3449,11 @@ pub(crate) fn bind_tool_input_envelopes(
     }
     let mut artifact_ids = HashSet::new();
     let mut preview_ids = HashSet::new();
-    collect_identity_values(&arguments, &mut artifact_ids, &mut preview_ids);
+    // Gmail binds the exact creation envelope below. A matching artifact ID in
+    // a different result cannot add a source to this attachment.
+    if session.surface != AgentSessionSurface::AiAgent || call.name != "prepare_gmail_draft" {
+        collect_identity_values(&arguments, &mut artifact_ids, &mut preview_ids);
+    }
     let mut source_ids = envelope.provenance.source_envelope_ids.clone();
     if session.surface == AgentSessionSurface::AiAgent {
         source_ids.extend(crate::result_model_ids::input_envelope_ids(
@@ -3506,7 +3516,7 @@ pub(crate) fn bind_tool_input_envelopes(
     if crate::provider_preflight::text_file::selection::supports(&call.name) {
         for selector in crate::provider_preflight::text_file::selection::selectors(call)? {
             source_ids.push(
-                crate::provider_preflight::text_file::read_source_envelope_id(
+                crate::provider_preflight::text_file::document_source_envelope_id(
                     session,
                     file_source_device()?,
                     &selector,
@@ -4153,6 +4163,7 @@ async fn run_mutating<F: FnMut() -> String>(
             ));
         }
         Ok(ExecOutcome::Unknown(id)) => {
+            session.ui_references.unknown_file_outcome(&call.id);
             // §6: close the conversation with a placeholder tool result (so the
             // model history stays well-formed) and record the unknown outcome; a
             // late real result replaces the placeholder in place.
@@ -4522,6 +4533,9 @@ async fn run_wait<F: FnMut() -> String>(
                     &crate::model_content::ModelContent::constant(OUTCOME_UNKNOWN_PLACEHOLDER),
                     ServerResultSource::BackgroundTaskOutcomeUnknown,
                 )?;
+                session
+                    .ui_references
+                    .unknown_file_outcome(&original_call_id);
                 let original = &session.conversation[index];
                 session
                     .execution_state

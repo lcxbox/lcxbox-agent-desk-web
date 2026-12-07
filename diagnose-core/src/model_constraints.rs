@@ -10,9 +10,6 @@ pub(crate) fn project(tool: &mut ToolSpec) {
         crate::tool_names::READ_CURRENT_SCREEN => {
             schema["not"] = json!({"required":["display","window_id"]})
         }
-        crate::tool_names::READ_TEXT_FILE => {
-            schema["dependentRequired"] = json!({"entry_name":["file_result_call_id"]})
-        }
         crate::tool_names::INSPECT_FILES => {
             schema["allOf"] = json!([
                 {"if":{"required":["file_name"]},"then":{"properties":{"paginate":{"const":false}},"not":{"required":["cursor"]}}},

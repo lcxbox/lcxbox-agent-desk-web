@@ -1696,6 +1696,7 @@ fn prepare_gmail_web_handoff_tool() -> RegisteredTool {
                         "x-canonical-omit-default": true,
                         "properties": {
                             "element": browser_element_schema(),
+                            "source_message_id":{"type":"string","minLength":1},
                             "artifact": {
                                 "type": "object",
                                 "properties": {
@@ -1731,7 +1732,7 @@ fn prepare_gmail_web_handoff_tool() -> RegisteredTool {
                                 "additionalProperties": false
                             }
                         },
-                        "required": ["element", "artifact"],
+                        "required": ["element", "artifact","source_message_id"],
                         "additionalProperties": false
                     },
                     "draft": {
@@ -4133,7 +4134,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(GMAIL),
-        "\n\nFor prepare_gmail_draft, open or reuse only a provider-owned mail.google.com page, open a fresh compose surface without using generic Send controls, take a bounded snapshot, then call it with the fresh To, Subject and Message Body references and exactly one To recipient, subject and plain-text body copied verbatim. You may attach at most one exact typed immutable artifact returned by an earlier file-creation tool in this run: pass its artifact_result_id and the observed file-input element_id, never a native path. The server binds the Gmail account to the observed page_id. The result carries an ExactGrantEligible sealed snapshot and does not itself authorize sending.",
+        "\n\nFor prepare_gmail_draft, open or reuse only a provider-owned mail.google.com page, open a fresh compose surface without using generic Send controls, take a bounded snapshot, then call it with the fresh To, Subject and Message Body references and exactly one To recipient, subject and plain-text body copied verbatim. You may attach at most one exact typed immutable artifact returned by an earlier file-creation tool in this run: pass its file handle in attachment.file and the observed file-input element_id, never a native path. The server binds the Gmail account to the observed page_id. The result carries an ExactGrantEligible sealed snapshot and does not itself authorize sending.",
     ),
     (
         Some(SLACK),
@@ -4149,7 +4150,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(ARTIFACT),
-        "\n\nThe create-new local artifact tools (create_text_file, create_workbook, create_formula_workbook, create_word_report, create_local_message_draft, patch_numbers_copy, replace_pages_copy_body, patch_keynote_copy) each create one new file in an owner-selected directory and never overwrite. Call them after the preview exists, with the preview-derived input. For a BatchDocument mutation, first perform its prerequisite read, then call the mutation with the observed target_id, approved output.directory_request_id when needed, native file name, and action; do not merely promise it or update task status instead.",
+        "\n\nThe create-new local artifact tools (create_text_file, create_workbook, create_formula_workbook, create_word_report, create_local_message_draft, patch_numbers_copy, replace_pages_copy_body, patch_keynote_copy) each create one new file in an owner-selected directory and never overwrite. Call them after the preview exists, with the preview-derived input. For a BatchDocument mutation, first perform its prerequisite read, then call the mutation with the observed target_id, approved output.directory when needed, native file name, and action; do not merely promise it or update task status instead.",
     ),
     (
         Some(FORMULA),
@@ -4941,7 +4942,7 @@ mod tests {
                 "A missing exit status is unknown, never exit zero",
             ),
             ("prepare_gmail_draft", "one exact typed immutable artifact"),
-            ("update_text_file", "file_version_id"),
+            ("update_text_file", "file"),
             (
                 "fetch_public_web_page",
                 "need not appear in the owner's current message",
@@ -5548,16 +5549,12 @@ mod tests {
                 "prepare_gmail_draft",
                 vec![
                     "/properties/page_id",
-                    "/properties/attachment/properties/artifact_result_id",
+                    "/properties/attachment/properties/file",
                     "/properties/attachment/properties/element_id",
                 ],
-                vec!["page_id", "artifact_result_id", "element_id"],
+                vec!["page_id", "file", "element_id"],
             ),
-            (
-                "update_text_file",
-                vec!["/properties/file_version_id"],
-                vec!["file_version_id"],
-            ),
+            ("update_text_file", vec!["/properties/file"], vec!["file"]),
         ] {
             let mut tool = registry
                 .capability_for_tool(name)

@@ -449,6 +449,7 @@ mod tests {
             expected_revision: 0,
             mutation: FileScopeMutation::Propose {
                 proposal: DirectoryProposal {
+                    source_directory_handle: None,
                     request_id: id.clone(),
                     requested_path: "/work".into(),
                     canonical_path: "/work".into(),

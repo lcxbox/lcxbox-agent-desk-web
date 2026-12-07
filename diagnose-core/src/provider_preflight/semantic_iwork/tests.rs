@@ -13,9 +13,9 @@ fn add_directory_source(
     for message in &mut session.conversation {
         for call in &mut message.tool_calls {
             if call.id == "read" {
-                call.arguments_json =
-                    serde_json::json!({"file_result_call_id":"listing","entry_name":"source"})
-                        .to_string();
+                call.arguments_json = serde_json::json!({
+                    "source": {"kind":"directory_entry","file_result_call_id":"listing","entry_name":"source"}
+                }).to_string();
             }
         }
     }
@@ -30,6 +30,7 @@ fn add_directory_source(
                 modified_at: None,
             }],
             directory_entries: vec![DirectoryEntryProjection {
+                exact_name: Some("source".into()),
                 object_ref: Some(file.clone()),
                 parent_snapshot_id: directory.snapshot_id.clone(),
                 display_name: "source".into(),
@@ -44,12 +45,7 @@ fn add_directory_source(
         }),
     ))
     .unwrap();
-    let mut envelope = attachment(
-        "metadata",
-        ContextAttachmentKind::DirectorySelection,
-        directory,
-    )
-    .envelope;
+    let mut envelope = envelope("metadata", directory);
     envelope.provenance.source_provider_id = crate::ai_agent::FILE_WORKSPACE_PROVIDER_ID.into();
     envelope.provenance.source_tool_name = "inspect_files".into();
     if let ContentRef::EphemeralObservation { size_bytes, .. }
@@ -73,12 +69,7 @@ fn add_directory_source(
     ]);
 }
 use crate::{
-    ai_agent::ai_agent_provider_registry,
-    context_attachment::{
-        AttachmentBounds, AttachmentObjectRef, AttachmentState, CONTEXT_ATTACHMENT_SCHEMA_VERSION,
-        ContextAttachment, ContextAttachmentKind,
-    },
-    input_read_context::live_read::LiveReadTarget,
+    ai_agent::ai_agent_provider_registry, input_read_context::live_read::LiveReadTarget,
     session::AgentSessionSurface,
 };
 use desk_agent_protocol::data_lineage::{
@@ -207,7 +198,7 @@ fn derived_reference(kind: ObjectKind) -> ObjectRef {
     }
 }
 
-fn attachment(id: &str, kind: ContextAttachmentKind, reference: &ObjectRef) -> ContextAttachment {
+fn envelope(id: &str, reference: &ObjectRef) -> DataEnvelope {
     let expires_at_unix_ms = if reference.object_kind.is_lifecycle_bound() {
         u64::MAX
     } else {
@@ -221,49 +212,26 @@ fn attachment(id: &str, kind: ContextAttachmentKind, reference: &ObjectRef) -> C
         model_id: "model".into(),
         profile_revision: 1,
     };
-    ContextAttachment {
-        schema_version: CONTEXT_ATTACHMENT_SCHEMA_VERSION,
-        attachment_id: id.into(),
-        client_request_id: format!("request-{id}"),
-        actor_id: "actor".into(),
-        device_id: "device".into(),
-        surface: AgentSessionSurface::AiAgent,
-        kind,
-        object_ref: AttachmentObjectRef {
-            opaque_token: serde_json::to_string(reference).unwrap(),
-            object_incarnation: format!("{}:{}", reference.snapshot_id, reference.token),
+    DataEnvelope {
+        schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
+        envelope_id: format!("envelope-{id}"),
+        content: ContentRef::EphemeralObservation {
+            observation_id: format!("observation-{id}"),
+            size_bytes: 1,
+            expires_at_unix_ms,
+        },
+        provenance: DataProvenance {
             source_provider_id: "file.workspace".into(),
-            source_capability_id: "file.workspace.inspect".into(),
+            source_tool_name: "inspect_files".into(),
+            source_object_id: Some(id.into()),
+            source_envelope_ids: vec![],
         },
-        bounds: AttachmentBounds {
-            max_bytes: 1024,
-            max_objects: 1,
+        sensitivity: Sensitivity::Sensitive,
+        allowed_destinations: vec![destination],
+        retention: RetentionBoundary {
+            expires_at_unix_ms: Some(expires_at_unix_ms),
+            delete_with_run: false,
         },
-        display_summary: id.into(),
-        created_at_unix_ms: NOW - 1_000,
-        expires_at_unix_ms,
-        envelope: DataEnvelope {
-            schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
-            envelope_id: format!("envelope-{id}"),
-            content: ContentRef::EphemeralObservation {
-                observation_id: format!("observation-{id}"),
-                size_bytes: 1,
-                expires_at_unix_ms,
-            },
-            provenance: DataProvenance {
-                source_provider_id: "file.workspace".into(),
-                source_tool_name: "inspect_files".into(),
-                source_object_id: Some(id.into()),
-                source_envelope_ids: vec![],
-            },
-            sensitivity: Sensitivity::Sensitive,
-            allowed_destinations: vec![destination],
-            retention: RetentionBoundary {
-                expires_at_unix_ms: Some(expires_at_unix_ms),
-                delete_with_run: false,
-            },
-        },
-        state: AttachmentState::Active,
     }
 }
 
@@ -599,17 +567,10 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
             external_issue_sources: Vec::new(),
             tool_names: vec![read_tool.into()],
             expires_at: None,
-            object_attachments: vec![
-                attachment(
-                    "directory",
-                    ContextAttachmentKind::DirectorySelection,
-                    &directory,
-                ),
-                attachment("file", ContextAttachmentKind::File, &file),
-            ],
+            object_attachments: vec![],
             live_targets: vec![],
         };
-        let preflight = IworkCallPreflight::build_with_presentation_binding(
+        let preflight = IworkCallPreflight::build_with_batch_bindings(
             &ai_agent_provider_registry(),
             ProductSurface::ManagerPersonalOwner,
             &call,
@@ -617,6 +578,10 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
             std::slice::from_ref(&directory),
             NOW,
             binding.as_ref(),
+            None,
+            None,
+            Some(&file),
+            None,
         )
         .unwrap();
         assert_eq!(preflight.required_capability(), capability);
@@ -648,6 +613,7 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                     &subject,
                     0,
                     DirectoryProposal {
+                        source_directory_handle: None,
                         request_id: "output".into(),
                         requested_path: "/tmp/output".into(),
                         canonical_path: "/tmp/output".into(),
@@ -687,7 +653,7 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                 arguments_json: "{}".into(),
             });
             let mut receipt = ChatMessage::tool_result("receipt", "read", text.clone());
-            let mut envelope = original.object_attachments[1].envelope.clone();
+            let mut envelope = envelope("read", &file);
             let registry = ai_agent_provider_registry();
             let capability = registry.capability_for_tool(read_tool).unwrap();
             envelope.provenance.source_provider_id = registry
@@ -721,7 +687,7 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                 .unwrap();
                 assert_eq!(runtime.action(), preflight.action());
                 assert_eq!(
-                    IworkCallPreflight::frozen_presentation_resources(
+                    IworkCallPreflight::frozen_copy_resources(
                         &call,
                         runtime.target(),
                         runtime.action()
@@ -756,14 +722,14 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                 .is_err()
             );
             assert!(
-                IworkCallPreflight::frozen_presentation_resources(&call, &file, preflight.action())
+                IworkCallPreflight::frozen_copy_resources(&call, &file, preflight.action())
                     .is_err()
             );
         }
 
         // Selecting a source or attaching a directory is not directory consent.
         assert!(
-            IworkCallPreflight::build_with_presentation_binding(
+            IworkCallPreflight::build_with_batch_bindings(
                 &ai_agent_provider_registry(),
                 ProductSurface::ManagerPersonalOwner,
                 &call,
@@ -771,33 +737,20 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                 &[],
                 NOW,
                 binding.as_ref(),
+                None,
+                None,
+                Some(&file),
+                None,
             )
             .is_err()
         );
-        let mut source_only = original.clone();
-        source_only
-            .object_attachments
-            .retain(|attachment| attachment.kind != ContextAttachmentKind::DirectorySelection);
-        assert!(
-            IworkCallPreflight::build_with_presentation_binding(
-                &ai_agent_provider_registry(),
-                ProductSurface::ManagerPersonalOwner,
-                &call,
-                &source_only,
-                std::slice::from_ref(&directory),
-                NOW,
-                binding.as_ref(),
-            )
-            .is_ok()
-        );
-
         let mut changed = call.clone();
         let mut changed_json: serde_json::Value =
             serde_json::from_str(&changed.arguments_json).unwrap();
         changed_json["target"]["token"] = "not-selected".into();
         changed.arguments_json = changed_json.to_string();
         assert!(
-            IworkCallPreflight::build_with_presentation_binding(
+            IworkCallPreflight::build_with_batch_bindings(
                 &ai_agent_provider_registry(),
                 ProductSurface::ManagerPersonalOwner,
                 &changed,
@@ -805,6 +758,10 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                 std::slice::from_ref(&directory),
                 NOW,
                 binding.as_ref(),
+                None,
+                None,
+                Some(&file),
+                None,
             )
             .is_err()
         );

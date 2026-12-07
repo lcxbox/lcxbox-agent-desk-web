@@ -709,12 +709,11 @@ pub(super) async fn build_request(
                                         item.canonical_input_json.as_deref(),
                                         now,
                                     )?;
-                                    crate::provider_preflight::text_file::validate_read_permission_input_with_context(
+                                    crate::provider_preflight::text_file::validate_read_permission_input(
                                         session,
                                         &item.tool_name,
                                         item.canonical_input_json.as_deref(),
                                         now,
-                                        deps.tools.original_read_context(),
                                     )?;
                                 }
                                 Ok(request)

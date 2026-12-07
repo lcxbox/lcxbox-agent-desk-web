@@ -14,7 +14,8 @@ HOSTS = {
 # Apply this to demangled physical symbols so the concrete child future identifies
 # its actual stream or runtime specialization, even when codegen is downstream.
 SCOPED = re.compile(
-    r'::schedule_executor::(?:Signal)?ScheduleExecutor>::'
+    r'::worker::agent::file_reference_store::'
+    r'|::schedule_executor::(?:Signal)?ScheduleExecutor>::'
     r'(?:process_goal\w*|load_goal_context|prepare_goal_turn|dispatch_goal|settle_goal|scan_once|scan_goals(?:_once)?|scan_scheduled_runs|'
     r'drive_subagent\w*|process_mailbox|process_wake|run_subagent\w*|run_approval_reviews|scan_(?:default|permission|command)_reviews|run)(?=::|$)'
     r'|::(?:main_request_executor::MainRequestExecutor|main_requests::SignalMainRequestExecutor)>::run(?:_requests|_replies|_sources)?(?=::|$)'

@@ -19,8 +19,8 @@ use std::sync::{Mutex, OnceLock};
 
 use desk_agent_protocol::computer_use::{
     DirectoryEntryProjection, FileContentReadOutput, FileContentReadParams,
-    FileMetadataInspectOutput, FileMetadataInspectParams, FileMetadataProjection, ObjectKind,
-    ObjectRef,
+    FileDirectoryResolveParams, FileMetadataInspectOutput, FileMetadataInspectParams,
+    FileMetadataProjection, ObjectKind, ObjectRef,
 };
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -204,6 +204,7 @@ pub fn issue(path: &Path) -> Result<ObjectRef, AgentError> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DirectoryStep {
+    ParentReference,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Opened,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -215,20 +216,129 @@ enum DirectoryStep {
 type DirectoryOutput = desk_agent_protocol::computer_use::FileDirectoryResolveOutput;
 
 pub(super) async fn resolve_directory_request(
-    candidate: String,
+    target: FileDirectoryResolveParams,
 ) -> Result<DirectoryOutput, AgentError> {
-    validate_directory_candidate(&candidate)?;
-    let path = PathBuf::from(candidate);
+    let path = match &target {
+        FileDirectoryResolveParams::Path { path } => {
+            validate_directory_candidate(path)?;
+            PathBuf::from(path)
+        }
+        FileDirectoryResolveParams::Child {
+            parent,
+            parent_path,
+            name,
+        } => {
+            validate_directory_candidate(parent_path)?;
+            if parent.object_kind != ObjectKind::Directory
+                || Path::new(name).file_name().and_then(|n| n.to_str()) != Some(name)
+                || name.len() > 4096
+                || name.chars().any(char::is_control)
+            {
+                return Err(error(
+                    AgentErrorKind::InvalidInput,
+                    "expected a parent directory reference and one direct child name",
+                    false,
+                ));
+            }
+            Path::new(parent_path).join(name)
+        }
+    };
     #[cfg(target_os = "macos")]
     if let Some((root, category)) = super::privacy_wait::protected_root(&path) {
         return super::privacy_wait::run(&root, category, move |access| {
-            resolve_candidate_path(&path, &|step| {
+            resolve_directory_target(&target, &|step| {
                 access.checkpoint(step == DirectoryStep::Issue)
             })
         })
         .await;
     }
-    super::run_blocking(move || resolve_candidate_path(&path, &|_| Ok(()))).await?
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
+    super::run_blocking(move || resolve_directory_target(&target, &|_| Ok(()))).await?
+}
+
+fn resolve_directory_target(
+    target: &FileDirectoryResolveParams,
+    checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<DirectoryOutput, AgentError> {
+    match target {
+        FileDirectoryResolveParams::Path { path } => {
+            resolve_candidate_path(Path::new(path), checkpoint)
+        }
+        FileDirectoryResolveParams::Child {
+            parent,
+            parent_path,
+            name,
+        } => {
+            let stored = self::resolve(parent)?;
+            checkpoint(DirectoryStep::ParentReference)?;
+            if stored.path != Path::new(parent_path) {
+                return Err(error(
+                    AgentErrorKind::InvalidInput,
+                    "directory reference no longer matches the parent",
+                    false,
+                ));
+            }
+            let selected = open_child_directory(&stored, name, checkpoint)?;
+            let path = stored.path.join(name);
+            finish_directory(&path, selected, Some(&stored.path), checkpoint)
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_child_directory(
+    stored: &StoredFile,
+    name: &str,
+    checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<OpenedFile, AgentError> {
+    let parent = open_directory_candidate(&stored.path, checkpoint)?;
+    if parent.identity != stored.identity {
+        return Err(error(
+            AgentErrorKind::InvalidInput,
+            "parent directory identity changed",
+            false,
+        ));
+    }
+    let path = stored.path.join(name);
+    let name = std::ffi::CString::new(name).map_err(|_| {
+        error(
+            AgentErrorKind::InvalidInput,
+            "invalid directory name",
+            false,
+        )
+    })?;
+    let handle = open_relative_unix_with_flags(&parent.handle, &name, libc::O_DIRECTORY);
+    checkpoint(DirectoryStep::Opened)?;
+    let handle = handle.map_err(|e| {
+        directory_io_error(&path, e, |e| io_error("open selected child directory", e))
+    })?;
+    let metadata = handle.metadata();
+    checkpoint(DirectoryStep::Metadata)?;
+    let metadata = metadata.map_err(|e| {
+        directory_io_error(&path, e, |e| io_error("read child directory metadata", e))
+    })?;
+    Ok(OpenedFile {
+        identity: identity_from_metadata(&metadata),
+        handle,
+        metadata,
+    })
+}
+
+#[cfg(windows)]
+use windows_directory::open_child_directory;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn open_child_directory(
+    _: &StoredFile,
+    _: &str,
+    _: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<OpenedFile, AgentError> {
+    Err(error(
+        AgentErrorKind::UnsupportedPlatform,
+        "directory children are unsupported",
+        false,
+    ))
 }
 
 #[cfg(test)]
@@ -255,6 +365,24 @@ fn validate_directory_candidate(candidate: &str) -> Result<(), AgentError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn text_version_conflict() -> AgentError {
+    error(
+        AgentErrorKind::VersionConflict,
+        "The file identity or content changed. Read the file again before requesting a change.",
+        false,
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn recheck_text_source_error(cause: std::io::Error) -> AgentError {
+    if cause.kind() == std::io::ErrorKind::NotFound {
+        text_version_conflict()
+    } else {
+        io_error("reopen the selected text file", cause)
+    }
 }
 
 fn directory_io_error(
@@ -293,7 +421,11 @@ fn open_directory_candidate(
     })?;
     let stat = handle.metadata();
     checkpoint(DirectoryStep::Metadata)?;
-    let metadata = stat.map_err(|cause| io_error("read selected filesystem metadata", cause))?;
+    let metadata = stat.map_err(|cause| {
+        directory_io_error(path, cause, |cause| {
+            io_error("read selected filesystem metadata", cause)
+        })
+    })?;
     let identity = identity_from_metadata(&metadata);
     Ok(OpenedFile {
         handle,
@@ -314,7 +446,17 @@ fn resolve_candidate_path(
     path: &Path,
     checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
 ) -> Result<DirectoryOutput, AgentError> {
-    let result = prepare_directory(path, checkpoint);
+    let selected = open_directory_candidate(path, checkpoint)?;
+    finish_directory(path, selected, None, checkpoint)
+}
+
+fn finish_directory(
+    path: &Path,
+    selected: OpenedFile,
+    parent: Option<&Path>,
+    checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<DirectoryOutput, AgentError> {
+    let result = prepare_directory(path, selected, parent, checkpoint);
     checkpoint(DirectoryStep::Issue)?;
     let (canonical, canonical_path, reopened) = result?;
     let directory =
@@ -327,9 +469,10 @@ fn resolve_candidate_path(
 
 fn prepare_directory(
     path: &Path,
+    selected: OpenedFile,
+    parent: Option<&Path>,
     checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
 ) -> Result<(PathBuf, String, OpenedFile), AgentError> {
-    let selected = open_directory_candidate(path, checkpoint)?;
     if !selected.metadata.is_dir() {
         return Err(error(
             AgentErrorKind::InvalidInput,
@@ -352,6 +495,7 @@ fn prepare_directory(
     if !reopened.metadata.is_dir()
         || reopened.identity != selected.identity
         || canonical.parent().is_none()
+        || parent.is_some_and(|p| Some(p) != canonical.parent())
     {
         return Err(error(
             AgentErrorKind::InvalidInput,
@@ -1126,6 +1270,7 @@ fn enumerate_directory_from(
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let object_ref = None;
         rows.push(DirectoryEntryProjection {
+            exact_name: name.to_str().ok().map(str::to_owned),
             object_ref,
             parent_snapshot_id: stored.snapshot_id.clone(),
             display_name: display_name.chars().take(512).collect(),
@@ -2485,13 +2630,22 @@ fn identity_from_metadata(metadata: &std::fs::Metadata) -> FileIdentity {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn open_relative_unix(directory: &File, name: &std::ffi::CStr) -> std::io::Result<File> {
+    open_relative_unix_with_flags(directory, name, 0)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_relative_unix_with_flags(
+    directory: &File,
+    name: &std::ffi::CStr,
+    flags: i32,
+) -> std::io::Result<File> {
     use std::os::fd::{AsRawFd, FromRawFd};
 
     let raw = unsafe {
         libc::openat(
             directory.as_raw_fd(),
             name.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags,
         )
     };
     if raw < 0 {
@@ -2633,6 +2787,115 @@ mod tests {
         );
         assert!(reference.expires_at.is_empty());
         assert!(restored.expires_at.is_none());
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn child_directory_request_freezes_the_object_resolved_after_listing() {
+        let _guard = file_store_test_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let parent_path = temp.path().join("parent");
+        let child_path = parent_path.join("child");
+        std::fs::create_dir_all(&child_path).unwrap();
+        let parent = resolve_directory(parent_path.to_str().unwrap()).unwrap();
+        let inspect_directory = |root| {
+            inspect(&FileMetadataInspectParams {
+                roots: vec![root],
+                max_entries: 8,
+                max_bytes: 8192,
+                enumerate_directories: true,
+                file_extensions: vec![],
+                file_name: None,
+                paginate: false,
+                cursor: None,
+                min_file_bytes: None,
+                max_file_bytes: None,
+                modified_after: None,
+                modified_before: None,
+            })
+        };
+        let listing = inspect_directory(parent.directory.clone()).unwrap();
+        let entry = &listing.directory_entries[0];
+        assert!(entry.is_directory && entry.object_ref.is_none());
+        let target = FileDirectoryResolveParams::Child {
+            parent: parent.directory,
+            parent_path: parent.canonical_path,
+            name: entry.exact_name.clone().unwrap(),
+        };
+        std::fs::rename(&child_path, temp.path().join("first")).unwrap();
+        assert!(resolve_directory_target(&target, &|_| Ok(())).is_err());
+        std::fs::create_dir(&child_path).unwrap();
+        let resolved = resolve_directory_target(&target, &|_| Ok(())).unwrap();
+        assert_eq!(
+            Path::new(&resolved.canonical_path),
+            child_path.canonicalize().unwrap()
+        );
+        inspect_directory(resolved.directory.clone()).unwrap();
+        std::fs::rename(&child_path, temp.path().join("second")).unwrap();
+        std::fs::create_dir(&child_path).unwrap();
+        assert!(inspect_directory(resolved.directory).is_err());
+        std::fs::rename(&parent_path, temp.path().join("old-parent")).unwrap();
+        std::fs::create_dir_all(&child_path).unwrap();
+        assert!(resolve_directory_target(&target, &|_| Ok(())).is_err());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn child_directory_deadline_covers_parent_child_and_final_issue() {
+        use DirectoryStep::*;
+        use std::cell::Cell;
+        let _guard = file_store_test_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let registry = tempfile::tempdir().unwrap();
+        configure_durable_artifact_store(Some(registry.path()));
+        let parent = resolve_directory(temp.path().to_str().unwrap()).unwrap();
+        let child = Path::new(&parent.canonical_path).join("child");
+        std::fs::create_dir(&child).unwrap();
+        let target = FileDirectoryResolveParams::Child {
+            parent: parent.directory,
+            parent_path: parent.canonical_path,
+            name: "child".into(),
+        };
+        let registry_file = registry.path().join(DURABLE_ARTIFACT_REGISTRY_FILE);
+        let registry_before = std::fs::read(&registry_file).unwrap();
+        let visits = [
+            ParentReference,
+            Opened,
+            Metadata,
+            Opened,
+            Metadata,
+            Canonicalized,
+            Opened,
+            Metadata,
+            Issue,
+        ];
+        for stop in 0..visits.len() {
+            let observed = Cell::new(0);
+            let result = resolve_directory_target(&target, &|step| {
+                let i = observed.get();
+                if i > stop {
+                    return Err(error(AgentErrorKind::Timeout, "expired", false));
+                }
+                assert_eq!(step, visits[i]);
+                observed.set(i + 1);
+                if i == stop {
+                    return Err(error(AgentErrorKind::Timeout, "expired", false));
+                }
+                Ok(())
+            });
+            assert_eq!(result.unwrap_err().kind, AgentErrorKind::Timeout);
+            assert_eq!(observed.get(), stop + 1);
+            assert!(
+                !store()
+                    .lock()
+                    .unwrap()
+                    .objects
+                    .values()
+                    .any(|object| object.path == child)
+            );
+            assert_eq!(std::fs::read(&registry_file).unwrap(), registry_before);
+        }
+        configure_durable_artifact_store(None);
     }
 
     #[cfg(unix)]

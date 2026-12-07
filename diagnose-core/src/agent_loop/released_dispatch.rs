@@ -349,6 +349,7 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
             return Ok((None, None));
         }
     };
+    crate::file_handles::remember_call(session, call, &resolved);
     let observation = crate::model_observability::tool::ToolObservation::default();
     match tool.effect {
         ToolEffect::ReadOnly | ToolEffect::ExternalRead | ToolEffect::ActionPreview => {

@@ -106,6 +106,7 @@ export default {
     "schedules.runIssue.outcome_unknown": "The outcome needs reconciliation before further execution.",
     "schedules.runIssue.unavailable": "The reason is currently unavailable.",
     "schedules.runIssue.agent.permission_denied": "Permission denied.",
+    "schedules.runIssue.agent.version_conflict": "The file changed. Read its current version before requesting approval again.",
     "schedules.runIssue.agent.approval_required": "Approval is required.",
     "schedules.runIssue.agent.risk_blocked": "The action was blocked by risk controls.",
     "schedules.runIssue.agent.unsupported_capability": "The required capability is unavailable.",

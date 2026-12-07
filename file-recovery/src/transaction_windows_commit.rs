@@ -20,6 +20,13 @@ pub struct WindowsCommitError {
     pub outcome: MoveOutcome,
     source: io::Error,
 }
+impl WindowsCommitError {
+    pub fn source_version_changed(&self) -> bool {
+        self.outcome == MoveOutcome::NotStarted
+            && crate::windows::source_version_changed(&self.source)
+    }
+}
+
 impl std::fmt::Display for WindowsCommitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Windows file commit {:?}: {}", self.outcome, self.source)
