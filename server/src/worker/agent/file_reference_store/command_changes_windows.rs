@@ -128,7 +128,7 @@ fn read_all(file: &File) -> std::io::Result<Vec<u8>> {
 }
 
 /// Current content of `path` beneath the root; `None` when it is absent.
-pub(super) fn read(root: &Root, path: &str) -> std::io::Result<Option<Vec<u8>>> {
+pub(super) fn read(root: &Root, path: &str) -> std::io::Result<Option<ObservedFile>> {
     let (parent, _, leaf) = locate(root, path)?;
     if absent(&parent) {
         return Ok(None);
@@ -136,7 +136,13 @@ pub(super) fn read(root: &Root, path: &str) -> std::io::Result<Option<Vec<u8>>> 
     let _anchors = windows_path_anchor::open_anchored(&parent, FileKind::Directory)
         .map_err(|cause| std::io::Error::other(cause.message))?;
     open_current(&parent.join(leaf))?
-        .map(|file| read_all(&file.handle))
+        .map(|file| {
+            Ok(ObservedFile {
+                bytes: read_all(&file.handle)?,
+                identity: file.identity,
+                metadata: None,
+            })
+        })
         .transpose()
 }
 
@@ -193,7 +199,9 @@ pub(super) fn apply(
     root: &Root,
     path: &str,
     expected: Option<&str>,
+    identity: Option<&FileIdentity>,
     content: Option<&[u8]>,
+    _metadata: Option<&[u8]>,
     stage_name: &str,
 ) -> Applied {
     let Ok((parent_path, directory, leaf)) = locate(root, path) else {
@@ -227,6 +235,11 @@ pub(super) fn apply(
         Ok(current) => current,
         Err(_) => return Applied::Conflict,
     };
+    if identity
+        .is_some_and(|expected| current.as_ref().map(|file| &file.identity) != Some(expected))
+    {
+        return Applied::Conflict;
+    }
     match (&current, expected) {
         (None, None) => {}
         (Some(file), Some(sha256)) => match read_all(&file.handle) {

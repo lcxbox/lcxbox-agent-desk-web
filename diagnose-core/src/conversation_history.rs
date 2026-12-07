@@ -162,7 +162,7 @@ pub fn load_history_page(
                 role: message.role.as_str().into(),
                 text: {
                     let mut projected = (**message).clone();
-                    crate::ui_model_ids::project_tool_message(&mut projected);
+                    crate::ui_model_ids::project_tool_message(&mut projected, None);
                     projected.text
                 },
             })

@@ -321,6 +321,7 @@ fn replace(
             verified: true,
             recovery: RecoveryContext::descriptor(&saved, !settled),
             updated_sha256: replacement.as_deref().map(digest),
+            updated_size_bytes: replacement.as_ref().map(|value| value.len() as u64),
             file: updated,
             message: match (planned.kind, staged.is_some()) {
                 (RecordKind::TextRestore, true) => RESTORED_MESSAGE,
@@ -455,6 +456,7 @@ fn recreate(
             verified: true,
             recovery: RecoveryContext::descriptor(&saved, !settled),
             updated_sha256: Some(digest(&content)),
+            updated_size_bytes: Some(content.len() as u64),
             file: updated,
             message: RECREATED_MESSAGE,
         })

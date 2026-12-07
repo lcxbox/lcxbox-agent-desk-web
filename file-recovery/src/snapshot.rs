@@ -750,6 +750,7 @@ impl Vault {
                 operation: request.operation.into(),
                 generation: request.generation.into(),
                 kind: RecordKind::CommandSnapshot,
+                creation: None,
                 command: request.command.map(str::to_owned),
                 directory_identity: hash(&serde_json::to_vec(&identities)?),
                 entries: Entries::PreRun { count: 0 },

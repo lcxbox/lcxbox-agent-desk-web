@@ -427,7 +427,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                     || native.ok === false || native.success === false
                     || Boolean(native.error);
                 nativeVerified = native.result === 'verified';
-                nativeFileResult = ['file_artifact', 'batch_document_artifact', 'text_file_mutation'].includes(native.output?.kind);
+                nativeFileResult = ['file_artifact', 'batch_document_artifact', 'text_file_mutation', 'text_create', 'restore_changes'].includes(native.output?.kind);
             } catch { /* Non-native results have no work binding. */ }
             const backgroundRunning = /"status"\s*:\s*"background_running"/.test(message.text);
             tools = upsertTool(tools, {

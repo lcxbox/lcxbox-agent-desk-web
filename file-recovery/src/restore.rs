@@ -1,17 +1,8 @@
-//! Restoring the changes of a command snapshot (or undoing a command
-//! restore). The worker resolves each root, compares every file with the
-//! recorded after hash and writes through its own handle-based replacement;
-//! this module supplies the targets, the before content (`entry_material`)
-//! and the `CommandRestore` record.
-//!
-//! A command restore record is shaped like a completed snapshot: one entry
-//! per restored file, with the content the restore replaced as `before`, the
-//! restored content as `after`, and the inverse change. It is therefore
-//! itself a restore target, which makes a restore undoable. Its lifecycle is
-//! the text one: `begin_command_restore` leaves it `BackupReady`; the worker
-//! moves it to `CommitIntent` before the first write and calls
-//! `finish_command_restore` with per-file results. A crash in between leaves
-//! `OutcomeUnknown`: exportable, not restorable.
+//! Recovery targets for text operations, command snapshots and previous restores.
+//! A batch backs up the observed bytes before its first write. Finalization
+//! retains the displaced content of confirmed and uncertain writes, and only
+//! confirmed members become targets of the next restore. A worker that exits
+//! after commit intent leaves its backup available for inspection.
 use super::*;
 use backup::Annotation;
 
@@ -25,6 +16,8 @@ pub struct RestoreTarget {
     pub directory_identity: String,
     pub path: String,
     pub kind: ChangeKind,
+    /// The original edit or deletion did not report a verified result.
+    pub requires_overwrite: bool,
     /// The current file must have this hash (`None`: it must be absent).
     pub expected_sha256: Option<String>,
     /// Hash of the content the restore writes (`None`: the file is removed).
@@ -36,9 +29,9 @@ pub struct RestoreRequest<'a> {
     pub conversation: &'a str,
     pub operation: &'a str,
     pub generation: &'a str,
-    /// The command snapshot or command restore record being restored.
+    /// The source record selected by this operation.
     pub source: &'a str,
-    /// Files whose current state matched their target, in any order.
+    /// Files whose current state matched the approved expectation, in any order.
     pub files: Vec<RestoreFile<'a>>,
     pub now_ms: u64,
 }
@@ -50,14 +43,38 @@ pub struct RestoreFile<'a> {
     pub current: Option<&'a [u8]>,
     /// The content to write back (`None` when the file is removed).
     pub restored: Option<&'a [u8]>,
+    /// Metadata of the current file for a subsequent inverse restore.
+    pub metadata: Option<&'a [u8]>,
 }
 
-fn inverse(kind: ChangeKind) -> ChangeKind {
-    match kind {
-        ChangeKind::Added => ChangeKind::Deleted,
-        ChangeKind::Deleted => ChangeKind::Added,
-        ChangeKind::Modified => ChangeKind::Modified,
+fn change_kind(before: bool, after: bool) -> io::Result<ChangeKind> {
+    match (before, after) {
+        (true, true) => Ok(ChangeKind::Modified),
+        (true, false) => Ok(ChangeKind::Deleted),
+        (false, true) => Ok(ChangeKind::Added),
+        (false, false) => Err(invalid("an absent file cannot be removed")),
     }
+}
+
+impl Record {
+    fn restore_roots(&self) -> Vec<SnapshotRootState> {
+        if let Some(snapshot) = &self.snapshot {
+            return snapshot.roots.clone();
+        }
+        vec![SnapshotRootState {
+            directory_identity: self.directory_identity.clone(),
+            baseline: None,
+            manifest: None,
+        }]
+    }
+}
+
+/// Only confirmed writes are eligible for a subsequent restore.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RestoreSettlement {
+    Restored,
+    Unchanged,
+    Unknown,
 }
 
 impl LockedVault {
@@ -72,20 +89,29 @@ impl LockedVault {
         let restorable = matches!(
             (record.kind, record.change),
             (RecordKind::CommandSnapshot, ChangeState::Completed)
-                | (RecordKind::CommandRestore, ChangeState::Succeeded)
+                | (
+                    RecordKind::CommandRestore
+                        | RecordKind::TextCreate
+                        | RecordKind::TextEdit
+                        | RecordKind::TextDelete
+                        | RecordKind::TextRestore,
+                    ChangeState::Succeeded
+                )
+                | (
+                    RecordKind::TextEdit | RecordKind::TextDelete,
+                    ChangeState::OutcomeUnknown | ChangeState::CommitIntent
+                )
         );
         if !restorable || record.expires_at_ms <= now_ms {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "these command changes cannot be restored",
+                "the selected changes cannot be restored",
             ));
         }
         Ok(record)
     }
 
-    /// Protected changes of a completed command snapshot or a command
-    /// restore, limited to `paths` (root index and path) when given. Paths
-    /// without a protected change are left out.
+    /// Protected changes, limited to exact root/path pairs when supplied.
     pub fn restore_targets(
         &self,
         scope: &Scope,
@@ -95,16 +121,9 @@ impl LockedVault {
         now_ms: u64,
     ) -> io::Result<Vec<RestoreTarget>> {
         let record = self.restore_source(scope, conversation, id, now_ms)?;
-        let roots = &record
-            .snapshot
-            .as_ref()
-            .ok_or_else(|| invalid("recovery snapshot record is corrupt"))?
-            .roots;
+        let roots = record.restore_roots();
         let mut targets = Vec::new();
         for (index, entry) in self.entry_table(record)?.into_iter().enumerate() {
-            let Some(change) = &entry.change else {
-                continue;
-            };
             let selected = paths.is_none_or(|paths| {
                 paths
                     .iter()
@@ -113,26 +132,32 @@ impl LockedVault {
             let Some(root) = roots.get(entry.root as usize) else {
                 return Err(invalid("recovery snapshot record is corrupt"));
             };
-            if !change.protected || !selected {
+            if !selected
+                || !record.kind.is_text()
+                    && !entry.change.as_ref().is_some_and(|change| change.protected)
+            {
                 continue;
             }
+            let kind = change_kind(entry.before.is_some(), entry.after.is_some())?;
             targets.push(RestoreTarget {
                 index: index as u64,
                 root: entry.root,
                 directory_identity: root.directory_identity.clone(),
                 path: entry.rel_path,
-                kind: change.kind,
-                expected_sha256: change.after_sha256.clone(),
-                restored_sha256: change.before_sha256.clone(),
+                kind,
+                expected_sha256: entry.after.map(|object| object.sha256),
+                restored_sha256: entry.before.map(|object| object.sha256),
+                requires_overwrite: matches!(
+                    record.change,
+                    ChangeState::OutcomeUnknown | ChangeState::CommitIntent
+                ),
             });
         }
         Ok(targets)
     }
 
-    /// Back up the files a restore is about to change in a new
-    /// `CommandRestore` record (steps 1-4 of the backup order; `reserve` as
-    /// in `backup`).
-    pub fn begin_command_restore(
+    /// Back up the approved current bytes under the roots of the source record.
+    pub fn begin_restore(
         &mut self,
         request: RestoreRequest<'_>,
         expected_epoch: u64,
@@ -144,10 +169,8 @@ impl LockedVault {
             request.source,
             request.now_ms,
         )?;
-        let snapshot = source
-            .snapshot
-            .clone()
-            .ok_or_else(|| invalid("recovery snapshot record is corrupt"))?;
+        let roots = source.restore_roots();
+        let text = source.kind.is_text();
         let directory_identity = source.directory_identity.clone();
         let table = self.entry_table(source)?;
         let mut paths = Vec::with_capacity(request.files.len());
@@ -155,27 +178,24 @@ impl LockedVault {
         for file in &request.files {
             let entry = table
                 .get(file.index as usize)
-                .filter(|entry| entry.change.as_ref().is_some_and(|change| change.protected))
+                .filter(|entry| {
+                    text || entry.change.as_ref().is_some_and(|change| change.protected)
+                })
                 .ok_or_else(|| invalid("recovery entry is unavailable"))?;
-            let kind = entry.change.as_ref().unwrap().kind;
-            let shape = match kind {
-                ChangeKind::Modified => file.current.is_some() && file.restored.is_some(),
-                ChangeKind::Added => file.current.is_some() && file.restored.is_none(),
-                ChangeKind::Deleted => file.current.is_none() && file.restored.is_some(),
-            };
-            if !shape
+            let kind = change_kind(file.current.is_some(), file.restored.is_some())?;
+            if file.restored.is_some() != entry.before.is_some()
                 || paths
                     .iter()
                     .any(|(root, path)| *root == entry.root && path == &entry.rel_path)
             {
                 return Err(invalid("restore file does not match its recorded change"));
             }
-            let identity = &snapshot.roots[entry.root as usize].directory_identity;
+            let identity = &roots[entry.root as usize].directory_identity;
             annotations.push((
                 entry.root,
                 lineage(identity, &entry.rel_path),
                 RecordedChange {
-                    kind: inverse(kind),
+                    kind,
                     before_sha256: file.current.map(hash),
                     after_sha256: file.restored.map(hash),
                     size: file
@@ -202,7 +222,7 @@ impl LockedVault {
                     rel_path: path,
                     before: file.current,
                     after: file.restored,
-                    metadata: None,
+                    metadata: file.metadata,
                 })
                 .collect(),
             transaction: None,
@@ -211,8 +231,7 @@ impl LockedVault {
         let encoded = self.encode(&backup)?;
         let annotation = Annotation {
             snapshot: SnapshotState {
-                roots: snapshot
-                    .roots
+                roots: roots
                     .into_iter()
                     .map(|root| SnapshotRootState {
                         directory_identity: root.directory_identity,
@@ -229,15 +248,13 @@ impl LockedVault {
         self.backup_annotated(backup, encoded, expected_epoch, reserve, Some(annotation))
     }
 
-    /// Record the per-file results of a command restore in `CommitIntent`:
-    /// `applied[i]` tells whether entry `i` was written. Entries that were
-    /// skipped are dropped from the record (the new table is smaller than
-    /// the reserved one). Nothing applied ends the record as `Aborted`.
-    pub fn finish_command_restore(
+    /// Keep confirmed writes available for undo. Preserve the saved bytes of
+    /// uncertain writes for inspection and drop entries that were never changed.
+    pub fn finish_restore(
         &mut self,
         scope: &Scope,
         id: &str,
-        applied: &[bool],
+        applied: &[RestoreSettlement],
         now_ms: u64,
     ) -> io::Result<Record> {
         let record = self
@@ -255,10 +272,18 @@ impl LockedVault {
         if entries.len() != applied.len() {
             return Err(invalid("restore results do not match the record"));
         }
+        let confirmed = applied.contains(&RestoreSettlement::Restored);
         let kept: Vec<Entry> = entries
             .into_iter()
             .zip(applied)
-            .filter_map(|(entry, applied)| applied.then_some(entry))
+            .filter_map(|(mut entry, applied)| match applied {
+                RestoreSettlement::Restored => Some(entry),
+                RestoreSettlement::Unchanged => None,
+                RestoreSettlement::Unknown => {
+                    entry.change.as_mut().expect("restore entry").protected = false;
+                    Some(entry)
+                }
+            })
             .collect();
         if kept.is_empty() {
             let record = self.ledger.records.get_mut(id).unwrap();
@@ -266,7 +291,7 @@ impl LockedVault {
             self.finish(scope, id, ChangeState::Aborted)?;
             return Ok(self.ledger.records[id].clone());
         }
-        if kept.len() != applied.len() {
+        if kept.len() != applied.len() || applied.contains(&RestoreSettlement::Unknown) {
             let (table, frame) = Self::table_storage(&EntryTable {
                 entries: kept,
                 ..EntryTable::default()
@@ -282,7 +307,15 @@ impl LockedVault {
         let record = self.ledger.records.get_mut(id).unwrap();
         record.snapshot.as_mut().unwrap().finished_at_ms = Some(now_ms);
         Self::rebill(record)?;
-        self.finish(scope, id, ChangeState::Succeeded)?;
+        self.finish(
+            scope,
+            id,
+            if confirmed {
+                ChangeState::Succeeded
+            } else {
+                ChangeState::OutcomeUnknown
+            },
+        )?;
         Ok(self.ledger.records[id].clone())
     }
 }

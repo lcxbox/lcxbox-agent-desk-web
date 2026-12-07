@@ -260,7 +260,17 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
         result: ComputerActionResultClass::Verified,
         facts: vec![],
         message: None,
-        output: Some(ComputerActionOutput::FileArtifact(artifact.clone())),
+        output: Some(ComputerActionOutput::TextCreate(
+            desk_agent_protocol::computer_use::TextCreateOutput {
+                recovery: desk_agent_protocol::computer_use::FileRecoveryDescriptor {
+                    recovery_id: "c".repeat(64),
+                    created_at_unix_ms: 1,
+                    expires_at_unix_ms: 2,
+                    cleanup_pending: false,
+                },
+                artifact: Some(artifact.clone()),
+            },
+        )),
     };
     let mut history = evidence(
         "create_text_file",
@@ -270,7 +280,7 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
     );
     let raw = history.last().unwrap().clone();
     let mut model = raw.clone();
-    project_result_message(&mut model);
+    project_result_message(&mut model, None);
     let projected: Value = serde_json::from_str(&model.text).unwrap();
     assert!(
         projected
@@ -517,7 +527,7 @@ fn exact_send_restores_original_body_and_rejects_missing_or_conflicting_input() 
         let missing = evidence(prepare, "prepare", json!({}), json!(handoff));
         assert!(resolve(send, &mut input.clone(), &missing, 1).is_err());
         let mut model = history.last().unwrap().clone();
-        project_result_message(&mut model);
+        project_result_message(&mut model, None);
         assert!(!model.text.contains("sha256"));
         assert!(!model.text.contains("Reviewed"));
         assert!(model.text.contains("message_sent"));
@@ -548,7 +558,7 @@ fn search_sources_restore_exact_title_and_url_without_retyping() {
         json!({"results":[source.clone()]}),
     );
     let mut model = history.last().unwrap().clone();
-    project_result_message(&mut model);
+    project_result_message(&mut model, None);
     let output: Value = serde_json::from_str(&model.text).unwrap();
     let input = json!({"preview_id":"preview","file_name":"report.docx","title":"Report","web_search_result_id":output["search_result_id"],"web_source_ids":[output["results"][0]["source_id"]]});
     let mut canonical = input.clone();
@@ -582,14 +592,14 @@ fn short_ids_are_independent_of_process_state_and_context_projection() {
     session.conversation = read_history();
     let before = "receipt";
     let mut clone = session.conversation.last().unwrap().clone();
-    project_result_message(&mut clone);
+    project_result_message(&mut clone, None);
     let restored: PersistedAgentSession =
         serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
     let mut input = json!({"file_result_call_id":before});
     resolve("delete_text_file", &mut input, &restored.conversation, 1).unwrap();
     assert!(session.conversation.last().unwrap().text.contains("sha256"));
     let mut again = clone.clone();
-    project_result_message(&mut again);
+    project_result_message(&mut again, None);
     assert_eq!(again.text, clone.text);
 }
 
@@ -609,7 +619,7 @@ fn terminal_snapshot_metadata_is_hidden_and_business_content_is_preserved() {
     );
     let original = history.last().unwrap();
     let mut projected = original.clone();
-    project_result_message(&mut projected);
+    project_result_message(&mut projected, None);
     let value: Value = serde_json::from_str(&projected.text).unwrap();
     let entry = &value["ReadContext"]["TerminalOutputInspect"]["entries"][0];
     assert!(entry.get("snapshot_id").is_none());
@@ -648,7 +658,7 @@ fn web_source_positions_are_stable_for_duplicates_and_filtered_entries() {
         json!({"web_search_call_id":"opaque-search","results":[first, first, third, {"title":"","url":"https://example.test/ignored"}]}),
     );
     let mut projected = history.last().unwrap().clone();
-    project_result_message(&mut projected);
+    project_result_message(&mut projected, None);
     let value: Value = serde_json::from_str(&projected.text).unwrap();
     assert!(value.get("web_search_call_id").is_none());
     assert_eq!(value["results"][0]["source_id"], "1");
@@ -765,12 +775,8 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
         ComputerActionStepFact, FileRecoveryDescriptor, TextFileMutationOperation,
         TextFileMutationOutput,
     };
-    let directory = ObjectRef {
-        token: "root".into(),
-        snapshot_id: "root-snapshot".into(),
-        object_kind: ObjectKind::Directory,
-        expires_at: String::new(),
-    };
+    let mut session = crate::file_handles::tests::session();
+    let directory = crate::file_model_input::tests::approve_directory(&mut session, "grant");
     let completed = ComputerActionCompleted {
         work_id: "work".into(),
         action_request_id: "update".into(),
@@ -808,64 +814,64 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
             },
         )),
     };
-    let mut history = read_history();
-    history.extend(evidence(
-        "update_text_file",
-        "update-call-long",
-        json!({}),
-        json!(completed),
-    ));
-    history[4].message_id = "update-source".into();
-    history[5].message_id = "update-receipt".into();
-    let mut projected = history.last().unwrap().clone();
-    crate::ui_model_ids::project_tool_message(&mut projected);
-    let output: Value = serde_json::from_str(&projected.text).unwrap();
-    let mutation_id = output["mutation_result_id"].as_str().unwrap().to_owned();
-    // An unknown outcome is no reusable file version.
-    assert!(output.get("file_version_id").is_none());
-    let input = json!({"mutation_result_id":mutation_id,"file_result_call_id":"receipt"});
-    let call = ToolCall {
-        id: "restore".into(),
-        name: "restore_text_file".into(),
-        arguments_json: input.to_string(),
+    let mut unchanged = completed.clone();
+    unchanged.result = ComputerActionResultClass::Verified;
+    let Some(ComputerActionOutput::TextFileMutation(output)) = &mut unchanged.output else {
+        unreachable!()
     };
-    let resolved = crate::ui_model_ids::resolve_call(&call, &history, 1).unwrap();
-    let native: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
-    assert_eq!(
-        native,
-        json!({"mutation_result_call_id":"update-call-long","file_result_call_id":"provider-call-long"})
+    output.verified = true;
+    output.updated_sha256 = output.original_sha256.clone();
+    let receipt = crate::file_handles::tests::observed(
+        &mut session,
+        "update_text_file",
+        "no-change",
+        json!({}),
+        json!({"directory_request_id":"grant"}),
+        json!(unchanged),
     );
-    for invalid in [
-        json!({"mutation_result_id":"unknown"}),
-        json!({"file_result_call_id":"receipt"}),
-        json!({"mutation_result_id":mutation_id,"mutation_result_call_id":"update-call-long"}),
-    ] {
+    assert!(
+        session
+            .ui_references
+            .change_for_receipt(&receipt.message_id)
+            .is_none()
+    );
+    let mut result = crate::file_handles::tests::observed(
+        &mut session,
+        "update_text_file",
+        "update-call",
+        json!({}),
+        json!({"directory_request_id":"grant"}),
+        json!(completed),
+    );
+    crate::ui_model_ids::project_result_view(&mut result, Some(&session.ui_references));
+    let output: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(output["change"], "c1");
+    assert!(output.get("mutation_result_id").is_none());
+    assert!(output.get("file_version_id").is_none());
+    let binding = crate::change_handles::resolve(&session, "c1", "device").unwrap();
+    assert!(binding.outcome_unknown);
+    assert_eq!(binding.source_call_id, "update-call");
+    for args in [json!({"change":"c1"}), json!({"mutation_result_id":"c1"})] {
         let call = ToolCall {
-            arguments_json: invalid.to_string(),
-            ..call.clone()
+            id: "restore".into(),
+            name: "restore_changes".into(),
+            arguments_json: args.to_string(),
         };
         assert!(
-            crate::ui_model_ids::resolve_call(&call, &history, 1).is_err(),
-            "{invalid}"
+            crate::ui_model_ids::resolve_session_call_with_context(&call, &session, 1, None)
+                .is_err()
         );
     }
     let mut tool = crate::ai_agent::ai_agent_provider_registry()
         .registered_tools()
         .into_iter()
-        .find(|tool| tool.name() == "restore_text_file")
+        .find(|tool| tool.name() == "restore_changes")
         .unwrap()
         .spec;
     project_tool(&mut tool);
-    assert_eq!(
-        tool.parameters_schema["required"],
-        json!(["mutation_result_id"])
-    );
-    assert!(tool.parameters_schema["properties"]["file"].is_object());
-    assert!(
-        tool.parameters_schema["properties"]
-            .get("mutation_result_call_id")
-            .is_none()
-    );
+    assert_eq!(tool.parameters_schema["required"], json!(["change"]));
+    assert!(tool.parameters_schema["properties"]["overwrite"].is_object());
+    assert!(tool.parameters_schema["properties"].get("record").is_none());
 }
 
 #[test]

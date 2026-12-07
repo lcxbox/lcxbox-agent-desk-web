@@ -13,6 +13,50 @@ pub const XLSX_ARTIFACT_MEDIA_TYPE: &str =
 pub const DOCX_ARTIFACT_MEDIA_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
+/// Validate a text publication and its backup as one device receipt.
+pub fn validate_text_create_completion(
+    file_name: &str,
+    completed: &desk_agent_protocol::computer_use::ComputerActionCompleted,
+    now_unix_ms: i64,
+) -> Result<(), AgentError> {
+    use desk_agent_protocol::computer_use::{ComputerActionOutput, ComputerActionResultClass};
+    let verified = completed.result == ComputerActionResultClass::Verified;
+    let Some(output) = &completed.output else {
+        return if !verified && completed.facts.iter().all(|fact| !fact.verified) {
+            Ok(())
+        } else {
+            Err(unavailable())
+        };
+    };
+    let ComputerActionOutput::TextCreate(output) = output else {
+        return Err(unavailable());
+    };
+    if !output.recovery.is_valid() {
+        return Err(unavailable());
+    }
+    let Some(file) = &output.artifact else {
+        return if completed.result == ComputerActionResultClass::OutcomeUnknown
+            && completed.facts.iter().all(|fact| !fact.verified)
+        {
+            Ok(())
+        } else {
+            Err(unavailable())
+        };
+    };
+    if verified
+        && matches!(completed.facts.as_slice(), [fact] if fact.changed && fact.verified)
+        && file.validate().is_ok()
+        && file.file_name == file_name
+        && file.media_type == TEXT_ARTIFACT_MEDIA_TYPE
+        && file.size_bytes <= 128 * 1024 * 1024
+        && desk_utils::datetime::parse_rfc3339(&file.file.expires_at)
+            .is_ok_and(|expiry| desk_utils::datetime::unix_millis(expiry) > now_unix_ms)
+    {
+        return Ok(());
+    }
+    Err(unavailable())
+}
+
 fn unavailable() -> AgentError {
     error(
         AgentErrorKind::PermissionDenied,

@@ -177,7 +177,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                 {validCommandReview(commandConfirmation) && <CommandConfirmationCard value={commandConfirmation} />}
                                 {validLaunchReview(item.launchConfirmation) && <LaunchConfirmationCard value={item.launchConfirmation} />}
                                 {validTextFileReview(item.textFileConfirmation) && <TextFileConfirmationCard value={item.textFileConfirmation} />}
-                                {validCommandRestoreReview(item.commandRestoreConfirmation) && <CommandRestoreConfirmationCard value={item.commandRestoreConfirmation} />}
+                                {validCommandRestoreReview(item.restoreChangesConfirmation) && <CommandRestoreConfirmationCard value={item.restoreChangesConfirmation} />}
                                 {sendConfirmation && (
                                     <div data-testid="external-send-confirmation" className="mt-3 space-y-2 rounded-md border border-red-500/50 bg-red-500/5 p-3 text-xs">
                                         <p className="flex items-center gap-2 font-semibold text-red-700 dark:text-red-300">

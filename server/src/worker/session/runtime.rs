@@ -2933,7 +2933,7 @@ impl WorkerSession {
                                             );
                                             return;
                                         }
-                                        if matches!(step.action, ComputerActionKind::File(FilePatchAction::RestoreCommandChanges { .. })) {
+                                        if matches!(step.action, ComputerActionKind::File(FilePatchAction::RestoreChanges { .. })) {
                                             let recovery = crate::worker::exec_snapshot::ActionRecovery {
                                                 binding: payload.file_recovery.clone(),
                                                 data_root: action_data_root.clone(),
@@ -2950,7 +2950,7 @@ impl WorkerSession {
                                             let result = crate::worker::agent::computer_use_writer::spawn_writer_task(
                                                 broker.clone(), generation.clone(), move || {
                                                     broker.require_writer_lease(&generation_for_call)?;
-                                                    crate::worker::exec_snapshot::restore_command_changes(
+                                                    crate::worker::exec_snapshot::restore_changes(
                                                         recovery, &target, &action,
                                                         || broker.require_writer_lease(&generation_for_call).map(|_| ()),
                                                     )
@@ -2963,7 +2963,7 @@ impl WorkerSession {
                                                     (
                                                         if verified { ComputerActionResultClass::Verified } else { ComputerActionResultClass::OutcomeUnknown },
                                                         vec![ComputerActionStepFact { index: 0, changed, verified, summary: summary.clone() }],
-                                                        Some(summary), Some(ComputerActionOutput::CommandChangesRestore(output)),
+                                                        Some(summary), Some(ComputerActionOutput::RestoreChanges(output)),
                                                     )
                                                 }
                                                 Ok(Err(error)) => (ComputerActionResultClass::Failed, vec![], Some(error.message), None),
@@ -3053,27 +3053,38 @@ impl WorkerSession {
                                             }));
                                             return;
                                         }
+                                        if let ComputerActionKind::File(FilePatchAction::CreateTextArtifact { file_name, content_utf8 }) = &step.action {
+                                            let recovery = crate::worker::exec_snapshot::ActionRecovery {
+                                                binding: payload.file_recovery.clone(), data_root: action_data_root.clone(), quota: file_recovery_quota.clone(),
+                                                device: plan.device_id.clone(), owner: plan.approved_actor_id.clone(), operation_id: format!("{}:{}", plan.work_id, plan.action_request_id), generation: generation.clone(),
+                                            };
+                                            let target = step.target.clone();
+                                            let name = file_name.clone();
+                                            let content = content_utf8.clone();
+                                            let broker = action_broker.clone();
+                                            let generation_for_call = generation.clone();
+                                            let created = crate::worker::agent::computer_use_writer::spawn_writer_task(broker.clone(), generation.clone(), move || {
+                                                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                                                {
+                                                    let context = recovery.context()?;
+                                                    crate::worker::agent::file_reference_store::publication::create_recoverable(&target, &name, &content, &context, || broker.require_writer_lease(&generation_for_call).map(|_| ()))
+                                                }
+                                                #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+                                                { let _ = (recovery, target, name, content, broker, generation_for_call);
+                                                  Err(crate::worker::agent::file_reference_store::publication::Failure { class: ComputerActionResultClass::Failed, message: "Recoverable text creation is unavailable on this platform".into() }) }
+                                            }).await;
+                                            let (result,facts,message,output) = match created {
+                                                Ok(Ok(receipt)) => receipt,
+                                                Ok(Err(failure)) => (failure.class, vec![], Some(failure.message), None),
+                                                Err(_) => (ComputerActionResultClass::OutcomeUnknown, vec![], Some("Creation worker ended without a verified receipt".into()), None),
+                                            };
+                                            let _ = action_writer.send(WorkerToService::ComputerActionCompleted(ComputerActionCompletedPayload {
+                                                request_id: payload.request_id, connection_id: payload.connection_id,
+                                                completed: ComputerActionCompleted { work_id: plan.work_id, action_request_id: plan.action_request_id, execution_generation: generation, result, facts, message, output },
+                                            }));
+                                            return;
+                                        }
                                         let result = match step.action {
-                                            ComputerActionKind::File(FilePatchAction::CreateTextArtifact {
-                                                file_name,
-                                                content_utf8,
-                                            }) => {
-                                                let target = step.target;
-                                                let broker = action_broker.clone();
-                                                let generation_for_call = generation.clone();
-                                                crate::worker::agent::computer_use_writer::spawn_writer_task(broker.clone(), generation.clone(), move || {
-                                                    broker.require_writer_lease(&generation_for_call)?;
-                                                    crate::worker::agent::file_reference_store::publication::create_text_artifact(
-                                                        &target,
-                                                        &file_name,
-                                                        &content_utf8,
-                                                    )
-                                                })
-                                                .await
-                                                .map_err(|error| crate::worker::agent::file_reference_store::publication::Failure::unknown(format!("artifact worker failed to join: {error}")))
-                                                .flatten()
-                                                .map(|artifact| (artifact, "text/plain;charset=utf-8"))
-                                            }
                                             ComputerActionKind::File(
                                                 FilePatchAction::CreateSpreadsheetArtifact {
                                                     preview_id,

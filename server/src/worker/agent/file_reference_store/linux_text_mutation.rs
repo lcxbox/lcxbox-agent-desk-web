@@ -408,6 +408,7 @@ fn replace(
             verified: true,
             recovery: RecoveryContext::descriptor(&saved, false),
             updated_sha256: replacement.as_deref().map(digest),
+            updated_size_bytes: replacement.as_ref().map(|value| value.len() as u64),
             file: updated,
             message: match (planned.kind, staged.is_some()) {
                 (RecordKind::TextRestore, true) => RESTORED_MESSAGE,
@@ -559,6 +560,7 @@ fn recreate(
             verified: true,
             recovery: RecoveryContext::descriptor(&saved, false),
             updated_sha256: Some(digest(&content)),
+            updated_size_bytes: Some(content.len() as u64),
             file: updated,
             message: RECREATED_MESSAGE,
         })
@@ -588,6 +590,7 @@ fn unknown_outcome(
         verified: false,
         recovery: RecoveryContext::descriptor(saved, true),
         updated_sha256: None,
+        updated_size_bytes: None,
         file: None,
         message: "text operation was submitted but could not be verified; recovery transaction retained; do not replay",
     }

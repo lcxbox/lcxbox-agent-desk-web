@@ -1851,15 +1851,12 @@ pub fn permission_item_action_json(
                     .ok_or(ApprovalReviewError::InvalidCandidate)?;
                     ("text_change", review.projection())
                 } else if item.tool_name
-                    == crate::provider_preflight::text_file::COMMAND_RESTORE_TOOL
+                    == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
                 {
                     let review =
-                        crate::provider_preflight::text_file::review_command_restore_input(
-                            Some(canonical),
-                            history,
-                        )
-                        .ok_or(ApprovalReviewError::InvalidCandidate)?;
-                    ("command_restore", review.projection())
+                        crate::provider_preflight::text_file::review_restore_input(Some(canonical))
+                            .ok_or(ApprovalReviewError::InvalidCandidate)?;
+                    ("restore_changes", review.projection())
                 } else {
                     (
                         "exact_input",

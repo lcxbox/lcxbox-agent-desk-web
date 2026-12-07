@@ -5,8 +5,8 @@
 //! match), a working directory by its canonical path, which is then issued as
 //! a durable directory reference so that a later restore can target it.
 //!
-//! A `RestoreCommandChanges` action runs under one held vault lock:
-//! 1. the record's protected targets under the dispatched root are matched
+//! A batch restore runs under one held vault lock:
+//! 1. the record's protected targets under the dispatched roots are matched
 //!    with the action's entries and the current content of each file is
 //!    compared with the state the change produced (a mismatch is a conflict);
 //! 2. the matching files are backed up into a new `CommandRestore` record,
@@ -18,11 +18,13 @@ use super::text_recovery_context::{RecoveryContext, digest, directory_identity, 
 use super::*;
 use desk_agent_protocol::computer_use::FilePatchAction;
 use desk_agent_protocol::exec::{
-    CommandChangeRestore, CommandChangeRestoreOutcome, CommandChangeRestoreResult,
-    CommandChangesRestoreOutput, ExecFileChange, ExecFileChangeKind, ExecFileChangeRoot,
+    CommandChangeRestoreOutcome as Outcome, ExecFileChange, ExecFileChangeKind, ExecFileChangeRoot,
     ExecFileChanges, ExecSnapshotOutcome, ExecSnapshotRoot, ExecSnapshotSkipReason,
+    RestoreChangeEntry, RestoreChangeResult, RestoreChangesOutput,
 };
-use desk_file_recovery::{ChangeKind, ChangeState, RestoreFile, RestoreRequest, RestoreTarget};
+use desk_file_recovery::{
+    ChangeKind, ChangeState, RestoreFile, RestoreRequest, RestoreSettlement, RestoreTarget,
+};
 
 #[cfg(unix)]
 #[path = "command_changes_unix.rs"]
@@ -163,10 +165,19 @@ pub(super) enum Applied {
 /// One entry that matched its recorded target.
 struct Matched<'a> {
     position: usize,
-    entry: &'a CommandChangeRestore,
+    root: usize,
+    entry: &'a RestoreChangeEntry,
     target: RestoreTarget,
-    current: Option<Vec<u8>>,
+    current: Option<ObservedFile>,
     restored: Option<Vec<u8>>,
+    restored_metadata: Option<Vec<u8>>,
+    overwrite_identity: Option<FileIdentity>,
+}
+
+struct ObservedFile {
+    bytes: Vec<u8>,
+    identity: FileIdentity,
+    metadata: Option<Vec<u8>>,
 }
 
 fn change_kind(kind: ExecFileChangeKind) -> ChangeKind {
@@ -177,32 +188,120 @@ fn change_kind(kind: ExecFileChangeKind) -> ChangeKind {
     }
 }
 
-/// Run one dispatched `RestoreCommandChanges` action. An error means nothing
-/// was changed.
+fn unchanged(results: Vec<RestoreChangeResult>, started: u64) -> RestoreChangesOutput {
+    RestoreChangesOutput {
+        results,
+        file_changes: ExecFileChanges {
+            snapshot: ExecSnapshotOutcome::Skipped(ExecSnapshotSkipReason::StorageUnavailable),
+            recovery_id: None,
+            started_at_unix_ms: started,
+            finished_at_unix_ms: now_ms().max(started),
+            roots: Vec::new(),
+            changes: Vec::new(),
+            truncated: false,
+        },
+    }
+}
+
+/// An inline text record uses its platform's native ACL-preserving transaction and crash cleanup.
+fn restore_text(
+    context: &RecoveryContext,
+    recovery_id: &str,
+    entry: &RestoreChangeEntry,
+    directory: &Path,
+    started: u64,
+    commit_guard: impl Fn() -> Result<(), AgentError>,
+) -> RestoreChangesOutput {
+    use super::text_recovery_context::{TextIntent, TextMutation, TextTarget};
+    let result = |outcome| RestoreChangeResult {
+        root: entry.root.clone(),
+        authorization_source: entry.authorization_source,
+        rel_path: entry.rel_path.clone(),
+        outcome,
+    };
+    let target = match &entry.overwrite {
+        Some(read) => {
+            if !resolve(&read.file)
+                .is_ok_and(|stored| stored.path == directory.join(&entry.rel_path))
+            {
+                return unchanged(vec![result(Outcome::Conflict)], started);
+            }
+            TextTarget::Reference(&read.file)
+        }
+        None => TextTarget::Name(&entry.rel_path),
+    };
+    let mutation = TextMutation {
+        directory: &entry.target,
+        target,
+        expected_sha256: entry.expected_sha256(),
+        intent: TextIntent::Restore { recovery_id },
+    };
+    let receipt = match super::text_mutation::mutate(mutation, context, &commit_guard) {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            let outcome = if error.kind == AgentErrorKind::VersionConflict {
+                Outcome::Conflict
+            } else {
+                Outcome::Failed
+            };
+            return unchanged(vec![result(outcome)], started);
+        }
+    };
+    let (outcome, changes) = if receipt.verified {
+        (
+            Outcome::Restored,
+            vec![ExecFileChange {
+                root: 0,
+                path: entry.rel_path.clone(),
+                kind: entry.inverse_kind(),
+                before_sha256: receipt.original_sha256,
+                after_sha256: receipt.updated_sha256,
+                size_bytes: receipt
+                    .updated_size_bytes
+                    .unwrap_or(receipt.original_size_bytes),
+                protected: true,
+            }],
+        )
+    } else {
+        (Outcome::OutcomeUnknown, Vec::new())
+    };
+    RestoreChangesOutput {
+        results: vec![result(outcome)],
+        file_changes: ExecFileChanges {
+            snapshot: ExecSnapshotOutcome::Taken,
+            recovery_id: Some(receipt.recovery.recovery_id),
+            started_at_unix_ms: started,
+            finished_at_unix_ms: now_ms().max(started),
+            roots: vec![ExecFileChangeRoot {
+                root: entry.root.clone(),
+                directory: entry.target.clone(),
+            }],
+            changes,
+            truncated: false,
+        },
+    }
+}
+
+/// Restore exactly the dispatched entries, under one vault lock.
 pub(crate) fn restore(
     target: &ObjectRef,
     action: &FilePatchAction,
     context: &RecoveryContext,
     commit_guard: impl Fn() -> Result<(), AgentError>,
-) -> Result<CommandChangesRestoreOutput, AgentError> {
+) -> Result<RestoreChangesOutput, AgentError> {
     action
-        .validate_command_restore()
-        .map_err(|_| unavailable("invalid command change restore"))?;
-    let FilePatchAction::RestoreCommandChanges {
+        .validate_restore_changes()
+        .map_err(|_| unavailable("invalid restore entries"))?;
+    let FilePatchAction::RestoreChanges {
         recovery_id,
-        root,
         entries,
     } = action
     else {
-        return Err(unavailable("not a command change restore"));
+        return Err(unavailable("restore action required"));
     };
-    if matches!(root, ExecSnapshotRoot::Grant { directory, .. } if directory != target) {
-        return Err(unavailable(
-            "the restore target is not the snapshot root's directory",
-        ));
+    if &entries[0].target != target {
+        return Err(unavailable("incorrect restore dispatch target"));
     }
-    let directory = open_reference(target)?;
-    let root_handle = platform::open_root(&directory)?;
     let started_at = now_ms();
     let mut vault = context.open_vault()?;
     let targets = vault
@@ -213,78 +312,120 @@ pub(crate) fn restore(
             None,
             started_at,
         )
-        .map_err(|e| io_error("read the command's recorded changes", e))?;
-    let mut results: Vec<CommandChangeRestoreOutcome> =
-        vec![CommandChangeRestoreOutcome::Failed; entries.len()];
+        .map_err(|cause| io_error("read protected restore targets", cause))?;
+    let mut results: Vec<_> = entries
+        .iter()
+        .map(|entry| RestoreChangeResult {
+            root: entry.root.clone(),
+            authorization_source: entry.authorization_source,
+            rel_path: entry.rel_path.clone(),
+            outcome: Outcome::Failed,
+        })
+        .collect();
+    let text_record = vault
+        .record(&context.scope, recovery_id)
+        .is_some_and(|record| record.snapshot.is_none());
+    if text_record && entries.len() != 1 {
+        return Err(unavailable("a text record contains one target"));
+    }
+    let mut roots: Vec<ExecFileChangeRoot> = Vec::new();
+    let mut opened = Vec::new();
     let mut matched = Vec::new();
     for (position, entry) in entries.iter().enumerate() {
-        // A target must be a protected change under this root with exactly
-        // the approved shape and hashes.
+        let root = roots
+            .iter()
+            .position(|r| r.root == entry.root)
+            .unwrap_or_else(|| {
+                roots.push(ExecFileChangeRoot {
+                    root: entry.root.clone(),
+                    directory: entry.target.clone(),
+                });
+                opened.push(
+                    open_reference(&entry.target)
+                        .and_then(|dir| Ok((platform::open_root(&dir)?, dir)))
+                        .ok(),
+                );
+                roots.len() - 1
+            });
+        let Some((handle, directory)) = &opened[root] else {
+            continue;
+        };
         let Some(target) = targets
             .iter()
             .find(|target| {
                 target.directory_identity == directory.identity
-                    && target.path == entry.path
+                    && target.path == entry.rel_path
                     && target.kind == change_kind(entry.kind)
-                    && target.expected_sha256 == entry.after_sha256
+                    && (target.expected_sha256 == entry.after_sha256
+                        || target.requires_overwrite && entry.after_sha256.is_none())
                     && target.restored_sha256 == entry.before_sha256
+                    && (!target.requires_overwrite || entry.overwrite.is_some())
             })
             .cloned()
         else {
             continue;
         };
-        let current = match platform::read(&root_handle, &entry.path) {
-            Ok(current) => current,
+        if text_record {
+            // The native writer acquires the vault lock for its own metadata-preserving transaction.
+            drop(vault);
+            return Ok(restore_text(
+                context,
+                recovery_id,
+                entry,
+                &directory.path,
+                started_at,
+                commit_guard,
+            ));
+        }
+        let current = match platform::read(handle, &entry.rel_path) {
+            Ok(value) => value,
             Err(_) => {
-                results[position] = CommandChangeRestoreOutcome::Conflict;
+                results[position].outcome = Outcome::Conflict;
                 continue;
             }
         };
-        if current.as_deref().map(digest) != target.expected_sha256 {
-            results[position] = CommandChangeRestoreOutcome::Conflict;
+        if current.as_ref().map(|v| digest(&v.bytes)).as_deref() != entry.expected_sha256() {
+            results[position].outcome = Outcome::Conflict;
             continue;
         }
-        let restored = match vault.entry_material(
+        let overwrite_identity = if let Some(overwrite) = &entry.overwrite {
+            let reference = resolve(&overwrite.file).ok().filter(|stored| {
+                stored.path == directory.path.join(&entry.rel_path)
+                    && current
+                        .as_ref()
+                        .is_some_and(|file| file.identity == stored.identity)
+            });
+            let Some(stored) = reference else {
+                results[position].outcome = Outcome::Conflict;
+                continue;
+            };
+            Some(stored.identity)
+        } else {
+            None
+        };
+        let material = match vault.entry_material(
             &context.scope,
             &context.conversation_id,
             recovery_id,
             target.index,
             started_at,
         ) {
-            Ok(material) if material.before.as_deref().map(digest) == target.restored_sha256 => {
-                material.before
-            }
-            _ => continue,
+            Ok(material) => material,
+            Err(_) => continue,
         };
         matched.push(Matched {
             position,
+            root,
             entry,
             target,
             current,
-            restored,
+            restored: material.before,
+            restored_metadata: material.metadata,
+            overwrite_identity,
         });
     }
-    let unchanged = |results: Vec<CommandChangeRestoreOutcome>| CommandChangesRestoreOutput {
-        results: entries
-            .iter()
-            .zip(results)
-            .map(|(entry, outcome)| CommandChangeRestoreResult {
-                path: entry.path.clone(),
-                outcome,
-            })
-            .collect(),
-        file_changes: ExecFileChanges {
-            snapshot: ExecSnapshotOutcome::Skipped(ExecSnapshotSkipReason::StorageUnavailable),
-            recovery_id: None,
-            started_at_unix_ms: started_at,
-            finished_at_unix_ms: now_ms().max(started_at),
-            roots: Vec::new(),
-            changes: Vec::new(),
-            truncated: false,
-        },
-    };
     if matched.is_empty() {
-        return Ok(unchanged(results));
+        return Ok(unchanged(results, started_at));
     }
     let request = RestoreRequest {
         scope: context.scope.clone(),
@@ -295,31 +436,29 @@ pub(crate) fn restore(
         files: matched
             .iter()
             .map(|file| RestoreFile {
+                metadata: file.current.as_ref().and_then(|v| v.metadata.as_deref()),
                 index: file.target.index,
-                current: file.current.as_deref(),
+                current: file.current.as_ref().map(|v| v.bytes.as_slice()),
                 restored: file.restored.as_deref(),
             })
             .collect(),
         now_ms: now_ms(),
     };
-    let begun =
-        vault.begin_command_restore(
-            request,
-            context.execution_epoch,
-            |record, bytes| match &context.quota {
-                Some(quota) => quota.reserve(record, bytes),
-                None if cfg!(test) => Ok(()),
-                None => Err(std::io::Error::other("device backup quota is unavailable")),
-            },
-        );
+    let begun = vault.begin_restore(
+        request,
+        context.execution_epoch,
+        |record, bytes| match &context.quota {
+            Some(quota) => quota.reserve(record, bytes),
+            None if cfg!(test) => Ok(()),
+            None => Err(std::io::Error::other("device backup quota is unavailable")),
+        },
+    );
     let record = match begun {
         Ok(record) => record,
         Err(cause) => {
             context.settle_operation(&mut vault);
-            return Err(io_error(
-                "save private file backup; nothing was restored",
-                cause,
-            ));
+            tracing::warn!(error_kind = ?cause.kind(), "restore backup could not be saved before writing");
+            return Ok(unchanged(results, started_at));
         }
     };
     let committed = commit_guard().and_then(|()| {
@@ -332,27 +471,36 @@ pub(crate) fn restore(
             tracing::warn!(error_kind = ?e.kind(), "aborted command restore needs journal recovery");
         }
         context.settle(&mut vault, &record);
-        return Err(cause);
+        tracing::warn!(error_kind = ?cause.kind, "restore stopped before its first write");
+        return Ok(unchanged(results, started_at));
     }
     let mut applied = Vec::with_capacity(matched.len());
     for (index, file) in matched.iter().enumerate() {
         let stage = format!(".agent-restore-{}-{index}", &record.id[..16]);
-        let outcome = platform::apply(
-            &root_handle,
-            &file.entry.path,
-            file.target.expected_sha256.as_deref(),
-            file.restored.as_deref(),
-            &stage,
-        );
-        results[file.position] = match outcome {
-            Applied::Done => CommandChangeRestoreOutcome::Restored,
-            Applied::Conflict => CommandChangeRestoreOutcome::Conflict,
-            Applied::NotStarted => CommandChangeRestoreOutcome::Failed,
-            Applied::Unknown => CommandChangeRestoreOutcome::OutcomeUnknown,
+        let (root, _) = opened[file.root].as_ref().expect("matched restore root");
+        let outcome = if commit_guard().is_err() {
+            Applied::NotStarted
+        } else {
+            platform::apply(
+                root,
+                &file.entry.rel_path,
+                file.entry.expected_sha256(),
+                file.overwrite_identity.as_ref(),
+                file.restored.as_deref(),
+                file.restored_metadata.as_deref(),
+                &stage,
+            )
         };
-        applied.push(matches!(outcome, Applied::Done | Applied::Unknown));
+        let (reported, settlement) = match outcome {
+            Applied::Done => (Outcome::Restored, RestoreSettlement::Restored),
+            Applied::Conflict => (Outcome::Conflict, RestoreSettlement::Unchanged),
+            Applied::NotStarted => (Outcome::Failed, RestoreSettlement::Unchanged),
+            Applied::Unknown => (Outcome::OutcomeUnknown, RestoreSettlement::Unknown),
+        };
+        results[file.position].outcome = reported;
+        applied.push(settlement);
     }
-    let finished = vault.finish_command_restore(&context.scope, &record.id, &applied, now_ms());
+    let finished = vault.finish_restore(&context.scope, &record.id, &applied, now_ms());
     context.settle(&mut vault, &record);
     let finished = match finished {
         Ok(record) => record,
@@ -361,44 +509,40 @@ pub(crate) fn restore(
             // outcome; no write is reported as verified.
             tracing::warn!(error_kind = ?cause.kind(), "command restore outcome needs journal recovery");
             for outcome in &mut results {
-                if *outcome == CommandChangeRestoreOutcome::Restored {
-                    *outcome = CommandChangeRestoreOutcome::OutcomeUnknown;
+                if outcome.outcome == Outcome::Restored {
+                    outcome.outcome = Outcome::OutcomeUnknown;
                 }
             }
             record
         }
     };
-    if !applied.iter().any(|applied| *applied) {
-        return Ok(unchanged(results));
+    if !results
+        .iter()
+        .any(|result| matches!(result.outcome, Outcome::Restored | Outcome::OutcomeUnknown))
+    {
+        return Ok(unchanged(results, started_at));
     }
     let changes = matched
         .iter()
-        .filter(|file| results[file.position] == CommandChangeRestoreOutcome::Restored)
+        .filter(|file| results[file.position].outcome == Outcome::Restored)
         .map(|file| ExecFileChange {
-            path: file.entry.path.clone(),
-            root: 0,
+            path: file.entry.rel_path.clone(),
+            root: file.root as u16,
             kind: file.entry.inverse_kind(),
-            before_sha256: file.entry.after_sha256.clone(),
+            before_sha256: file.entry.expected_sha256().map(str::to_owned),
             after_sha256: file.entry.before_sha256.clone(),
             size_bytes: file
                 .restored
-                .as_ref()
-                .or(file.current.as_ref())
+                .as_deref()
+                .or(file.current.as_ref().map(|v| v.bytes.as_slice()))
                 .map_or(0, |bytes| bytes.len() as u64),
             protected: true,
         })
         .collect();
     let snapshot = finished.snapshot.as_ref();
     let started = snapshot.map_or(started_at, |state| state.started_at_ms);
-    Ok(CommandChangesRestoreOutput {
-        results: entries
-            .iter()
-            .zip(results)
-            .map(|(entry, outcome)| CommandChangeRestoreResult {
-                path: entry.path.clone(),
-                outcome,
-            })
-            .collect(),
+    Ok(RestoreChangesOutput {
+        results,
         file_changes: ExecFileChanges {
             snapshot: ExecSnapshotOutcome::Taken,
             recovery_id: Some(finished.id.clone()),
@@ -407,12 +551,142 @@ pub(crate) fn restore(
                 .and_then(|state| state.finished_at_ms)
                 .unwrap_or_else(now_ms)
                 .max(started),
-            roots: vec![ExecFileChangeRoot {
-                root: root.clone(),
-                directory: target.clone(),
-            }],
+            roots,
             changes,
             truncated: false,
         },
     })
+}
+
+#[cfg(test)]
+pub(super) fn restore_one(
+    context: &RecoveryContext,
+    directory: &ObjectRef,
+    recovery_id: &str,
+    expected: Option<String>,
+) -> Result<RestoreChangesOutput, AgentError> {
+    use desk_agent_protocol::exec::{RestoreAuthorizationSource, RestoreOverwrite};
+    let target = context
+        .open_vault()?
+        .restore_targets(
+            &context.scope,
+            &context.conversation_id,
+            recovery_id,
+            None,
+            now_ms(),
+        )
+        .map_err(|cause| io_error("read restore target", cause))?
+        .into_iter()
+        .next()
+        .ok_or_else(|| unavailable("missing target"))?;
+    let overwrite = match expected {
+        Some(sha) if target.expected_sha256.as_ref() != Some(&sha) || target.requires_overwrite => {
+            let path = resolve(directory)?.path.join(&target.path);
+            Some(RestoreOverwrite {
+                file: issue(&path)?,
+                read_call_id: "read-file".into(),
+                sha256: sha,
+            })
+        }
+        _ => None,
+    };
+    let entry = RestoreChangeEntry {
+        root: ExecSnapshotRoot::Grant {
+            directory_request_id: "grant".into(),
+            directory: directory.clone(),
+        },
+        authorization_source: RestoreAuthorizationSource::DirectoryGrant,
+        target: directory.clone(),
+        rel_path: target.path,
+        kind: match target.kind {
+            ChangeKind::Modified => ExecFileChangeKind::Modified,
+            ChangeKind::Added => ExecFileChangeKind::Added,
+            ChangeKind::Deleted => ExecFileChangeKind::Deleted,
+        },
+        before_sha256: target.restored_sha256,
+        after_sha256: target.expected_sha256,
+        overwrite,
+    };
+    let action = FilePatchAction::RestoreChanges {
+        recovery_id: recovery_id.into(),
+        entries: vec![entry],
+    };
+    let output = restore(directory, &action, context, || Ok(()))?;
+    let FilePatchAction::RestoreChanges { entries, .. } = action else {
+        unreachable!()
+    };
+    output
+        .validate_for(&entries)
+        .expect("restore receipt must match the approved entry");
+    if output.results[0].outcome != Outcome::Restored {
+        return Err(unavailable("file not restored"));
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+#[test]
+fn uncertain_text_edit_requires_explicit_fresh_file_reference_even_when_hashes_match() {
+    use super::text_recovery_context::test_context;
+    use desk_agent_protocol::exec::{RestoreAuthorizationSource, RestoreOverwrite};
+    let _guard = file_store_test_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    std::fs::write(&path, b"B").unwrap();
+    let directory = issue(dir.path()).unwrap();
+    let mut context = test_context();
+    let record = {
+        let mut vault = context.open_vault().unwrap();
+        let record = context
+            .backup(
+                &mut vault,
+                desk_file_recovery::RecordKind::TextEdit,
+                &open_reference(&directory).unwrap().identity,
+                "notes.txt",
+                Some(b"A"),
+                Some(b"B"),
+                None,
+                None,
+            )
+            .unwrap();
+        vault
+            .transition(&context.scope, &record.id, ChangeState::CommitIntent)
+            .unwrap();
+        vault
+            .finish(&context.scope, &record.id, ChangeState::OutcomeUnknown)
+            .unwrap();
+        record
+    };
+    let entry = RestoreChangeEntry {
+        root: ExecSnapshotRoot::Grant {
+            directory_request_id: "grant".into(),
+            directory: directory.clone(),
+        },
+        authorization_source: RestoreAuthorizationSource::DirectoryGrant,
+        target: directory.clone(),
+        rel_path: "notes.txt".into(),
+        kind: ExecFileChangeKind::Modified,
+        before_sha256: Some(digest(b"A")),
+        after_sha256: None,
+        overwrite: Some(RestoreOverwrite {
+            read_call_id: "read-after-unknown".into(),
+            file: issue(&path).unwrap(),
+            sha256: digest(b"B"),
+        }),
+    };
+    let action = |entry| FilePatchAction::RestoreChanges {
+        recovery_id: record.id.clone(),
+        entries: vec![entry],
+    };
+    let mut unsupported = entry.clone();
+    unsupported.after_sha256 = Some(digest(b"B"));
+    unsupported.overwrite = None;
+    context.operation_id = "no-fresh-reference".into();
+    let skipped = restore(&directory, &action(unsupported), &context, || Ok(())).unwrap();
+    assert_eq!(skipped.results[0].outcome, Outcome::Failed);
+    assert_eq!(std::fs::read(&path).unwrap(), b"B");
+    context.operation_id = "with-fresh-reference".into();
+    let restored = restore(&directory, &action(entry), &context, || Ok(())).unwrap();
+    assert_eq!(restored.results[0].outcome, Outcome::Restored);
+    assert_eq!(std::fs::read(path).unwrap(), b"A");
 }

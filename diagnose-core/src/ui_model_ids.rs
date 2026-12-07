@@ -680,7 +680,10 @@ fn hide_references(value: &mut Value) {
 }
 
 /// Convert the entire trusted result before attachment paging.
-pub(crate) fn project_tool_message(message: &mut ChatMessage) {
+pub(crate) fn project_tool_message(
+    message: &mut ChatMessage,
+    references: Option<&crate::ui_references::UiReferenceState>,
+) {
     if message.role == ChatRole::Tool
         && let Ok(mut value) = crate::image_input::structured_tool_result(&message.text)
         && value.pointer("/ReadContext/ScreenCaptureCurrent").is_some()
@@ -699,7 +702,7 @@ pub(crate) fn project_tool_message(message: &mut ChatMessage) {
     }
     crate::browser_model_ids::project_result_message(message);
     crate::document_model_ids::project_result_message(message);
-    crate::result_model_ids::project_result_message(message);
+    crate::result_model_ids::project_result_message(message, references);
     crate::agent_data_model::project_message(message);
     project_tool_status(message);
     if message.role == ChatRole::Tool
@@ -961,10 +964,11 @@ pub(crate) fn project_result_view(
     references: Option<&crate::ui_references::UiReferenceState>,
 ) {
     crate::model_controls::project_message(message);
-    project_tool_message(message);
+    project_tool_message(message, references);
     if let Some(references) = references {
         references.project_message(message);
         references.project_file_message(message);
+        references.project_change_message(message);
     } else if message.data_envelope.as_ref().is_some_and(|envelope| {
         crate::file_handles::file_tool(&envelope.provenance.source_tool_name)
     }) {
@@ -1097,10 +1101,11 @@ fn project_review_message(
                 (evidence["event_id"].as_str(), evidence["text"].as_str())
             {
                 let mut projected = ChatMessage::tool_result(id, "review-evidence", text);
-                project_tool_message(&mut projected);
+                project_tool_message(&mut projected, references);
                 if let Some(references) = references {
                     references.project_message(&mut projected);
                     references.project_file_message(&mut projected);
+                    references.project_change_message(&mut projected);
                 }
                 evidence["text"] = Value::String(projected.text);
             }

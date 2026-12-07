@@ -6,7 +6,7 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 /// One exact text change awaiting approval. An update carries either `edits`
-/// or `write`; a restore carries `restore`; a deletion carries neither.
+/// or `write`. A deletion carries neither.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TextFileConfirmationDto {
@@ -21,25 +21,9 @@ pub struct TextFileConfirmationDto {
     pub edits: Option<Vec<TextEdit>>,
     /// Complete new content of a full rewrite.
     pub write: Option<String>,
-    pub restore: Option<TextFileRestoreDto>,
     pub one_shot: bool,
     /// The device keeps the previous state; the change can be restored.
     pub recoverable: bool,
-}
-
-/// What a restore puts back.
-#[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TextFileRestoreDto {
-    /// Operation whose previous state is restored.
-    pub original_operation: TextFileMutationOperation,
-    /// When the restored backup was taken.
-    pub backup_created_at_unix_ms: u64,
-    /// The current file is not the version that operation produced; the card
-    /// must warn that it will be overwritten.
-    pub overrides_non_ai_version: bool,
-    /// The file must exist now (false: a deleted file is recreated).
-    pub file_expected_to_exist: bool,
 }
 
 pub(super) fn project(
@@ -62,15 +46,6 @@ pub(super) fn project(
         operation: review.operation,
         edits,
         write,
-        restore: review.restore.map(|restore| TextFileRestoreDto {
-            original_operation: restore.original_operation,
-            backup_created_at_unix_ms: restore.backup_created_at_unix_ms,
-            overrides_non_ai_version: restore.overrides_non_ai_version,
-            file_expected_to_exist: matches!(
-                restore.expected_current,
-                desk_agent_protocol::computer_use::RestoreExpectation::Sha(_)
-            ),
-        }),
         one_shot: true,
         recoverable: true,
     })
@@ -147,7 +122,7 @@ mod tests {
                 replace_all: false
             }])
         );
-        assert!(review.write.is_none() && review.restore.is_none());
+        assert!(review.write.is_none());
         let json = serde_json::to_value(&review).unwrap();
         assert_eq!(json["edits"][0]["old_text"], "原文");
         assert_eq!(json["sourceResultCallId"], "read-call");

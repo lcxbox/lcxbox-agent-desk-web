@@ -276,106 +276,109 @@ fn exec_output_reports_changes_only_for_rooted_plans() {
     assert_eq!(back, output);
 }
 
-fn entry(change: &ExecFileChange) -> CommandChangeRestore {
-    CommandChangeRestore::from_change(change)
+fn entry(root: &ExecSnapshotRoot, change: ExecFileChange) -> RestoreChangeEntry {
+    let ExecSnapshotRoot::Grant { directory, .. } = root else {
+        panic!()
+    };
+    RestoreChangeEntry {
+        root: root.clone(),
+        authorization_source: RestoreAuthorizationSource::DirectoryGrant,
+        target: directory.clone(),
+        rel_path: change.path,
+        kind: change.kind,
+        before_sha256: change.before_sha256,
+        after_sha256: change.after_sha256,
+        overwrite: None,
+    }
 }
 
 #[test]
-fn restore_action_requires_restorable_entries() {
-    let roots = [grant("r1")];
-    let changes = report(&roots).changes;
-    let entries: Vec<_> = changes.iter().map(entry).collect();
-    validate_command_restore(&sha('c'), &roots[0], &entries).unwrap();
-    assert!(validate_command_restore("short", &roots[0], &entries).is_err());
-    assert!(validate_command_restore(&sha('c'), &roots[0], &[]).is_err());
-    let mut dup = entries.clone();
-    dup.push(entries[0].clone());
-    assert!(validate_command_restore(&sha('c'), &roots[0], &dup).is_err());
-    let mut unhashed = entries.clone();
-    unhashed[0].before_sha256 = None;
-    assert!(validate_command_restore(&sha('c'), &roots[0], &unhashed).is_err());
-    let action = crate::computer_use::FilePatchAction::RestoreCommandChanges {
+fn restore_entries_bind_root_grant_and_overwrite() {
+    let first = entry(&grant("one"), change("same", ExecFileChangeKind::Deleted));
+    let mut other = entry(&grant("two"), change("same", ExecFileChangeKind::Deleted));
+    other.overwrite = Some(RestoreOverwrite {
+        read_call_id: "read".into(),
+        sha256: sha('f'),
+        file: ObjectRef {
+            object_kind: ObjectKind::File,
+            ..directory("file")
+        },
+    });
+    let entries = vec![first.clone(), other.clone()];
+    validate_restore_changes(&sha('a'), &entries).unwrap();
+    assert!(validate_restore_changes("short", &entries).is_err());
+    assert!(validate_restore_changes(&sha('a'), &[]).is_err());
+    assert!(validate_restore_changes(&sha('a'), &[first.clone(), first.clone()]).is_err());
+    let mut unhashed = first.clone();
+    unhashed.before_sha256 = None;
+    assert!(validate_restore_changes(&sha('a'), &[unhashed]).is_err());
+    let mut bad = other.clone();
+    bad.authorization_source = RestoreAuthorizationSource::CommandPolicy;
+    assert!(validate_restore_changes(&sha('a'), &[bad]).is_err());
+    let mut cwd = other.clone();
+    cwd.root = ExecSnapshotRoot::Cwd {
+        path: "/repo".into(),
+    };
+    cwd.authorization_source = RestoreAuthorizationSource::CommandPolicy;
+    assert!(validate_restore_changes(&sha('a'), std::slice::from_ref(&cwd)).is_err());
+    cwd.overwrite = None;
+    validate_restore_changes(&sha('a'), std::slice::from_ref(&cwd)).unwrap();
+    let mut nested = other.clone();
+    nested.rel_path = "folder/same".into();
+    assert!(validate_restore_changes(&sha('a'), &[nested]).is_err());
+    let action = crate::computer_use::FilePatchAction::RestoreChanges {
         recovery_id: sha('c'),
-        root: roots[0].clone(),
         entries: entries.clone(),
     };
-    action.validate_command_restore().unwrap();
+    action.validate_restore_changes().unwrap();
     assert_eq!(
         crate::computer_use::ComputerActionKind::File(action).required_capability(),
         crate::Capability::FilePatchConfirmed
     );
-}
 
-#[test]
-fn restore_receipt_matches_the_action_and_reports_inverse_changes() {
-    let roots = [grant("r1")];
-    let changes = report(&roots).changes;
-    let entries: Vec<_> = changes.iter().map(entry).collect();
-    let inverse = |entry: &CommandChangeRestore| ExecFileChange {
-        path: entry.path.clone(),
-        root: 0,
-        kind: entry.inverse_kind(),
-        before_sha256: entry.after_sha256.clone(),
-        after_sha256: entry.before_sha256.clone(),
-        size_bytes: 1,
-        protected: true,
+    let result = |entry: &RestoreChangeEntry, outcome| RestoreChangeResult {
+        root: entry.root.clone(),
+        authorization_source: entry.authorization_source,
+        rel_path: entry.rel_path.clone(),
+        outcome,
     };
-    let output = CommandChangesRestoreOutput {
+    let mut applied = change("same", ExecFileChangeKind::Modified);
+    applied.root = 1;
+    applied.before_sha256 = Some(sha('f'));
+    applied.after_sha256 = Some(sha('a'));
+    let mut output = RestoreChangesOutput {
         results: vec![
-            CommandChangeRestoreResult {
-                path: entries[0].path.clone(),
-                outcome: CommandChangeRestoreOutcome::Restored,
-            },
-            CommandChangeRestoreResult {
-                path: entries[1].path.clone(),
-                outcome: CommandChangeRestoreOutcome::Conflict,
-            },
-            CommandChangeRestoreResult {
-                path: entries[2].path.clone(),
-                outcome: CommandChangeRestoreOutcome::Restored,
-            },
+            result(&first, CommandChangeRestoreOutcome::Conflict),
+            result(&other, CommandChangeRestoreOutcome::Restored),
         ],
         file_changes: ExecFileChanges {
-            changes: vec![inverse(&entries[0]), inverse(&entries[2])],
-            ..report(&roots)
+            changes: vec![applied],
+            ..report(&[first.root.clone(), other.root.clone()])
         },
     };
-    output.validate_for(&roots[0], &entries).unwrap();
+    output.validate_for(&entries).unwrap();
     assert!(output.verified());
-    assert_eq!(
-        output.file_changes.changes[1].kind,
-        ExecFileChangeKind::Added
-    );
-    // A conflicting file must not be reported as changed.
-    let mut bad = output.clone();
-    bad.file_changes.changes.push(inverse(&entries[1]));
-    assert!(bad.validate_for(&roots[0], &entries).is_err());
-    // Results follow the action order.
+    output.results[0].outcome = CommandChangeRestoreOutcome::Revoked;
+    assert!(output.validate_for(&entries).is_err());
+    output.results[0].outcome = CommandChangeRestoreOutcome::OutcomeUnknown;
+    assert!(!output.verified());
+    output.validate_for(&entries).unwrap();
     let mut bad = output.clone();
     bad.results.swap(0, 1);
-    assert!(bad.validate_for(&roots[0], &entries).is_err());
-    // Nothing changed: no record.
-    let untouched = CommandChangesRestoreOutput {
-        results: entries
-            .iter()
-            .map(|entry| CommandChangeRestoreResult {
-                path: entry.path.clone(),
-                outcome: CommandChangeRestoreOutcome::Conflict,
-            })
-            .collect(),
-        file_changes: ExecFileChanges {
-            snapshot: ExecSnapshotOutcome::Skipped(ExecSnapshotSkipReason::StorageUnavailable),
-            recovery_id: None,
-            roots: vec![],
-            changes: vec![],
-            ..report(&roots)
-        },
-    };
-    untouched.validate_for(&roots[0], &entries).unwrap();
-    let mut unknown = output;
-    unknown.results[1].outcome = CommandChangeRestoreOutcome::OutcomeUnknown;
-    unknown.validate_for(&roots[0], &entries).unwrap();
-    assert!(!unknown.verified());
+    assert!(bad.validate_for(&entries).is_err());
+    let mut bad = output.clone();
+    bad.file_changes.changes[0].before_sha256 = None;
+    assert!(bad.validate_for(&entries).is_err());
+    output.file_changes.changes.clear();
+    assert!(output.validate_for(&entries).is_err());
+    output.results[0].outcome = CommandChangeRestoreOutcome::Conflict;
+    output.results[1].outcome = CommandChangeRestoreOutcome::Conflict;
+    assert!(output.validate_for(&entries).is_err());
+    output.file_changes.snapshot =
+        ExecSnapshotOutcome::Skipped(ExecSnapshotSkipReason::StorageUnavailable);
+    output.file_changes.recovery_id = None;
+    output.file_changes.roots.clear();
+    output.validate_for(&entries).unwrap();
 }
 
 #[test]

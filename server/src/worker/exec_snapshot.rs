@@ -392,61 +392,71 @@ pub(crate) struct ActionRecovery {
     pub generation: String,
 }
 
-/// Run a dispatched `RestoreCommandChanges` action in the conversation's
-/// backup scope. Blocking; an error means nothing was changed.
-pub(crate) fn restore_command_changes(
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+impl ActionRecovery {
+    pub(crate) fn context(
+        self,
+    ) -> Result<
+        crate::worker::agent::file_reference_store::text_mutation::RecoveryContext,
+        desk_agent_protocol::AgentError,
+    > {
+        let denied = |message: &str| desk_agent_protocol::AgentError {
+            kind: desk_agent_protocol::AgentErrorKind::PermissionDenied,
+            message: message.into(),
+            retryable: false,
+            safe_for_model: true,
+            error_code: None,
+        };
+        let (Some(binding), Some(data_root)) = (self.binding, self.data_root) else {
+            return Err(denied("Trusted conversation backup context is unavailable"));
+        };
+        let os_user = crate::file_recovery_service::platform_user::current()
+            .map_err(|_| denied("Backup execution user is unavailable"))?;
+        if binding.os_user != os_user {
+            return Err(denied("Backup execution user changed after registration"));
+        }
+        Ok(
+            crate::worker::agent::file_reference_store::text_mutation::RecoveryContext {
+                #[cfg(test)]
+                _test_data: None,
+                execution_epoch: binding.execution_epoch,
+                data_root,
+                quota: Some(self.quota),
+                scope: desk_file_recovery::Scope {
+                    authority: binding.authority,
+                    device: self.device,
+                    owner: self.owner,
+                    os_user,
+                },
+                conversation_id: binding.conversation_id,
+                operation_id: self.operation_id,
+                generation: self.generation,
+            },
+        )
+    }
+}
+
+pub(crate) fn restore_changes(
     recovery: ActionRecovery,
     target: &desk_agent_protocol::computer_use::ObjectRef,
     action: &desk_agent_protocol::computer_use::FilePatchAction,
     commit_guard: impl Fn() -> Result<(), desk_agent_protocol::AgentError>,
-) -> Result<desk_agent_protocol::exec::CommandChangesRestoreOutput, desk_agent_protocol::AgentError>
-{
-    let denied = |message: &str| desk_agent_protocol::AgentError {
-        kind: desk_agent_protocol::AgentErrorKind::PermissionDenied,
-        message: message.into(),
-        retryable: false,
-        safe_for_model: true,
-        error_code: None,
-    };
-    let (Some(binding), Some(data_root)) = (recovery.binding, recovery.data_root) else {
-        return Err(denied(
-            "Trusted conversation backup context is unavailable; nothing was restored",
-        ));
-    };
-    let os_user = crate::file_recovery_service::platform_user::current()
-        .map_err(|_| denied("Backup execution user is unavailable; nothing was restored"))?;
-    if binding.os_user != os_user {
-        return Err(denied(
-            "Backup execution user changed after registration; nothing was restored",
-        ));
-    }
+) -> Result<desk_agent_protocol::exec::RestoreChangesOutput, desk_agent_protocol::AgentError> {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
-        use crate::worker::agent::file_reference_store::{command_changes, text_mutation};
-        let context = text_mutation::RecoveryContext {
-            #[cfg(test)]
-            _test_data: None,
-            execution_epoch: binding.execution_epoch,
-            data_root,
-            quota: Some(recovery.quota),
-            scope: desk_file_recovery::Scope {
-                authority: binding.authority,
-                device: recovery.device,
-                owner: recovery.owner,
-                os_user,
-            },
-            conversation_id: binding.conversation_id,
-            operation_id: recovery.operation_id,
-            generation: recovery.generation,
-        };
-        command_changes::restore(target, action, &context, commit_guard)
+        crate::worker::agent::file_reference_store::command_changes::restore(
+            target,
+            action,
+            &recovery.context()?,
+            commit_guard,
+        )
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
-        let _ = (data_root, os_user, target, action, commit_guard);
+        let _ = (recovery, target, action, commit_guard);
         Err(desk_agent_protocol::AgentError {
             kind: desk_agent_protocol::AgentErrorKind::UnsupportedCapability,
-            message: "Restoring command changes is not implemented on this platform".into(),
+            message: "Restoring changes is not implemented on this platform".into(),
             retryable: false,
             safe_for_model: true,
             error_code: None,
@@ -454,10 +464,8 @@ pub(crate) fn restore_command_changes(
     }
 }
 
-/// One-line summary of a command restore receipt.
-pub(crate) fn restore_summary(
-    output: &desk_agent_protocol::exec::CommandChangesRestoreOutput,
-) -> String {
+/// One-line summary of the per-file restore outcomes.
+pub(crate) fn restore_summary(output: &desk_agent_protocol::exec::RestoreChangesOutput) -> String {
     use desk_agent_protocol::exec::CommandChangeRestoreOutcome as Outcome;
     let count = |outcome: Outcome| {
         output
@@ -466,25 +474,22 @@ pub(crate) fn restore_summary(
             .filter(|result| result.outcome == outcome)
             .count()
     };
-    let mut summary = format!(
-        "{} of {} files restored; the replaced state is saved in device-private backup storage",
-        count(Outcome::Restored),
-        output.results.len()
-    );
+    let restored = count(Outcome::Restored);
+    let mut summary = format!("{restored} of {} files restored.", output.results.len());
+    if restored > 0 {
+        summary.push_str(" Displaced content is saved in device-private backup storage.");
+    }
     for (outcome, label) in [
-        (
-            Outcome::Conflict,
-            "changed since the command and left as they are",
-        ),
-        (Outcome::Failed, "not restored"),
+        (Outcome::Conflict, "skipped after a version conflict"),
+        (Outcome::Failed, "failed before writing"),
         (
             Outcome::OutcomeUnknown,
-            "with an unknown outcome; do not retry automatically",
+            "with an unknown outcome. Check these files before retrying",
         ),
     ] {
         let files = count(outcome);
         if files > 0 {
-            summary.push_str(&format!("; {files} {label}"));
+            summary.push_str(&format!(" {files} {label}."));
         }
     }
     summary

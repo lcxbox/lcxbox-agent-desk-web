@@ -3171,74 +3171,6 @@ export type CommandConfirmationDto = {
     timeoutMs: number;
 };
 
-export const execFileChangeKindEnum = {
-    added: "added",
-    modified: "modified",
-    deleted: "deleted"
-} as const;
-
-export type ExecFileChangeKindEnumKey = (typeof execFileChangeKindEnum)[keyof typeof execFileChangeKindEnum];
-
-export type ExecFileChangeKind = ExecFileChangeKindEnumKey;
-
-/**
- * @description One file the restore puts back. `change` is what the command did: an added\nfile is deleted, a modified file gets its previous content, a deleted file\nis recreated.
-*/
-export type CommandRestoreFileDto = {
-    /**
-     * @type string
-    */
-    change: ExecFileChangeKind;
-    /**
-     * @type string
-    */
-    path: string;
-};
-
-/**
- * @description One command restore awaiting approval. The card always warns that the list\nmay include changes the command did not make, including the owner\'s or the\nAI\'s own edits during the execution window.
-*/
-export type CommandRestoreConfirmationDto = {
-    /**
-     * @description The directory approval, for a root from an approved directory.
-     * @type string,null
-    */
-    directoryRequestId?: string | null;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    executionFinishedAtUnixMs: number;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    executionStartedAtUnixMs: number;
-    /**
-     * @type array
-    */
-    files: CommandRestoreFileDto[];
-    /**
-     * @type boolean
-    */
-    oneShot: boolean;
-    /**
-     * @description What a root is, for the approval card.
-     * @type string
-    */
-    rootKind: ExecSnapshotRootKind;
-    /**
-     * @description The command\'s working directory, for a working-directory root.
-     * @type string,null
-    */
-    rootPath?: string | null;
-    /**
-     * @description Result whose recorded changes are undone.
-     * @type string
-    */
-    sourceResultCallId: string;
-};
-
 export const externalIssueAudienceEnum = {
     public: "public",
     internal: "internal",
@@ -3497,6 +3429,70 @@ export type LaunchConfirmationDto = {
     targetSessionId: string;
 };
 
+export const restoreAuthorizationSourceEnum = {
+    directory_grant: "directory_grant",
+    command_policy: "command_policy"
+} as const;
+
+export type RestoreAuthorizationSourceEnumKey = (typeof restoreAuthorizationSourceEnum)[keyof typeof restoreAuthorizationSourceEnum];
+
+/**
+ * @description The active authority required to restore a particular recorded root.
+*/
+export type RestoreAuthorizationSource = RestoreAuthorizationSourceEnumKey;
+
+export type RestoreChangeFileDto = {
+    /**
+     * @type string
+    */
+    action: string;
+    /**
+     * @description The active authority required to restore a particular recorded root.
+     * @type string
+    */
+    authorizationSource: RestoreAuthorizationSource;
+    /**
+     * @type string,null
+    */
+    expectedSha256?: string | null;
+    /**
+     * @type boolean
+    */
+    overwrite: boolean;
+    /**
+     * @type string
+    */
+    path: string;
+    /**
+     * @type string,null
+    */
+    readCallId?: string | null;
+    /**
+     * @type string
+    */
+    rootLabel: string;
+};
+
+export type RestoreChangesConfirmationDto = {
+    /**
+     * @minLength 0
+     * @type integer
+    */
+    fileCount: number;
+    /**
+     * @type array
+    */
+    files: RestoreChangeFileDto[];
+    /**
+     * @type boolean
+    */
+    oneShot: boolean;
+    /**
+     * @type string
+    */
+    sourceResultCallId: string;
+};
+
 /**
  * @description One exact edit, matched in the result of the edits before it.
 */
@@ -3519,8 +3515,7 @@ export type TextEdit = {
 
 export const textFileMutationOperationEnum = {
     update: "update",
-    delete: "delete",
-    restore: "restore"
+    delete: "delete"
 } as const;
 
 export type TextFileMutationOperationEnumKey = (typeof textFileMutationOperationEnum)[keyof typeof textFileMutationOperationEnum];
@@ -3531,34 +3526,7 @@ export type TextFileMutationOperationEnumKey = (typeof textFileMutationOperation
 export type TextFileMutationOperation = TextFileMutationOperationEnumKey;
 
 /**
- * @description What a restore puts back.
-*/
-export type TextFileRestoreDto = {
-    /**
-     * @description When the restored backup was taken.
-     * @minLength 0
-     * @type integer, int64
-    */
-    backupCreatedAtUnixMs: number;
-    /**
-     * @description The file must exist now (false: a deleted file is recreated).
-     * @type boolean
-    */
-    fileExpectedToExist: boolean;
-    /**
-     * @description Device facts, not authorization. A recovery location must be retained even\nwhen a mutation crossed the commit point but could not be verified.
-     * @type string
-    */
-    originalOperation: TextFileMutationOperation;
-    /**
-     * @description The current file is not the version that operation produced; the card\nmust warn that it will be overwritten.
-     * @type boolean
-    */
-    overridesNonAiVersion: boolean;
-};
-
-/**
- * @description One exact text change awaiting approval. An update carries either `edits`\nor `write`; a restore carries `restore`; a deletion carries neither.
+ * @description One exact text change awaiting approval. An update carries either `edits`\nor `write`. A deletion carries neither.
 */
 export type TextFileConfirmationDto = {
     /**
@@ -3589,7 +3557,6 @@ export type TextFileConfirmationDto = {
      * @type boolean
     */
     recoverable: boolean;
-    restore?: (null | TextFileRestoreDto);
     /**
      * @description Result the change is based on: the file version an update or deletion\nrequires, or the operation a restore undoes.
      * @type string
@@ -3788,7 +3755,6 @@ export type WaylandOutputConfirmationDto = {
 export type GrantRequestItemDto = {
     applicationScope?: (null | UiApplicationScope);
     commandConfirmation?: (null | CommandConfirmationDto);
-    commandRestoreConfirmation?: (null | CommandRestoreConfirmationDto);
     /**
      * @type string
     */
@@ -3819,6 +3785,7 @@ export type GrantRequestItemDto = {
      * @type array
     */
     resourceScope: string[];
+    restoreChangesConfirmation?: (null | RestoreChangesConfirmationDto);
     /**
      * @type string,null
     */
@@ -8510,7 +8477,7 @@ export type FileRecoveryRecordDto = {
     */
     file_name: string;
     /**
-     * @description `text_edit`, `text_delete`, `text_restore`, `command_snapshot` or\n`command_restore`.
+     * @description `text_create`, `text_edit`, `text_delete`, `text_restore`, `command_snapshot` or\n`command_restore`.
      * @type string
     */
     kind: string;

@@ -215,7 +215,7 @@ catalog!(
     ),
     (
         "create_text_file",
-        "ComputerActionCompleted<CreatedFileArtifactOutput>",
+        "ComputerActionCompleted<TextCreateOutput>",
         InlineBackgroundOrAttachment
     ),
     (
@@ -229,13 +229,8 @@ catalog!(
         InlineBackgroundOrAttachment
     ),
     (
-        "restore_text_file",
-        "ComputerActionCompleted<TextFileMutationOutput>",
-        InlineBackgroundOrAttachment
-    ),
-    (
-        "restore_command_changes",
-        "ComputerActionCompleted<CommandChangesRestoreOutput>",
+        "restore_changes",
+        "ComputerActionCompleted<RestoreChangesOutput>",
         InlineBackgroundOrAttachment
     ),
     (
@@ -486,7 +481,7 @@ mod tests {
         ] {
             assert!(for_tool(builtin).is_some());
         }
-        assert_eq!(ALL.len(), 96);
+        assert_eq!(ALL.len(), 95);
     }
 
     #[test]

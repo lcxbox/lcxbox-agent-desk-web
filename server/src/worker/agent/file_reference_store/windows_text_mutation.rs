@@ -298,6 +298,7 @@ fn replace(
         verified,
         recovery: RecoveryContext::descriptor(&saved, !settled),
         updated_sha256: content.as_deref().map(digest),
+        updated_size_bytes: content.as_ref().map(|value| value.len() as u64),
         file: updated_file,
         message: match (verified, planned.kind, content.is_some()) {
             (false, ..) => {
@@ -439,6 +440,7 @@ fn recreate(
         verified,
         recovery: RecoveryContext::descriptor(&saved, !settled),
         updated_sha256: Some(digest(&content)),
+        updated_size_bytes: Some(content.len() as u64),
         file,
         message: if verified {
             RECREATED_MESSAGE
@@ -644,18 +646,14 @@ mod tests {
         assert_eq!(acl_after.stdout, acl_before.stdout);
 
         // Undo the update from its recovery record.
-        let restore = FilePatchAction::RestoreText {
-            directory: directory.clone(),
-            file_name: "notes.txt".into(),
-            recovery_id: updated.recovery.recovery_id.clone(),
-            expected_current: desk_agent_protocol::computer_use::RestoreExpectation::Sha(digest(
-                b"line one\nline two\n",
-            )),
-        };
-        let (restored, _) =
-            execute(&directory, &restore, &context(data.path()), || Ok(())).unwrap();
-        restored.validate_for(&directory, &restore).unwrap();
-        assert!(restored.verified, "{restored:?}");
+        let restored = crate::worker::agent::file_reference_store::command_changes::restore_one(
+            &context(data.path()),
+            &directory,
+            &updated.recovery.recovery_id,
+            Some(digest(b"line one\nline two\n")),
+        )
+        .unwrap();
+        assert!(restored.verified(), "{restored:?}");
         assert_eq!(std::fs::read(&path).unwrap(), b"line one\n");
         assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
         let acl_restored = Command::new("icacls.exe").arg(&path).output().unwrap();
@@ -675,7 +673,6 @@ mod tests {
 
     #[test]
     fn restore_recreates_a_deleted_file_with_the_parent_acl_and_undoes_it() {
-        use desk_agent_protocol::computer_use::RestoreExpectation;
         let _guard = file_store_test_lock();
         let data = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -695,18 +692,15 @@ mod tests {
         assert!(deleted.verified, "{deleted:?}");
         assert!(!path.exists());
         let restore = |recovery_id: &str, expected_current| {
-            let action = FilePatchAction::RestoreText {
-                directory: directory.clone(),
-                file_name: "notes.txt".into(),
-                recovery_id: recovery_id.into(),
+            crate::worker::agent::file_reference_store::command_changes::restore_one(
+                &context(data.path()),
+                &directory,
+                recovery_id,
                 expected_current,
-            };
-            let (output, _) = execute(&directory, &action, &context(data.path()), || Ok(()))?;
-            output.validate_for(&directory, &action).unwrap();
-            Ok::<_, AgentError>(output)
+            )
         };
-        let restored = restore(&deleted.recovery.recovery_id, RestoreExpectation::Absent).unwrap();
-        assert!(restored.verified);
+        let restored = restore(&deleted.recovery.recovery_id, None).unwrap();
+        assert!(restored.verified());
         assert_eq!(std::fs::read(&path).unwrap(), b"kept");
         // Only the restored file remains; the staging name is gone.
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
@@ -726,11 +720,11 @@ mod tests {
             "{file_acl}"
         );
         let undone = restore(
-            &restored.recovery.recovery_id,
-            RestoreExpectation::Sha(digest(b"kept")),
+            restored.file_changes.recovery_id.as_deref().unwrap(),
+            Some(digest(b"kept")),
         )
         .unwrap();
-        assert!(undone.verified);
+        assert!(undone.verified());
         assert!(!path.exists());
     }
 }

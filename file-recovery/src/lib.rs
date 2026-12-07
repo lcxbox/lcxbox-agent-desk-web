@@ -42,7 +42,7 @@ mod lifecycle;
 mod object;
 pub mod quota;
 mod restore;
-pub use restore::{RestoreFile, RestoreRequest, RestoreTarget};
+pub use restore::{RestoreFile, RestoreRequest, RestoreSettlement, RestoreTarget};
 #[cfg(unix)]
 #[path = "scan_unix.rs"]
 mod scan_fs;
@@ -170,6 +170,7 @@ pub enum MaterialState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordKind {
+    TextCreate,
     TextEdit,
     TextDelete,
     TextRestore,
@@ -180,7 +181,10 @@ pub enum RecordKind {
 }
 impl RecordKind {
     fn is_text(self) -> bool {
-        matches!(self, Self::TextEdit | Self::TextDelete | Self::TextRestore)
+        matches!(
+            self,
+            Self::TextCreate | Self::TextEdit | Self::TextDelete | Self::TextRestore
+        )
     }
 }
 
@@ -267,6 +271,27 @@ pub enum Entries {
     PreRun { count: u64 },
 }
 
+/// The issued file identity returned by a verified creation.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreatedFile {
+    pub token: String,
+    pub snapshot_id: String,
+    pub expires_at: String,
+    pub size_bytes: u64,
+}
+
+impl std::fmt::Debug for CreatedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedFile")
+            .field("size_bytes", &self.size_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Includes the serialized reference, JSON escaping and the size field.
+const MAX_CREATION_RECEIPT_BYTES: u64 = 1024;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
@@ -276,6 +301,10 @@ pub struct Record {
     pub operation: String,
     pub generation: String,
     pub kind: RecordKind,
+    /// Original device-issued file reference and byte length of a verified creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation: Option<CreatedFile>,
+
     /// The command of a command snapshot as shown to the owner; removed
     /// when the record is purged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -498,6 +527,15 @@ impl LockedVault {
     pub fn flush(&mut self) -> io::Result<()> {
         if self.dirty { self.persist() } else { Ok(()) }
     }
+    pub fn operation_record(
+        &self,
+        scope: &Scope,
+        conversation: &str,
+        operation: &str,
+    ) -> io::Result<Option<&Record>> {
+        Ok(self.record(scope, &record_id(scope, conversation, operation)?))
+    }
+
     pub fn record(&self, scope: &Scope, id: &str) -> Option<&Record> {
         self.ledger.records.get(id).filter(|r| &r.scope == scope)
     }

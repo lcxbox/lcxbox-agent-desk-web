@@ -9,7 +9,7 @@ use desk_agent_protocol::{
 };
 use serde_json::json;
 
-fn session() -> PersistedAgentSession {
+pub(crate) fn session() -> PersistedAgentSession {
     let mut session = PersistedAgentSession::new(
         "test-run",
         "owner",
@@ -26,7 +26,7 @@ fn session() -> PersistedAgentSession {
     session
 }
 
-fn observed(
+pub(crate) fn observed(
     session: &mut PersistedAgentSession,
     tool: &str,
     call_id: &str,
@@ -242,7 +242,7 @@ fn admitted_device_inference_agrees_for_nested_files_and_rejects_mixed_handles()
     assert!(infer(json!({"sources":[{"file":a},{"file":b}]})).is_err());
 }
 
-fn read(s: &mut PersistedAgentSession, id: &str, content: &str, file_ref: &ObjectRef) {
+pub(crate) fn read(s: &mut PersistedAgentSession, id: &str, content: &str, file_ref: &ObjectRef) {
     use sha2::{Digest, Sha256};
     let output = FileContentReadOutput {
         file: file_ref.clone(),
@@ -303,7 +303,17 @@ fn reload_and_freeze_verified_version_on_one_and_two_mib_stacks() {
         result: ComputerActionResultClass::Verified,
         facts: vec![],
         message: None,
-        output: Some(ComputerActionOutput::FileArtifact(artifact)),
+        output: Some(ComputerActionOutput::TextCreate(
+            desk_agent_protocol::computer_use::TextCreateOutput {
+                recovery: desk_agent_protocol::computer_use::FileRecoveryDescriptor {
+                    recovery_id: "c".repeat(64),
+                    created_at_unix_ms: 1,
+                    expires_at_unix_ms: 2,
+                    cleanup_pending: false,
+                },
+                artifact: Some(artifact),
+            },
+        )),
     };
     observed(
         &mut s,
@@ -401,4 +411,93 @@ fn reload_and_freeze_verified_version_on_one_and_two_mib_stacks() {
     assert!(file(&s, "f1", "device", 1).unwrap().version.is_none());
     s.observe_references().unwrap();
     assert!(file(&s, "f1", "device", 1).unwrap().version.is_none());
+}
+
+#[test]
+fn change_handles_survive_storage_and_only_cover_reported_protected_files() {
+    use desk_agent_protocol::exec::{
+        ExecFileChange, ExecFileChangeKind, ExecFileChangeRoot, ExecFileChanges,
+        ExecSnapshotOutcome, ExecSnapshotRoot,
+    };
+    let mut s = session();
+    let directory = crate::file_model_input::tests::approve_directory(&mut s, "grant");
+    let root = ExecFileChangeRoot {
+        root: ExecSnapshotRoot::Grant {
+            directory_request_id: "grant".into(),
+            directory: directory.clone(),
+        },
+        directory,
+    };
+    let mut report = ExecFileChanges {
+        snapshot: ExecSnapshotOutcome::Taken,
+        recovery_id: Some("a".repeat(64)),
+        started_at_unix_ms: 1,
+        finished_at_unix_ms: 2,
+        roots: vec![root],
+        changes: vec![],
+        truncated: false,
+    };
+    let run = |s: &mut PersistedAgentSession, id: &str, report: &ExecFileChanges| {
+        observed(
+            s,
+            crate::exec_tools::EXEC_TOOL_NAME,
+            id,
+            json!({"command":"test"}),
+            json!({"command":"test"}),
+            json!({"Exec":{"file_changes":report}}),
+        )
+    };
+    let empty = run(&mut s, "empty", &report);
+    assert!(
+        s.ui_references
+            .change_for_receipt(&empty.message_id)
+            .is_none()
+    );
+    let entry = ExecFileChange {
+        path: "a.txt".into(),
+        root: 0,
+        kind: ExecFileChangeKind::Added,
+        before_sha256: None,
+        after_sha256: Some("c".repeat(64)),
+        size_bytes: 12,
+        protected: true,
+    };
+    report.changes.extend([
+        entry.clone(),
+        ExecFileChange {
+            path: "large.bin".into(),
+            protected: false,
+            ..entry
+        },
+    ]);
+    report.truncated = true;
+    let mut receipt = run(&mut s, "taken", &report);
+    crate::ui_model_ids::project_result_view(&mut receipt, Some(&s.ui_references));
+    let shown: Value = serde_json::from_str(&receipt.text).unwrap();
+    assert_eq!(shown["change"], "c1");
+    assert_eq!(
+        shown["restorable_files"],
+        json!([{"directory":"d1","path":"a.txt"}])
+    );
+    assert_eq!(shown["truncated"], true);
+    let report_view = &shown["Exec"]["file_changes"];
+    assert!(report_view.get("recovery_id").is_none());
+    assert_eq!(report_view["roots"], json!([{"directory":"d1"}]));
+    assert_eq!(report_view["changes"][1]["protected"], false);
+    assert!(!receipt.text.contains("after_sha256"));
+    assert!(!receipt.text.contains("directory_request_id"));
+    let mut loaded =
+        PersistedAgentSession::decode_json(&s.encode_json_for_storage().unwrap()).unwrap();
+    let replay = run(&mut loaded, "replay", &report);
+    let (alias, change) = loaded
+        .ui_references
+        .change_for_receipt(&replay.message_id)
+        .unwrap();
+    assert_eq!(alias, "c1");
+    assert_eq!(change.source_call_id, "taken");
+    assert_eq!(change.entries.len(), 1);
+    assert!(crate::change_handles::resolve(&loaded, "c1", "other").is_err());
+    for invalid in ["cur1", &"a".repeat(64)] {
+        assert!(crate::change_handles::resolve(&loaded, invalid, "device").is_err());
+    }
 }

@@ -5,12 +5,12 @@ import { Button } from '@/components/ui/button';
 import { formatLocalTime } from '@/lib/local-time';
 
 /** Tool that puts back the files a command changed under its snapshot roots. */
-export const COMMAND_RESTORE_TOOL = 'restore_command_changes';
+export const COMMAND_RESTORE_TOOL = 'restore_changes';
 
 type ChangeKind = 'added' | 'modified' | 'deleted';
 type RootKind = 'cwd' | 'grant';
 const CHANGE_KINDS: readonly string[] = ['added', 'modified', 'deleted'];
-const RESTORE_OUTCOMES: readonly string[] = ['restored', 'conflict', 'failed', 'outcome_unknown'];
+const RESTORE_OUTCOMES: readonly string[] = ['restored', 'revoked', 'conflict', 'failed', 'outcome_unknown'];
 const KNOWN_GAPS: readonly string[] = ['excluded_paths', 'outside_roots', 'binary_files', 'oversized_files',
     'hard_linked_files', 'metadata_changes', 'detached_processes'];
 const KNOWN_SKIP_REASONS: readonly string[] = ['file_limit', 'time_limit', 'system_identity', 'root_unavailable',
@@ -30,12 +30,9 @@ export interface SnapshotNotice {
 
 export interface CommandRestoreReview {
     sourceResultCallId: string;
-    rootKind: RootKind;
-    rootPath?: string | null;
-    directoryRequestId?: string | null;
-    executionStartedAtUnixMs: number;
-    executionFinishedAtUnixMs: number;
-    files: { path: string; change: ChangeKind }[];
+    fileCount: number;
+    files: { path: string; rootLabel: string; authorizationSource: 'directory_grant' | 'command_policy'; action: string;
+        overwrite: boolean; readCallId?: string | null; expectedSha256?: string | null }[];
     oneShot: boolean;
 }
 
@@ -54,7 +51,7 @@ export type FileChanges = {
 
 export type CommandRestoreReceipt = {
     verified: boolean;
-    results: { path: string; outcome: string }[];
+    results: { path: string; root: { kind: RootKind; label: string }; outcome: string }[];
     changes: FileChanges;
 };
 
@@ -78,17 +75,19 @@ export function validSnapshotNotice(input: unknown): input is SnapshotNotice {
 export function validCommandRestoreReview(input: unknown): input is CommandRestoreReview {
     if (!record(input)) return false;
     const v = input as unknown as CommandRestoreReview;
-    const root = v.rootKind === 'cwd' ? text(v.rootPath) && v.directoryRequestId == null
-        : v.rootKind === 'grant' && text(v.directoryRequestId) && v.rootPath == null;
-    return text(v.sourceResultCallId) && v.oneShot === true && root
-        && count(v.executionStartedAtUnixMs, 1) && count(v.executionFinishedAtUnixMs, v.executionStartedAtUnixMs)
-        && Array.isArray(v.files) && v.files.length > 0
-        && v.files.every(file => record(file) && text(file.path) && CHANGE_KINDS.includes(file.change as string));
+    return text(v.sourceResultCallId) && v.oneShot === true && count(v.fileCount, 1)
+        && Array.isArray(v.files) && v.fileCount === v.files.length && v.files.every(file =>
+            record(file) && text(file.path) && text(file.rootLabel)
+            && ['command_policy', 'directory_grant'].includes(file.authorizationSource)
+            && ['delete', 'rewrite_previous', 'recreate'].includes(file.action)
+            && typeof file.overwrite === 'boolean' && (file.overwrite
+                ? file.authorizationSource === 'directory_grant' && text(file.readCallId) && sha256(file.expectedSha256)
+                : file.readCallId == null && file.expectedSha256 == null));
 }
 
-/** A `restore_command_changes` request cannot be approved without its exact review. */
-export function commandRestoreApprovalBlocked(item: { toolName: string; commandRestoreConfirmation?: unknown }): boolean {
-    return item.toolName === COMMAND_RESTORE_TOOL && !validCommandRestoreReview(item.commandRestoreConfirmation);
+/** A `restore_changes` request cannot be approved without its exact review. */
+export function commandRestoreApprovalBlocked(item: { toolName: string; restoreChangesConfirmation?: unknown }): boolean {
+    return item.toolName === COMMAND_RESTORE_TOOL && !validCommandRestoreReview(item.restoreChangesConfirmation);
 }
 
 /** A device change report (`ExecFileChanges`); null when its shape is inconsistent. */
@@ -118,22 +117,25 @@ export function parseFileChanges(value: unknown): FileChanges | null {
         roots, changes, truncated: value.truncated, recoveryId: skipReason === null ? value.recovery_id as string : null };
 }
 
-/** Device receipt of a `restore_command_changes` call. */
+/** Device receipt of a `restore_changes` call. */
 export function parseCommandRestoreReceipt(raw: string): CommandRestoreReceipt | null {
     try {
         const completion: unknown = JSON.parse(raw);
-        if (!record(completion) || !record(completion.output) || completion.output.kind !== 'command_changes_restore'
+        if (!record(completion) || !record(completion.output) || completion.output.kind !== 'restore_changes'
             || !record(completion.output.value)) return null;
         const value = completion.output.value;
         if (!Array.isArray(value.results) || value.results.length === 0) return null;
         const results: CommandRestoreReceipt['results'] = [];
         for (const result of value.results) {
-            if (!record(result) || !text(result.path) || !RESTORE_OUTCOMES.includes(result.outcome as string)) return null;
-            results.push({ path: result.path, outcome: result.outcome as string });
+            if (!record(result) || !record(result.root) || !text(result.rel_path) || !RESTORE_OUTCOMES.includes(result.outcome as string)) return null;
+            const kind = result.root.kind;
+            const label = kind === 'cwd' && result.authorization_source === 'command_policy' ? result.root.path
+                : kind === 'grant' && result.authorization_source === 'directory_grant' ? result.root.directory_request_id : null;
+            if (!rootKind(kind) || !text(label)) return null;
+            results.push({ path: result.rel_path, root: { kind, label }, outcome: result.outcome as string });
         }
         const changes = parseFileChanges(value.file_changes);
-        // A restore reports against the single root it was dispatched to.
-        if (!changes || changes.roots.length > 1) return null;
+        if (!changes || changes.truncated) return null;
         const verified = results.every(result => result.outcome !== 'outcome_unknown');
         if (completion.result !== (verified ? 'verified' : 'outcome_unknown')) return null;
         return { verified, results, changes };
@@ -218,16 +220,14 @@ export function CommandFileChangesView({ value, onViewChanges }: { value: FileCh
 
 export function CommandRestoreConfirmationCard({ value }: { value: CommandRestoreReview }) {
     const { t } = useTranslation();
-    const root = value.rootKind === 'cwd' ? { kind: 'cwd' as const, label: value.rootPath ?? '' } : { kind: 'grant' as const, label: value.directoryRequestId ?? '' };
     return <div data-testid="command-restore-confirmation" className="mt-3 max-w-full space-y-2 rounded-md border p-3 text-xs">
         <p className="font-semibold">{t('pages.aiAgent.commandRestore.title')}</p>
         <p role="alert" className={warning}><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />{t('pages.aiAgent.commandRestore.warning')}</p>
-        <p className="break-all font-mono">{rootLabel(t, root)}</p>
-        <p>{t('pages.aiAgent.commandChanges.window', { start: localTime(value.executionStartedAtUnixMs), end: localTime(value.executionFinishedAtUnixMs) })}</p>
-        <ul className="max-h-72 space-y-0.5 overflow-auto">
-            {value.files.map(file => <li key={file.path} className="flex flex-wrap items-baseline gap-x-2">
-                <span className="min-w-0 flex-1 break-all font-mono">{file.path}</span>
-                <span className="shrink-0">{t(`pages.aiAgent.commandRestore.action.${file.change}`)}</span>
+        <ul className="max-h-72 space-y-2 overflow-auto">
+            {value.files.map((file, index) => <li key={index} className="space-y-1">
+                <p className="break-all font-mono">{rootLabel(t, { kind: file.authorizationSource === 'command_policy' ? 'cwd' : 'grant', label: file.rootLabel })} · {file.path}</p>
+                <p>{t(`pages.aiAgent.commandRestore.action.${file.action}`)}</p>
+                {file.overwrite && <p role="alert" className={warning}>{t('pages.aiAgent.commandRestore.overwrite')} · {file.readCallId} · {file.expectedSha256}</p>}
             </li>)}
         </ul>
         <p>{t('pages.aiAgent.commandRestore.conflicts')}</p>
@@ -240,13 +240,13 @@ export function CommandRestoreReceiptView({ receipt }: { receipt: CommandRestore
     const { t } = useTranslation();
     return <div data-testid="command-restore-receipt" className="space-y-2">
         <ul className="max-h-72 space-y-0.5 overflow-auto">
-            {receipt.results.map(result => <li key={result.path} className="flex flex-wrap items-baseline gap-x-2">
-                <span className="min-w-0 flex-1 break-all font-mono text-xs">{result.path}</span>
+            {receipt.results.map((result, index) => <li key={index} className="flex flex-wrap items-baseline gap-x-2">
+                <span className="min-w-0 flex-1 break-all font-mono text-xs">{rootLabel(t, result.root)} · {result.path}</span>
                 <span className={result.outcome === 'restored' ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}>
                     {t(`pages.aiAgent.commandRestore.outcome.${result.outcome}`)}</span>
             </li>)}
         </ul>
-        {receipt.changes.skipReason === null && <p>{t('pages.aiAgent.commandRestore.undoable')}</p>}
+        {receipt.changes.changes.some(change => change.protected) && <p>{t('pages.aiAgent.commandRestore.undoable')}</p>}
         {!receipt.verified && <p className="text-amber-700 dark:text-amber-300">{t('pages.aiAgent.fileReceipt.unknownHint')}</p>}
     </div>;
 }

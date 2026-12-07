@@ -30,16 +30,18 @@ const taken = {
 };
 const skipped = { snapshot: { state: 'skipped', reason: 'protected_root' }, recovery_id: null, started_at_unix_ms: 1, finished_at_unix_ms: 2, roots: [], changes: [], truncated: false };
 const restoreReview = {
-    sourceResultCallId: 'call-exec', rootKind: 'cwd', rootPath: '/work/repo', directoryRequestId: null,
-    executionStartedAtUnixMs: 1_700_000_000_000, executionFinishedAtUnixMs: 1_700_000_005_000,
-    files: [{ path: 'src/a.rs', change: 'modified' }, { path: 'new.txt', change: 'added' }, { path: 'old.txt', change: 'deleted' }],
-    oneShot: true,
+    sourceResultCallId: 'call-exec', fileCount: 3, oneShot: true,
+    files: [
+        { path: 'a', rootLabel: '/work/repo', authorizationSource: 'command_policy', action: 'recreate', overwrite:false },
+        { path: 'a', rootLabel: 'dir-req', authorizationSource: 'directory_grant', action: 'rewrite_previous', overwrite:true, readCallId:'read', expectedSha256: sha('a') },
+        { path: 'b', rootLabel: 'dir-req', authorizationSource: 'directory_grant', action: 'delete', overwrite:false },
+    ],
 };
 const exec = (fileChanges: unknown) => JSON.stringify({ Exec: {
     exit_code: 0, duration_ms: 5, streams: { type: 'split', stdout: '', stderr: '', stdout_truncated: false, stderr_truncated: false }, file_changes: fileChanges,
 } });
-const restoreReceipt = (outcomes: string[], result: string, fileChanges: unknown) => JSON.stringify({ result, output: { kind: 'command_changes_restore', value: {
-    results: outcomes.map((outcome, index) => ({ path: `f${index}.txt`, outcome })), file_changes: fileChanges,
+const restoreReceipt = (outcomes: string[], result: string, fileChanges: unknown) => JSON.stringify({ result, output: { kind: 'restore_changes', value: {
+    results: outcomes.map((outcome, index) => ({ root:{kind:"cwd",path:"/work/repo"},authorization_source:"command_policy",rel_path: `f${index}.txt`, outcome })), file_changes: fileChanges,
 } } });
 const restoreChanges = { ...taken, roots: [taken.roots[0]], changes: [{ ...taken.changes[0], path: 'f0.txt' }], truncated: false };
 
@@ -76,7 +78,7 @@ describe('best-effort snapshot notice', () => {
         expect(text).toContain('commandSnapshot.estimate:{"count":120}');
         expect(text).toContain('commandSnapshot.gap.outside_roots');
         expect(text).toContain('commandSnapshot.gap.unknown');
-        expect(screen.getByRole('alert').textContent).toContain('commandSnapshot.warning');
+        expect(screen.getAllByRole('alert')[0].textContent).toContain('commandSnapshot.warning');
     });
 
     it('omits the estimate when the device has no manifest yet', () => {
@@ -176,27 +178,26 @@ describe('command file change report', () => {
 describe('command restore approval', () => {
     it('validates the review and blocks approval without it', () => {
         expect(validCommandRestoreReview(restoreReview)).toBe(true);
-        expect(validCommandRestoreReview({ ...restoreReview, rootKind: 'grant', rootPath: null, directoryRequestId: 'dir-req-1' })).toBe(true);
         for (const invalid of [null, { ...restoreReview, oneShot: false }, { ...restoreReview, files: [] },
-            { ...restoreReview, files: [{ path: 'a', change: 'renamed' }] }, { ...restoreReview, rootPath: null },
-            { ...restoreReview, directoryRequestId: 'x' }, { ...restoreReview, rootKind: 'grant' },
-            { ...restoreReview, executionFinishedAtUnixMs: 1 }, { ...restoreReview, sourceResultCallId: '' }]) {
+            { ...restoreReview, fileCount:2 }, { ...restoreReview, sourceResultCallId: '' },
+            ...['action','overwrite','readCallId','expectedSha256','authorizationSource','rootLabel'].map(key =>
+                ({...restoreReview, files:restoreReview.files.map((file,index) => index === 1 ? {...file,[key]:undefined} : file)}))]) {
             expect(validCommandRestoreReview(invalid)).toBe(false);
         }
-        expect(commandRestoreApprovalBlocked({ toolName: 'restore_command_changes', commandRestoreConfirmation: restoreReview })).toBe(false);
-        expect(commandRestoreApprovalBlocked({ toolName: 'restore_command_changes' })).toBe(true);
-        expect(fileApprovalBlocked({ toolName: 'restore_command_changes', commandRestoreConfirmation: null })).toBe(true);
-        expect(fileApprovalBlocked({ toolName: 'restore_command_changes', commandRestoreConfirmation: restoreReview })).toBe(false);
+        expect(commandRestoreApprovalBlocked({ toolName: 'restore_changes', restoreChangesConfirmation: restoreReview })).toBe(false);
+        expect(commandRestoreApprovalBlocked({ toolName: 'restore_changes' })).toBe(true);
+        expect(fileApprovalBlocked({ toolName: 'restore_changes', restoreChangesConfirmation: null })).toBe(true);
+        expect(fileApprovalBlocked({ toolName: 'restore_changes', restoreChangesConfirmation: restoreReview })).toBe(false);
         expect(commandRestoreApprovalBlocked({ toolName: 'exec_command' })).toBe(false);
     });
 
     it('lists each file with its restore action under a prominent warning', () => {
         const { container } = render(<CommandRestoreConfirmationCard value={restoreReview as never} />);
-        expect(screen.getByRole('alert').textContent).toContain('commandRestore.warning');
+        expect(screen.getAllByRole('alert')[0].textContent).toContain('commandRestore.warning');
         const text = container.textContent ?? '';
         expect(text).toContain('commandChanges.root.cwd:{"value":"/work/repo"}');
-        expect(text).toContain('commandChanges.window:');
-        for (const action of ['modified', 'added', 'deleted']) expect(text).toContain(`commandRestore.action.${action}`);
+        expect(text).toContain('commandRestore.overwrite');
+        for (const action of ['rewrite_previous', 'delete', 'recreate']) expect(text).toContain(`commandRestore.action.${action}`);
         expect(text).toContain('commandRestore.conflicts');
     });
 });
@@ -205,7 +206,7 @@ describe('command restore receipt', () => {
     it('parses per-file outcomes and requires the envelope result to match', () => {
         const receipt = parseCommandRestoreReceipt(restoreReceipt(['restored', 'conflict'], 'verified', restoreChanges));
         expect(receipt?.verified).toBe(true);
-        expect(receipt?.results).toEqual([{ path: 'f0.txt', outcome: 'restored' }, { path: 'f1.txt', outcome: 'conflict' }]);
+        expect(receipt?.results.map(({path,outcome}) => ({path,outcome}))).toEqual([{ path: 'f0.txt', outcome: 'restored' }, { path: 'f1.txt', outcome: 'conflict' }]);
         expect(parseCommandRestoreReceipt(restoreReceipt(['restored', 'outcome_unknown'], 'outcome_unknown', restoreChanges))?.verified).toBe(false);
         expect(parseCommandRestoreReceipt(restoreReceipt(['restored', 'outcome_unknown'], 'verified', restoreChanges))).toBeNull();
         expect(parseCommandRestoreReceipt(restoreReceipt(['restored'], 'verified', taken))).toBeNull();

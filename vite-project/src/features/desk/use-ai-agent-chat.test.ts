@@ -1179,12 +1179,20 @@ describe('useAiAgentChat', () => {
         expect(result.current.status).toBe('done');
     });
 
-    it.each(['update_text_file', 'delete_text_file'])('renders a successful %s recovery receipt outside the folded tool payload', async (name) => {
-        const output = JSON.stringify({ result: 'verified', output: { kind: 'text_file_mutation', value: {
-            operation: name === 'update_text_file' ? 'update' : 'delete', verified: true,
-            original_file_name: 'notes.txt', original_size_bytes: 3, original_sha256: 'a'.repeat(64), updated_file: null,
-            recovery: { recovery_id: 'b'.repeat(64), created_at_unix_ms: 1000, expires_at_unix_ms: 2000, cleanup_pending: false },
-        } } });
+    it.each([
+        ['update_text_file', 'text_file_mutation'], ['delete_text_file', 'text_file_mutation'],
+        ['create_text_file', 'text_create'], ['restore_changes', 'restore_changes'],
+    ])('renders a successful %s recovery receipt outside the folded tool payload', async (name, kind) => {
+        const recovery = { recovery_id: 'b'.repeat(64), created_at_unix_ms: 1000, expires_at_unix_ms: 2000, cleanup_pending: false };
+        const values = {
+            text_file_mutation: { operation: name === 'update_text_file' ? 'update' : 'delete', verified: true,
+                original_file_name: 'notes.txt', original_size_bytes: 3, original_sha256: 'a'.repeat(64), updated_file: null, recovery },
+            text_create: { artifact: { file_name: 'notes.txt', size_bytes: 3, digest_sha256: 'a'.repeat(64) }, recovery },
+            restore_changes: { results: [{ root: { kind: 'cwd', path: '/project' }, authorization_source: 'command_policy',
+                rel_path: 'notes.txt', outcome: 'conflict' }], file_changes: { snapshot: { state: 'skipped', reason: 'storage_unavailable' },
+                recovery_id: null, started_at_unix_ms: 1, finished_at_unix_ms: 2, roots: [], changes: [], truncated: false } },
+        };
+        const output = JSON.stringify({ result: 'verified', output: { kind, value: values[kind as keyof typeof values] } });
         localStorage.setItem('ai-agent-conversation:desk-1', 'conversation-1');
         vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: {
             ...snapshotFields,

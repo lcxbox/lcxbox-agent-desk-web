@@ -108,9 +108,9 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
             } else if family == "excel" {
                 office_batch::XLSX_MEDIA_TYPE
             } else {
-                "text/plain"
+                desk_diagnose_core::provider_preflight::TEXT_ARTIFACT_MEDIA_TYPE
             };
-            ComputerActionOutput::FileArtifact(CreatedFileArtifactOutput {
+            let artifact = CreatedFileArtifactOutput {
                 file: file.clone(),
                 file_name: name.into(),
                 media_type: media_type.into(),
@@ -122,7 +122,22 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
                     size_bytes: 5,
                     media_type: media_type.into(),
                 },
-            })
+            };
+            if family == "text" {
+                ComputerActionOutput::TextCreate(
+                    desk_agent_protocol::computer_use::TextCreateOutput {
+                        artifact: Some(artifact),
+                        recovery: desk_agent_protocol::computer_use::FileRecoveryDescriptor {
+                            recovery_id: "a".repeat(64),
+                            created_at_unix_ms: 1,
+                            expires_at_unix_ms: 2,
+                            cleanup_pending: false,
+                        },
+                    },
+                )
+            } else {
+                ComputerActionOutput::FileArtifact(artifact)
+            }
         } else {
             ComputerActionOutput::BatchDocumentArtifact(BatchDocumentArtifact {
                 file,
@@ -162,7 +177,13 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
                 "wrong_generation" => bad.execution_generation.push_str("-other"),
                 "wrong_work" => bad.work_id.push_str("-other"),
                 _ => match bad.output.as_mut().unwrap() {
-                    ComputerActionOutput::FileArtifact(a) => {
+                    ComputerActionOutput::FileArtifact(a)
+                    | ComputerActionOutput::TextCreate(
+                        desk_agent_protocol::computer_use::TextCreateOutput {
+                            artifact: Some(a),
+                            ..
+                        },
+                    ) => {
                         if fault == "wrong_leaf" {
                             a.file_name = "other.txt".into();
                         } else {

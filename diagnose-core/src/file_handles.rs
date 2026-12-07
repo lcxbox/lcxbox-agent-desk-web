@@ -4,7 +4,7 @@ use crate::{
     chat::{ChatMessage, ChatRole, ToolCall},
     file_scope::{DirectoryConsent, SessionFileScope},
     provider_preflight::text_file::{
-        DELETE_TEXT_TOOL, RESTORE_TEXT_TOOL, UPDATE_TEXT_TOOL, VerifiedTextFile,
+        DELETE_TEXT_TOOL, RESTORE_CHANGES_TOOL, UPDATE_TEXT_TOOL, VerifiedTextFile,
     },
     session::PersistedAgentSession,
     ui_references::UiReferenceState,
@@ -44,6 +44,8 @@ struct CallBinding {
     device: String,
     directory: String,
     file: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restore_files: Vec<String>,
     version: Option<String>,
 }
 
@@ -57,6 +59,8 @@ struct FileIdentity {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FileHandles {
+    #[serde(default)]
+    pub(crate) changes: BTreeMap<String, crate::change_handles::ChangeBinding>,
     handles: BTreeMap<String, FileBinding>,
     directory_grants: BTreeMap<String, String>,
     /// Derived on decode. Listing a page should cost one lookup per leaf.
@@ -234,7 +238,7 @@ pub(crate) fn file_tool(tool: &str) -> bool {
             | crate::tool_names::READ_TEXT_FILE
             | UPDATE_TEXT_TOOL
             | DELETE_TEXT_TOOL
-            | RESTORE_TEXT_TOOL
+            | RESTORE_CHANGES_TOOL
     ) || creation_tool(tool)
 }
 
@@ -258,7 +262,7 @@ pub(crate) fn remember_call(
     resolved: &ToolCall,
 ) {
     let office = crate::provider_preflight::text_file::selection::supports(&original.name);
-    if !file_tool(&original.name) && !office {
+    if !file_tool(&original.name) && !office && original.name != crate::exec_tools::EXEC_TOOL_NAME {
         return;
     }
     let (Ok(args), Ok(native)) = (
@@ -315,11 +319,43 @@ pub(crate) fn remember_call(
                 .is_none()
                 .then_some(first.proposal.request_id.as_str())
         });
-    let Some(directory) = directory else { return };
+    let directory = match directory {
+        Some(id) => id,
+        None if matches!(
+            original.name.as_str(),
+            crate::exec_tools::EXEC_TOOL_NAME | RESTORE_CHANGES_TOOL
+        ) =>
+        {
+            ""
+        }
+        None => return,
+    };
+    let mut restore_files = Vec::new();
+    if original.name == RESTORE_CHANGES_TOOL
+        && let Some(review) = crate::provider_preflight::text_file::review_restore_input(Some(
+            &resolved.arguments_json,
+        ))
+    {
+        for entry in review.entries {
+            if let desk_agent_protocol::exec::ExecSnapshotRoot::Grant {
+                directory_request_id,
+                ..
+            } = &entry.root
+                && let Some(alias) = session.ui_references.file_alias_for_entry(
+                    device,
+                    directory_request_id,
+                    &entry.rel_path,
+                )
+            {
+                restore_files.push(alias.to_owned());
+            }
+        }
+    }
     let call = CallBinding {
         device: device.to_owned(),
         directory: directory.to_owned(),
         file: handle.map(|(id, _)| id.clone()),
+        restore_files,
         version: native["version_message_id"]
             .as_str()
             .map(str::to_owned)
@@ -366,6 +402,63 @@ impl UiReferenceState {
 
     pub(crate) fn directory_alias_for_request(&self, request: &str) -> Option<&str> {
         self.files.directory_grants.get(request).map(String::as_str)
+    }
+
+    pub(crate) fn change_for_receipt(
+        &self,
+        message: &str,
+    ) -> Option<(&str, &crate::change_handles::ChangeBinding)> {
+        self.files.receipts.get(message)?.iter().find_map(|alias| {
+            self.files
+                .changes
+                .get(alias)
+                .map(|record| (alias.as_str(), record))
+        })
+    }
+
+    pub(crate) fn invalidate_restored_files(
+        &mut self,
+        device: &str,
+        results: &[desk_agent_protocol::exec::RestoreChangeResult],
+    ) {
+        use desk_agent_protocol::exec::{CommandChangeRestoreOutcome, ExecSnapshotRoot};
+        for result in results {
+            let ExecSnapshotRoot::Grant {
+                directory_request_id,
+                ..
+            } = &result.root
+            else {
+                continue;
+            };
+            if matches!(
+                result.outcome,
+                CommandChangeRestoreOutcome::Restored | CommandChangeRestoreOutcome::OutcomeUnknown
+            ) && let Some(alias) = self
+                .file_alias_for_entry(device, directory_request_id, &result.rel_path)
+                .map(str::to_owned)
+                && let Some(binding) = self.files.handles.get_mut(&alias)
+            {
+                binding.created = None;
+                binding.version = None;
+            }
+        }
+    }
+
+    pub(crate) fn file_alias_for_entry(
+        &self,
+        device: &str,
+        directory: &str,
+        name: &str,
+    ) -> Option<&str> {
+        self.files
+            .identities
+            .get(&FileIdentity {
+                directory: false,
+                device: device.into(),
+                root: directory.into(),
+                name: Some(name.into()),
+            })
+            .map(String::as_str)
     }
 
     pub(crate) fn file_alias_for_message(&self, message: &str, name: Option<&str>) -> Option<&str> {
@@ -459,7 +552,7 @@ impl UiReferenceState {
             let Ok(value) = serde_json::from_str::<Value>(&source.text) else {
                 continue;
             };
-            let aliases = self.observe_file_result(
+            let mut aliases = self.observe_file_result(
                 issuer,
                 &call,
                 &message.message_id,
@@ -467,6 +560,16 @@ impl UiReferenceState {
                 history,
                 scope,
             )?;
+            if let Some(alias) = self.observe_change(
+                issuer,
+                &call.device,
+                &call.directory,
+                message,
+                &value,
+                scope,
+            )? {
+                aliases.push(alias);
+            }
             self.files
                 .receipts
                 .insert(message.message_id.clone(), aliases);
@@ -578,10 +681,7 @@ impl UiReferenceState {
         else {
             return Ok(Vec::new());
         };
-        if matches!(
-            tool,
-            UPDATE_TEXT_TOOL | DELETE_TEXT_TOOL | RESTORE_TEXT_TOOL
-        ) {
+        if matches!(tool, UPDATE_TEXT_TOOL | DELETE_TEXT_TOOL) {
             let id = call.file.clone().or_else(|| {
                 let Some(ComputerActionOutput::TextFileMutation(m)) = &completion.output else {
                     return None;
@@ -637,14 +737,7 @@ impl UiReferenceState {
             return Ok(vec![id]);
         }
         if creation_tool(tool)
-            && matches!(
-                completion.output,
-                Some(
-                    ComputerActionOutput::FileArtifact(_)
-                        | ComputerActionOutput::DocumentArtifact(_)
-                )
-            )
-            && let Some(a) = crate::result_model_ids::completed_artifact(completion)
+            && let Some(a) = crate::result_model_ids::created_artifact(tool, completion)
         {
             let id =
                 self.ensure_handle(false, &call.device, &call.directory, Some(&a.file_name))?;
@@ -672,14 +765,25 @@ impl UiReferenceState {
     }
 
     pub(crate) fn unknown_file_outcome(&mut self, call: &str) {
-        if let Some(file) = self.files.calls.get(call).and_then(|c| c.file.as_ref())
-            && let Some(binding) = self.files.handles.get_mut(file)
-        {
-            binding.version = None;
-            binding.created = None;
+        let Some(call) = self.files.calls.get_mut(call) else {
+            return;
+        };
+        for file in call.file.iter().chain(call.restore_files.iter()) {
+            if let Some(binding) = self.files.handles.get_mut(file) {
+                binding.version = None;
+                binding.created = None;
+            }
         }
+        // A replayed unknown receipt must not invalidate later successful reads.
+        call.restore_files.clear();
     }
     pub(crate) fn file_devices(&self, input: &Value, devices: &mut Vec<BTreeSet<String>>) {
+        if let Some(change) = input["change"]
+            .as_str()
+            .and_then(|id| self.files.changes.get(id))
+        {
+            devices.push(BTreeSet::from([change.device_id.clone()]));
+        }
         let mut include = |value: &Value| {
             if let Some(b) = value.as_str().and_then(|id| self.files.handles.get(id)) {
                 devices.push(BTreeSet::from([b.device_id.clone()]));
@@ -694,6 +798,13 @@ impl UiReferenceState {
         ] {
             if let Some(value) = input.pointer(path) {
                 include(value);
+            }
+        }
+        for field in ["files", "overwrite"] {
+            if let Some(items) = input[field].as_array() {
+                for item in items {
+                    include(item.get("directory").unwrap_or(item));
+                }
             }
         }
         if let Some(sources) = input["sources"].as_array() {

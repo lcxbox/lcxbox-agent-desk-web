@@ -333,16 +333,21 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
         close(session, call, context, mint, sink, NOT_COVERED)?;
         return Ok((None, None));
     };
-    let resolved = match crate::ui_model_ids::resolve_session_call_with_context(
-        call,
-        session,
-        if crate::ui_model_ids::needs_resolution(&call.name) {
-            current_unix_ms(deps.clock)?
-        } else {
-            0
-        },
-        deps.tools.original_read_context(),
-    ) {
+    let resolved = if call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
+        released_restore(session, request_id, call)
+    } else {
+        crate::ui_model_ids::resolve_session_call_with_context(
+            call,
+            session,
+            if crate::ui_model_ids::needs_resolution(&call.name) {
+                current_unix_ms(deps.clock)?
+            } else {
+                0
+            },
+            deps.tools.original_read_context(),
+        )
+    };
+    let resolved = match resolved {
         Ok(resolved) => resolved,
         Err(_) => {
             close(session, call, context, mint, sink, NOT_COVERED)?;
@@ -407,6 +412,59 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
             Ok((None, None))
         }
     }
+}
+
+/// Only the exact approved versions and roots may cross a restore's pause.
+fn released_restore(
+    session: &crate::session::PersistedAgentSession,
+    request_id: &str,
+    call: &crate::chat::ToolCall,
+) -> Result<crate::chat::ToolCall, AgentError> {
+    let invalid = || crate::subagent::invalid(NOT_COVERED);
+    let request = session
+        .permission_requests
+        .iter()
+        .find(|r| r.request_id == request_id)
+        .ok_or_else(invalid)?;
+    let item = request
+        .items
+        .iter()
+        .find(|item| item.item_id == call.id)
+        .or_else(|| request.items.first())
+        .filter(|item| item.tool_name == call.name)
+        .ok_or_else(invalid)?;
+    let mut approved: serde_json::Value =
+        serde_json::from_str(item.canonical_input_json.as_deref().ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+    let mut selection = approved.clone();
+    crate::provider_preflight::text_file::project_restore_input(&mut selection);
+    let mut model: serde_json::Value =
+        serde_json::from_str(&call.arguments_json).map_err(|_| invalid())?;
+    let target_ref = model
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .remove("target_ref");
+    if model != selection {
+        return Err(invalid());
+    }
+    if let Some(target) = &item.selected_device_target {
+        if !session
+            .agent_request_device(&target.target_ref)
+            .is_some_and(|t| t.device_id == target.device_id)
+            || target_ref
+                .as_ref()
+                .is_some_and(|v| v.as_str() != Some(&target.target_ref))
+        {
+            return Err(invalid());
+        }
+        approved["target_ref"] = serde_json::Value::String(target.target_ref.clone());
+    } else if target_ref.is_some() {
+        return Err(invalid());
+    }
+    Ok(crate::chat::ToolCall {
+        arguments_json: approved.to_string(),
+        ..call.clone()
+    })
 }
 
 /// The recorded refusal of call `call_id`'s item in request `request_id`, if

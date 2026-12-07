@@ -15,7 +15,7 @@ import type { FileRecoveryPageDto, FileRecoveryCommand, FileRecoveryRecordDto } 
 import { AgentBackupCleanup } from '@/features/desk/agent-backup-cleanup';
 import { FileRecoveryRecordDetail, localRecordRequests, remoteRecordRequests, saveRecoveryPackage } from './file-recovery-record';
 
-const KINDS = ['text_edit', 'text_delete', 'text_restore', 'command_snapshot', 'command_restore'];
+const KINDS = ['text_create', 'text_edit', 'text_delete', 'text_restore', 'command_snapshot', 'command_restore'];
 
 /** What a record changed: its command's first line, or its file name. */
 function RecordSubject({ record }: { record: FileRecoveryRecordDto }) {

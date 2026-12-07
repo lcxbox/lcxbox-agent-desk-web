@@ -224,7 +224,7 @@ it('shows the source, command or file and conversation of remote records, the pi
     api.remote.mockResolvedValueOnce({ data: { authority: 'authority', os_user: 'user', outcome: { kind: 'page', page: {
         policy, used_bytes: 0, reserved_bytes: 0, next_cursor: null, oldest_pending_at_unix_ms: 500,
         oldest_pending_record: row('pinned', { kind: 'command_snapshot', command: '\n  make build\nmake test', conversation_title: 'Build fix' }),
-        records: [row('text', { file_name: 'notes.txt', conversation_title: 'Notes' }), row('restore', { kind: 'command_restore' })],
+        records: [row('text', { kind: 'text_create', file_name: 'notes.txt', conversation_title: 'Notes' }), row('restore', { kind: 'command_restore' })],
     } } } });
     render(<FileRecoverySettings target={{ connection: 'desk', device_id: 'device' }} />);
     fireEvent.click(screen.getByText('pages.fileRecovery.manage'));
@@ -235,7 +235,7 @@ it('shows the source, command or file and conversation of remote records, the pi
     expect(screen.getByText(/^Build fix · /)).toBeInTheDocument();
     expect(screen.getByText('notes.txt')).toBeInTheDocument();
     expect(screen.getByText(/^Notes · /)).toBeInTheDocument();
-    expect(screen.getByText('pages.fileRecovery.kind.text_edit')).toBeInTheDocument();
+    expect(screen.getByText('pages.fileRecovery.kind.text_create')).toBeInTheDocument();
     expect(screen.getByText('pages.fileRecovery.kind.command_restore')).toBeInTheDocument();
     // Opening a record reads its files under the bound device identity.
     api.remote.mockResolvedValueOnce({ data: { authority: 'authority', os_user: 'user', outcome: { kind: 'entries', page: {

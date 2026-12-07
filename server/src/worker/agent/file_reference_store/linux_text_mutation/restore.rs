@@ -1,9 +1,7 @@
 //! In-place restore of AI updates and deletions through the Linux commit path.
 use super::super::super::text_recovery_context::{TextIntent, backed_up};
 use super::*;
-use desk_agent_protocol::computer_use::{
-    FilePatchAction, RestoreExpectation, TextFileChange, TextFileMutationOutput,
-};
+use desk_agent_protocol::computer_use::{FilePatchAction, TextFileChange, TextFileMutationOutput};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 /// A later operation of the same conversation and vault.
@@ -20,22 +18,7 @@ fn next_operation(context: &RecoveryContext) -> RecoveryContext {
     }
 }
 
-fn restore(
-    context: &RecoveryContext,
-    directory: &ObjectRef,
-    recovery_id: &str,
-    expected_current: RestoreExpectation,
-) -> Result<TextFileMutationOutput, AgentError> {
-    let action = FilePatchAction::RestoreText {
-        directory: directory.clone(),
-        file_name: "notes.txt".into(),
-        recovery_id: recovery_id.into(),
-        expected_current,
-    };
-    let (output, _) = execute(directory, &action, context, || Ok(()))?;
-    output.validate_for(directory, &action).unwrap();
-    Ok(output)
-}
+use crate::worker::agent::file_reference_store::command_changes::restore_one as restore;
 
 fn run(
     context: &RecoveryContext,
@@ -73,7 +56,7 @@ fn restore_puts_back_an_update_and_is_itself_undoable() {
         &next_operation(&context),
         &directory,
         &updated.recovery.recovery_id,
-        RestoreExpectation::Sha(updated.updated_sha256.clone().unwrap()),
+        Some(updated.updated_sha256.clone().unwrap()),
     );
     assert!(conflict.is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"edited by user");
@@ -83,26 +66,36 @@ fn restore_puts_back_an_update_and_is_itself_undoable() {
         &restore_context,
         &directory,
         &updated.recovery.recovery_id,
-        RestoreExpectation::Sha(digest(b"edited by user")),
+        Some(digest(b"edited by user")),
     )
     .unwrap();
-    assert!(restored.verified);
+    assert!(restored.verified());
     assert_eq!(std::fs::read(&path).unwrap(), b"original");
-    assert_eq!(restored.original_sha256, Some(digest(b"edited by user")));
-    assert_eq!(restored.updated_sha256, Some(digest(b"original")));
     assert_eq!(
-        backed_up(&restore_context, &restored.recovery.recovery_id).unwrap(),
+        restored.file_changes.changes[0].before_sha256,
+        Some(digest(b"edited by user"))
+    );
+    assert_eq!(
+        restored.file_changes.changes[0].after_sha256,
+        Some(digest(b"original"))
+    );
+    assert_eq!(
+        backed_up(
+            &restore_context,
+            restored.file_changes.recovery_id.as_deref().unwrap()
+        )
+        .unwrap(),
         b"edited by user"
     );
     // Undo the restore.
     let undone = restore(
         &next_operation(&context),
         &directory,
-        &restored.recovery.recovery_id,
-        RestoreExpectation::Sha(digest(b"original")),
+        restored.file_changes.recovery_id.as_deref().unwrap(),
+        Some(digest(b"original")),
     )
     .unwrap();
-    assert!(undone.verified);
+    assert!(undone.verified());
     assert_eq!(std::fs::read(&path).unwrap(), b"edited by user");
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
 }
@@ -148,7 +141,7 @@ fn restore_recreates_a_deleted_file_with_its_permission_bits() {
         &next_operation(&context),
         &directory,
         &deleted.recovery.recovery_id,
-        RestoreExpectation::Sha(digest(b"kept text")),
+        Some(digest(b"kept text")),
     );
     assert!(sha_of_absent.is_err());
     assert!(!path.exists());
@@ -157,27 +150,36 @@ fn restore_recreates_a_deleted_file_with_its_permission_bits() {
         &restore_context,
         &directory,
         &deleted.recovery.recovery_id,
-        RestoreExpectation::Absent,
+        None,
     )
     .unwrap();
-    assert!(restored.verified);
-    assert_eq!(restored.original_sha256, None);
-    assert_eq!(restored.updated_sha256, Some(digest(b"kept text")));
+    assert!(restored.verified());
+    assert_eq!(restored.file_changes.changes[0].before_sha256, None);
+    assert_eq!(
+        restored.file_changes.changes[0].after_sha256,
+        Some(digest(b"kept text"))
+    );
     assert_eq!(std::fs::read(&path).unwrap(), b"kept text");
     let metadata = std::fs::metadata(&path).unwrap();
     assert_eq!(metadata.mode() & 0o7777, 0o640);
     assert_eq!(metadata.uid(), unsafe { libc::geteuid() });
     // The recreating restore backed up "nothing"; undoing it deletes the file.
-    assert!(backed_up(&restore_context, &restored.recovery.recovery_id).is_none());
+    assert!(
+        backed_up(
+            &restore_context,
+            restored.file_changes.recovery_id.as_deref().unwrap()
+        )
+        .is_none()
+    );
     let undone = restore(
         &next_operation(&context),
         &directory,
-        &restored.recovery.recovery_id,
-        RestoreExpectation::Sha(digest(b"kept text")),
+        restored.file_changes.recovery_id.as_deref().unwrap(),
+        Some(digest(b"kept text")),
     )
     .unwrap();
-    assert!(undone.verified);
-    assert!(undone.updated_sha256.is_none());
+    assert!(undone.verified());
+    assert!(undone.file_changes.changes[0].after_sha256.is_none());
     assert!(!path.exists());
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
@@ -205,7 +207,7 @@ fn restore_of_a_deletion_never_replaces_a_new_file_with_that_name() {
             &next_operation(&context),
             &directory,
             &deleted.recovery.recovery_id,
-            RestoreExpectation::Absent,
+            None,
         )
         .is_err()
     );

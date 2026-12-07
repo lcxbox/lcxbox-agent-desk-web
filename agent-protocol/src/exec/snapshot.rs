@@ -5,7 +5,7 @@
 //! [`super::ExecPlan`] (fingerprinted). The device snapshots the text files under
 //! those roots before the command runs, compares them afterwards and reports
 //! [`ExecFileChanges`] in [`crate::ExecOutput`]. A later
-//! `FilePatchAction::RestoreCommandChanges` puts protected entries back.
+//! `FilePatchAction::RestoreChanges` puts protected entries back.
 //!
 //! Snapshots are protection, not authority: a root never widens what the
 //! command may write. Non-AI executions (local `ConfirmExec`, Manager PTY
@@ -43,7 +43,7 @@ pub const EXEC_SNAPSHOT_BUILTIN_EXCLUDES: &[&str] = &[
 ];
 /// Serialized size bound of one [`ExecFileChanges`] report.
 pub const MAX_EXEC_FILE_CHANGES_BYTES: usize = 32 * 1024;
-/// Entries one `RestoreCommandChanges` action may carry.
+/// Entries one `RestoreChanges` action may carry.
 pub const MAX_COMMAND_RESTORE_ENTRIES: usize = 512;
 const MAX_RELATIVE_PATH_BYTES: usize = 4096;
 const MAX_REQUEST_ID_BYTES: usize = 256;
@@ -412,72 +412,118 @@ impl ExecFileChanges {
 
 // ============================ Restore ============================
 
-/// One protected change to undo. The worker checks the current state against
-/// the state the change produced and skips the file as a conflict otherwise.
+/// The active authority required to restore a particular recorded root.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreAuthorizationSource {
+    DirectoryGrant,
+    CommandPolicy,
+}
+
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct CommandChangeRestore {
-    pub path: String,
-    pub kind: ExecFileChangeKind,
-    /// Content to put back for a modified or deleted file.
-    pub before_sha256: Option<String>,
-    /// Content the file must still have for a modified or added file.
-    pub after_sha256: Option<String>,
+#[serde(deny_unknown_fields)]
+pub struct RestoreOverwrite {
+    pub read_call_id: String,
+    pub file: ObjectRef,
+    pub sha256: String,
 }
 
-impl CommandChangeRestore {
-    pub fn from_change(change: &ExecFileChange) -> Self {
-        Self {
-            path: change.path.clone(),
-            kind: change.kind,
-            before_sha256: change.before_sha256.clone(),
-            after_sha256: change.after_sha256.clone(),
+/// The recorded states and exact target of one approved change.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreChangeEntry {
+    pub root: ExecSnapshotRoot,
+    pub authorization_source: RestoreAuthorizationSource,
+    pub target: ObjectRef,
+    pub rel_path: String,
+    pub kind: ExecFileChangeKind,
+    pub before_sha256: Option<String>,
+    pub after_sha256: Option<String>,
+    pub overwrite: Option<RestoreOverwrite>,
+}
+
+impl RestoreChangeEntry {
+    /// The content this restore is authorized to replace.
+    pub fn expected_sha256(&self) -> Option<&str> {
+        self.overwrite
+            .as_ref()
+            .map(|value| value.sha256.as_str())
+            .or(self.after_sha256.as_deref())
+    }
+
+    pub fn inverse_kind(&self) -> ExecFileChangeKind {
+        match (self.expected_sha256(), self.before_sha256.is_some()) {
+            (None, _) => ExecFileChangeKind::Added,
+            (Some(_), false) => ExecFileChangeKind::Deleted,
+            (Some(_), true) => ExecFileChangeKind::Modified,
         }
     }
 
     fn validate(&self) -> bool {
+        let authorized = match (&self.root, self.authorization_source) {
+            (
+                ExecSnapshotRoot::Grant { directory, .. },
+                RestoreAuthorizationSource::DirectoryGrant,
+            ) => directory == &self.target,
+            (ExecSnapshotRoot::Cwd { .. }, RestoreAuthorizationSource::CommandPolicy) => {
+                is_directory_ref(&self.target)
+            }
+            _ => false,
+        };
+        let overwrite_valid = self.overwrite.as_ref().is_none_or(|overwrite| {
+            self.authorization_source == RestoreAuthorizationSource::DirectoryGrant
+                && !self.rel_path.contains('/')
+                && !overwrite.read_call_id.trim().is_empty()
+                && overwrite.read_call_id.len() <= MAX_REQUEST_ID_BYTES
+                && !overwrite.read_call_id.chars().any(char::is_control)
+                && overwrite.file.object_kind == ObjectKind::File
+                && !overwrite.file.token.trim().is_empty()
+                && !overwrite.file.snapshot_id.trim().is_empty()
+                && is_sha256(&overwrite.sha256)
+        });
         let sha = |value: &Option<String>| value.as_deref().is_some_and(is_sha256);
-        is_snapshot_relative_path(&self.path)
+        self.root.validate().is_ok()
+            && authorized
+            && overwrite_valid
+            && is_snapshot_relative_path(&self.rel_path)
             && match self.kind {
                 ExecFileChangeKind::Added => {
                     self.before_sha256.is_none() && sha(&self.after_sha256)
                 }
-                ExecFileChangeKind::Modified => sha(&self.before_sha256) && sha(&self.after_sha256),
                 ExecFileChangeKind::Deleted => {
                     sha(&self.before_sha256) && self.after_sha256.is_none()
                 }
+                ExecFileChangeKind::Modified => {
+                    sha(&self.before_sha256)
+                        && (sha(&self.after_sha256)
+                            || (self.after_sha256.is_none() && self.overwrite.is_some()))
+                }
             }
-    }
-
-    /// The change a successful restore of this entry makes.
-    pub fn inverse_kind(&self) -> ExecFileChangeKind {
-        match self.kind {
-            ExecFileChangeKind::Added => ExecFileChangeKind::Deleted,
-            ExecFileChangeKind::Modified => ExecFileChangeKind::Modified,
-            ExecFileChangeKind::Deleted => ExecFileChangeKind::Added,
-        }
     }
 }
 
-/// Validate the body of a `RestoreCommandChanges` action.
-pub fn validate_command_restore(
+pub fn validate_restore_changes(
     recovery_id: &str,
-    root: &ExecSnapshotRoot,
-    entries: &[CommandChangeRestore],
+    entries: &[RestoreChangeEntry],
 ) -> Result<(), CommandContractError> {
-    root.validate()?;
     if !is_sha256(recovery_id)
         || entries.is_empty()
         || entries.len() > MAX_COMMAND_RESTORE_ENTRIES
         || entries.iter().enumerate().any(|(index, entry)| {
             !entry.validate()
-                || entries[..index]
-                    .iter()
-                    .any(|prior| prior.path == entry.path)
+                || entries[..index].iter().any(|prior| {
+                    prior.root == entry.root
+                        && (prior.rel_path == entry.rel_path || prior.target != entry.target)
+                })
         })
     {
-        return Err(CommandContractError::InvalidField("command_restore"));
+        return Err(CommandContractError::InvalidField("restore_changes"));
     }
     Ok(())
 }
@@ -488,6 +534,8 @@ pub fn validate_command_restore(
 #[serde(rename_all = "snake_case")]
 pub enum CommandChangeRestoreOutcome {
     Restored,
+    /// The host withheld this entry after its original authority was revoked.
+    Revoked,
     /// The file no longer is in the state the command left; nothing was written.
     Conflict,
     /// The restore of this file failed before any change.
@@ -499,68 +547,79 @@ pub enum CommandChangeRestoreOutcome {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct CommandChangeRestoreResult {
-    pub path: String,
+pub struct RestoreChangeResult {
+    pub root: ExecSnapshotRoot,
+    pub authorization_source: RestoreAuthorizationSource,
+    pub rel_path: String,
     pub outcome: CommandChangeRestoreOutcome,
 }
 
-/// Device receipt of a `RestoreCommandChanges` action: one result per entry in
-/// action order, and the changes the restore made as a report that a later
-/// restore can undo again.
+/// One result per dispatched entry, in approval order, plus the protected
+/// changes that are available for a later restore.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct CommandChangesRestoreOutput {
-    pub results: Vec<CommandChangeRestoreResult>,
-    /// The restore's own report, with the dispatched root as its single root.
+pub struct RestoreChangesOutput {
+    pub results: Vec<RestoreChangeResult>,
     pub file_changes: ExecFileChanges,
 }
 
-impl CommandChangesRestoreOutput {
-    /// Check the receipt against the dispatched action.
-    pub fn validate_for(
-        &self,
-        root: &ExecSnapshotRoot,
-        entries: &[CommandChangeRestore],
-    ) -> Result<(), &'static str> {
-        let invalid = Err("command restore receipt does not match the approved action");
-        if self.results.len() != entries.len()
-            || self
-                .results
-                .iter()
-                .zip(entries)
-                .any(|(result, entry)| result.path != entry.path)
-        {
-            return invalid;
-        }
-        self.file_changes.validate_for(std::slice::from_ref(root))?;
-        let changed = self.results.iter().any(|result| {
-            matches!(
-                result.outcome,
-                CommandChangeRestoreOutcome::Restored | CommandChangeRestoreOutcome::OutcomeUnknown
-            )
-        });
-        if changed != (self.file_changes.snapshot == ExecSnapshotOutcome::Taken)
+impl RestoreChangesOutput {
+    pub fn validate_for(&self, entries: &[RestoreChangeEntry]) -> Result<(), &'static str> {
+        let invalid = Err("restore receipt does not match the approved changes");
+        if entries.is_empty()
+            || self.results.len() != entries.len()
+            || self.results.iter().zip(entries).any(|(result, entry)| {
+                result.outcome == CommandChangeRestoreOutcome::Revoked
+                    || result.root != entry.root
+                    || result.authorization_source != entry.authorization_source
+                    || result.rel_path != entry.rel_path
+            })
             || self.file_changes.truncated
         {
             return invalid;
         }
-        // Every reported change is the inverse of a restored entry.
-        for change in &self.file_changes.changes {
-            let Some((entry, result)) = entries
-                .iter()
-                .zip(&self.results)
-                .find(|(entry, _)| entry.path == change.path)
-            else {
+        let mut roots = Vec::new();
+        for entry in entries {
+            if !roots.contains(&entry.root) {
+                roots.push(entry.root.clone());
+            }
+        }
+        self.file_changes.validate_for(&roots)?;
+        let mut restored = 0;
+        for (entry, result) in entries.iter().zip(&self.results) {
+            if result.outcome != CommandChangeRestoreOutcome::Restored {
+                continue;
+            }
+            restored += 1;
+            let Some(change) = self.file_changes.changes.iter().find(|change| {
+                roots.get(usize::from(change.root)) == Some(&entry.root)
+                    && change.path == entry.rel_path
+            }) else {
                 return invalid;
             };
-            if result.outcome != CommandChangeRestoreOutcome::Restored
+            if !change.protected
                 || change.kind != entry.inverse_kind()
-                || change.before_sha256 != entry.after_sha256
+                || change.before_sha256.as_deref() != entry.expected_sha256()
                 || change.after_sha256 != entry.before_sha256
             {
                 return invalid;
             }
+        }
+        if self.file_changes.changes.len() != restored
+            || self.file_changes.roots.iter().any(|root| {
+                !entries
+                    .iter()
+                    .any(|entry| root.root == entry.root && root.directory == entry.target)
+            })
+            || (restored == 0
+                && self.file_changes.snapshot == ExecSnapshotOutcome::Taken
+                && self
+                    .results
+                    .iter()
+                    .all(|r| r.outcome != CommandChangeRestoreOutcome::OutcomeUnknown))
+        {
+            return invalid;
         }
         Ok(())
     }

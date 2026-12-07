@@ -49,6 +49,7 @@ pub mod capability_availability;
 pub mod capability_disclosure;
 pub mod capability_grant;
 pub mod capability_risk;
+pub(crate) mod change_handles;
 pub mod chat;
 pub mod chunk;
 pub mod command_completion;

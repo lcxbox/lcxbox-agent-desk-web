@@ -1,0 +1,1 @@
+{"type":"string","description":"The active authority required to restore a particular recorded root.","enum":["directory_grant","command_policy"],"x-readme-ref-name":"RestoreAuthorizationSource"}

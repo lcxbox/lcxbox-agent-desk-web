@@ -126,6 +126,7 @@ impl LockedVault {
         for entry in &request.entries {
             validate_rel_path(entry.rel_path, text)?;
             let shape = match request.kind {
+                RecordKind::TextCreate => entry.before.is_none() && entry.after.is_some(),
                 RecordKind::TextEdit => entry.before.is_some() && entry.after.is_some(),
                 RecordKind::TextDelete => entry.before.is_some() && entry.after.is_none(),
                 RecordKind::TextRestore
@@ -446,6 +447,7 @@ impl LockedVault {
             operation: request.operation.into(),
             generation: request.generation.into(),
             kind: request.kind,
+            creation: None,
             command: None,
             directory_identity: request.directory_identity.into(),
             entries: record_entries,
@@ -480,7 +482,12 @@ impl LockedVault {
             + table_frame
                 .as_ref()
                 .map_or(0, |(_, frame)| round_block(frame.len() as u64));
-        let mut reserved = planned_bytes + record.serialized_bytes;
+        let receipt_bytes = if request.kind == RecordKind::TextCreate {
+            MAX_CREATION_RECEIPT_BYTES
+        } else {
+            0
+        };
+        let mut reserved = planned_bytes + record.serialized_bytes + receipt_bytes;
         if self.used_bytes().saturating_add(reserved) > self.ledger.policy.max_bytes {
             return Err(io::Error::new(
                 io::ErrorKind::StorageFull,
@@ -511,7 +518,8 @@ impl LockedVault {
                 .iter()
                 .map(|(_, frame)| round_block(frame.len() as u64))
                 .sum::<u64>()
-                + self.ledger.records[&id].serialized_bytes;
+                + self.ledger.records[&id].serialized_bytes
+                + receipt_bytes;
             if total > reserved {
                 reserved = total;
                 reserve(&self.ledger.records[&id], reserved)?;

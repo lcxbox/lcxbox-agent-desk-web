@@ -1,33 +1,28 @@
 //! Exact text mutation input compilation. Hosts supply authenticated device
 //! evidence from their durable receipt store, never model-supplied file refs.
 use super::*;
-pub mod command_restore;
 pub mod read_window;
-mod restore;
+mod restore_changes;
+#[cfg(any(test, feature = "test-support"))]
+pub mod restore_fixture;
 pub mod selection;
+mod text_review;
 pub use crate::file_model_input::is_read as is_file_read;
-pub use command_restore::{
-    COMMAND_RESTORE_TOOL, CommandRestoreReview, review_command_restore_input,
-    validate_command_restore_completion,
-};
 use desk_agent_protocol::computer_use::{
     CreatedFileArtifactOutput, FileContentReadOutput, FilePatchAction, MAX_TEXT_CHANGE_FIELD_BYTES,
     MAX_TEXT_EDITS, MAX_TEXT_FILE_BYTES, TextFileChange,
 };
-pub use restore::{RestoreReview, TextChangeReview, review_exact_input};
-
-/// Sources a `restore_text_file` call binds to; see [`restore::source_envelope_ids`].
-pub(crate) fn restore_source_envelope_ids(
-    session: &crate::session::PersistedAgentSession,
-    device_id: &str,
-    call: &ToolCall,
-) -> Result<Vec<String>, AgentError> {
-    restore::source_envelope_ids(session, device_id, call)
-}
+pub use restore_changes::{
+    RESTORE_CHANGES_TOOL, RestoreChangesReview, partition_restore_entries, restore_model_schema,
+    review_restore_input, settle_restore_completion, validate_restore_completion,
+};
+pub(crate) use restore_changes::{
+    freeze_restore_input, project_restore_input, restore_source_envelope_ids,
+};
+pub use text_review::{TextChangeReview, review_exact_input};
 
 pub const UPDATE_TEXT_TOOL: &str = "update_text_file";
 pub const DELETE_TEXT_TOOL: &str = "delete_text_file";
-pub const RESTORE_TEXT_TOOL: &str = "restore_text_file";
 
 #[cfg(test)]
 /// Owner-only recovery projection. This is evidence, not a terminal result or
@@ -136,33 +131,20 @@ pub fn registered_tools() -> Vec<crate::registry::RegisteredTool> {
     vec![
         tool(
             UPDATE_TEXT_TOOL,
-            "Update exactly one verified UTF-8 text file of up to 16 MiB on the controlled device. change is either write (complete new content) or edit: 1 to 32 exact edits applied in order to the result of the previous edit, all or nothing. Each old_text must match exactly once unless replace_all=true; a failure reports the failing edit and its match count and writes nothing. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Use the observed file handle. The server freezes the verified version from a successful creation, read or update. Windowed and search reads also establish a usable version. If the content needed for the edit is already known, request this update directly; do not list the directory or read again merely to obtain a version. The device checks the original identity and full SHA-256, saves the previous version so restore_text_file can undo the change, and reports the filesystem operation result without rereading the written bytes. Conflict means read again and request new approval, never retry automatically.",
+            "Update exactly one verified UTF-8 text file of up to 16 MiB on the controlled device. change is either write (complete new content) or edit: 1 to 32 exact edits applied in order to the result of the previous edit, all or nothing. Each old_text must match exactly once unless replace_all=true; a failure reports the failing edit and its match count and writes nothing. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Use the observed file handle. The server freezes the verified version from a successful creation, read or update. Windowed and search reads also establish a usable version. If the content needed for the edit is already known, request this update directly; do not list the directory or read again merely to obtain a version. The device checks the original identity and full SHA-256, saves the previous version so restore_changes can undo the change, and reports the filesystem operation result without rereading the written bytes. Conflict means read again and request new approval, never retry automatically.",
             version(false),
             Capability::FilePatchConfirmed,
         ),
         tool(
             DELETE_TEXT_TOOL,
-            "Delete exactly one verified text file of up to 16 MiB on the controlled device after saving its previous content in device-private backup storage; restore_text_file can recreate it. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Use the observed file handle from a verified creation, read or update; a separate read is not required just to obtain a version. Bounded UTF-8 text files only, not installers or arbitrary binary files. Never recursive, never permanent deletion. Preserve the recovery receipt; an unknown result must not be retried.",
+            "Delete exactly one verified text file of up to 16 MiB on the controlled device after saving its previous content in device-private backup storage; restore_changes can recreate it. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Use the observed file handle from a verified creation, read or update; a separate read is not required just to obtain a version. Bounded UTF-8 text files only, not installers or arbitrary binary files. Never recursive, never permanent deletion. Preserve the recovery receipt; an unknown result must not be retried.",
             version(true),
             Capability::FileDeleteConfirmed,
         ),
         tool(
-            RESTORE_TEXT_TOOL,
-            "Put one text file back to its state before a recorded AI update_text_file, delete_text_file or restore_text_file, in the same approved directory and file name. The device first saves the current state, so a restore can itself be undone. By default the file must still be exactly the version that operation produced (a deleted file must still be absent). If the file changed since, read it and pass its file handle: the restore then overwrites that version, and the approval card warns the owner. An operation with an unknown outcome also requires a current file handle. Needs a currently approved directory and one exact approval; it is never retried automatically.",
-            serde_json::json!({"type":"object","properties":{
-                "mutation_result_call_id":{"type":"string","minLength":1,"maxLength":256,"description":"Exact tool call id of the update, delete or restore result to undo."},
-                "file_result_call_id":{"type":"string","minLength":1,"maxLength":256,"description":"Optional exact tool call id of a verified read of the file's current version."}
-            },"required":["mutation_result_call_id"],"additionalProperties":false}),
-            Capability::FilePatchConfirmed,
-        ),
-        tool(
-            COMMAND_RESTORE_TOOL,
-            "Undo file changes recorded by an earlier exec_command (or by an earlier restore_command_changes) when the owner asks for it. Before a command that may change files, the device takes a best-effort snapshot of text files under the command's cwd, or under the conversation's approved directories when cwd is omitted; the result's file_changes lists the files added, modified and deleted under those roots. Only entries with protected=true can be restored. One call restores entries of one root: a modified file gets its previous content back, an added file is deleted, a deleted file is recreated. A file that changed again since is skipped as a conflict and never overwritten; results are reported per file and the restore is not atomic across files. The list covers every change under the roots while the command ran, possibly including changes the command did not make. The device backs up the current state first, so a restore can itself be undone. A root from an approved directory needs that approval to still be valid; a cwd root needs the device to still allow commands that change files. Needs one exact approval and is never retried automatically.",
-            serde_json::json!({"type":"object","properties":{
-                "command_result_call_id":{"type":"string","minLength":1,"maxLength":256,"description":"Exact tool call id of the exec_command or restore_command_changes result whose file_changes to undo."},
-                "root":{"type":"integer","minimum":0,"maximum":desk_agent_protocol::exec::MAX_EXEC_SNAPSHOT_ROOTS - 1,"default":0,"description":"Index of the root in that result's file_changes.roots."},
-                "paths":{"type":"array","minItems":1,"maxItems":desk_agent_protocol::exec::MAX_COMMAND_RESTORE_ENTRIES,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Protected paths of that root exactly as listed in file_changes. Omit to restore every protected change of the root."}
-            },"required":["command_result_call_id"],"additionalProperties":false}),
+            RESTORE_CHANGES_TOOL,
+            "Restore protected changes from a conversation change handle, optionally selecting files. Omit files only for a complete report. A file changed since the recorded operation is skipped. To approve overwriting a conflict, read the same file again in its original approved directory and explicitly include it in overwrite. Review each result. Only verified changes with backups can themselves be undone.",
+            restore_changes::native_schema(),
             Capability::FilePatchConfirmed,
         ),
     ]
@@ -172,11 +154,20 @@ pub fn is_text_mutation(action: &ComputerActionKind) -> bool {
     matches!(
         action,
         ComputerActionKind::File(
-            FilePatchAction::UpdateText { .. }
-                | FilePatchAction::DeleteText { .. }
-                | FilePatchAction::RestoreText { .. }
+            FilePatchAction::UpdateText { .. } | FilePatchAction::DeleteText { .. }
         )
     )
+}
+
+/// Actions for which hosts must register the conversation's device backup store.
+pub fn uses_file_recovery(action: &ComputerActionKind) -> bool {
+    is_text_mutation(action)
+        || matches!(
+            action,
+            ComputerActionKind::File(
+                FilePatchAction::CreateTextArtifact { .. } | FilePatchAction::RestoreChanges { .. }
+            )
+        )
 }
 
 /// Frozen wire consistency only. Hosts must separately re-resolve receipt and
@@ -225,30 +216,18 @@ pub fn frozen_resources(
                 vec![directory.clone(), target.clone()],
             )
         }
-        (RESTORE_TEXT_TOOL, FilePatchAction::RestoreText { directory, .. }) => {
-            let args: restore::RestoreArgs =
-                serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            if directory != target {
-                return Err(unavailable());
-            }
-            (args.mutation_result_call_id, vec![directory.clone()])
-        }
-        (COMMAND_RESTORE_TOOL, FilePatchAction::RestoreCommandChanges { .. }) => {
-            let args: command_restore::CommandRestoreArgs =
-                serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            action
-                .validate_command_restore()
-                .map_err(|_| unavailable())?;
-            (args.command_result_call_id, vec![target.clone()])
+        (
+            RESTORE_CHANGES_TOOL,
+            FilePatchAction::RestoreChanges {
+                recovery_id,
+                entries,
+            },
+        ) => {
+            return restore_changes::frozen_resources(call, target, recovery_id, entries);
         }
         _ => return Err(unavailable()),
     };
-    let expected_kind = if matches!(call.name.as_str(), RESTORE_TEXT_TOOL | COMMAND_RESTORE_TOOL) {
-        ObjectKind::Directory
-    } else {
-        ObjectKind::File
-    };
-    if id.is_empty() || id.len() > 256 || target.object_kind != expected_kind {
+    if id.is_empty() || id.len() > 256 || target.object_kind != ObjectKind::File {
         return Err(unavailable());
     }
     action.validate_text_mutation().map_err(|_| unavailable())?;
@@ -393,7 +372,7 @@ pub(crate) fn resolve_file_result_from_history(
     let supported = crate::file_handles::creation_tool(&source_call.name)
         || matches!(
             source_call.name.as_str(),
-            crate::tool_names::READ_TEXT_FILE | UPDATE_TEXT_TOOL | RESTORE_TEXT_TOOL
+            crate::tool_names::READ_TEXT_FILE | UPDATE_TEXT_TOOL
         );
     if !supported {
         return Err(unavailable());
@@ -439,18 +418,24 @@ pub(crate) fn resolve_file_result_from_history(
             if completion.result != ComputerActionResultClass::Verified {
                 continue;
             }
-            let mutation = matches!(
-                source_call.name.as_str(),
-                UPDATE_TEXT_TOOL | RESTORE_TEXT_TOOL
-            );
+            let mutation = matches!(source_call.name.as_str(), UPDATE_TEXT_TOOL);
             match completion.output {
-                Some(ComputerActionOutput::FileArtifact(output)) if !mutation => {
+                Some(ComputerActionOutput::TextCreate(output))
+                    if source_call.name == crate::tool_names::CREATE_TEXT_FILE =>
+                {
+                    VerifiedTextFile::from_artifact(
+                        result_call_id,
+                        output.artifact.as_ref().ok_or_else(unavailable)?,
+                    )?
+                }
+                Some(ComputerActionOutput::FileArtifact(output))
+                    if !mutation && source_call.name != crate::tool_names::CREATE_TEXT_FILE =>
+                {
                     VerifiedTextFile::from_artifact(result_call_id, &output)?
                 }
                 Some(ComputerActionOutput::DocumentArtifact(output)) if !mutation => {
                     VerifiedTextFile::from_artifact(result_call_id, &output.artifact)?
                 }
-                // A restore that removed the file leaves no version to reuse.
                 Some(ComputerActionOutput::TextFileMutation(output))
                     if mutation && output.verified =>
                 {
@@ -581,29 +566,30 @@ pub fn uses_session_file_read(call: &ToolCall) -> Result<bool, AgentError> {
     Ok(value.get("directory_request_id").is_some())
 }
 
-/// Reject an unusable `restore_command_changes` input before presenting an
+/// Reject an unusable `restore_changes` input before presenting an
 /// owner permission card, against the registry's trusted command policy.
-pub fn validate_command_restore_permission_input(
+pub fn validate_restore_permission_input(
     session: &crate::session::PersistedAgentSession,
     registry: &crate::provider_registry::ProviderRegistry,
     tool_name: &str,
     exact_input: Option<&str>,
     now: u64,
 ) -> Result<(), AgentError> {
-    if tool_name != COMMAND_RESTORE_TOOL {
+    if tool_name != RESTORE_CHANGES_TOOL {
         return Ok(());
     }
     let call = ToolCall {
-        id: "command-restore-permission-preflight".into(),
+        id: "restore-permission-preflight".into(),
         name: tool_name.into(),
         arguments_json: exact_input.unwrap_or("{}").into(),
     };
-    command_restore::build(
+    restore_changes::build(
         session,
         &session.device_id,
         &call,
-        TextMutationPreflight::command_restore_commands_enabled(registry, &session.device_id),
+        TextMutationPreflight::restore_commands_enabled(registry, &session.device_id),
         now,
+        false,
     )
     .map(|_| ())
 }
@@ -626,9 +612,6 @@ pub fn validate_mutation_permission_input(
     };
     let input: serde_json::Value =
         serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-    if tool_name == RESTORE_TEXT_TOOL {
-        return restore::build(session, &session.device_id, &call, now).map(|_| ());
-    }
     let id = input
         .get("file_result_call_id")
         .and_then(|value| value.as_str())
@@ -732,7 +715,7 @@ fn validate_read_selector(
     let direct_file = crate::file_handles::creation_tool(&source.name)
         || matches!(
             source.name.as_str(),
-            crate::tool_names::READ_TEXT_FILE | UPDATE_TEXT_TOOL | RESTORE_TEXT_TOOL
+            crate::tool_names::READ_TEXT_FILE | UPDATE_TEXT_TOOL
         );
     if !(metadata && has_entry || direct_file && !has_entry) {
         return Err(error(
@@ -1397,8 +1380,6 @@ pub struct TextMutationPreflight {
     canonical_input_digest_sha256: String,
     resource_scope: Vec<String>,
     valid_until_unix_ms: u64,
-    restore: Option<RestoreReview>,
-    command_restore: Option<CommandRestoreReview>,
 }
 
 impl TextMutationPreflight {
@@ -1418,9 +1399,7 @@ impl TextMutationPreflight {
         call: &ToolCall,
         now_unix_ms: u64,
     ) -> Result<Self, AgentError> {
-        let mut result = if call.name == RESTORE_TEXT_TOOL {
-            restore::build(session, device_id, call, now_unix_ms)?
-        } else if call.name == COMMAND_RESTORE_TOOL {
+        let mut result = if call.name == RESTORE_CHANGES_TOOL {
             return Err(error(
                 AgentErrorKind::PermissionDenied,
                 "restoring command changes needs the device's current execution policy",
@@ -1441,10 +1420,10 @@ impl TextMutationPreflight {
         Ok(result)
     }
 
-    /// Preflight of `restore_command_changes`. `commands_enabled` is whether
+    /// Preflight of `restore_changes`. `commands_enabled` is whether
     /// the target device's current trusted command policy allows commands;
     /// without it a working-directory root cannot be restored.
-    pub fn command_restore(
+    pub fn restore_changes(
         session: &crate::session::PersistedAgentSession,
         device_id: &str,
         surface: ProductSurface,
@@ -1452,8 +1431,55 @@ impl TextMutationPreflight {
         commands_enabled: bool,
         now_unix_ms: u64,
     ) -> Result<Self, AgentError> {
-        let mut result =
-            command_restore::build(session, device_id, call, commands_enabled, now_unix_ms)?;
+        Self::restore_for(
+            session,
+            device_id,
+            surface,
+            call,
+            commands_enabled,
+            now_unix_ms,
+            false,
+        )
+    }
+
+    /// Recheck each frozen root immediately before dispatch. The approved scope
+    /// and exact input stay intact even when the wire action omits revoked roots.
+    pub fn restore_dispatch(
+        session: &crate::session::PersistedAgentSession,
+        device_id: &str,
+        surface: ProductSurface,
+        call: &ToolCall,
+        commands_enabled: bool,
+        now_unix_ms: u64,
+    ) -> Result<Self, AgentError> {
+        Self::restore_for(
+            session,
+            device_id,
+            surface,
+            call,
+            commands_enabled,
+            now_unix_ms,
+            true,
+        )
+    }
+
+    fn restore_for(
+        session: &crate::session::PersistedAgentSession,
+        device_id: &str,
+        surface: ProductSurface,
+        call: &ToolCall,
+        commands_enabled: bool,
+        now_unix_ms: u64,
+        dispatch: bool,
+    ) -> Result<Self, AgentError> {
+        let mut result = restore_changes::build(
+            session,
+            device_id,
+            call,
+            commands_enabled,
+            now_unix_ms,
+            dispatch,
+        )?;
         if !matches!(
             surface,
             ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
@@ -1466,8 +1492,8 @@ impl TextMutationPreflight {
     }
 
     /// Whether a registry's command policy for `device_id` allows commands,
-    /// the trusted input of [`Self::command_restore`].
-    pub fn command_restore_commands_enabled(
+    /// the trusted input of [`Self::restore_changes`].
+    pub fn restore_commands_enabled(
         registry: &crate::provider_registry::ProviderRegistry,
         device_id: &str,
     ) -> bool {
@@ -1586,24 +1612,13 @@ impl TextMutationPreflight {
     pub fn valid_until_unix_ms(&self) -> u64 {
         self.valid_until_unix_ms
     }
-    /// What a restore puts back and whether it overwrites a non-AI version.
-    pub fn restore(&self) -> Option<&RestoreReview> {
-        self.restore.as_ref()
-    }
-    /// The files and operations a command restore undoes.
-    pub fn command_restore_review(&self) -> Option<&CommandRestoreReview> {
-        self.command_restore.as_ref()
-    }
     pub fn supports(tool: &str) -> bool {
-        matches!(
-            tool,
-            UPDATE_TEXT_TOOL | DELETE_TEXT_TOOL | RESTORE_TEXT_TOOL
-        )
+        matches!(tool, UPDATE_TEXT_TOOL | DELETE_TEXT_TOOL)
     }
     /// Device file mutations approved once for an exact input at R3: the
-    /// text tools and `restore_command_changes`.
+    /// text tools and `restore_changes`.
     pub fn is_exact_r3_file_mutation(tool: &str) -> bool {
-        Self::supports(tool) || tool == COMMAND_RESTORE_TOOL
+        Self::supports(tool) || tool == RESTORE_CHANGES_TOOL
     }
     /// Tools whose input names a file version and selects its directory. A
     /// restore instead inherits the directory of the operation it undoes.
@@ -1717,8 +1732,6 @@ impl TextMutationPreflight {
             canonical_input_json,
             resource_scope: fresh_object_resource_scope(&[directory, evidence.reference.clone()]),
             valid_until_unix_ms,
-            restore: None,
-            command_restore: None,
         })
     }
 }
@@ -2782,7 +2795,17 @@ mod tests {
             result: ComputerActionResultClass::Verified,
             facts: vec![],
             message: None,
-            output: Some(ComputerActionOutput::FileArtifact(artifact)),
+            output: Some(ComputerActionOutput::TextCreate(
+                desk_agent_protocol::computer_use::TextCreateOutput {
+                    artifact: Some(artifact),
+                    recovery: desk_agent_protocol::computer_use::FileRecoveryDescriptor {
+                        recovery_id: "a".repeat(64),
+                        created_at_unix_ms: 1,
+                        expires_at_unix_ms: 100000,
+                        cleanup_pending: false,
+                    },
+                },
+            )),
         };
         let text = serde_json::to_string(&completed).unwrap();
         let mut receipt = ChatMessage::tool_result("receipt", "read-call", text.clone());

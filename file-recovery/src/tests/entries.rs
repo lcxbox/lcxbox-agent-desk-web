@@ -270,7 +270,7 @@ fn visibility_is_decided_before_entries_are_read() {
 }
 
 #[test]
-fn command_restore_records_list_their_files_only() {
+fn restore_records_expose_diffs_only_for_confirmed_changes() {
     let (_root, vault) = fixture();
     let mut v = vault.lock().unwrap();
     let restore = multi(
@@ -296,17 +296,18 @@ fn command_restore_records_list_their_files_only() {
         vec![entry("c.txt", Some(b"c"), None)],
     );
     commit(&mut v, &applied);
-    for page in [unknown, page(&v, &applied).unwrap()] {
-        assert!(page.root_paths.is_empty());
-        for summary in page.entries {
-            assert_eq!((summary.change, summary.size), (None, None));
-            assert!(!summary.protected && !summary.diff_available);
-            assert!(summary.export_available);
-        }
+    for summary in unknown.entries {
+        assert_eq!(summary.change, None);
+        assert!(!summary.protected && !summary.diff_available);
+        assert!(summary.export_available);
     }
+    let applied_page = page(&v, &applied).unwrap();
+    let summary = &applied_page.entries[0];
+    assert_eq!(summary.change, Some(ChangeKind::Deleted));
+    assert!(summary.protected && summary.diff_available && summary.export_available);
     assert_eq!(
-        versions(&v, &applied, 0).unwrap_err().kind(),
-        io::ErrorKind::Unsupported
+        versions(&v, &applied, 0).unwrap().before.as_deref(),
+        Some("c")
     );
 }
 
