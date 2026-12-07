@@ -2751,7 +2751,17 @@ impl PersistedAgentSession {
     /// Native work remains protected independently of a model tool-group proof.
     pub fn native_context_protection_set(&self) -> crate::model_context::ContextProtectionSet {
         let mut protection = crate::model_context::ContextProtectionSet::default();
-        if let Some(wait) = &self.owner_question {
+        // A closed question keeps its prompt beside the answer only until a model
+        // step consumes it; afterwards the stored wait must not pin later history.
+        if let Some(wait) = self.owner_question.as_deref().filter(|wait| {
+            wait.open
+                || self
+                    .conversation
+                    .iter()
+                    .skip_while(|m| m.message_id != wait.issuing_message_id)
+                    .skip(1)
+                    .all(|m| m.role != crate::chat::ChatRole::Assistant)
+        }) {
             protection.protect_message(wait.issuing_message_id.clone());
         }
         if let Some(wait) = &self.subagent_wait {
