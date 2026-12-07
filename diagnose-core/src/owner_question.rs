@@ -853,7 +853,7 @@ mod tests {
             .with_turn_id(turn_id),
         );
         session.conversation.push(
-            ChatMessage::tool_result(format!("result-{step}"), &call, &"x".repeat(bytes))
+            ChatMessage::tool_result(format!("result-{step}"), &call, "x".repeat(bytes))
                 .with_turn_id(turn_id),
         );
     }

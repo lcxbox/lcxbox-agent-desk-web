@@ -152,7 +152,7 @@ impl ReplyRoutes {
     }
 
     /// Select and, for a terminal reply, consume the same dispatch under one lock.
-    pub(crate) fn from_worker(
+    pub(crate) fn for_worker_reply(
         &self,
         id: &str,
         kind: SignalingType,
