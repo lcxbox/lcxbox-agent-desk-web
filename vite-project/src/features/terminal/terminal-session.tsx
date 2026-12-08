@@ -527,10 +527,13 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
 
             // Capture Tab to accept the current ghost completion (filling its suffix
             // without a trailing Enter). With no ghost, Tab passes through to the PTY
-            // so native shell completion still works.
+            // so native shell completion still works. Returning false skips xterm's own
+            // handling, which is also what cancels the browser default, so the default
+            // (moving focus to the next element) is cancelled here.
             term.attachCustomKeyEventHandler((e) => {
-                if (e.type === 'keydown' && e.key === 'Tab' && ghostRef.current) {
-                    acceptGhostRef.current()
+                if (e.key === 'Tab' && ghostRef.current) {
+                    e.preventDefault()
+                    if (e.type === 'keydown') acceptGhostRef.current()
                     return false
                 }
                 return true

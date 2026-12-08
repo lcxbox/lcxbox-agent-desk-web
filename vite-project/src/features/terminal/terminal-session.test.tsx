@@ -9,6 +9,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 let typeIntoTerminal: ((data: string) => void) | null = null;
+let terminalKeyHandler: ((event: KeyboardEvent) => boolean) | null = null;
 vi.mock('@xterm/xterm', () => ({
     Terminal: class {
         cols = 80;
@@ -22,7 +23,9 @@ vi.mock('@xterm/xterm', () => ({
             typeIntoTerminal = handler;
         }
         onResize() {}
-        attachCustomKeyEventHandler() {}
+        attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) {
+            terminalKeyHandler = handler;
+        }
     },
 }));
 vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
@@ -122,6 +125,7 @@ describe('TerminalView AI entries', () => {
         sendMessage.mockClear();
         FakeSocket.last = null;
         typeIntoTerminal = null;
+        terminalKeyHandler = null;
         target = null;
         globalThis.WebSocket = FakeSocket as unknown as typeof WebSocket;
     });
@@ -145,6 +149,24 @@ describe('TerminalView AI entries', () => {
         // The keystrokes still reach the shell.
         expect(socket.sent.some((frame) => frame.includes('systemctl '))).toBe(true);
         expect(completionAsks()).toHaveLength(0);
+    });
+
+    it('accepts the ghost on Tab without moving focus out of the terminal', async () => {
+        requesterIsOwner = true;
+        renderTerminal();
+        const socket = await typeAfterStart('git sta');
+        const tab = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true });
+        let handled = true;
+        act(() => {
+            handled = terminalKeyHandler!(tab);
+        });
+        expect(handled).toBe(false);
+        expect(tab.defaultPrevented).toBe(true);
+        expect(socket.sent.some((frame) => frame.includes('"content":"tus"'))).toBe(true);
+        // With no ghost left, Tab reaches the shell for its native completion.
+        const next = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true });
+        expect(terminalKeyHandler!(next)).toBe(true);
+        expect(next.defaultPrevented).toBe(false);
     });
 
     it('shows the AI panel, completion and add-to-AI entries to the device owner', () => {
