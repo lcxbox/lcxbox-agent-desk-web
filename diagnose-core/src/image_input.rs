@@ -195,7 +195,7 @@ pub fn recovered_result_text(
     ))
 }
 
-fn remove_image(message: &mut ChatMessage) {
+pub(crate) fn remove_image(message: &mut ChatMessage) {
     use desk_agent_protocol::data_lineage::{ContentRef, MAX_LINEAGE_ID_BYTES};
     if message.image_data_url.is_none() {
         return;

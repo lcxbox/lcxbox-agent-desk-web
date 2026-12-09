@@ -1170,11 +1170,13 @@ async fn personal_input_roundtrip(target_refs: Vec<String>, temporary: bool) {
                 .filter_map(|message| message["content"].as_str())
                 .find(|text| text.contains("\"request_devices\""))
                 .expect("selected device catalogue");
-            assert!(catalogue.contains("\"target_ref\":\"selected-mac\""));
+            assert!(catalogue.contains("\"target_ref\":\"dev1\""));
             assert!(catalogue.contains("\"platform\":\"macOS\""));
             assert!(catalogue.contains("\"name\":\"Mac for testing\""));
-            assert!(catalogue.contains("\"target_ref\":\"selected-linux\""));
+            assert!(catalogue.contains("\"target_ref\":\"dev2\""));
             assert!(catalogue.contains("\"platform\":\"Linux\""));
+            assert!(!catalogue.contains("selected-mac"));
+            assert!(!catalogue.contains("selected-linux"));
             assert!(!catalogue.contains("unselected-windows"));
         }
     }
@@ -5685,10 +5687,16 @@ async fn selectable_goal_retains_its_device_across_signal_segments() {
     let gateway_listener = listener.clone();
     let response = actix_web::rt::spawn(async move {
         capture_one_openai_request_with_reply(gateway_listener.as_ref(), |body| {
-            let text=String::from_utf8_lossy(body);
-            assert!(text.contains("goal-mac"));
+            let text = String::from_utf8_lossy(body);
             let request: serde_json::Value = serde_json::from_slice(body).unwrap();
             let messages = request["messages"].as_array().unwrap();
+            let catalogue = messages
+                .iter()
+                .filter_map(|m| m["content"].as_str())
+                .find(|content| content.contains("\"request_devices\""))
+                .expect("goal request_devices catalogue");
+            assert!(catalogue.contains("\"target_ref\":\"dev1\""), "{catalogue}");
+            assert!(!text.contains("goal-mac"), "{text}");
             let original = messages.iter().find(|m| m["tool_calls"][0]["id"] == "continue-goal").unwrap();
             assert_eq!(original["reasoning_content"], "fixture replay");
             assert!(messages.iter().any(|m| m["role"] == "tool" && m["tool_call_id"] == "continue-goal"));

@@ -1638,29 +1638,48 @@ async fn project_command_completion(
 }
 
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn assemble_context_request(
     template: &ModelRequest,
     view: &crate::model_context::ModelContextView,
     session: &crate::session::PersistedAgentSession,
+    active_checkpoint: Option<&crate::model_context::ContextCheckpointV1>,
+    ui_references: &crate::ui_references::UiReferenceState,
+    now_unix_ms: u64,
+    history_budget: usize,
 ) -> Result<Box<ModelRequest>, AgentError> {
     let mut request = clone_context_request(template);
     request.preparation = None;
-    let anchors = context_request_anchors(view, session);
+    let anchors = select_context_request_anchors(template, view, session, history_budget)?;
     let mut included = request
         .messages
         .iter()
         .chain(&view.messages)
         .map(|message| message.message_id.clone())
         .collect::<HashSet<_>>();
+    let mut inserted_anchor_ids = HashSet::new();
     let mut history = Vec::new();
     for source in session.model_conversation().iter() {
-        if anchors.contains(&source.message_id)
-            && source.role == ChatRole::User
-            && !crate::permission_resume::is_resume_control_message(source)
+        if anchors.selected_ids.contains(&source.message_id)
+            && crate::permission_resume::is_anchor_candidate(source)
             && included.insert(source.message_id.clone())
         {
+            inserted_anchor_ids.insert(source.message_id.clone());
             history.push(source.clone());
         }
+    }
+    if let Some(latest_id) = anchors.latest_candidate_id.as_deref()
+        && inserted_anchor_ids.contains(latest_id)
+    {
+        // Avoid repeating the same latest input in the runtime tail when it is
+        // already inserted verbatim as a post-compaction anchor.
+        request.messages.retain(|message| {
+            !message.message_id.starts_with("runtime-latest-input-")
+                && message.data_envelope.as_ref().is_none_or(|env| {
+                    env.provenance.source_tool_name
+                        != ServerResultSource::LatestInputProjection.as_str()
+                })
+        });
     }
     let display = crate::goal_projection::display_summary_ids(&session.conversation);
     history.extend(
@@ -1684,6 +1703,24 @@ fn assemble_context_request(
         at += 1;
     }
     request.messages.splice(at..at, history);
+    let adopted_checkpoint = view
+        .messages
+        .iter()
+        .any(|message| message.role == ChatRole::ContextSummary);
+    let checkpoint_for_state = adopted_checkpoint.then_some(active_checkpoint).flatten();
+    let ws_id = format!("runtime-work-state-{}", session.input_revision);
+    if let Some(work_state_msg) = crate::work_state::build(
+        session,
+        ui_references,
+        checkpoint_for_state,
+        &anchors.omitted_ids,
+        now_unix_ms,
+        &ws_id,
+    )? {
+        request.messages.push(work_state_msg);
+    }
+    request.authorization_history =
+        adopted_checkpoint.then(|| std::sync::Arc::from(session.conversation.as_slice()));
     Ok(request)
 }
 
@@ -1887,7 +1924,6 @@ async fn prepare_model_context(
                 &session.model_conversation(),
                 &compatible_state,
                 &planning_policy,
-                &protection,
                 session.version,
                 options,
             ),
@@ -1926,7 +1962,21 @@ async fn prepare_model_context(
 
         match plan {
             crate::model_context::ContextBuildPlan::Ready(ready) => {
-                let candidate = assemble_context_request(template, &ready.view, session)?;
+                let active_cp = ready.next_state.checkpoint_for_key(&ready.view.policy_key);
+                let now_ms = if session.surface == crate::session::AgentSessionSurface::AiAgent {
+                    current_unix_ms(deps.clock)?
+                } else {
+                    0
+                };
+                let candidate = assemble_context_request(
+                    template,
+                    &ready.view,
+                    session,
+                    active_cp,
+                    &session.ui_references,
+                    now_ms,
+                    planning_policy.history_context_bytes(),
+                )?;
                 if let Some(prepared) = deps.model.prepare_request(&candidate)?
                     && prepared.context_bytes > prepared.maximum_context_bytes
                 {
@@ -2033,7 +2083,7 @@ async fn prepare_model_context(
                     *pressure_release_step = Some(session.current_turn_steps);
                     return Ok(None);
                 }
-                return crate::future::phase(|| {
+                crate::future::phase(|| {
                     compression::apply_checkpoint(
                         deps,
                         session,
@@ -2044,13 +2094,15 @@ async fn prepare_model_context(
                         sink,
                         &planning_policy,
                         configuration_changed,
-                        thinking_bound,
                         plan,
                         &compatible_state,
                     )
                 })
-                .await
-                .map(Some);
+                .await?;
+                // Return `Ok(None)` so the iteration re-enters cleanly with the
+                // committed checkpoint, updated tool exposure (`load_conversation_history`),
+                // fresh `work_state`, and optional `current_memories`.
+                return Ok(None);
             }
         }
     }
@@ -4285,6 +4337,7 @@ async fn run_wait<F: FnMut() -> String>(
     remaining_calls: &[crate::chat::ToolCall],
     mint: &mut F,
     halted: &mut Option<crate::model_content::ModelContent>,
+    deferred_unknown_events: &mut Vec<(crate::session::ActionIdentity, ChatMessage)>,
     sink: &mut dyn TurnSink,
     observation: &crate::model_observability::tool::ToolObservation,
 ) -> Result<Option<LoopOutcome>, AgentError> {
@@ -4531,28 +4584,75 @@ async fn run_wait<F: FnMut() -> String>(
                 return Err(invalid_original_result());
             }
             let index = original_action_anchor(session, &action, &original_call_id)?;
+            let mut trailing_unknown_event: Option<ChatMessage> = None;
             if matches!(
                 session.execution_state.execution(&action.execution_id),
                 Some(ExecutionState::Executing { .. })
             ) {
-                crate::model_message_labels::rewrite_result(
-                    &mut session.conversation,
-                    index,
-                    &original_call_id,
-                    &crate::model_content::ModelContent::constant(OUTCOME_UNKNOWN_PLACEHOLDER),
-                    ServerResultSource::BackgroundTaskOutcomeUnknown,
-                )?;
-                session
-                    .ui_references
-                    .unknown_file_outcome(&original_call_id);
-                let original = &session.conversation[index];
-                session
-                    .execution_state
-                    .insert(ExecutionState::OutcomeUnknown {
-                        action,
-                        placeholder_message_id: original.message_id.clone(),
-                        since: (deps.clock)(),
-                    });
+                let original_id = session.conversation[index].message_id.clone();
+                if session.is_checkpoint_covered(&original_id) {
+                    let labelled = crate::model_message_labels::rewritten_result(
+                        &session.conversation,
+                        index,
+                        &original_call_id,
+                        &crate::model_content::ModelContent::constant(OUTCOME_UNKNOWN_PLACEHOLDER),
+                        ServerResultSource::BackgroundTaskOutcomeUnknown,
+                    )?;
+                    let event_id = mint();
+                    let mut event = ChatMessage::untrusted_output(
+                        &event_id,
+                        &original_call_id,
+                        &action.action_request_id,
+                        OUTCOME_UNKNOWN_PLACEHOLDER,
+                    );
+                    event.set_label(labelled.data_envelope);
+                    session
+                        .ui_references
+                        .unknown_file_outcome(&original_call_id);
+                    if remaining_calls.is_empty() {
+                        // Append this event after `wait_for_task`'s own Tool result
+                        // so the tool-call batch closes contiguously.
+                        session
+                            .execution_state
+                            .insert(ExecutionState::OutcomeUnknown {
+                                action,
+                                placeholder_message_id: event_id,
+                                since: (deps.clock)(),
+                            });
+                        trailing_unknown_event = Some(event);
+                    } else {
+                        // Persist OutcomeUnknown immediately (referencing the covered
+                        // anchor until batch close) and defer appending the event
+                        // until all remaining Tool results in the batch are written.
+                        session
+                            .execution_state
+                            .insert(ExecutionState::OutcomeUnknown {
+                                action: action.clone(),
+                                placeholder_message_id: original_id,
+                                since: (deps.clock)(),
+                            });
+                        deferred_unknown_events.push((action, event));
+                    }
+                } else {
+                    crate::model_message_labels::rewrite_result(
+                        &mut session.conversation,
+                        index,
+                        &original_call_id,
+                        &crate::model_content::ModelContent::constant(OUTCOME_UNKNOWN_PLACEHOLDER),
+                        ServerResultSource::BackgroundTaskOutcomeUnknown,
+                    )?;
+                    session
+                        .ui_references
+                        .unknown_file_outcome(&original_call_id);
+                    let original = &session.conversation[index];
+                    session
+                        .execution_state
+                        .insert(ExecutionState::OutcomeUnknown {
+                            action,
+                            placeholder_message_id: original.message_id.clone(),
+                            since: (deps.clock)(),
+                        });
+                }
             }
             append_mutating_result(
                 deps,
@@ -4562,6 +4662,9 @@ async fn run_wait<F: FnMut() -> String>(
                 &crate::model_content::ModelContent::constant(OUTCOME_UNKNOWN_PLACEHOLDER),
                 ServerResultSource::ExecutionPlaceholder,
             )?;
+            if let Some(event) = trailing_unknown_event {
+                session.conversation.push(event);
+            }
             finish_tool(session, &call.id, false, sink);
         }
         Ok(WaitOutcome::Unknown) => {
@@ -4786,42 +4889,120 @@ fn verified_completion_browser(text: &str) -> Option<BrowserActionResult> {
     None
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct AnchorSelection {
+    pub(crate) selected_ids: std::collections::BTreeSet<String>,
+    pub(crate) omitted_ids: Vec<String>,
+    pub(crate) latest_candidate_id: Option<String>,
+}
+
 #[inline(never)]
-fn context_request_anchors(
+pub(crate) fn select_context_request_anchors(
+    template: &ModelRequest,
     view: &crate::model_context::ModelContextView,
     session: &PersistedAgentSession,
-) -> std::collections::BTreeSet<String> {
-    let mut anchors = std::collections::BTreeSet::new();
-    if session.agent_role.is_main()
-        && view
-            .messages
-            .iter()
-            .any(|message| message.role == ChatRole::ContextSummary)
+    history_budget: usize,
+) -> Result<AnchorSelection, AgentError> {
+    if !view
+        .messages
+        .iter()
+        .any(|message| message.role == ChatRole::ContextSummary)
     {
-        if let Some(source) = session.authorization_requirement() {
-            anchors.insert(source.message_id.clone());
+        return Ok(AnchorSelection::default());
+    }
+    let model_conv = session.model_conversation();
+    let candidates: Vec<&ChatMessage> = model_conv
+        .iter()
+        .filter(|message| crate::permission_resume::is_anchor_candidate(message))
+        .collect();
+    if candidates.is_empty() {
+        return Ok(AnchorSelection::default());
+    }
+    let candidate_ids: HashSet<&str> = candidates
+        .iter()
+        .map(|message| message.message_id.as_str())
+        .collect();
+    let already_present: HashSet<&str> = template
+        .messages
+        .iter()
+        .chain(&view.messages)
+        .map(|message| message.message_id.as_str())
+        .collect();
+
+    let mut mandatory: HashSet<&str> = HashSet::new();
+    if let Some(first) = candidates.first() {
+        mandatory.insert(first.message_id.as_str());
+    }
+    if let Some(auth) = session.authorization_requirement()
+        && candidate_ids.contains(auth.message_id.as_str())
+    {
+        mandatory.insert(auth.message_id.as_str());
+    }
+    if let Some(segment) = &session.focus_epoch.goal_segment
+        && candidate_ids.contains(segment.source_message_id.as_str())
+    {
+        mandatory.insert(segment.source_message_id.as_str());
+    }
+    let latest_candidate_id = candidates.last().map(|m| m.message_id.clone());
+    if let Some(last) = candidates.last() {
+        mandatory.insert(last.message_id.as_str());
+    }
+
+    let anchor_budget = history_budget / 2;
+    let mut mandatory_cost = 0usize;
+    let mut largest_mandatory: Option<(String, usize)> = None;
+    for candidate in &candidates {
+        let id = candidate.message_id.as_str();
+        if !mandatory.contains(id) || already_present.contains(id) {
+            continue;
         }
-        if let Some(segment) = &session.focus_epoch.goal_segment {
-            anchors.insert(segment.source_message_id.clone());
-        }
-        if let Some(source) = session.conversation.iter().find(|message| {
-            message.role == ChatRole::User
-                && !crate::permission_resume::is_resume_control_message(message)
-        }) {
-            anchors.insert(source.message_id.clone());
-        }
-        for message in &view.messages {
-            if message.role == ChatRole::ContextSummary
-                && let Ok(summary) =
-                    serde_json::from_str::<crate::model_context::ContextSummaryV1>(&message.text)
-            {
-                for fact in summary.goals.iter().chain(&summary.historical_constraints) {
-                    anchors.extend(fact.source_message_ids.iter().cloned());
-                }
-            }
+        let cost = crate::trim::model_context_cost(candidate);
+        mandatory_cost = mandatory_cost.checked_add(cost).ok_or_else(|| {
+            model_context_error(crate::model_context::ModelContextError::ContextCostOverflow)
+        })?;
+        if largest_mandatory
+            .as_ref()
+            .is_none_or(|(_, best)| cost > *best)
+        {
+            largest_mandatory = Some((candidate.message_id.clone(), cost));
         }
     }
-    anchors
+    if mandatory_cost > anchor_budget {
+        let group_head_message_id = largest_mandatory
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| candidates[0].message_id.clone());
+        return Err(model_context_error(
+            crate::model_context::ModelContextError::ContextItemTooLarge {
+                group_head_message_id,
+                cost: mandatory_cost,
+                high_watermark: anchor_budget,
+            },
+        ));
+    }
+
+    let mut selected_ids: std::collections::BTreeSet<String> =
+        mandatory.iter().map(|id| (*id).to_string()).collect();
+    let mut used = mandatory_cost;
+    let mut omitted_rev = Vec::new();
+    for candidate in candidates.iter().rev() {
+        let id = candidate.message_id.as_str();
+        if mandatory.contains(id) || already_present.contains(id) {
+            continue;
+        }
+        let cost = crate::trim::model_context_cost(candidate);
+        if used.saturating_add(cost) <= anchor_budget {
+            used += cost;
+            selected_ids.insert(candidate.message_id.clone());
+        } else {
+            omitted_rev.push(candidate.message_id.clone());
+        }
+    }
+    omitted_rev.reverse();
+    Ok(AnchorSelection {
+        selected_ids,
+        omitted_ids: omitted_rev,
+        latest_candidate_id,
+    })
 }
 
 #[inline(never)]

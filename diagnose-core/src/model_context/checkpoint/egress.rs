@@ -15,7 +15,8 @@ use crate::{
 };
 
 // Reserve one lineage slot for a prior checkpoint's own model-output envelope.
-const MAX_SUMMARY_SOURCES: usize = desk_agent_protocol::data_lineage::MAX_LINEAGE_ITEMS - 1;
+pub(super) const MAX_SUMMARY_SOURCES: usize =
+    desk_agent_protocol::data_lineage::MAX_LINEAGE_ITEMS - 1;
 
 /// Reconcile the model-only floor before freezing compression sources. Never
 /// delete transcript data or extend a source's authority/retention boundary.
@@ -148,8 +149,7 @@ fn source_binding(
     message_id: &str,
     message: &ChatMessage,
 ) -> Result<ContextSummarySourceV1, ModelContextError> {
-    let canonical = crate::conversation_attachment::model_read::canonical_source(message)
-        .map_err(|_| lineage_error())?;
+    let canonical = canonical_stored_message(message).map_err(|_| lineage_error())?;
     // An unlabeled body could change without changing its binding.
     let envelope_id = canonical
         .data_envelope
@@ -220,7 +220,9 @@ pub fn authorize_context_checkpoint(
     }) {
         return Err(lineage_error());
     }
-    authorize_sources(policy, &lineage.sources, conversation)?;
+    for step in &lineage.derivations {
+        authorize_sources(policy, &step.sources, conversation)?;
+    }
     authorize_bytes(policy, &lineage.envelope, canonical.as_bytes())?;
     Ok(())
 }
@@ -328,22 +330,19 @@ pub(super) fn compression_source_bindings(
     plan: &CompressionPlan,
     conversation: &[ChatMessage],
 ) -> Result<Vec<ContextSummarySourceV1>, ModelContextError> {
-    let mut ids = plan
+    // Bind only this generation's actual summary inputs; earlier generations are
+    // carried through `derivations[*].sources` and the prior summary envelope.
+    let ids = plan
         .input
         .summarize_prefix
         .iter()
-        .chain(plan.input.continuation_lens.iter())
         .map(|message| message.message_id.as_str())
         .collect::<BTreeSet<_>>();
     if let Some(checkpoint) = prior_checkpoint(plan) {
         let lineage = checkpoint.lineage.as_ref().ok_or_else(lineage_error)?;
-        validate_source_bindings(&lineage.sources, conversation)?;
-        ids.extend(
-            lineage
-                .sources
-                .iter()
-                .map(|source| source.message_id.as_str()),
-        );
+        for step in &lineage.derivations {
+            validate_source_bindings(&step.sources, conversation)?;
+        }
     }
     if ids.is_empty() || ids.len() > MAX_SUMMARY_SOURCES {
         return Err(lineage_error());
@@ -572,9 +571,13 @@ fn authorize_sources(
             let message = messages
                 .get(source.message_id.as_str())
                 .ok_or_else(lineage_error)?;
+            let mut normalized = (*message).clone();
+            if normalized.image_data_url.is_some() {
+                crate::image_input::remove_image(&mut normalized);
+            }
             let authorized = policy
                 .authorize_request_with_history(
-                    ModelRequest::text_only(vec![(*message).clone()], ResponseFormatSpec::None),
+                    ModelRequest::text_only(vec![normalized], ResponseFormatSpec::None),
                     conversation,
                 )
                 .map_err(|_| lineage_error())?;

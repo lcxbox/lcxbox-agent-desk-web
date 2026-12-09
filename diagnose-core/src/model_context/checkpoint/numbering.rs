@@ -33,12 +33,6 @@ impl MessageNumbers {
             )
             .chain(
                 input
-                    .continuation_lens
-                    .iter()
-                    .map(|message| &message.message_id),
-            )
-            .chain(
-                input
                     .prior_checkpoint
                     .iter()
                     .flat_map(ContextSummaryV1::all_facts)
@@ -64,11 +58,7 @@ impl MessageNumbers {
     /// Returns the model-facing copy of the input with every message id numbered.
     pub(super) fn project(&self, input: &CompressionInputV1) -> CompressionInputV1 {
         let mut projected = input.clone();
-        for message in projected
-            .summarize_prefix
-            .iter_mut()
-            .chain(projected.continuation_lens.iter_mut())
-        {
+        for message in &mut projected.summarize_prefix {
             message.message_id = self.number(&message.message_id);
         }
         let range = &mut projected.summarize_only_range;

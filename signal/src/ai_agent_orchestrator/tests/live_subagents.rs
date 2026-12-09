@@ -252,7 +252,15 @@ async fn personal_task_round_trip() {
                     "{messages}"
                 );
                 assert!(messages.contains("The supplied value is 42."), "{messages}");
-                assert!(messages.contains("worker-mac"), "{messages}");
+                let catalogue = request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|m| m["content"].as_str())
+                    .find(|text| text.contains("\"request_devices\""))
+                    .expect("subagent request_devices catalogue");
+                assert!(catalogue.contains("\"target_ref\":\"dev1\""), "{catalogue}");
+                assert!(!messages.contains("worker-mac"), "{messages}");
                 // The subagent has the owner's personal instructions.
                 assert!(
                     messages.contains("Answer every question in haiku"),

@@ -27,12 +27,14 @@ pub const MAX_HISTORY_BYTES_PER_FOCUS: u64 = 128 * 1024;
 struct HistoryInput {
     #[serde(default)]
     before_message_id: Option<String>,
+    #[serde(default)]
+    around_message_id: Option<String>,
     #[serde(default = "default_limit")]
     limit: usize,
 }
 
 fn default_limit() -> usize {
-    10
+    6
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,12 +82,18 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
     }, RegisteredTool {
         spec: ToolSpec {
             name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
-            description: "Load one bounded page of older user/agent text from this same conversation. The first call omits the current user requirement; pass next_before_message_id to page farther backward. Tool calls, permission authority, schemas, attachments, and raw evidence are never returned.".into(),
+            description: "Load one bounded page of older compacted user/agent text from this same conversation. Pass around_message_id (e.g. msg4 from the summary or work_state) to inspect turns around a cited message, or before_message_id to page backward (mutually exclusive). Tool calls, permission authority, schemas, attachments, and raw evidence are never returned.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
                     "before_message_id": {
-                        "description": "Copy a message id shown in a history page or summary, such as msg4.",
+                        "description": "Copy a registered msgN alias shown in a history page, work_state, or summary (mutually exclusive with around_message_id).",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 512
+                    },
+                    "around_message_id": {
+                        "description": "Copy a registered msgN alias shown in a history page, work_state, or summary to load turns centered around it (mutually exclusive with before_message_id).",
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 512
@@ -94,7 +102,7 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_HISTORY_MESSAGES_PER_CALL,
-                        "default": 10
+                        "default": 6
                     }
                 },
                 "additionalProperties": false
@@ -109,6 +117,16 @@ pub fn load_history_page(
     call: &ToolCall,
     conversation: &[ChatMessage],
     policy: Option<&crate::model_egress::ModelEgressPolicy>,
+    now_unix_ms: u64,
+) -> Result<HistoryLoadResult, AgentError> {
+    load_history_page_bounded(call, conversation, policy, None, now_unix_ms)
+}
+
+pub fn load_history_page_bounded(
+    call: &ToolCall,
+    conversation: &[ChatMessage],
+    policy: Option<&crate::model_egress::ModelEgressPolicy>,
+    covered_through: Option<&str>,
     _now_unix_ms: u64,
 ) -> Result<HistoryLoadResult, AgentError> {
     if call.name != LOAD_CONVERSATION_HISTORY_TOOL_NAME {
@@ -119,23 +137,94 @@ pub fn load_history_page(
     if input.limit == 0 || input.limit > MAX_HISTORY_MESSAGES_PER_CALL {
         return Err(invalid("history limit is out of range"));
     }
+    if input.before_message_id.is_some() && input.around_message_id.is_some() {
+        return Err(invalid(
+            "before_message_id and around_message_id are mutually exclusive",
+        ));
+    }
 
-    let before = match input.before_message_id {
-        Some(id) => conversation
-            .iter()
-            .position(|message| message.message_id == id)
-            .ok_or_else(|| invalid("unknown history cursor"))?,
-        None => conversation
-            .iter()
-            .rposition(is_visible_user_message)
-            .unwrap_or(conversation.len()),
+    let covered_end = match covered_through {
+        Some(through_id) => {
+            let pos = conversation
+                .iter()
+                .position(|message| message.message_id == through_id)
+                .ok_or_else(|| invalid("active checkpoint boundary is unavailable"))?;
+            pos + 1
+        }
+        None => conversation.len(),
     };
-    let eligible = conversation[..before]
-        .iter()
-        .filter(|message| is_visible_history_message(message))
-        .collect::<Vec<_>>();
-    let start = eligible.len().saturating_sub(input.limit);
-    let selected = &eligible[start..];
+
+    let (selected, has_more): (Vec<&ChatMessage>, bool) = match (
+        input.before_message_id.as_deref(),
+        input.around_message_id.as_deref(),
+    ) {
+        (Some(id), None) => {
+            let before = conversation
+                .iter()
+                .position(|message| message.message_id == id)
+                .ok_or_else(|| invalid("unknown history cursor"))?;
+            if covered_through.is_some() && before >= covered_end {
+                return Err(invalid(
+                    "This message is already in your context; load_conversation_history only loads older messages covered by the checkpoint.",
+                ));
+            }
+            let eligible = conversation[..before]
+                .iter()
+                .filter(|message| is_visible_history_message(message))
+                .collect::<Vec<_>>();
+            let start = eligible.len().saturating_sub(input.limit);
+            (eligible[start..].to_vec(), start > 0)
+        }
+        (None, Some(id)) => {
+            let anchor = conversation
+                .iter()
+                .position(|message| message.message_id == id)
+                .ok_or_else(|| invalid("unknown history cursor"))?;
+            if covered_through.is_some() && anchor >= covered_end {
+                return Err(invalid(
+                    "This message is already in your context; load_conversation_history only loads older messages covered by the checkpoint.",
+                ));
+            }
+            let eligible = conversation[..covered_end]
+                .iter()
+                .enumerate()
+                .filter(|(_, message)| is_visible_history_message(message))
+                .collect::<Vec<_>>();
+            if eligible.is_empty() {
+                (Vec::new(), false)
+            } else {
+                let center = eligible
+                    .iter()
+                    .position(|(idx, _)| *idx >= anchor)
+                    .unwrap_or(eligible.len() - 1);
+                let half_before = input.limit / 2;
+                let mut start = center.saturating_sub(half_before);
+                let end = (start + input.limit).min(eligible.len());
+                start = end.saturating_sub(input.limit);
+                (
+                    eligible[start..end].iter().map(|(_, m)| *m).collect(),
+                    start > 0,
+                )
+            }
+        }
+        (None, None) => {
+            let bound = if covered_through.is_some() {
+                covered_end
+            } else {
+                conversation
+                    .iter()
+                    .rposition(is_visible_user_message)
+                    .unwrap_or(conversation.len())
+            };
+            let eligible = conversation[..bound]
+                .iter()
+                .filter(|message| is_visible_history_message(message))
+                .collect::<Vec<_>>();
+            let start = eligible.len().saturating_sub(input.limit);
+            (eligible[start..].to_vec(), start > 0)
+        }
+        (Some(_), Some(_)) => unreachable!("mutual exclusion checked above"),
+    };
     // Page before filtering so an unavailable page still advances the cursor.
     // Never renew source authority or include unavailable source text/lineage.
     let available = selected
@@ -167,7 +256,7 @@ pub fn load_history_page(
                 },
             })
             .collect(),
-        has_more: start > 0,
+        has_more,
         next_before_message_id: selected.first().map(|message| message.message_id.clone()),
     };
     let content = serde_json::to_string(&page).map_err(|_| invalid("history projection failed"))?;
@@ -192,15 +281,12 @@ pub fn load_history_page(
 }
 
 fn is_visible_user_message(message: &ChatMessage) -> bool {
-    message.role == ChatRole::User
-        && !crate::permission_resume::is_permission_resume_message(message)
-        && !crate::permission_resume::is_scheduled_resume_message(message)
+    message.role == ChatRole::User && !crate::permission_resume::is_resume_control_message(message)
 }
 
 fn is_visible_history_message(message: &ChatMessage) -> bool {
     matches!(message.role, ChatRole::User | ChatRole::Assistant)
-        && !crate::permission_resume::is_permission_resume_message(message)
-        && !crate::permission_resume::is_scheduled_resume_message(message)
+        && !crate::permission_resume::is_resume_control_message(message)
 }
 
 fn invalid(message: &str) -> AgentError {
@@ -430,5 +516,86 @@ mod tests {
             arguments_json: r#"{"limit":1}"#.into(),
         };
         assert!(load_history_page(&first, &oversized, None, 0).is_err());
+    }
+
+    #[test]
+    fn around_message_id_windows_covered_history_and_rejects_post_checkpoint_and_mutex() {
+        let mut conversation = (1..=10)
+            .map(|i| {
+                let role = if i % 2 == 1 {
+                    ChatRole::User
+                } else {
+                    ChatRole::Assistant
+                };
+                labeled(&format!("m{i}"), role, &format!("turn {i}"))
+            })
+            .collect::<Vec<_>>();
+        // Insert a post-checkpoint turn m11 after covered_through = m8.
+        conversation.push(labeled("m11", ChatRole::User, "after checkpoint"));
+
+        // Default limit = 6 when omitted, bounded by covered_through = m8.
+        let default_call = ToolCall {
+            id: "h-default".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: "{}".into(),
+        };
+        let default_res =
+            load_history_page_bounded(&default_call, &conversation, None, Some("m8"), 0).unwrap();
+        let default_page: HistoryPage = serde_json::from_str(&default_res.content).unwrap();
+        assert_eq!(default_page.messages.len(), 6);
+        assert_eq!(default_page.messages[0].message_id, "m3");
+        assert_eq!(default_page.messages[5].message_id, "m8");
+        assert!(default_page.has_more);
+
+        // around_message_id centers a 4-message window around m4 within covered m1..=m8.
+        let around_call = ToolCall {
+            id: "h-around".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"around_message_id":"m4","limit":4}"#.into(),
+        };
+        let around_res =
+            load_history_page_bounded(&around_call, &conversation, None, Some("m8"), 0).unwrap();
+        let around_page: HistoryPage = serde_json::from_str(&around_res.content).unwrap();
+        let ids: Vec<&str> = around_page
+            .messages
+            .iter()
+            .map(|m| m.message_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["m2", "m3", "m4", "m5"]);
+        assert!(around_page.has_more);
+
+        // Mutual exclusion between before_message_id and around_message_id.
+        let mutex_call = ToolCall {
+            id: "h-mutex".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"before_message_id":"m4","around_message_id":"m4"}"#.into(),
+        };
+        assert!(
+            load_history_page_bounded(&mutex_call, &conversation, None, Some("m8"), 0).is_err()
+        );
+
+        // Reject message after covered_through with "already in your context".
+        for args in [
+            r#"{"before_message_id":"m9"}"#,
+            r#"{"around_message_id":"m11"}"#,
+        ] {
+            let err = load_history_page_bounded(
+                &ToolCall {
+                    id: "h-new".into(),
+                    name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+                    arguments_json: args.into(),
+                },
+                &conversation,
+                None,
+                Some("m8"),
+                0,
+            )
+            .unwrap_err();
+            assert!(
+                err.message.contains("already in your context"),
+                "unexpected error: {}",
+                err.message
+            );
+        }
     }
 }

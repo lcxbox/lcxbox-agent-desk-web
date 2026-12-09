@@ -91,19 +91,18 @@ pub fn resolve(
     if status == WaitStatus::Waiting {
         return Err(invalid("a resolved wait needs a final status"));
     }
-    let message = session
-        .conversation
-        .iter_mut()
-        .find(|message| {
-            message.message_id == wait.result_message_id
-                && message.role == ChatRole::Tool
-                && message.tool_call_id.as_deref() == Some(wait.tool_call_id.as_str())
-        })
-        .ok_or_else(|| invalid("the wait receipt is unavailable"))?;
-    if message.text != wait.receipt_text(WaitStatus::Waiting) {
+    let covered = session.is_checkpoint_covered(&wait.result_message_id);
+    let Some(index) = session.conversation.iter().position(|message| {
+        message.message_id == wait.result_message_id
+            && message.role == ChatRole::Tool
+            && message.tool_call_id.as_deref() == Some(wait.tool_call_id.as_str())
+    }) else {
+        return Err(invalid("the wait receipt is unavailable"));
+    };
+    if session.conversation[index].text != wait.receipt_text(WaitStatus::Waiting) {
         return Err(invalid("the wait receipt changed"));
     }
-    let label = message
+    let label = session.conversation[index]
         .data_envelope
         .clone()
         .ok_or_else(|| invalid("the wait receipt is unlabelled"))?;
@@ -112,13 +111,16 @@ pub fn resolve(
         WaitTarget::Updates { .. } => super::tools::WAIT_UPDATES,
         WaitTarget::Device { .. } => super::tools::WAIT_DEVICE,
     };
-    let resolved = super::projection::envelope(
-        &format!("{}-resolved", wait.wait_id),
-        &text,
-        tool,
-        std::slice::from_ref(&label),
-    )?;
-    message.replace_content(text, Some(resolved));
+    let resolved_id = format!("{}-resolved", wait.wait_id);
+    let resolved =
+        super::projection::envelope(&resolved_id, &text, tool, std::slice::from_ref(&label))?;
+    if covered {
+        let mut event = ChatMessage::system_event(&resolved_id, text);
+        event.set_label(Some(resolved));
+        session.conversation.push(event);
+    } else {
+        session.conversation[index].replace_content(text, Some(resolved));
+    }
     Ok(wait)
 }
 
@@ -202,5 +204,129 @@ mod tests {
         }));
         let stored = session.encode_json_for_storage().unwrap();
         assert!(PersistedAgentSession::decode_json(&stored).is_err());
+    }
+
+    #[test]
+    fn resolve_appends_event_when_waiting_receipt_is_checkpoint_covered() {
+        use crate::model_context::{
+            CONTEXT_SUMMARY_PROMPT_VERSION, CONTEXT_SUMMARY_SCHEMA_VERSION, CompressorProvenanceV1,
+            ContextBuildPlan, PinnedContextPolicy, apply_validated_checkpoint,
+            parse_validated_context_summary, plan_model_context,
+        };
+        use crate::model_profile::WireProtocol;
+        use crate::replay::{ReplayDisposition, SourceContextKey};
+        use desk_agent_protocol::data_lineage::DestinationIdentity;
+
+        let scope = desk_agent_protocol::AgentScope {
+            granted: Vec::new(),
+            expires_at: None,
+            policy_name: None,
+        };
+        let mut session =
+            PersistedAgentSession::new("root", "1", "", 1, scope, "2026-11-27T00:00:00Z");
+        let source = SourceContextKey::derive(
+            WireProtocol::OpenAiChatCompletions,
+            "same",
+            "model:1",
+            "test",
+        );
+        let policy = PinnedContextPolicy::checkpoint_summary(
+            source.clone(),
+            1,
+            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            0,
+        )
+        .unwrap()
+        .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES * 4)
+        .unwrap();
+        let dest = DestinationIdentity::Model {
+            connection_id: "same".into(),
+            connection_revision: 1,
+            model_id: "model:1".into(),
+            profile_revision: 1,
+        };
+        let issuing = crate::model_message_labels::model_bound_user_message(
+            "m-user".into(),
+            "x".repeat(17000),
+            dest,
+        )
+        .unwrap();
+        let issuing_env = issuing.data_envelope.clone().unwrap();
+        let w = wait(WaitTarget::Updates { task_ids: vec![] });
+        let mut call = ChatMessage::agent_tool_calls_with_replay(
+            "m-call",
+            "",
+            vec![crate::chat::ToolCallRef {
+                id: w.tool_call_id.clone(),
+                name: super::super::tools::WAIT_UPDATES.into(),
+                arguments_json: "{}".into(),
+            }],
+            ReplayDisposition::NotRequired {
+                source_context_key: source.clone(),
+            },
+        );
+        call.set_label(Some(issuing_env.clone()));
+        let receipt = pending_receipt(&w, super::super::tools::WAIT_UPDATES, &issuing_env).unwrap();
+        session.conversation = vec![issuing, call, receipt.clone()];
+        session.subagent_wait = Some(w);
+
+        let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(
+            &session.conversation,
+            &session.model_context_state,
+            &policy,
+            1,
+        )
+        .unwrap() else {
+            panic!("expected compression");
+        };
+        let raw = serde_json::json!({
+            "goals": [{"text": "Wait for child", "source_message_ids": ["m-user"]}],
+            "historical_constraints": [], "reported_observations": [],
+            "completed_actions": [], "unresolved_questions": [], "next_steps": [],
+            "important_identifiers": [], "omitted_evidence": []
+        })
+        .to_string();
+        let validated = parse_validated_context_summary(
+            &raw,
+            &plan,
+            CompressorProvenanceV1 {
+                source_context_key: source.as_str().to_string(),
+                connection_revision: 1,
+                model_profile_revision: 1,
+                prompt_version: CONTEXT_SUMMARY_PROMPT_VERSION.into(),
+                schema_version: CONTEXT_SUMMARY_SCHEMA_VERSION,
+                provider_call_key: "c".repeat(64),
+                created_at: "2026-11-27T00:00:01Z".into(),
+                created_turn_id: "turn-1".into(),
+            },
+        )
+        .unwrap();
+        let (state, _, _) = apply_validated_checkpoint(
+            &plan,
+            validated,
+            &session.conversation,
+            &session.model_context_state,
+            1,
+        )
+        .unwrap();
+        session.model_context_state = state;
+        assert!(session.is_checkpoint_covered(&receipt.message_id));
+
+        resolve(&mut session, WaitStatus::Ready).unwrap();
+        assert_eq!(session.conversation[2], receipt);
+        assert_eq!(session.conversation.len(), 4);
+        assert_eq!(session.conversation[3].role, ChatRole::SystemEvent);
+        assert!(session.conversation[3].text.contains("ready"));
+        assert!(session.conversation[3].data_envelope.is_some());
+        assert!(matches!(
+            plan_model_context(
+                &session.conversation,
+                &session.model_context_state,
+                &policy,
+                2
+            )
+            .unwrap(),
+            ContextBuildPlan::Ready(_)
+        ));
     }
 }

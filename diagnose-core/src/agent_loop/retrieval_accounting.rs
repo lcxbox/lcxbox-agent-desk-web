@@ -73,12 +73,32 @@ pub(super) async fn dispatch_legacy(
         })
         .await
     } else {
-        crate::conversation_history::load_history_page(
-            call,
-            &session.conversation,
-            deps.model.model_egress_policy()?.as_ref(),
-            current_unix_ms(deps.clock)?,
-        )
+        let covered_through = session
+            .model_context_state
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                entry.checkpoint.as_ref().map(|cp| {
+                    (
+                        entry.last_used_session_version,
+                        cp.v1().covered_through_message_id.as_str(),
+                    )
+                })
+            })
+            .max_by_key(|(version, _)| *version)
+            .map(|(_, id)| id);
+        match covered_through {
+            None => Err(invalid(
+                "This conversation has not been compacted; all messages are already in your context.",
+            )),
+            Some(covered_through) => crate::conversation_history::load_history_page_bounded(
+                call,
+                &session.conversation,
+                deps.model.model_egress_policy()?.as_ref(),
+                Some(covered_through),
+                current_unix_ms(deps.clock)?,
+            ),
+        }
         .and_then(|result| {
             session
                 .focus_epoch

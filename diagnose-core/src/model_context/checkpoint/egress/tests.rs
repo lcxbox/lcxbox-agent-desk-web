@@ -32,9 +32,11 @@ fn context_policy() -> PinnedContextPolicy {
             "test",
         ),
         1,
-        crate::MIN_MODEL_CONTEXT_BYTES * 4,
+        crate::MIN_MODEL_CONTEXT_BYTES * 8,
         1,
     )
+    .unwrap()
+    .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES * 4)
     .unwrap()
 }
 
@@ -89,7 +91,7 @@ fn time_alone_never_advances_history_floor_in_either_strategy() {
                 .is_none()
             );
             let ContextBuildPlan::Ready(ready) =
-                plan_model_context(&conversation, &state, &pinned, &protection, 7).unwrap()
+                plan_model_context(&conversation, &state, &pinned, 7).unwrap()
             else {
                 panic!("small history must fit");
             };
@@ -174,14 +176,9 @@ fn completed_tool_call_and_result_remain_paired_on_next_day_followup() {
     assert_eq!(repair.notice_kind, ContextNoticeKind::Refreshed);
     let repaired = repair.next_state.clone();
     assert!(repaired.entries[0].floor_group_head_message_id.is_none());
-    let ContextBuildPlan::Ready(restored) = plan_model_context(
-        &conversation,
-        &repaired,
-        &context_policy(),
-        &ContextProtectionSet::default(),
-        2,
-    )
-    .unwrap() else {
+    let ContextBuildPlan::Ready(restored) =
+        plan_model_context(&conversation, &repaired, &context_policy(), 2).unwrap()
+    else {
         panic!("restored history fits without compression");
     };
     assert_eq!(restored.view.messages, conversation);
@@ -220,14 +217,9 @@ fn completed_tool_call_and_result_remain_paired_on_next_day_followup() {
             .unwrap()
             .is_none()
         );
-        let ContextBuildPlan::Ready(ready) = plan_model_context(
-            &conversation,
-            &state,
-            &pinned,
-            &ContextProtectionSet::default(),
-            1,
-        )
-        .unwrap() else {
+        let ContextBuildPlan::Ready(ready) =
+            plan_model_context(&conversation, &state, &pinned, 1).unwrap()
+        else {
             panic!("short completed turn must fit");
         };
         assert!(!ready.view.floor_advanced);
@@ -276,15 +268,7 @@ fn checkpoint_survives_elapsed_time_without_reopening_covered_prefix() {
 }
 
 fn plan(conversation: &[ChatMessage], state: &ModelContextState) -> CompressionPlan {
-    match plan_model_context(
-        conversation,
-        state,
-        &context_policy(),
-        &ContextProtectionSet::default(),
-        7,
-    )
-    .unwrap()
-    {
+    match plan_model_context(conversation, state, &context_policy(), 7).unwrap() {
         ContextBuildPlan::NeedsCompression(plan) => *plan,
         other => panic!("expected compression, got {other:?}"),
     }
@@ -542,14 +526,9 @@ fn released_attachment_preserves_covered_history_after_reload_and_strict_egress(
         serde_json::from_slice(&encoded).unwrap();
     authorize_context_checkpoint(&policy(), &state, &context_policy().key(), &conversation)
         .unwrap();
-    let ContextBuildPlan::Ready(ready) = plan_model_context(
-        &conversation,
-        &state,
-        &context_policy(),
-        &Default::default(),
-        8,
-    )
-    .unwrap() else {
+    let ContextBuildPlan::Ready(ready) =
+        plan_model_context(&conversation, &state, &context_policy(), 8).unwrap()
+    else {
         panic!("released page invalidated the covered prefix");
     };
     assert!(
@@ -617,14 +596,7 @@ fn legacy_checkpoint_remains_readable_but_never_gains_strict_export_authority() 
     )
     .unwrap();
     assert!(matches!(
-        plan_model_context(
-            &conversation,
-            &state,
-            &context_policy(),
-            &ContextProtectionSet::default(),
-            8
-        )
-        .unwrap(),
+        plan_model_context(&conversation, &state, &context_policy(), 8).unwrap(),
         ContextBuildPlan::Ready(_)
     ));
     assert!(
@@ -681,7 +653,8 @@ fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
         .envelope
         .retention
         .expires_at_unix_ms;
-    conversation.push(user("next", 9000));
+    conversation.push(user("next-a", 9000));
+    conversation.push(user("next-b", 8000));
     let next_plan = plan(&conversation, &state);
     assert_eq!(next_plan.generation, 2);
     assert!(next_plan.input.prior_checkpoint.is_some());
@@ -723,12 +696,20 @@ fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
         previous_expiry
     );
     assert_eq!(
+        lineage.derivations[0]
+            .sources
+            .iter()
+            .map(|source| source.message_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["old", "recent"]
+    );
+    assert_eq!(
         lineage
             .sources
             .iter()
             .map(|source| source.message_id.as_str())
             .collect::<Vec<_>>(),
-        vec!["next", "old", "recent"]
+        vec!["next-a", "next-b"]
     );
     authorize_context_checkpoint(
         &policy(),
@@ -737,6 +718,19 @@ fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
         &conversation,
     )
     .unwrap();
+    // Revoking an earlier-generation source must still block egress even though
+    // `lineage.sources` only stores the latest generation's bindings.
+    let mut revoked = conversation.clone();
+    revoked[0]
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .allowed_destinations
+        .clear();
+    assert!(
+        authorize_context_checkpoint(&policy(), &next_state, &context_policy().key(), &revoked)
+            .is_err()
+    );
 }
 
 #[test]
@@ -770,9 +764,22 @@ fn exercise_revised_destination_generation() {
     };
     revised.export_authorization_id = "revised-send".into();
     conversation.push(
-        model_bound_user_message("next".into(), "x".repeat(9000), revised.destination.clone())
-            .unwrap()
-            .with_turn_id("turn-next"),
+        model_bound_user_message(
+            "next-a".into(),
+            "x".repeat(9000),
+            revised.destination.clone(),
+        )
+        .unwrap()
+        .with_turn_id("turn-next"),
+    );
+    conversation.push(
+        model_bound_user_message(
+            "next-b".into(),
+            "x".repeat(8000),
+            revised.destination.clone(),
+        )
+        .unwrap()
+        .with_turn_id("turn-next"),
     );
     let next_plan = plan(&conversation, &state);
     assert!(next_plan.input.prior_checkpoint.is_some());
@@ -861,7 +868,6 @@ fn compression_input_rebuilds_the_plan_with_its_own_planning_options() {
         &conversation,
         &ModelContextState::default(),
         &context_policy(),
-        &ContextProtectionSet::default(),
         7,
         options,
     )
@@ -937,14 +943,9 @@ fn prompt_permission_resume_keeps_fresh_history_without_a_notice() {
             .unwrap()
             .is_none()
         );
-        let ContextBuildPlan::Ready(ready) = plan_model_context(
-            &conversation,
-            &ModelContextState::default(),
-            &pinned,
-            &ContextProtectionSet::default(),
-            1,
-        )
-        .unwrap() else {
+        let ContextBuildPlan::Ready(ready) =
+            plan_model_context(&conversation, &ModelContextState::default(), &pinned, 1).unwrap()
+        else {
             panic!("fresh short history must fit");
         };
         assert!(!ready.view.floor_advanced);
@@ -980,14 +981,9 @@ fn unauthorized_history_is_preserved_and_blocks_egress_in_both_strategies() {
             .unwrap()
             .is_none()
         );
-        let ContextBuildPlan::Ready(ready) = plan_model_context(
-            &conversation,
-            &state,
-            &pinned,
-            &ContextProtectionSet::default(),
-            1,
-        )
-        .unwrap() else {
+        let ContextBuildPlan::Ready(ready) =
+            plan_model_context(&conversation, &state, &pinned, 1).unwrap()
+        else {
             panic!("short history must fit");
         };
         assert_eq!(ready.view.messages, conversation);

@@ -40,7 +40,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 51;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 52;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -680,7 +680,6 @@ pub struct PersistedAgentSession {
     /// revision. Descriptors and authority are deliberately not persisted here.
     #[serde(default)]
     pub capability_disclosure: crate::capability_disclosure::CapabilityDisclosureState,
-    #[serde(default)]
     pub model_context_state: ModelContextState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage_basis: Option<crate::context_usage::ContextUsageBasis>,
@@ -1058,7 +1057,10 @@ impl PersistedAgentSession {
         let checkpoints = self
             .ui_references
             .register_message_ids(self.model_context_state.checkpoint_message_ids())?;
-        Ok(files || history || checkpoints)
+        let boundaries = self
+            .ui_references
+            .register_message_ids(self.model_context_state.checkpoint_boundary_message_ids())?;
+        Ok(files || history || checkpoints || boundaries)
     }
 
     pub(crate) fn protected_references(&self) -> std::collections::BTreeSet<String> {
@@ -1068,6 +1070,18 @@ impl PersistedAgentSession {
         protected.extend(
             self.ui_references
                 .message_aliases(self.model_context_state.checkpoint_message_ids()),
+        );
+        protected.extend(
+            self.ui_references
+                .message_aliases(self.model_context_state.checkpoint_boundary_message_ids()),
+        );
+        protected.extend(
+            self.ui_references.message_aliases(
+                self.conversation
+                    .iter()
+                    .filter(|m| crate::permission_resume::is_anchor_candidate(m))
+                    .map(|m| m.message_id.as_str()),
+            ),
         );
         if let Some(data) = &self.agent_data {
             protected.extend(
@@ -1136,7 +1150,7 @@ impl PersistedAgentSession {
     pub fn decode_boxed_json(input: &str) -> Result<Box<Self>, SessionDecodeError> {
         let envelope: envelope_probe::EnvelopeProbe = serde_json::from_str(input)?;
         let version = envelope.version;
-        if version > u64::from(CONVERSATION_SCHEMA_VERSION) {
+        if version != u64::from(CONVERSATION_SCHEMA_VERSION) {
             return Err(SessionDecodeError::UnsupportedVersion(version));
         }
         let envelope_probe::EnvelopeProbe {
@@ -1148,7 +1162,7 @@ impl PersistedAgentSession {
         } = envelope;
         // Decode the typed session directly from JSON. Deserializing the owned
         // Value adds large nested visitor frames to approval/execution polls.
-        let mut session: Box<Self> = serde_json::from_str(input)?;
+        let session: Box<Self> = serde_json::from_str(input)?;
         if session.main_coordination.as_ref().is_some_and(|lease| {
             session.surface != AgentSessionSurface::AiAgent
                 || !session.agent_role.is_main()
@@ -1175,19 +1189,15 @@ impl PersistedAgentSession {
                 "invalid agent device membership snapshot".into(),
             ));
         }
-        if session.surface == AgentSessionSurface::AiAgent {
-            if version < u64::from(CONVERSATION_SCHEMA_VERSION) {
-                return Err(SessionDecodeError::UnsupportedVersion(version));
-            }
-            if !has_disclosure
+        if session.surface == AgentSessionSurface::AiAgent
+            && (!has_disclosure
                 || !has_focus_epoch
                 || !has_visual_evidence
-                || !has_visual_verification
-            {
-                return Err(SessionDecodeError::InvalidExecutionState(
-                    "current AI Agent snapshot is missing required execution fields".into(),
-                ));
-            }
+                || !has_visual_verification)
+        {
+            return Err(SessionDecodeError::InvalidExecutionState(
+                "current AI Agent snapshot is missing required execution fields".into(),
+            ));
         }
         if let Some(binding) = &session.scheduled_request {
             binding
@@ -1524,24 +1534,9 @@ impl PersistedAgentSession {
                 }
             }
         }
-        if version == 0 {
-            session.conversation_schema_version = CONVERSATION_SCHEMA_VERSION;
-            session.model_context_state = ModelContextState::default();
-            session.context_usage_basis = None;
-            session.context_notices.clear();
-            for message in &mut session.conversation {
-                if message.role == crate::chat::ChatRole::Assistant
-                    && !message.tool_calls.is_empty()
-                    && message.replay_disposition.is_none()
-                {
-                    message.replay_disposition = Some(ReplayDisposition::legacy_unknown());
-                }
-            }
-            return Ok(session);
-        }
         session
             .model_context_state
-            .upgrade_from_v1()
+            .validate()
             .map_err(|error| SessionDecodeError::InvalidModelContext(error.to_string()))?;
         for message in &session.conversation {
             if message.role == crate::chat::ChatRole::Assistant
@@ -2990,6 +2985,54 @@ impl PersistedAgentSession {
         })
     }
 
+    /// Whether `message_id` falls within the covered range of any retained
+    /// checkpoint across all policy entries. Covered messages are bound into
+    /// `covered_projection_sha256` and must never be rewritten in place.
+    pub fn is_checkpoint_covered(&self, message_id: &str) -> bool {
+        let Some(target_pos) = self
+            .conversation
+            .iter()
+            .position(|message| message.message_id == message_id)
+        else {
+            return false;
+        };
+        self.model_context_state.entries.iter().any(|entry| {
+            let Some(checkpoint) = entry.checkpoint.as_ref() else {
+                return false;
+            };
+            let v1 = checkpoint.v1();
+            let Some(from_pos) = self
+                .conversation
+                .iter()
+                .position(|message| message.message_id == v1.covered_from_message_id)
+            else {
+                return false;
+            };
+            let Some(through_pos) = self
+                .conversation
+                .iter()
+                .position(|message| message.message_id == v1.covered_through_message_id)
+            else {
+                return false;
+            };
+            target_pos >= from_pos && target_pos <= through_pos
+        })
+    }
+
+    fn unique_message_id(&self, base: &str) -> String {
+        if self.conversation.iter().all(|m| m.message_id != base) {
+            return base.to_string();
+        }
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base}:{suffix}");
+            if self.conversation.iter().all(|m| m.message_id != candidate) {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    }
+
     fn manually_dispose_unknown_single(
         &mut self,
         work_id: i64,
@@ -3033,18 +3076,37 @@ impl PersistedAgentSession {
         // Derive a new identity/digest while preserving the original authority
         // and lineage. Never leave the old envelope attached to changed bytes.
         let call_id = message.tool_call_id.clone().unwrap();
-        if crate::model_message_labels::rewrite_result(
-            &mut self.conversation,
-            index,
-            &call_id,
-            &crate::model_content::ModelContent::constant(MANUALLY_DISPOSED_OUTCOME_UNKNOWN),
-            crate::model_message_labels::ServerResultSource::ManualOutcomeDisposition,
-        )
-        .is_err()
-        {
-            return false;
+        if self.is_checkpoint_covered(&placeholder_id) {
+            let Ok(labelled) = crate::model_message_labels::rewritten_result(
+                &self.conversation,
+                index,
+                &call_id,
+                &crate::model_content::ModelContent::constant(MANUALLY_DISPOSED_OUTCOME_UNKNOWN),
+                crate::model_message_labels::ServerResultSource::ManualOutcomeDisposition,
+            ) else {
+                return false;
+            };
+            let event_id =
+                self.unique_message_id(&format!("manual-dispose:{}", action.execution_id));
+            let mut event =
+                crate::chat::ChatMessage::system_event(event_id, MANUALLY_DISPOSED_OUTCOME_UNKNOWN);
+            event.background_task_id = Some(action.action_request_id.clone());
+            event.set_label(labelled.data_envelope);
+            self.conversation.push(event);
+        } else {
+            if crate::model_message_labels::rewrite_result(
+                &mut self.conversation,
+                index,
+                &call_id,
+                &crate::model_content::ModelContent::constant(MANUALLY_DISPOSED_OUTCOME_UNKNOWN),
+                crate::model_message_labels::ServerResultSource::ManualOutcomeDisposition,
+            )
+            .is_err()
+            {
+                return false;
+            }
+            self.conversation[index].set_image(None);
         }
-        self.conversation[index].set_image(None);
         let now = now.into();
         self.manual_outcome_disposition = Some(ManualOutcomeDisposition {
             action,
@@ -3059,11 +3121,24 @@ impl PersistedAgentSession {
     /// The index of the result of `action`'s call `call_id`: the start
     /// receipt or placeholder its later results land on.
     pub fn action_anchor(&self, action: &ActionIdentity, call_id: &str) -> Option<usize> {
-        let mut matches = self
-            .conversation
-            .iter()
-            .enumerate()
-            .filter(|(_, message)| message.tool_call_id.as_deref() == Some(call_id));
+        if !self.execution_state.contains(action) {
+            return None;
+        }
+        let expected_placeholder = match self.execution_state.execution(&action.execution_id) {
+            Some(ExecutionState::OutcomeUnknown {
+                placeholder_message_id,
+                ..
+            }) => Some(placeholder_message_id),
+            _ => None,
+        };
+        let mut matches = self.conversation.iter().enumerate().filter(|(_, message)| {
+            if let Some(placeholder_id) = expected_placeholder.as_deref() {
+                message.message_id == placeholder_id
+                    && message.tool_call_id.as_deref() == Some(call_id)
+            } else {
+                message.tool_call_id.as_deref() == Some(call_id)
+            }
+        });
         let (index, message) = matches.next()?;
         if matches.next().is_some()
             || !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
@@ -3071,9 +3146,6 @@ impl PersistedAgentSession {
                 .background_task_id
                 .as_ref()
                 .is_some_and(|id| id != &action.action_request_id)
-            || !self.execution_state.contains(action)
-            || matches!(self.execution_state.execution(&action.execution_id), Some(ExecutionState::OutcomeUnknown { placeholder_message_id, .. })
-                if *placeholder_message_id != message.message_id)
         {
             return None;
         }
@@ -3126,20 +3198,43 @@ impl PersistedAgentSession {
         let Some(index) = self.action_anchor(&action, tool_call_id) else {
             return false;
         };
-        if crate::model_message_labels::rewrite_result(
-            &mut self.conversation,
-            index,
-            tool_call_id,
-            &crate::model_content::ModelContent::constant(RECOVER_OUTCOME_UNKNOWN),
-            crate::model_message_labels::ServerResultSource::ExecutionOutcomeUnknown,
-        )
-        .is_err()
-        {
-            let msg = &mut self.conversation[index];
-            msg.replace_content(RECOVER_OUTCOME_UNKNOWN.to_string(), None);
-        }
+        let anchor_id = self.conversation[index].message_id.clone();
+        let placeholder_id = if self.is_checkpoint_covered(&anchor_id) {
+            let event_id = self.unique_message_id(&format!("outcome-unknown:{execution_id}"));
+            let label = crate::model_message_labels::rewritten_result(
+                &self.conversation,
+                index,
+                tool_call_id,
+                &crate::model_content::ModelContent::constant(RECOVER_OUTCOME_UNKNOWN),
+                crate::model_message_labels::ServerResultSource::ExecutionOutcomeUnknown,
+            )
+            .ok()
+            .and_then(|labelled| labelled.data_envelope);
+            let mut event = crate::chat::ChatMessage::untrusted_output(
+                &event_id,
+                tool_call_id,
+                &action.action_request_id,
+                RECOVER_OUTCOME_UNKNOWN,
+            );
+            event.set_label(label);
+            self.conversation.push(event);
+            event_id
+        } else {
+            if crate::model_message_labels::rewrite_result(
+                &mut self.conversation,
+                index,
+                tool_call_id,
+                &crate::model_content::ModelContent::constant(RECOVER_OUTCOME_UNKNOWN),
+                crate::model_message_labels::ServerResultSource::ExecutionOutcomeUnknown,
+            )
+            .is_err()
+            {
+                let msg = &mut self.conversation[index];
+                msg.replace_content(RECOVER_OUTCOME_UNKNOWN.to_string(), None);
+            }
+            anchor_id
+        };
         self.ui_references.unknown_file_outcome(tool_call_id);
-        let placeholder_id = self.conversation[index].message_id.clone();
         let now = now.into();
         self.execution_state = ExecutionState::OutcomeUnknown {
             action,
@@ -3314,11 +3409,26 @@ impl PersistedAgentSession {
             {
                 return false;
             }
-            msg.replace_content(result_text, result_envelope);
-            msg.message_id = event_id.to_string();
-            msg.background_task_id = Some(background_task_id.to_string());
-            msg.pending_delivery_format = Some(result_format);
-            msg.set_image(None);
+            let anchor_index = *index;
+            let anchor_id = self.conversation[anchor_index].message_id.clone();
+            if self.is_checkpoint_covered(&anchor_id) {
+                let mut message = crate::chat::ChatMessage::untrusted_output(
+                    event_id,
+                    tool_call_id,
+                    background_task_id,
+                    result_text,
+                );
+                message.set_label(result_envelope);
+                message.pending_delivery_format = Some(result_format);
+                self.conversation.push(message);
+            } else {
+                let msg = &mut self.conversation[anchor_index];
+                msg.replace_content(result_text, result_envelope);
+                msg.message_id = event_id.to_string();
+                msg.background_task_id = Some(background_task_id.to_string());
+                msg.pending_delivery_format = Some(result_format);
+                msg.set_image(None);
+            }
             self.execution_state = ExecutionState::None;
             self.updated_at = now;
             return true;
@@ -6135,45 +6245,60 @@ mod tests {
     }
 
     #[test]
-    fn decoder_upgrades_v0_tool_calls_and_rejects_unknown_versions() {
-        use crate::chat::ToolCallRef;
-        let mut legacy = session();
-        legacy
-            .conversation
-            .push(crate::chat::ChatMessage::agent_tool_calls(
-                "a1",
-                "",
-                vec![ToolCallRef {
-                    id: "c1".into(),
-                    name: "read".into(),
-                    arguments_json: "{}".into(),
-                }],
-            ));
-        let mut value = serde_json::to_value(legacy).unwrap();
-        value
+    fn decoder_rejects_missing_or_mismatched_schema_versions_and_missing_model_context_state() {
+        let mut non_ai = session();
+        non_ai.surface = AgentSessionSurface::TerminalAiAgent;
+        let base = serde_json::to_value(&non_ai).unwrap();
+
+        // Missing outer version is rejected even on non-AiAgent surfaces.
+        let mut missing_ver = base.clone();
+        missing_ver
             .as_object_mut()
             .unwrap()
             .remove("conversation_schema_version");
-        value["conversation"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("replay_disposition");
-        let upgraded = PersistedAgentSession::decode_json(&value.to_string()).unwrap();
-        assert_eq!(
-            upgraded.conversation_schema_version,
-            CONVERSATION_SCHEMA_VERSION
-        );
         assert!(matches!(
-            upgraded.conversation[0].replay_disposition,
-            Some(ReplayDisposition::Unavailable { .. })
+            PersistedAgentSession::decode_boxed_json(&missing_ver.to_string()),
+            Err(SessionDecodeError::UnsupportedVersion(0))
         ));
 
-        value["conversation_schema_version"] = serde_json::json!(99);
+        // Old outer + current inner is rejected on non-AiAgent surface.
+        let mut old_outer = base.clone();
+        old_outer["conversation_schema_version"] =
+            serde_json::json!(CONVERSATION_SCHEMA_VERSION - 1);
         assert!(matches!(
-            PersistedAgentSession::decode_json(&value.to_string()),
+            PersistedAgentSession::decode_boxed_json(&old_outer.to_string()),
+            Err(SessionDecodeError::UnsupportedVersion(v))
+                if v == u64::from(CONVERSATION_SCHEMA_VERSION - 1)
+        ));
+
+        // Future outer version is rejected.
+        let mut future_outer = base.clone();
+        future_outer["conversation_schema_version"] = serde_json::json!(99);
+        assert!(matches!(
+            PersistedAgentSession::decode_boxed_json(&future_outer.to_string()),
             Err(SessionDecodeError::UnsupportedVersion(99))
         ));
 
+        // Current outer + old inner model_context_state version is rejected.
+        let mut old_inner = base.clone();
+        old_inner["model_context_state"]["schema_version"] = serde_json::json!(2);
+        assert!(matches!(
+            PersistedAgentSession::decode_boxed_json(&old_inner.to_string()),
+            Err(SessionDecodeError::InvalidModelContext(_))
+        ));
+
+        // Current outer missing model_context_state is rejected (no serde(default)).
+        let mut missing_mcs = base;
+        missing_mcs
+            .as_object_mut()
+            .unwrap()
+            .remove("model_context_state");
+        assert!(matches!(
+            PersistedAgentSession::decode_boxed_json(&missing_mcs.to_string()),
+            Err(SessionDecodeError::Json(_))
+        ));
+
+        // Invalid persisted context summary role is rejected.
         let mut invalid = session();
         invalid
             .conversation
@@ -6182,7 +6307,7 @@ mod tests {
                 "must remain synthetic",
             ));
         assert!(matches!(
-            PersistedAgentSession::decode_json(&serde_json::to_string(&invalid).unwrap()),
+            PersistedAgentSession::decode_boxed_json(&serde_json::to_string(&invalid).unwrap()),
             Err(SessionDecodeError::PersistedContextSummary(id)) if id == "cp"
         ));
     }
@@ -6882,6 +7007,215 @@ mod tests {
                 .all(|request| request.state == PermissionRequestState::NeedsRevalidation)
         );
         assert_eq!(result_texts(&state).len(), 3);
+    }
+
+    #[test]
+    fn checkpoint_covered_write_paths_append_instead_of_rewriting_covered_messages() {
+        use crate::model_context::{
+            CONTEXT_SUMMARY_PROMPT_VERSION, CONTEXT_SUMMARY_SCHEMA_VERSION, CompressorProvenanceV1,
+            ContextBuildPlan, ContextManagementStrategy, ModelContextEntry, PinnedContextPolicy,
+            apply_validated_checkpoint, parse_validated_context_summary, plan_model_context,
+        };
+        use crate::model_profile::WireProtocol;
+        use crate::replay::{ReplayDisposition, SourceContextKey};
+
+        let source = SourceContextKey::derive(
+            WireProtocol::OpenAiChatCompletions,
+            "same",
+            "model:1",
+            "test",
+        );
+        let policy = PinnedContextPolicy::checkpoint_summary(
+            source.clone(),
+            1,
+            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            0,
+        )
+        .unwrap()
+        .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES * 4)
+        .unwrap();
+        let scope = desk_agent_protocol::AgentScope {
+            granted: Vec::new(),
+            expires_at: None,
+            policy_name: None,
+        };
+        let mut session = PersistedAgentSession::new(
+            "conv-a3",
+            "actor-1",
+            "dev-1",
+            1,
+            scope,
+            "2026-12-09T00:00:00Z",
+        );
+        let action = ActionIdentity::new(1, "req-1", "exec-1", WorkKind::AgentExec);
+        let assistant = ChatMessage::agent_tool_calls_with_replay(
+            "m-call",
+            "",
+            vec![crate::chat::ToolCallRef {
+                id: "call-1".into(),
+                name: "exec_command".into(),
+                arguments_json: "{}".into(),
+            }],
+            ReplayDisposition::NotRequired {
+                source_context_key: source.clone(),
+            },
+        );
+        let mut tool = ChatMessage::tool_result("m-tool", "call-1", "running in background");
+        tool.background_task_id = Some("req-1".into());
+        session.conversation = vec![
+            ChatMessage::text("m-user", ChatRole::User, "x".repeat(17000)),
+            assistant,
+            tool.clone(),
+        ];
+        session.execution_state = ExecutionState::Executing {
+            action: action.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+        };
+
+        let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(
+            &session.conversation,
+            &session.model_context_state,
+            &policy,
+            1,
+        )
+        .unwrap() else {
+            panic!("expected compression plan");
+        };
+        let raw = serde_json::json!({
+            "goals": [{"text": "Run background check", "source_message_ids": ["m-user"]}],
+            "historical_constraints": [], "reported_observations": [],
+            "completed_actions": [], "unresolved_questions": [], "next_steps": [],
+            "important_identifiers": [], "omitted_evidence": []
+        })
+        .to_string();
+        let validated = parse_validated_context_summary(
+            &raw,
+            &plan,
+            CompressorProvenanceV1 {
+                source_context_key: source.as_str().to_string(),
+                connection_revision: 1,
+                model_profile_revision: 1,
+                prompt_version: CONTEXT_SUMMARY_PROMPT_VERSION.into(),
+                schema_version: CONTEXT_SUMMARY_SCHEMA_VERSION,
+                provider_call_key: "c".repeat(64),
+                created_at: "2026-12-09T00:00:02Z".into(),
+                created_turn_id: "turn-1".into(),
+            },
+        )
+        .unwrap();
+        let (state, _, _) = apply_validated_checkpoint(
+            &plan,
+            validated,
+            &session.conversation,
+            &session.model_context_state,
+            1,
+        )
+        .unwrap();
+        // Add a second unrelated entry ahead of the checkpoint entry so we verify
+        // `is_checkpoint_covered` inspects ALL retained entries.
+        let other_policy = PinnedContextPolicy::checkpoint_summary(
+            SourceContextKey::derive(
+                WireProtocol::OpenAiChatCompletions,
+                "other",
+                "model:2",
+                "test",
+            ),
+            1,
+            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            0,
+        )
+        .unwrap();
+        let mut multi_state = state.clone();
+        multi_state.entries.insert(
+            0,
+            ModelContextEntry {
+                policy_key: other_policy.key(),
+                strategy: ContextManagementStrategy::CheckpointSummary,
+                floor_group_head_message_id: None,
+                floor_after_group_head_message_id: None,
+                checkpoint: None,
+                last_used_session_version: 0,
+            },
+        );
+        session.model_context_state = multi_state;
+        assert!(session.is_checkpoint_covered("m-tool"));
+        assert!(!session.is_checkpoint_covered("nonexistent"));
+
+        // 1. mark_execution_unknown appends an UntrustedOutput instead of mutating covered m-tool.
+        let mut s_unknown = session.clone();
+        assert!(s_unknown.mark_execution_unknown("exec-1", "call-1", "2026-12-09T00:00:03Z"));
+        assert_eq!(s_unknown.conversation[2], tool);
+        assert_eq!(s_unknown.conversation.len(), 4);
+        assert_eq!(s_unknown.conversation[3].role, ChatRole::UntrustedOutput);
+        assert!(matches!(
+            &s_unknown.execution_state,
+            ExecutionState::OutcomeUnknown { placeholder_message_id, .. }
+                if placeholder_message_id == &s_unknown.conversation[3].message_id
+        ));
+        assert!(matches!(
+            plan_model_context(
+                &s_unknown.conversation,
+                &s_unknown.model_context_state,
+                &policy,
+                2
+            )
+            .unwrap(),
+            ContextBuildPlan::Ready(_)
+        ));
+
+        // 2. apply_completion_with_envelope on OutcomeUnknown with covered placeholder appends instead of rewriting.
+        let mut s_complete = session.clone();
+        s_complete.execution_state = ExecutionState::OutcomeUnknown {
+            action: action.clone(),
+            placeholder_message_id: "m-tool".into(),
+            since: "2026-12-09T00:00:03Z".into(),
+        };
+        assert!(s_complete.apply_completion(
+            "evt-done",
+            "exec-1",
+            "call-1",
+            "req-1",
+            "real output",
+            "2026-12-09T00:00:04Z",
+        ));
+        assert_eq!(s_complete.conversation[2], tool);
+        assert_eq!(s_complete.conversation.len(), 4);
+        assert_eq!(s_complete.conversation[3].message_id, "evt-done");
+        assert_eq!(s_complete.conversation[3].role, ChatRole::UntrustedOutput);
+        assert_eq!(s_complete.execution_state, ExecutionState::None);
+        assert!(matches!(
+            plan_model_context(
+                &s_complete.conversation,
+                &s_complete.model_context_state,
+                &policy,
+                2
+            )
+            .unwrap(),
+            ContextBuildPlan::Ready(_)
+        ));
+
+        // 3. manually_dispose_unknown on OutcomeUnknown with covered placeholder appends SystemEvent instead of rewriting.
+        let mut s_dispose = session.clone();
+        s_dispose.execution_state = ExecutionState::OutcomeUnknown {
+            action: action.clone(),
+            placeholder_message_id: "m-tool".into(),
+            since: "2026-12-09T00:00:03Z".into(),
+        };
+        assert!(s_dispose.manually_dispose_unknown(1, "exec-1", "2026-12-09T00:00:05Z"));
+        assert_eq!(s_dispose.conversation[2], tool);
+        assert_eq!(s_dispose.conversation.len(), 4);
+        assert_eq!(s_dispose.conversation[3].role, ChatRole::SystemEvent);
+        assert_eq!(s_dispose.execution_state, ExecutionState::None);
+        assert!(matches!(
+            plan_model_context(
+                &s_dispose.conversation,
+                &s_dispose.model_context_state,
+                &policy,
+                2
+            )
+            .unwrap(),
+            ContextBuildPlan::Ready(_)
+        ));
     }
 }
 

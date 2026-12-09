@@ -391,6 +391,57 @@ pub fn release_consumed_from(
     Ok(count)
 }
 
+/// Settles every unreleased attachment read receipt within the covered range
+/// `[covered_from, covered_through]` when a checkpoint commits, so later
+/// attachment eviction cannot strand the session. Because [`canonical_source`]
+/// already normalizes both released and unreleased receipts to the same
+/// canonical stub, `covered_projection_sha256` remains unchanged.
+pub(crate) fn settle_covered(
+    messages: &mut [ChatMessage],
+    covered_from: &str,
+    covered_through: &str,
+) -> Result<usize, AgentError> {
+    let Some(from) = messages.iter().position(|m| m.message_id == covered_from) else {
+        return Ok(0);
+    };
+    let Some(through) = messages
+        .iter()
+        .position(|m| m.message_id == covered_through)
+    else {
+        return Ok(0);
+    };
+    if through < from {
+        return Ok(0);
+    }
+    let mut replacements = Vec::new();
+    for index in from..=through {
+        let message = &messages[index];
+        let Some(receipt) = message.attachment_read.as_ref().filter(|r| !r.released) else {
+            continue;
+        };
+        let mut replacement = crate::model_message_labels::rewritten_result(
+            messages,
+            index,
+            message
+                .tool_call_id
+                .as_deref()
+                .unwrap_or(&message.message_id),
+            &crate::model_content::ModelContent::server_text(receipt_content(receipt)),
+            crate::model_message_labels::ServerResultSource::AttachmentReadReceipt,
+        )?;
+        let record = replacement.attachment_read.as_mut().unwrap();
+        record.consumed = true;
+        record.released = true;
+        replacement.prepared_context_cost.0 = None;
+        replacements.push((index, replacement));
+    }
+    let count = replacements.len();
+    for (index, message) in replacements {
+        messages[index] = message;
+    }
+    Ok(count)
+}
+
 pub fn release_session_reads(
     session: &mut crate::session::PersistedAgentSession,
     protection: &crate::model_context::ContextProtectionSet,

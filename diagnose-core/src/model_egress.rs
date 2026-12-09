@@ -228,7 +228,10 @@ impl ModelEgressPolicy {
         &self,
         request: ModelRequest,
     ) -> Result<AuthorizedModelRequest, ModelEgressError> {
-        let history_exports = self.history_export_ids(&request.messages);
+        let history_exports = match request.authorization_history.as_deref() {
+            Some(history) => self.history_export_ids(history),
+            None => self.history_export_ids(&request.messages),
+        };
         self.authorize_request_with_exports(request, &history_exports)
     }
 
@@ -2441,5 +2444,54 @@ mod tests {
                 Err(SinkAuthorizationError::DestinationNotAllowed)
             ));
         }
+    }
+
+    #[test]
+    fn authorization_history_authorizes_post_checkpoint_untrusted_output_against_covered_call() {
+        let mut assistant = ChatMessage::agent_tool_calls(
+            "covered-call",
+            "",
+            vec![crate::chat::ToolCallRef {
+                id: "call-bg".into(),
+                name: "exec_command".into(),
+                arguments_json: "{}".into(),
+            }],
+        );
+        assistant.data_envelope = Some(envelope(
+            "call-env",
+            "model-response",
+            crate::model_egress::message_content_bytes(&assistant)
+                .unwrap()
+                .as_slice(),
+            Sensitivity::UserContent,
+            vec![destination()],
+        ));
+        let mut output = ChatMessage::untrusted_output(
+            "late-completion",
+            "call-bg",
+            "task-1",
+            "background result",
+        );
+        output.data_envelope = Some(envelope(
+            "bg-receipt",
+            "exec_command",
+            output.text.as_bytes(),
+            Sensitivity::Sensitive,
+            vec![],
+        ));
+        let compacted_req = ModelRequest::text_only(vec![output.clone()], ResponseFormatSpec::None);
+        assert!(
+            policy(&[])
+                .authorize_request(compacted_req.clone())
+                .is_err()
+        );
+
+        let mut with_history = compacted_req;
+        with_history.authorization_history = Some(std::sync::Arc::from(
+            vec![assistant, output].into_boxed_slice(),
+        ));
+        let authorized = policy(&[]).authorize_request(with_history).unwrap();
+        assert_eq!(authorized.request.messages.len(), 1);
+        assert_eq!(authorized.request.messages[0].message_id, "late-completion");
     }
 }

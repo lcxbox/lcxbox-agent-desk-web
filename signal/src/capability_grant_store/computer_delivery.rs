@@ -41,7 +41,30 @@ fn refresh_control_label(session: &mut PersistedAgentSession, call: &str) -> Res
     if indexes.len() != 1 {
         return Err(invalid());
     }
-    let message = &mut session.conversation[indexes[0]];
+    let tool_index = indexes[0];
+    let target_index =
+        if session.is_checkpoint_covered(&session.conversation[tool_index].message_id) {
+            // Never rewrite a checkpoint-covered Tool message in place; refresh the
+            // appended OutcomeUnknown event instead when one was written for `call`.
+            let appended: Vec<_> = session
+                .conversation
+                .iter()
+                .enumerate()
+                .filter(|(_, message)| {
+                    message.role == ChatRole::UntrustedOutput
+                        && message.tool_call_id.as_deref() == Some(call)
+                        && !session.is_checkpoint_covered(&message.message_id)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            let Some(&index) = appended.last() else {
+                return Ok(());
+            };
+            index
+        } else {
+            tool_index
+        };
+    let message = &mut session.conversation[target_index];
     // Only a recovery placeholder is server text; anything else stays
     // unverified, so a real output left here never registers as a control.
     use desk_diagnose_core::{
@@ -717,5 +740,146 @@ mod tests {
         session.conversation[1].text = "device output".into();
         refresh_control_label(&mut session, "call").unwrap();
         assert!(label(&session).starts_with("unverified-result-"));
+    }
+
+    #[test]
+    fn refresh_control_label_skips_covered_tool_message_and_refreshes_appended_unknown() {
+        use desk_diagnose_core::model_context::{
+            CONTEXT_SUMMARY_PROMPT_VERSION, CONTEXT_SUMMARY_SCHEMA_VERSION, CompressorProvenanceV1,
+            ContextBuildPlan, PinnedContextPolicy, apply_validated_checkpoint,
+            parse_validated_context_summary, plan_model_context,
+        };
+        use desk_diagnose_core::model_profile::WireProtocol;
+        use desk_diagnose_core::replay::{ReplayDisposition, SourceContextKey};
+
+        let source = SourceContextKey::derive(
+            WireProtocol::OpenAiChatCompletions,
+            "gateway",
+            "model",
+            "test",
+        );
+        let policy = PinnedContextPolicy::checkpoint_summary(
+            source.clone(),
+            1,
+            desk_diagnose_core::MIN_MODEL_CONTEXT_BYTES * 8,
+            0,
+        )
+        .unwrap()
+        .with_request_overhead_bytes(desk_diagnose_core::MIN_MODEL_CONTEXT_BYTES * 4)
+        .unwrap();
+        let mut session = PersistedAgentSession::new(
+            "conv-cd",
+            "actor",
+            "device",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: Vec::new(),
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-11-14T00:00:00Z",
+        );
+        let dest = desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+            connection_id: "gateway".into(),
+            connection_revision: 1,
+            model_id: "model".into(),
+            profile_revision: 1,
+        };
+        let owner = desk_diagnose_core::model_message_labels::model_bound_user_message(
+            "owner".into(),
+            "x".repeat(17000),
+            dest,
+        )
+        .unwrap();
+        let mut call = desk_diagnose_core::chat::ChatMessage::agent_tool_calls_with_replay(
+            "assistant",
+            "",
+            vec![desk_diagnose_core::chat::ToolCallRef {
+                id: "call".into(),
+                name: "exec_command".into(),
+                arguments_json: "{}".into(),
+            }],
+            ReplayDisposition::NotRequired {
+                source_context_key: source.clone(),
+            },
+        );
+        call.data_envelope = owner.data_envelope.clone();
+        let mut tool =
+            desk_diagnose_core::chat::ChatMessage::tool_result("tool-1", "call", "running");
+        tool.background_task_id = Some("req-1".into());
+        session.conversation = vec![owner, call, tool.clone()];
+        session.execution_state = ExecutionState::Executing {
+            action: desk_diagnose_core::session::ActionIdentity::new(
+                1,
+                "req-1",
+                "exec-1",
+                WorkKind::ComputerAction,
+            ),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
+        };
+        let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(
+            &session.conversation,
+            &session.model_context_state,
+            &policy,
+            1,
+        )
+        .unwrap() else {
+            panic!("expected compression");
+        };
+        let raw = serde_json::json!({
+            "goals": [{"text": "Run action", "source_message_ids": ["owner"]}],
+            "historical_constraints": [], "reported_observations": [],
+            "completed_actions": [], "unresolved_questions": [], "next_steps": [],
+            "important_identifiers": [], "omitted_evidence": []
+        })
+        .to_string();
+        let validated = parse_validated_context_summary(
+            &raw,
+            &plan,
+            CompressorProvenanceV1 {
+                source_context_key: source.as_str().to_string(),
+                connection_revision: 1,
+                model_profile_revision: 1,
+                prompt_version: CONTEXT_SUMMARY_PROMPT_VERSION.into(),
+                schema_version: CONTEXT_SUMMARY_SCHEMA_VERSION,
+                provider_call_key: "c".repeat(64),
+                created_at: "2026-11-14T00:00:02Z".into(),
+                created_turn_id: "turn-1".into(),
+            },
+        )
+        .unwrap();
+        let (state, _, _) = apply_validated_checkpoint(
+            &plan,
+            validated,
+            &session.conversation,
+            &session.model_context_state,
+            1,
+        )
+        .unwrap();
+        session.model_context_state = state;
+
+        assert!(session.mark_execution_unknown("exec-1", "call", "2026-11-14T00:00:03Z"));
+        refresh_control_label(&mut session, "call").unwrap();
+        assert_eq!(session.conversation[2], tool);
+        assert_eq!(session.conversation.len(), 4);
+        assert_eq!(session.conversation[3].role, ChatRole::UntrustedOutput);
+        assert!(
+            session.conversation[3]
+                .data_envelope
+                .as_ref()
+                .unwrap()
+                .envelope_id
+                .starts_with("composed-result-")
+        );
+        assert!(matches!(
+            plan_model_context(
+                &session.conversation,
+                &session.model_context_state,
+                &policy,
+                2
+            )
+            .unwrap(),
+            ContextBuildPlan::Ready(_)
+        ));
     }
 }

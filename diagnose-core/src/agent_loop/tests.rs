@@ -1623,6 +1623,18 @@ async fn conversation_history_is_explicit_bounded_and_charged_to_current_focus()
         model_id: "model".into(),
         profile_revision: 1,
     };
+    let source =
+        SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test");
+    let max_context_bytes = crate::MIN_MODEL_CONTEXT_BYTES * 8;
+    let seed_policy = crate::model_context::PinnedContextPolicy::checkpoint_summary(
+        source.clone(),
+        1,
+        max_context_bytes,
+        1,
+    )
+    .unwrap()
+    .with_request_overhead_bytes(max_context_bytes - 2048)
+    .unwrap();
     let mut seeded = PersistedAgentSession::new(
         "conv",
         "actor",
@@ -1635,12 +1647,16 @@ async fn conversation_history_is_explicit_bounded_and_charged_to_current_focus()
     seeded.latest_input_seq = 1;
     seeded.focus_epoch.input_revision = 1;
     for (id, role, text) in [
-        ("u-old", ChatRole::User, "older question"),
-        ("a-old", ChatRole::Assistant, "older answer"),
+        (
+            "u-old",
+            ChatRole::User,
+            format!("older question {}", "x".repeat(2200)),
+        ),
+        ("a-old", ChatRole::Assistant, "older answer".into()),
     ] {
         let mut message = crate::model_message_labels::model_bound_user_message(
             id.into(),
-            text.into(),
+            text,
             destination.clone(),
         )
         .unwrap();
@@ -1661,24 +1677,67 @@ async fn conversation_history_is_explicit_bounded_and_charged_to_current_focus()
         .retention
         .expires_at_unix_ms = Some(1);
     seeded.conversation.push(expired);
+    // Seed a real checkpoint covering `u-old..=expired-old` so the active view
+    // adopts a checkpoint and exposes `load_conversation_history`.
+    let crate::model_context::ContextBuildPlan::NeedsCompression(plan) =
+        crate::model_context::plan_model_context(
+            &seeded.conversation,
+            &seeded.model_context_state,
+            &seed_policy,
+            seeded.version,
+        )
+        .unwrap()
+    else {
+        panic!("expected seed compression plan");
+    };
+    let validated = crate::model_context::parse_validated_context_summary(
+        r#"{"goals":[{"text":"Earlier goal","source_message_ids":["u-old"]}],"historical_constraints":[],"reported_observations":[],"completed_actions":[],"unresolved_questions":[],"next_steps":[],"important_identifiers":[],"omitted_evidence":[]}"#,
+        &plan,
+        crate::model_context::CompressorProvenanceV1 {
+            source_context_key: source.as_str().to_string(),
+            connection_revision: 1,
+            model_profile_revision: 1,
+            prompt_version: crate::model_context::CONTEXT_SUMMARY_PROMPT_VERSION.into(),
+            schema_version: crate::model_context::CONTEXT_SUMMARY_SCHEMA_VERSION,
+            provider_call_key: "c".repeat(64),
+            created_at: "2026-09-03T00:00:00Z".into(),
+            created_turn_id: "seed-turn".into(),
+        },
+    )
+    .unwrap();
+    let (mut state, _, _) = crate::model_context::apply_validated_checkpoint(
+        &plan,
+        validated,
+        &seeded.conversation,
+        &seeded.model_context_state,
+        seeded.version,
+    )
+    .unwrap();
+    // Re-key the seed checkpoint to the runtime policy key (`request_overhead_bytes`
+    // is excluded from `ContextPolicyKey`, so `seed_policy.key()` already matches).
+    let _ = &mut state;
+    seeded.model_context_state = state;
     let sess = MemSession {
         inner: RefCell::new(Some(seeded)),
         ..Default::default()
     };
     let requests = Rc::new(RefCell::new(Vec::new()));
-    let model = ScriptModel {
+    let model = CompressionScriptModel {
+        source,
+        max_context_bytes,
         turns: RefCell::new(
             [
-                tool_use_args(
+                Ok(tool_use_args(
                     "history-1",
                     crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
                     r#"{"limit":3}"#,
-                ),
-                answer("history loaded"),
+                )),
+                Ok(answer("history loaded")),
             ]
             .into(),
         ),
         requests,
+        audits: Rc::new(RefCell::new(Vec::new())),
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(Vec::new())),
@@ -2229,7 +2288,7 @@ async fn ai_agent_user_followup_reprojects_latest_browser_page_ref() {
             media_type: "text/plain".into(),
         },
         provenance: DataProvenance {
-            source_provider_id: "test-user".into(),
+            source_provider_id: "ai-agent-user".into(),
             source_tool_name: "send-message".into(),
             source_object_id: Some("u".into()),
             source_envelope_ids: Vec::new(),
@@ -2304,7 +2363,7 @@ async fn ai_agent_followup_batch_repeats_exact_latest_input_at_recency_edge() {
             media_type: "text/plain".into(),
         },
         provenance: DataProvenance {
-            source_provider_id: "test-user".into(),
+            source_provider_id: "ai-agent-user".into(),
             source_tool_name: "send-message".into(),
             source_object_id: Some("u2".into()),
             source_envelope_ids: Vec::new(),
@@ -2756,8 +2815,8 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         "2026-06-19T00:00:00Z",
     );
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(5000)),
-        ChatMessage::text("old-b", ChatRole::User, "b".repeat(6000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(12000)),
     ];
     *sess.inner.borrow_mut() = Some(existing);
 
@@ -2794,7 +2853,7 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         requests: requests.clone(),
         audits: audits.clone(),
         source,
-        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 4,
+        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(vec![])),
@@ -2819,6 +2878,7 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         ..Default::default()
     };
     let mut loop_deps = deps(&sess, &model, &tools, &reg, &clock);
+    loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
     loop_deps.content_safety = crate::content_safety::ContentSafetyMode::Enforced {
         seam: &safety,
         context: safety_context(),
@@ -2842,7 +2902,7 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         }
     }
     let mut sink = CompressionEvents(Vec::new(), String::new());
-    let current = ChatMessage::text("current", ChatRole::User, "c".repeat(7000));
+    let current = ChatMessage::text("current", ChatRole::User, "c".repeat(2000));
     let outcome = run_agent_turn(&loop_deps, claim(), current, &mut sink)
         .await
         .unwrap();
@@ -2988,8 +3048,8 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
     existing.capability_disclosure.reset_for_input(1);
     existing.capability_disclosure.loaded_tool_names = vec![target.name().into()];
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(35_000)),
-        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(30_000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(43_000)),
     ];
     let sess = MemSession {
         inner: RefCell::new(Some(existing)),
@@ -3102,8 +3162,8 @@ async fn checkpoint_survives_main_call_failure_and_is_reused_by_the_next_turn() 
         "2026-06-19T00:00:00Z",
     );
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(5000)),
-        ChatMessage::text("old-b", ChatRole::User, "b".repeat(6000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(12000)),
     ];
     *sess.inner.borrow_mut() = Some(existing);
 
@@ -3139,7 +3199,7 @@ async fn checkpoint_survives_main_call_failure_and_is_reused_by_the_next_turn() 
         requests: failed_requests.clone(),
         audits: Rc::new(RefCell::new(Vec::new())),
         source: source.clone(),
-        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 4,
+        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(vec![])),
@@ -3148,11 +3208,13 @@ async fn checkpoint_survives_main_call_failure_and_is_reused_by_the_next_turn() 
     let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    let mut first_deps = deps(&sess, &first_model, &tools, &registry, &clock);
+    first_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
 
     let error = run_agent_turn(
-        &deps(&sess, &first_model, &tools, &registry, &clock),
+        &first_deps,
         claim(),
-        ChatMessage::text("current", ChatRole::User, "c".repeat(7000)),
+        ChatMessage::text("current", ChatRole::User, "c".repeat(2000)),
         &mut sink,
     )
     .await
@@ -3182,13 +3244,15 @@ async fn checkpoint_survives_main_call_failure_and_is_reused_by_the_next_turn() 
         requests: reused_requests.clone(),
         audits: Rc::new(RefCell::new(Vec::new())),
         source,
-        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 4,
+        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
     };
     let mut second_claim = claim();
     second_claim.turn_id = "turn-2".into();
     second_claim.request_id = Some("req-2".into());
+    let mut second_deps = deps(&sess, &second_model, &tools, &registry, &clock);
+    second_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
     let outcome = run_agent_turn(
-        &deps(&sess, &second_model, &tools, &registry, &clock),
+        &second_deps,
         second_claim,
         ChatMessage::text("follow-up", ChatRole::User, "please continue"),
         &mut sink,
@@ -3237,8 +3301,8 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
         "2026-06-19T00:00:00Z",
     );
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(5000)),
-        ChatMessage::text("old-b", ChatRole::User, "b".repeat(6000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(12000)),
     ];
     *sess.inner.borrow_mut() = Some(existing);
 
@@ -3269,7 +3333,7 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
         requests: requests.clone(),
         audits: audits.clone(),
         source,
-        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 4,
+        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(vec![])),
@@ -3288,6 +3352,7 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
         ..Default::default()
     };
     let mut loop_deps = deps(&sess, &model, &tools, &reg, &clock);
+    loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
     loop_deps.content_safety = crate::content_safety::ContentSafetyMode::Enforced {
         seam: &safety,
         context: safety_context(),
@@ -3296,7 +3361,7 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
     let error = run_agent_turn(
         &loop_deps,
         claim(),
-        ChatMessage::text("current", ChatRole::User, "c".repeat(7000)),
+        ChatMessage::text("current", ChatRole::User, "c".repeat(2000)),
         &mut sink,
     )
     .await
@@ -3320,7 +3385,7 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
     assert_eq!(stored.current_turn_steps, 0);
     assert_eq!(stored.current_turn_tokens.input_tokens, Some(10));
     assert_eq!(stored.current_turn_tokens.output_tokens, Some(5));
-    for (id, text) in [("old-a", "a".repeat(5000)), ("old-b", "b".repeat(6000))] {
+    for (id, text) in [("old-a", "a".repeat(2000)), ("old-b", "b".repeat(12000))] {
         assert_eq!(
             stored
                 .conversation
@@ -8971,5 +9036,460 @@ async fn personal_agent_rejects_a_mixed_forget_batch_before_dispatching_its_othe
             .unwrap();
         assert_eq!(result.tool_ok, Some(false));
         assert!(result.text.contains("Forget must be the only operation"));
+    }
+}
+
+fn exercise_g1_compaction_and_recall_pipeline() {
+    use crate::chat::{ChatMessage, OwnerInputKind, ToolCall, ToolCallRef};
+    use crate::conversation_attachment::model_read::{ReadReceipt, settle_covered};
+    use crate::conversation_history::{
+        HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME, load_history_page_bounded,
+    };
+    use crate::dynamic_run::{
+        TASK_STATUS_PROJECTION_SCHEMA_VERSION, TaskStatus, TaskStatusItem, TaskStatusProjection,
+    };
+    use crate::model_context::{
+        CONTEXT_SUMMARY_PROMPT_VERSION, CONTEXT_SUMMARY_SCHEMA_VERSION, CompressorProvenanceV1,
+        ContextBuildPlan, PinnedContextPolicy, apply_validated_checkpoint,
+        parse_validated_context_summary, plan_model_context,
+    };
+    use crate::model_egress::ModelEgressPolicy;
+    use crate::model_profile::WireProtocol;
+    use crate::replay::{ProviderReplayEnvelope, ReplayCodec, ReplayDisposition, SourceContextKey};
+    use crate::session::{ActionIdentity, ExecutionState, WorkKind};
+    use desk_agent_protocol::data_lineage::{DestinationIdentity, Sensitivity};
+    use desk_agent_protocol::exec::ExecRunMode;
+    use std::collections::BTreeSet;
+
+    const BUDGET_BYTES: usize = 256_000;
+    const OVERHEAD_BYTES: usize = 24_000;
+
+    let dest = DestinationIdentity::Model {
+        connection_id: "deepseek-gw".into(),
+        connection_revision: 1,
+        model_id: "deepseek-reasoner".into(),
+        profile_revision: 1,
+    };
+    let source = SourceContextKey::derive(
+        WireProtocol::OpenAiChatCompletions,
+        "deepseek-gw",
+        "deepseek-reasoner",
+        "deepseek",
+    );
+    let mut policy = PinnedContextPolicy::checkpoint_summary(source.clone(), 1, BUDGET_BYTES, 1)
+        .unwrap()
+        .with_request_overhead_bytes(OVERHEAD_BYTES)
+        .unwrap();
+    policy.preserve_history = true;
+
+    let egress = ModelEgressPolicy {
+        destination: dest.clone(),
+        selected_source_tools: BTreeSet::new(),
+        export_authorization_id: "g1-send".into(),
+        now_unix_ms: 10_000,
+        byte_cap: crate::sink_authorizer::MAX_SINK_BYTES,
+        permission_resume: false,
+    };
+
+    let mut session = PersistedAgentSession::new(
+        "conv-g1",
+        "actor-1",
+        "dev-1",
+        1,
+        scope(),
+        "2026-12-09T00:00:00Z",
+    );
+    session.surface = crate::session::AgentSessionSurface::AiAgent;
+    session.input_revision = 4;
+    session.latest_input_seq = 4;
+    session.focus_epoch.input_revision = 4;
+    session.focus_epoch.task_status_input_revision = Some(4);
+    session.capability_disclosure.focus_input_revision = 4;
+
+    let make_owner = |id: &str, text: String| {
+        crate::model_message_labels::model_bound_user_message(id.into(), text, dest.clone())
+            .unwrap()
+    };
+
+    // Multi-turn DeepSeek accident shape (~285 KB raw history > 256,000 B window):
+    // 4 owner inputs, 1 GoalFollowUp, large tool batches with DeepSeek reasoning
+    // replay, an inline screenshot, an unreleased attachment page, and an active
+    // background command.
+    session.conversation.push(make_owner(
+        "u-1",
+        "Investigate high CPU and disk I/O".into(),
+    ));
+    for step in 1..=6usize {
+        let call_id = format!("call-{step}");
+        let mut assistant = ChatMessage::agent_tool_calls_with_replay(
+            format!("a-call-{step}"),
+            "",
+            vec![ToolCallRef {
+                id: call_id.clone(),
+                name: "exec_command".into(),
+                arguments_json: r#"{"command":"ps aux"}"#.into(),
+            }],
+            ReplayDisposition::Present {
+                envelope: ProviderReplayEnvelope::new(
+                    ReplayCodec::OpenAiReasoningContent,
+                    source.clone(),
+                    serde_json::json!(format!("reasoning step {step} {}", "r".repeat(6_000))),
+                ),
+            },
+        );
+        let call_env = crate::model_message_labels::model_bound_user_message(
+            format!("env-call-{step}"),
+            "m".repeat(
+                crate::model_egress::message_content_bytes(&assistant)
+                    .unwrap()
+                    .len(),
+            ),
+            dest.clone(),
+        )
+        .unwrap()
+        .data_envelope
+        .unwrap();
+        assistant.set_label(Some(call_env));
+        let mut tool = ChatMessage::tool_result(
+            format!("t-res-{step}"),
+            &call_id,
+            format!("step {step} output {}", "x".repeat(55_000)),
+        );
+        tool.tool_ok = Some(step != 3);
+        let mut tool_env = crate::model_message_labels::model_bound_user_message(
+            format!("t-res-{step}"),
+            tool.text.clone(),
+            dest.clone(),
+        )
+        .unwrap()
+        .data_envelope
+        .unwrap();
+        tool_env.provenance.source_tool_name = "exec_command".into();
+        tool_env.sensitivity = Sensitivity::Sensitive;
+        tool.set_label(Some(tool_env));
+        if step == 4 {
+            tool.attachment_read = Some(Box::new(ReadReceipt {
+                input: serde_json::from_value(serde_json::json!({"attachment_id":"att-1"}))
+                    .unwrap(),
+                projection_version: 2,
+                body_bytes: tool.text.len(),
+                original_envelope: tool.data_envelope.clone(),
+                consumed: false,
+                released: false,
+            }));
+        }
+        if step == 6 {
+            tool.background_task_id = Some("req-bg-6".into());
+        }
+        session.conversation.push(assistant);
+        session.conversation.push(tool);
+        if step == 2 {
+            session
+                .conversation
+                .push(make_owner("u-2", "Also check nginx error logs".into()));
+        } else if step == 4 {
+            let mut followup = make_owner("u-goal-followup", "Yes, continue".into());
+            followup.owner_input_kind = Some(OwnerInputKind::GoalFollowUp);
+            session.conversation.push(followup);
+            session
+                .conversation
+                .push(make_owner("u-3", "Compare memory usage as well".into()));
+        }
+    }
+    session
+        .conversation
+        .push(make_owner("u-4", "Summarize root cause now".into()));
+    session.execution_state = ExecutionState::Executing {
+        action: ActionIdentity::new(6, "req-bg-6", "exec-bg-6", WorkKind::AgentExec),
+        run_mode: ExecRunMode::Background,
+    };
+    session.task_status_projection = Some(TaskStatusProjection {
+        schema_version: TASK_STATUS_PROJECTION_SCHEMA_VERSION,
+        revision: 2,
+        items: vec![TaskStatusItem {
+            item_id: "t1".into(),
+            description: "Inspect CPU and logs".into(),
+            status: TaskStatus::InProgress,
+            note: None,
+            last_updated_step_id: "s2".into(),
+        }],
+        updated_at: "2026-12-09T00:05:00Z".into(),
+    });
+
+    // Save + decode round-trip under schema v52 / state v3.
+    let encoded = session.encode_json_for_storage().unwrap();
+    let mut session = PersistedAgentSession::decode_json(&encoded).unwrap();
+    assert_eq!(
+        session.conversation_schema_version,
+        crate::session::CONVERSATION_SCHEMA_VERSION
+    );
+
+    // Plan whole-replacement single-call compression; oldest groups drop so the
+    // compression input fits <= 256,000 B.
+    let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(
+        &session.conversation,
+        &session.model_context_state,
+        &policy,
+        session.version,
+    )
+    .unwrap() else {
+        panic!("expected single-call compression for 285 KB DeepSeek history");
+    };
+    assert!(plan.summary_omitted_through_message_id.is_some());
+    assert!(plan.input_canonical_json.len() <= BUDGET_BYTES);
+    let cited = plan
+        .input
+        .summarize_only_range
+        .allowed_source_message_ids
+        .last()
+        .unwrap()
+        .clone();
+    let raw_summary = serde_json::json!({
+        "goals": [{"text": "Investigate CPU, nginx logs, and memory usage", "source_message_ids": [cited]}],
+        "historical_constraints": [],
+        "reported_observations": [],
+        "completed_actions": [],
+        "unresolved_questions": [],
+        "next_steps": [],
+        "important_identifiers": [],
+        "omitted_evidence": []
+    })
+    .to_string();
+    let validated = parse_validated_context_summary(
+        &raw_summary,
+        &plan,
+        CompressorProvenanceV1 {
+            source_context_key: source.as_str().to_string(),
+            connection_revision: 1,
+            model_profile_revision: 1,
+            prompt_version: CONTEXT_SUMMARY_PROMPT_VERSION.into(),
+            schema_version: CONTEXT_SUMMARY_SCHEMA_VERSION,
+            provider_call_key: "a".repeat(64),
+            created_at: "2026-12-09T00:06:00Z".into(),
+            created_turn_id: "turn-g1".into(),
+        },
+    )
+    .unwrap();
+    let (next_state, view, _) = apply_validated_checkpoint(
+        &plan,
+        validated,
+        &session.conversation,
+        &session.model_context_state,
+        session.version,
+    )
+    .unwrap();
+    let cp = next_state.checkpoint_for_key(&view.policy_key).unwrap();
+
+    // Pre-commit rehearsal with load_conversation_history tool + anchors + work_state.
+    let mut preview_refs = session.ui_references.clone();
+    let mut template = ModelRequest::text_only(
+        vec![ChatMessage::public_system("sys", "You are an AI agent.")],
+        crate::prompt::ResponseFormatSpec::None,
+    );
+    template.tools = crate::conversation_history::conversation_history_tool_registry()
+        .into_iter()
+        .map(|t| t.spec)
+        .collect();
+    let anchors =
+        select_context_request_anchors(&template, &view, &session, policy.history_context_bytes())
+            .unwrap();
+    crate::work_state::observe_handoff_aliases(&mut preview_refs, Some(cp), &anchors.omitted_ids)
+        .unwrap();
+    template.ui_references = Some(preview_refs.clone());
+    let rehearsed = assemble_context_request(
+        &template,
+        &view,
+        &session,
+        Some(cp),
+        &preview_refs,
+        10_000,
+        policy.history_context_bytes(),
+    )
+    .unwrap();
+    let total_cost: usize = rehearsed
+        .messages
+        .iter()
+        .map(crate::trim::model_context_cost)
+        .sum::<usize>()
+        + OVERHEAD_BYTES;
+    assert!(
+        total_cost <= BUDGET_BYTES,
+        "post-compaction first request exceeded 256,000 B: {total_cost}"
+    );
+    assert!(rehearsed.authorization_history.is_some());
+    assert!(
+        rehearsed
+            .messages
+            .iter()
+            .any(|m| m.text.contains("Compaction handoff (generation 1)"))
+    );
+    assert!(
+        !rehearsed
+            .messages
+            .iter()
+            .any(|m| m.message_id == "u-goal-followup")
+    );
+
+    // Commit checkpoint + settle covered attachment pages + register aliases + save/reload.
+    let settled = settle_covered(
+        &mut session.conversation,
+        &plan.covered_from_message_id,
+        &plan.covered_through_message_id,
+    )
+    .unwrap();
+    assert_eq!(settled, 1);
+    session.model_context_state = next_state;
+    session.observe_references().unwrap();
+    let active_cp = session
+        .model_context_state
+        .checkpoint_for_key(&view.policy_key)
+        .cloned()
+        .unwrap();
+    crate::work_state::observe_handoff_aliases(
+        &mut session.ui_references,
+        Some(&active_cp),
+        &anchors.omitted_ids,
+    )
+    .unwrap();
+
+    let saved = session.encode_json_for_storage().unwrap();
+    let mut reloaded = PersistedAgentSession::decode_json(&saved).unwrap();
+    assert!(reloaded.is_checkpoint_covered("t-res-6"));
+    let settled_page = reloaded
+        .conversation
+        .iter()
+        .find(|m| m.message_id == "t-res-4")
+        .unwrap();
+    assert!(settled_page.attachment_read.as_ref().unwrap().released);
+
+    // Post-checkpoint late background completion (A3 append + A7 authorization_history egress).
+    let mut late_env = crate::model_message_labels::model_bound_user_message(
+        "evt-bg-6".into(),
+        "bg done".into(),
+        dest.clone(),
+    )
+    .unwrap()
+    .data_envelope
+    .unwrap();
+    late_env.provenance.source_tool_name = "exec_command".into();
+    late_env.allowed_destinations.clear();
+    assert!(reloaded.apply_completion_with_envelope(
+        "evt-bg-6",
+        "exec-bg-6",
+        "call-6",
+        "req-bg-6",
+        "bg done",
+        Some(late_env),
+        crate::seam::ToolOutputFormat::Text,
+        "2026-12-09T00:07:00Z",
+    ));
+    let ContextBuildPlan::Ready(after_late) = plan_model_context(
+        &reloaded.conversation,
+        &reloaded.model_context_state,
+        &policy,
+        reloaded.version + 1,
+    )
+    .unwrap() else {
+        panic!("reloaded checkpoint must remain Ready after late completion append");
+    };
+    let after_req = assemble_context_request(
+        &template,
+        &after_late.view,
+        &reloaded,
+        Some(&active_cp),
+        &reloaded.ui_references,
+        10_000,
+        policy.history_context_bytes(),
+    )
+    .unwrap();
+    // Authorize the late UntrustedOutput against full authorization_history.
+    let late_msg = after_req
+        .messages
+        .iter()
+        .find(|m| m.message_id == "evt-bg-6")
+        .unwrap()
+        .clone();
+    let mut check_req =
+        ModelRequest::text_only(vec![late_msg], crate::prompt::ResponseFormatSpec::None);
+    check_req.authorization_history = after_req.authorization_history.clone();
+    egress.authorize_request(check_req).unwrap();
+
+    // Strict msgN alias recall via around_message_id + rejection of raw native ID & post-checkpoint ID.
+    let omitted_id = active_cp
+        .summary_omitted_through_message_id
+        .as_deref()
+        .unwrap();
+    let omitted_alias = reloaded
+        .ui_references
+        .message_alias(omitted_id)
+        .unwrap()
+        .to_owned();
+    let recall_call = ToolCall {
+        id: "recall-1".into(),
+        name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+        arguments_json: serde_json::json!({ "around_message_id": omitted_alias, "limit": 4 })
+            .to_string(),
+    };
+    let (expanded, _) = reloaded.ui_references.expand_call(&recall_call).unwrap();
+    let recalled = load_history_page_bounded(
+        &expanded,
+        &reloaded.conversation,
+        Some(&egress),
+        Some(&active_cp.covered_through_message_id),
+        10_000,
+    )
+    .unwrap();
+    let page: HistoryPage = serde_json::from_str(&recalled.content).unwrap();
+    assert!(
+        !page.messages.is_empty()
+            && page
+                .messages
+                .iter()
+                .all(|m| m.role == "user" || m.role == "assistant")
+            && page
+                .messages
+                .iter()
+                .any(|m| m.message_id == "u-0" || m.message_id == "u-1")
+    );
+
+    // Raw native ID rejected by strict msgN expansion.
+    let raw_call = ToolCall {
+        id: "recall-raw".into(),
+        name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+        arguments_json: serde_json::json!({ "around_message_id": omitted_id }).to_string(),
+    };
+    assert!(reloaded.ui_references.expand_call(&raw_call).is_err());
+
+    // Post-checkpoint message rejected with "already in your context".
+    let post_call = ToolCall {
+        id: "recall-post".into(),
+        name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+        arguments_json: r#"{"around_message_id":"evt-bg-6"}"#.into(),
+    };
+    let err = load_history_page_bounded(
+        &post_call,
+        &reloaded.conversation,
+        Some(&egress),
+        Some(&active_cp.covered_through_message_id),
+        10_000,
+    )
+    .unwrap_err();
+    assert!(err.message.contains("already in your context"));
+}
+
+#[test]
+fn g1_256kb_deepseek_accident_shape_single_call_compaction_fits() {
+    exercise_g1_compaction_and_recall_pipeline();
+}
+
+#[test]
+fn compaction_rehearsal_save_reload_and_recall_fit_small_stacks() {
+    for bytes in [1024 * 1024, 2 * 1024 * 1024] {
+        std::thread::Builder::new()
+            .stack_size(bytes)
+            .spawn(exercise_g1_compaction_and_recall_pipeline)
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

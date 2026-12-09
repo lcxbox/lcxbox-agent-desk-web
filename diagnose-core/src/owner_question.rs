@@ -861,8 +861,7 @@ mod tests {
     #[test]
     fn an_answered_question_does_not_pin_history_through_permission_resumes() {
         use crate::model_context::{
-            ContextBuildPlan, ModelContextError, ModelContextState, PinnedContextPolicy,
-            plan_model_context,
+            ContextBuildPlan, ModelContextState, PinnedContextPolicy, plan_model_context,
         };
         let source = crate::replay::SourceContextKey::derive(
             crate::model_profile::WireProtocol::OpenAiChatCompletions,
@@ -907,25 +906,10 @@ mod tests {
             &session.conversation,
             &ModelContextState::default(),
             &policy,
-            &protection,
             1,
         )
         .unwrap();
         assert!(matches!(plan, ContextBuildPlan::NeedsCompression(_)));
-
-        // Pinning the question's prompt keeps every later batch verbatim.
-        let mut pinned = protection.clone();
-        pinned.protect_message("issuer");
-        assert!(matches!(
-            plan_model_context(
-                &session.conversation,
-                &ModelContextState::default(),
-                &policy,
-                &pinned,
-                1,
-            ),
-            Err(ModelContextError::ProtectedStateTooLarge { .. })
-        ));
     }
 
     #[test]
