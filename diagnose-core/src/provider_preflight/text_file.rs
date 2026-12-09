@@ -17,7 +17,8 @@ pub use restore_changes::{
     review_restore_input, settle_restore_completion, validate_restore_completion,
 };
 pub(crate) use restore_changes::{
-    freeze_restore_input, project_restore_input, restore_source_envelope_ids,
+    freeze_restore_input, overwrite_eligible as restore_overwrite_eligible, project_restore_input,
+    restore_source_envelope_ids,
 };
 pub use text_review::{TextChangeReview, review_exact_input};
 

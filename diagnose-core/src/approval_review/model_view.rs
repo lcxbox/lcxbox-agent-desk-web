@@ -96,7 +96,31 @@ fn permission_action(action: &mut Value) {
         .get_mut("command_confirmation")
         .filter(|value| !value.is_null())
     {
-        *command = json!({"admission_policy":command["admission_policy"],"validation_input":command["validation_input"],"plan":command_plan(&command["plan"])});
+        let snapshot_roots = command
+            .pointer("/snapshot/roots")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let is_sandboxed =
+            command.pointer("/sandbox/mode").and_then(Value::as_str) == Some("sandboxed");
+        let writable_roots = if is_sandboxed {
+            snapshot_roots.clone()
+        } else {
+            Vec::new()
+        };
+        let sandbox = json!({
+            "mode": command["sandbox"]["mode"],
+            "attention": command["sandbox"]["attention"],
+            "writable_roots": writable_roots,
+            "implicit_writable": command["sandbox"]["implicit_writable"],
+        });
+        *command = json!({
+            "admission_policy": command["admission_policy"],
+            "validation_input": command["validation_input"],
+            "plan": command_plan(&command["plan"]),
+            "snapshot_roots": snapshot_roots,
+            "sandbox": sandbox,
+        });
     }
     if let Some(launch) = action
         .get_mut("launch_confirmation")
@@ -281,5 +305,62 @@ mod tests {
         let view = command_plan(&plan);
         assert_eq!(view["run_mode"], "background");
         assert!(view.get("fingerprint").is_none());
+    }
+
+    #[test]
+    fn df_reviewer_view_matches_approval_card_write_roots_and_implicit_writable() {
+        // Case 1: home + subdir (only subdir remains in frozen snapshot roots)
+        let mut action = json!({
+            "command_confirmation": {
+                "admission_policy": "owner_interactive",
+                "validation_input": {"command": "echo hi"},
+                "plan": {"program": "bash", "argv": ["-lc", "echo hi"], "run_mode": "foreground"},
+                "snapshot": {
+                    "roots": [{"kind": "grant", "path": "/Users/alice/project"}]
+                },
+                "sandbox": {
+                    "mode": "sandboxed",
+                    "attention": "sandboxed",
+                    "implicit_writable": ["exec_temp_dir", "user_temp_dir"]
+                }
+            }
+        });
+        permission_action(&mut action);
+        assert_eq!(
+            action["command_confirmation"]["sandbox"]["writable_roots"],
+            json!([{"kind": "grant", "path": "/Users/alice/project"}])
+        );
+        assert_eq!(
+            action["command_confirmation"]["sandbox"]["implicit_writable"],
+            json!(["exec_temp_dir", "user_temp_dir"])
+        );
+
+        // Case 2: Windows zero explicit write roots (snapshot is null)
+        let mut win_action = json!({
+            "command_confirmation": {
+                "admission_policy": "owner_interactive",
+                "validation_input": {"command": "echo hi"},
+                "plan": {"program": "pwsh", "argv": ["-Command", "echo hi"], "run_mode": "foreground"},
+                "snapshot": null,
+                "sandbox": {
+                    "mode": "sandboxed",
+                    "attention": "sandboxed",
+                    "implicit_writable": ["exec_temp_dir", "low_integrity_locations", "other_sandbox_roots"]
+                }
+            }
+        });
+        permission_action(&mut win_action);
+        assert_eq!(
+            win_action["command_confirmation"]["sandbox"]["writable_roots"],
+            json!([])
+        );
+        assert_eq!(
+            win_action["command_confirmation"]["sandbox"]["implicit_writable"],
+            json!([
+                "exec_temp_dir",
+                "low_integrity_locations",
+                "other_sandbox_roots"
+            ])
+        );
     }
 }

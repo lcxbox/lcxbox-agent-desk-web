@@ -509,7 +509,7 @@ async fn run_permission_compaction_case(mutation: u8) {
         ChatMessage::text(
             "consumed-history",
             ChatRole::Assistant,
-            "old fact ".repeat(1120),
+            "old fact ".repeat(2800),
         ),
     ];
     for message in &mut initial.conversation {
@@ -621,7 +621,7 @@ async fn run_permission_compaction_case(mutation: u8) {
         requests: RefCell::new(vec![]),
         main_steps: std::cell::Cell::new(0),
         preparation_calls: std::cell::Cell::new(0),
-        maximum: 16384,
+        maximum: 32768,
         reject_summary_candidate: false,
         policy: Some(policy),
         action: Some(ToolCall {
@@ -1281,7 +1281,7 @@ async fn an_interactive_command_is_proposed_only_while_the_owner_is_at_hand() {
             requests: RefCell::new(vec![]),
             main_steps: std::cell::Cell::new(0),
             preparation_calls: std::cell::Cell::new(0),
-            maximum: 16384,
+            maximum: 32768,
             reject_summary_candidate: false,
             policy: None,
             action: Some(ToolCall {

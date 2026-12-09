@@ -523,12 +523,41 @@ impl SnapshotMessagePageProjection {
     }
 }
 
+/// Optional device-alias and visible-name maps used to format display-only
+/// tool arguments before transcript pagination byte accounting.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SnapshotDeviceDisplay<'a> {
+    pub aliases: Option<&'a std::collections::BTreeMap<String, String>>,
+    pub names: Option<&'a std::collections::BTreeMap<String, String>>,
+}
+
 pub fn project_snapshot_message_page(
     messages: Vec<ChatMessage>,
     before_message_id: Option<&str>,
     requested_limit: Option<usize>,
     page_bytes: usize,
 ) -> Result<SnapshotMessagePageProjection, &'static str> {
+    project_snapshot_message_page_with_devices(
+        messages,
+        before_message_id,
+        requested_limit,
+        page_bytes,
+        SnapshotDeviceDisplay::default(),
+    )
+}
+
+pub fn project_snapshot_message_page_with_devices(
+    messages: Vec<ChatMessage>,
+    before_message_id: Option<&str>,
+    requested_limit: Option<usize>,
+    page_bytes: usize,
+    device_display: SnapshotDeviceDisplay<'_>,
+) -> Result<SnapshotMessagePageProjection, &'static str> {
+    let empty_aliases = std::collections::BTreeMap::new();
+    let empty_names = std::collections::BTreeMap::new();
+    let aliases = device_display.aliases.unwrap_or(&empty_aliases);
+    let names = device_display.names.unwrap_or(&empty_names);
+    let has_device_display = !aliases.is_empty() || !names.is_empty();
     let limit = requested_limit.unwrap_or(DEFAULT_SNAPSHOT_MESSAGE_PAGE_SIZE);
     if limit == 0 || limit > MAX_SNAPSHOT_MESSAGE_PAGE_SIZE {
         return Err("invalid message page limit");
@@ -562,7 +591,16 @@ pub fn project_snapshot_message_page(
         let group = visible[group_start..group_end]
             .iter()
             .cloned()
-            .map(SnapshotMessageDto::from)
+            .map(|mut message| {
+                if has_device_display {
+                    desk_diagnose_core::device_display::apply_to_message(
+                        &mut message,
+                        aliases,
+                        names,
+                    );
+                }
+                SnapshotMessageDto::from(message)
+            })
             .collect::<Vec<_>>();
         let group_bytes = serde_json::to_vec(&group)
             .map_err(|_| "message page projection failed")?
@@ -628,12 +666,31 @@ pub fn project_snapshot_message_window(
     requested_limit: Option<usize>,
     page_bytes: usize,
 ) -> Result<SnapshotMessagePageProjection, &'static str> {
+    project_snapshot_message_window_with_devices(
+        messages,
+        before_message_id,
+        around_message_id,
+        requested_limit,
+        page_bytes,
+        SnapshotDeviceDisplay::default(),
+    )
+}
+
+pub fn project_snapshot_message_window_with_devices(
+    messages: Vec<ChatMessage>,
+    before_message_id: Option<&str>,
+    around_message_id: Option<&str>,
+    requested_limit: Option<usize>,
+    page_bytes: usize,
+    device_display: SnapshotDeviceDisplay<'_>,
+) -> Result<SnapshotMessagePageProjection, &'static str> {
     let Some(anchor) = around_message_id else {
-        return project_snapshot_message_page(
+        return project_snapshot_message_page_with_devices(
             messages,
             before_message_id,
             requested_limit,
             page_bytes,
+            device_display,
         );
     };
     let limit = requested_limit.unwrap_or(DEFAULT_SNAPSHOT_MESSAGE_PAGE_SIZE);
@@ -673,18 +730,24 @@ pub fn project_snapshot_message_window(
         left = start;
         count += end - start;
     }
-    let mut page =
-        project_snapshot_message_page(visible[left..end].to_vec(), None, Some(limit), page_bytes)?;
+    let mut page = project_snapshot_message_page_with_devices(
+        visible[left..end].to_vec(),
+        None,
+        Some(limit),
+        page_bytes,
+        device_display,
+    )?;
     let mut following = 0;
     for (start, end) in groups[group + 1..].iter().copied() {
         if following + end - start > limit / 2 {
             break;
         }
-        let Ok(next) = project_snapshot_message_page(
+        let Ok(next) = project_snapshot_message_page_with_devices(
             visible[left..end].to_vec(),
             None,
             Some(limit),
             page_bytes,
+            device_display,
         ) else {
             break;
         };
@@ -3835,6 +3898,85 @@ mod configured_page_budget_tests {
             project_snapshot_message_page(original, Some("producer"), None, 1024).unwrap();
         assert_eq!(previous.messages[0].id, "earlier");
         assert!(!previous.page.has_more);
+    }
+
+    #[test]
+    fn b5_device_display_names_apply_before_pagination_and_window_sizing() {
+        let long_name = "Production-MacBook-".repeat(20);
+        let mut aliases = std::collections::BTreeMap::new();
+        aliases.insert("pub-1".into(), "dev1".into());
+        aliases.insert("pub-removed".into(), "dev2".into());
+        let mut names = std::collections::BTreeMap::new();
+        names.insert("pub-1".into(), long_name.clone());
+
+        let mut msg1 = ChatMessage::text("m1", ChatRole::Assistant, "first");
+        msg1.tool_calls = vec![
+            ToolCall {
+                id: "c1".into(),
+                name: "read_system_info".into(),
+                arguments_json: r#"{"target_ref":"pub-1"}"#.into(),
+            }
+            .to_ref(),
+        ];
+        msg1.normalized_inputs.insert(
+            "c1".into(),
+            desk_diagnose_core::model_input::lenient::NormalizedInput {
+                original: r#"{"target_ref":"dev1"}"#.into(),
+                notice: String::new(),
+            },
+        );
+        let mut msg2 = ChatMessage::text("m2", ChatRole::Assistant, "second");
+        msg2.tool_calls = vec![
+            ToolCall {
+                id: "c2".into(),
+                name: "create_subagent".into(),
+                arguments_json: r#"{"device_refs":["pub-1","pub-removed"]}"#.into(),
+            }
+            .to_ref(),
+        ];
+        msg2.normalized_inputs.insert(
+            "c2".into(),
+            desk_diagnose_core::model_input::lenient::NormalizedInput {
+                original: r#"{"device_refs":["dev1","dev2"]}"#.into(),
+                notice: String::new(),
+            },
+        );
+
+        let display = SnapshotDeviceDisplay {
+            aliases: Some(&aliases),
+            names: Some(&names),
+        };
+        // Tight page budget fits only one formatted message because long_name expanded before sizing.
+        let tight = project_snapshot_message_page_with_devices(
+            vec![msg1.clone(), msg2.clone()],
+            None,
+            None,
+            long_name.len() + 260,
+            display,
+        )
+        .unwrap();
+        assert_eq!(tight.messages.len(), 1);
+        assert_eq!(tight.messages[0].id, "m2");
+        let args2: serde_json::Value =
+            serde_json::from_str(&tight.messages[0].tool_calls[0].arguments_json).unwrap();
+        assert_eq!(
+            args2["device_refs"],
+            serde_json::json!([long_name, "未知设备（dev2）"])
+        );
+
+        // Locate window also formats device names.
+        let window = project_snapshot_message_window_with_devices(
+            vec![msg1, msg2],
+            None,
+            Some("m1"),
+            Some(10),
+            8192,
+            display,
+        )
+        .unwrap();
+        let args1: serde_json::Value =
+            serde_json::from_str(&window.messages[0].tool_calls[0].arguments_json).unwrap();
+        assert_eq!(args1["target_ref"], long_name);
     }
 
     #[test]

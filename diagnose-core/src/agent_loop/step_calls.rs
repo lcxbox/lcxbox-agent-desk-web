@@ -355,12 +355,20 @@ pub(super) async fn run<M: FnMut() -> String>(
                     error.issue,
                     error.schema_path.as_deref(),
                 );
+                let now_ms = current_unix_ms(deps.clock).unwrap_or(0);
+                let message = crate::result_candidates::enrich_schema_error(
+                    session,
+                    call,
+                    error.schema_path.as_deref(),
+                    &error.message,
+                    now_ms,
+                );
                 append_internal_tool_result(
                     session,
                     parent_envelope,
                     (state.mint)(),
                     &call.id,
-                    &call_text(call, parent_envelope, error.message),
+                    &call_text(call, parent_envelope, message),
                     ServerResultSource::InvalidToolArguments,
                 )?;
                 deps.session_seam.save(session).await?;

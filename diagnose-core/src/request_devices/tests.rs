@@ -1424,7 +1424,14 @@ fn each_request_device_reports_its_command_sandbox_and_identity() {
     let mut offline = device("offline", vec![]);
     offline.online = false;
     let devices = [supported, root, old_kernel, missing, offline];
-    let prompt = catalogue(&session(), &devices, &[], None, true);
+    let prompt = catalogue(
+        &session(),
+        &devices,
+        &[],
+        None,
+        true,
+        &std::collections::BTreeSet::new(),
+    );
     let text = prompt.text();
     assert!(text.contains("command_sandbox reports whether exec_command"));
     let json = text
@@ -1457,9 +1464,16 @@ fn each_request_device_reports_its_command_sandbox_and_identity() {
 }
 
 fn catalogue_text(devices: &[RequestDevice]) -> String {
-    catalogue(&session(), devices, &[], None, false)
-        .text()
-        .to_owned()
+    catalogue(
+        &session(),
+        devices,
+        &[],
+        None,
+        false,
+        &std::collections::BTreeSet::new(),
+    )
+    .text()
+    .to_owned()
 }
 
 /// A selected-device text read is approved and executed under the same input:
@@ -1552,6 +1566,7 @@ fn approved_command_of_an_unsettled_group_does_not_authorize() {
                 item_id: "command".into(),
                 approved: true,
                 actor: crate::dynamic_run::PermissionDecisionActor::Owner,
+                reason_code: None,
             }],
         });
     assert!(crate::permission_grant::permission_request_can_renew(
@@ -1764,4 +1779,162 @@ async fn selected_device_restore_changes_loads_command_policy_for_cwd_roots() {
         request.items[0].tool_name,
         crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
     );
+}
+
+#[test]
+fn b4_request_devices_dedups_only_directories_actually_shown_by_scope_prompt() {
+    let mut s = session();
+    s.device_id = "a".into();
+    let long = "x".repeat(900);
+    for i in 0..12 {
+        let req_id = format!("req-{i}");
+        let path = format!("/work/{long}/{i}");
+        let dir_ref = desk_agent_protocol::computer_use::ObjectRef {
+            token: format!("tok-{i}"),
+            snapshot_id: "snap".into(),
+            object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        };
+        let subject = s
+            .file_scope_subject(&s.actor_id, "a", &s.conversation_id)
+            .unwrap();
+        let rev = s.file_scope.revision();
+        s.file_scope
+            .propose(
+                &subject,
+                rev,
+                crate::file_scope::DirectoryProposal {
+                    source_directory_handle: None,
+                    request_id: req_id.clone(),
+                    requested_path: path.clone(),
+                    canonical_path: path,
+                    directory: dir_ref,
+                    purpose: "Test directory".into(),
+                    source: crate::file_scope::DirectoryConsentSource::ModelProposal,
+                },
+                1,
+            )
+            .unwrap();
+        s.file_scope
+            .decide(&subject, rev + 1, &req_id, true, 1)
+            .unwrap();
+    }
+    s.ui_references
+        .observe_file_directories(&s.file_scope)
+        .unwrap();
+
+    let (scope, shown) = crate::directory_tools::scope_prompt_with_shown(&s, 1);
+    assert!(!shown.is_empty());
+    assert!(
+        shown.len() < 12,
+        "scope_prompt should truncate at 8192 bytes"
+    );
+    let devices = [device("a", vec![])];
+    let cat = catalogue(&s, &devices, &[], None, false, &shown);
+    let scope_text = scope.text();
+    let cat_text = cat.text();
+    for i in 0..12 {
+        let req_id = format!("req-{i}");
+        let marker = format!("/work/{long}/{i}\"");
+        let in_scope = scope_text.contains(&marker);
+        let in_cat = cat_text.contains(&marker);
+        assert_eq!(in_scope, shown.contains(&("a".into(), req_id)));
+        assert_ne!(
+            in_scope, in_cat,
+            "directory {i} should appear in exactly one of scope_prompt or REQUEST DEVICES"
+        );
+    }
+
+    // When session.device_id is empty, scope_prompt emits nothing and REQUEST DEVICES lists directories.
+    s.device_id.clear();
+    let (empty_scope, empty_shown) = crate::directory_tools::scope_prompt_with_shown(&s, 1);
+    assert!(empty_scope.text().is_empty());
+    assert!(empty_shown.is_empty());
+    let cat_all = catalogue(&s, &devices, &[], None, false, &empty_shown);
+    assert!(cat_all.text().contains(&format!("/work/{long}/0\"")));
+}
+
+#[test]
+fn c2_projected_exec_command_and_platform_specific_sandbox_notes() {
+    use desk_agent_protocol::computer_use::{COMPUTER_USE_SCHEMA_VERSION, ComputerUseReadiness};
+    use desk_agent_protocol::exec::{
+        ExecIdentity, ExecSandboxSupport, ExecSandboxUnsupportedReason,
+    };
+    let s = session();
+    let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+    let standard = ExecIdentity {
+        elevated: false,
+        system: false,
+        root: false,
+    };
+    let readiness = |os: &str, exec_sandbox| ComputerUseReadiness {
+        schema_version: COMPUTER_USE_SCHEMA_VERSION,
+        revision: 1,
+        observed_at: NOW.into(),
+        expires_at: "2026-11-06T00:01:00Z".into(),
+        server_api_version: 1,
+        os: os.into(),
+        interactive_user_home: None,
+        interactive_session_incarnation: "worker-1".into(),
+        local_ceiling_revision: 1,
+        unattended_command_execution: false,
+        exec_sandbox,
+        exec_identity: standard,
+        capabilities: vec![],
+        context_references: vec![],
+    };
+
+    let mut mac = device("a", vec![]);
+    mac.ready_capabilities = vec![Capability::ShellExecConfirmed];
+    mac.platform = Some("macOS");
+    mac.native_readiness = Some(readiness("macos", ExecSandboxSupport::Supported));
+
+    let mut win = device("b", vec![]);
+    win.ready_capabilities = vec![Capability::ShellExecConfirmed];
+    win.platform = Some("Windows");
+    win.native_readiness = Some(readiness("windows", ExecSandboxSupport::Supported));
+
+    let mut unsupported_linux = device("c", vec![]);
+    unsupported_linux.ready_capabilities = vec![Capability::ShellExecConfirmed];
+    unsupported_linux.platform = Some("Linux");
+    unsupported_linux.native_readiness = Some(readiness(
+        "linux",
+        ExecSandboxSupport::Unsupported(ExecSandboxUnsupportedReason::KernelUnsupported),
+    ));
+
+    let (mut cmd_tool, _) = command_tool(&s, &[mac], registry).expect("command_tool offered");
+    crate::ui_model_ids::project_tool(&mut cmd_tool.spec);
+    let desc = &cmd_tool.spec.description;
+    assert!(
+        desc.len() < 2200,
+        "projected description should stay slim: {}",
+        desc.len()
+    );
+    assert!(desc.contains("or has write roots but runs outside the sandbox"));
+    assert!(desc.contains("When approval is required, it binds the complete arguments"));
+    assert!(desc.contains("it is not a security boundary"));
+    assert!(!desc.contains("describe_tools"));
+
+    let empty = std::collections::BTreeSet::new();
+    let mut mac_again = device("a", vec![]);
+    mac_again.platform = Some("macOS");
+    mac_again.native_readiness = Some(readiness("macos", ExecSandboxSupport::Supported));
+    let mac_cat = catalogue(&s, &[mac_again], &[], None, true, &empty);
+    assert!(
+        mac_cat
+            .text()
+            .contains("a command that does not match a command template is approved when called")
+    );
+    assert!(mac_cat.text().contains("user temporary directory"));
+    assert!(!mac_cat.text().contains("named-pipe services"));
+    assert!(!mac_cat.text().contains("/dev/shm"));
+
+    let win_cat = catalogue(&s, &[win], &[], None, true, &empty);
+    assert!(win_cat.text().contains("named-pipe services"));
+    assert!(win_cat.text().contains("AppData\\LocalLow"));
+    assert!(!win_cat.text().contains("/dev/shm"));
+
+    let unsup_cat = catalogue(&s, &[unsupported_linux], &[], None, true, &empty);
+    assert!(!unsup_cat.text().contains("/dev/shm"));
+    assert!(!unsup_cat.text().contains("npm_config_cache"));
 }

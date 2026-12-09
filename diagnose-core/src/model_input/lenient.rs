@@ -162,7 +162,12 @@ pub fn normalize_model_turn(
 ) {
     if request.use_case == crate::model_profile::ModelUseCase::Agent {
         crate::tool_call_ids::make_unique(turn, &request.issued_call_ids);
-        normalize_turn_tools(turn, &request.tools);
+        let device_aliases = request
+            .ui_references
+            .as_ref()
+            .map(crate::ui_references::UiReferenceState::device_alias_map)
+            .unwrap_or_default();
+        normalize_turn_tools_with_devices(turn, &request.tools, &device_aliases);
     }
 }
 
@@ -171,6 +176,7 @@ pub fn normalize_model_turn(
 pub struct AgentTurnIngress {
     tools: Vec<crate::chat::ToolSpec>,
     issued_call_ids: std::collections::BTreeSet<String>,
+    device_aliases: std::collections::BTreeMap<String, String>,
 }
 
 impl AgentTurnIngress {
@@ -179,16 +185,29 @@ impl AgentTurnIngress {
         (request.use_case == crate::model_profile::ModelUseCase::Agent).then(|| Self {
             tools: request.tools.clone(),
             issued_call_ids: request.issued_call_ids.clone(),
+            device_aliases: request
+                .ui_references
+                .as_ref()
+                .map(crate::ui_references::UiReferenceState::device_alias_map)
+                .unwrap_or_default(),
         })
     }
 
     pub fn apply(&self, turn: &mut crate::chat::ModelTurn) {
         crate::tool_call_ids::make_unique(turn, &self.issued_call_ids);
-        normalize_turn_tools(turn, &self.tools);
+        normalize_turn_tools_with_devices(turn, &self.tools, &self.device_aliases);
     }
 }
 
 pub fn normalize_turn_tools(turn: &mut crate::chat::ModelTurn, tools: &[crate::chat::ToolSpec]) {
+    normalize_turn_tools_with_devices(turn, tools, &std::collections::BTreeMap::new());
+}
+
+fn normalize_turn_tools_with_devices(
+    turn: &mut crate::chat::ModelTurn,
+    tools: &[crate::chat::ToolSpec],
+    device_aliases: &std::collections::BTreeMap<String, String>,
+) {
     for call in &mut turn.tool_calls {
         let Some(spec) = tools.iter().find(|tool| tool.name == call.name) else {
             continue;
@@ -198,8 +217,14 @@ pub fn normalize_turn_tools(turn: &mut crate::chat::ModelTurn, tools: &[crate::c
         };
         let mut spec = spec.clone();
         crate::ui_model_ids::project_tool(&mut spec);
+        let alias_resolved = resolve_device_aliases(
+            &call.name,
+            &spec.parameters_schema,
+            &mut value,
+            device_aliases,
+        );
         let report = normalize(&spec.parameters_schema, &mut value, lenient(&call.name));
-        if report.is_empty() {
+        if report.is_empty() && !alias_resolved {
             continue;
         }
         let original = std::mem::replace(&mut call.arguments_json, value.to_string());
@@ -211,6 +236,58 @@ pub fn normalize_turn_tools(turn: &mut crate::chat::ModelTurn, tools: &[crate::c
             },
         );
     }
+}
+
+/// Resolves per-session `devN` aliases to public device references in
+/// schema-declared device target fields only; free-text fields stay intact.
+fn resolve_device_aliases(
+    tool_name: &str,
+    schema: &Value,
+    value: &mut Value,
+    device_aliases: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    if device_aliases.is_empty() {
+        return false;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return false;
+    };
+    let properties = schema.get("properties").and_then(Value::as_object);
+    let mut changed = false;
+
+    if properties.is_some_and(|props| props.contains_key("target_ref"))
+        && let Some(target) = object.get_mut("target_ref")
+        && let Some(native) = target.as_str().and_then(|alias| device_aliases.get(alias))
+    {
+        *target = Value::String(native.clone());
+        changed = true;
+    }
+
+    if properties.is_some_and(|props| props.contains_key("device_refs"))
+        && let Some(refs) = object.get_mut("device_refs").and_then(Value::as_array_mut)
+    {
+        for item in refs {
+            if let Some(native) = item.as_str().and_then(|alias| device_aliases.get(alias)) {
+                *item = Value::String(native.clone());
+                changed = true;
+            }
+        }
+    }
+
+    if tool_name == crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME
+        && let Some(items) = object.get_mut("items").and_then(Value::as_array_mut)
+    {
+        for item in items {
+            if let Some(target) = item.pointer_mut("/exact_input/target_ref")
+                && let Some(native) = target.as_str().and_then(|alias| device_aliases.get(alias))
+            {
+                *target = Value::String(native.clone());
+                changed = true;
+            }
+        }
+    }
+
+    changed
 }
 
 /// Undeclared fields are ignored only for tools whose effect cannot widen or

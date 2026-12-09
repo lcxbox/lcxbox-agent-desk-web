@@ -28,6 +28,7 @@ pub const MAX_CAPABILITY_INDEX_BYTES: usize = 8 * 1024;
 pub const MAX_LOADED_CAPABILITY_DETAIL_BYTES: usize = 32 * 1024;
 pub const MAX_ADVERTISED_PROVIDER_TOOL_BYTES: usize = 128 * 1024;
 pub const DETAIL_CONTEXT_RATIO_DENOMINATOR: usize = 4;
+pub const PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityDisclosureState {
@@ -138,21 +139,27 @@ impl CapabilityDisclosureState {
                 tool.name(),
             )
         });
-        let maximum = MAX_ADVERTISED_PROVIDER_TOOL_BYTES
+        let pin_maximum = MAX_ADVERTISED_PROVIDER_TOOL_BYTES
             .min(max_context_bytes / DETAIL_CONTEXT_RATIO_DENOMINATOR);
+        let proactive_maximum = MAX_ADVERTISED_PROVIDER_TOOL_BYTES
+            .min(max_context_bytes / PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR);
         let mut selected = candidates
             .iter()
             .filter(|tool| pins.iter().any(|name| name == tool.name()))
             .copied()
             .collect::<Vec<_>>();
-        validate_advertised_tool_bytes(selected.iter().copied(), maximum)?;
-        for tool in candidates {
-            if pins.iter().any(|name| name == tool.name()) {
-                continue;
-            }
-            selected.push(tool);
-            if validate_advertised_tool_bytes(selected.iter().copied(), maximum).is_err() {
-                selected.pop();
+        validate_advertised_tool_bytes(selected.iter().copied(), pin_maximum)?;
+        if validate_advertised_tool_bytes(selected.iter().copied(), proactive_maximum).is_ok() {
+            for tool in candidates {
+                if pins.iter().any(|name| name == tool.name()) {
+                    continue;
+                }
+                selected.push(tool);
+                if validate_advertised_tool_bytes(selected.iter().copied(), proactive_maximum)
+                    .is_err()
+                {
+                    selected.pop();
+                }
             }
         }
         let mut names = selected
@@ -807,7 +814,7 @@ mod tests {
                 &callable,
                 &authorized,
                 true,
-                budget * DETAIL_CONTEXT_RATIO_DENOMINATOR,
+                budget * PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR,
             )
             .unwrap();
         assert_eq!(selected, authorized);
@@ -821,7 +828,7 @@ mod tests {
                     &callable,
                     &authorized,
                     true,
-                    budget * DETAIL_CONTEXT_RATIO_DENOMINATOR,
+                    budget * PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR,
                 )
                 .unwrap(),
             selected
@@ -1291,6 +1298,147 @@ mod tests {
         assert!(projection.detail_prompt.contains("adapter_unavailable"));
         assert!(!projection.detail_prompt.contains("input_schema"));
         assert!(!projection.detail_prompt.contains("description"));
+    }
+
+    #[test]
+    fn c1_proactive_definition_budget_respects_one_eighth_and_pins_up_to_one_quarter() {
+        fn sized_tool(name: &str, extra_bytes: usize) -> RegisteredTool {
+            RegisteredTool {
+                spec: ToolSpec {
+                    name: name.into(),
+                    description: "x".repeat(extra_bytes),
+                    parameters_schema: json!({"type": "object", "properties": {}}),
+                },
+                required_device_capability: None,
+                effect: ToolEffect::ReadOnly,
+            }
+        }
+        fn projected_bytes(tools: &[&RegisteredTool]) -> usize {
+            let specs = tools
+                .iter()
+                .map(|tool| {
+                    let mut spec = tool.spec.clone();
+                    crate::ui_model_ids::project_tool(&mut spec);
+                    spec
+                })
+                .collect::<Vec<_>>();
+            serde_json::to_vec(&specs).unwrap().len()
+        }
+
+        let max_context = 256_000usize; // 1/8 = 32,000 B; 1/4 = 64,000 B
+        let restore = crate::ai_agent::ai_agent_provider_registry_ref()
+            .capability_for_tool("restore_changes")
+            .expect("restore_changes tool")
+            .registered_tool();
+        let mut restore_projected = restore.spec.clone();
+        crate::ui_model_ids::project_tool(&mut restore_projected);
+        assert!(
+            restore_projected.parameters_schema["properties"]
+                .get("record")
+                .is_none(),
+            "host-frozen record field must not appear in model-visible schema"
+        );
+
+        let pin = restore.clone();
+        let base_overhead = projected_bytes(&[&pin, &sized_tool("cand", 0)]);
+        assert!(base_overhead < 32_000);
+        let exact_fit = sized_tool("cand", 32_000 - base_overhead);
+        assert_eq!(projected_bytes(&[&pin, &exact_fit]), 32_000);
+        let one_over = sized_tool("cand", 32_001 - base_overhead);
+        assert_eq!(projected_bytes(&[&pin, &one_over]), 32_001);
+
+        // Exactly 32,000 B: proactive candidate is appended.
+        let mut state = CapabilityDisclosureState::default();
+        let selected = state
+            .select_definitions(
+                &[pin.clone(), exact_fit.clone()],
+                &[pin.name().into()],
+                &[pin.name().into(), "cand".into()],
+                &["cand".into()],
+                true,
+                max_context,
+            )
+            .unwrap();
+        assert_eq!(selected, vec!["cand", pin.name()]);
+
+        // 32,001 B: proactive candidate is NOT appended.
+        let mut state = CapabilityDisclosureState::default();
+        let selected = state
+            .select_definitions(
+                &[pin.clone(), one_over.clone()],
+                &[pin.name().into()],
+                &[pin.name().into(), "cand".into()],
+                &["cand".into()],
+                true,
+                max_context,
+            )
+            .unwrap();
+        assert_eq!(selected, vec![pin.name()]);
+
+        // Pins between 32,000 B and 64,000 B succeed without proactively appending anything.
+        let big_pin = sized_tool("big_pin", 40_000);
+        let tiny_cand = sized_tool("tiny", 10);
+        let mut state = CapabilityDisclosureState::default();
+        let selected = state
+            .select_definitions(
+                &[big_pin.clone(), tiny_cand.clone()],
+                &["big_pin".into()],
+                &["big_pin".into(), "tiny".into()],
+                &["tiny".into()],
+                true,
+                max_context,
+            )
+            .unwrap();
+        assert_eq!(selected, vec!["big_pin"]);
+
+        // Pins exceeding 64,000 B fail loudly.
+        let over_pin = sized_tool("over_pin", 64_001);
+        let mut state = CapabilityDisclosureState::default();
+        assert!(
+            state
+                .select_definitions(
+                    &[over_pin],
+                    &["over_pin".into()],
+                    &["over_pin".into()],
+                    &[],
+                    true,
+                    max_context,
+                )
+                .is_err()
+        );
+
+        // Approval resume (pin_loaded = false): loaded tools are subject to the 1/8 proactive cap.
+        let mut state = CapabilityDisclosureState {
+            loaded_tool_names: vec!["cand".into()],
+            ..Default::default()
+        };
+        let selected_fit = state
+            .select_definitions(
+                &[pin.clone(), exact_fit],
+                &[pin.name().into()],
+                &[pin.name().into(), "cand".into()],
+                &[],
+                false,
+                max_context,
+            )
+            .unwrap();
+        assert_eq!(selected_fit, vec!["cand", pin.name()]);
+
+        let mut state = CapabilityDisclosureState {
+            loaded_tool_names: vec!["cand".into()],
+            ..Default::default()
+        };
+        let selected_over = state
+            .select_definitions(
+                &[pin.clone(), one_over],
+                &[pin.name().into()],
+                &[pin.name().into(), "cand".into()],
+                &[],
+                false,
+                max_context,
+            )
+            .unwrap();
+        assert_eq!(selected_over, vec![pin.name()]);
     }
 
     #[test]

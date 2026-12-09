@@ -60,6 +60,8 @@ pub fn same_arguments(
             {
                 return false;
             }
+            references.alias_device_arguments(tool, &mut original);
+            references.alias_device_arguments(tool, &mut resolved);
             crate::model_input::fill_versions(tool, &mut original);
             crate::model_input::fill_versions(tool, &mut resolved);
             original == resolved

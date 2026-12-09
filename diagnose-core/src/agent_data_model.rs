@@ -47,14 +47,30 @@ fn omit_nulls(value: &mut Value) {
     }
 }
 
-fn device(value: &mut Value) {
+fn device(value: &mut Value, references: Option<&crate::ui_references::UiReferenceState>) {
     if let Some(device) = value.get_mut("source_device") {
         remove(device, &["historical"]);
+        if let Some(references) = references
+            && let Some(object) = device.as_object_mut()
+            && let Some(native) = object
+                .get("device_ref")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        {
+            match references.device_alias_for_source(&native) {
+                Some(alias) => {
+                    object.insert("device_ref".into(), Value::String(alias.into()));
+                }
+                None => {
+                    object.remove("device_ref");
+                }
+            }
+        }
         omit_nulls(device);
     }
 }
 
-fn source(value: &mut Value) {
+fn source(value: &mut Value, references: Option<&crate::ui_references::UiReferenceState>) {
     remove(value, &["revision", "message_id"]);
     if let Some(locator) = value.get("locator").cloned() {
         for field in ["conversation_id", "root_conversation_id"] {
@@ -69,23 +85,26 @@ fn source(value: &mut Value) {
         }
     }
     remove(value, &["locator"]);
-    device(value);
+    device(value, references);
     omit_nulls(value);
 }
 
-fn native(value: &mut Value) {
+fn native(value: &mut Value, references: Option<&crate::ui_references::UiReferenceState>) {
     remove(value, &["revision"]);
-    device(value);
+    device(value, references);
     omit_nulls(value);
 }
 
-fn memory(value: &mut Value) {
+fn memory(value: &mut Value, references: Option<&crate::ui_references::UiReferenceState>) {
     // Memory revisions are required by update/forget, unlike source revisions.
-    device(value);
+    device(value, references);
     omit_nulls(value);
 }
 
-pub(crate) fn project_message(message: &mut ChatMessage) {
+pub(crate) fn project_message(
+    message: &mut ChatMessage,
+    references: Option<&crate::ui_references::UiReferenceState>,
+) {
     let Some(tool) = tool(message).map(str::to_owned) else {
         return;
     };
@@ -97,13 +116,13 @@ pub(crate) fn project_message(message: &mut ChatMessage) {
             remove(&mut value, &["retrieval_mode"]);
             if let Some(hits) = value.get_mut("hits").and_then(Value::as_array_mut) {
                 for hit in hits {
-                    source(hit);
+                    source(hit, references);
                     if let Some(summary) = hit.get_mut("native_status_summary") {
                         remove(summary, &["source_revision"]);
                         if let Some(items) = summary.get_mut("items").and_then(Value::as_array_mut)
                         {
                             for item in items {
-                                native(item);
+                                native(item, references);
                             }
                         }
                         if let Some(sources) = summary
@@ -122,7 +141,7 @@ pub(crate) fn project_message(message: &mut ChatMessage) {
             remove(&mut value, &["actual_bytes"]);
             if let Some(messages) = value.get_mut("messages").and_then(Value::as_array_mut) {
                 for message in messages {
-                    source(message);
+                    source(message, references);
                 }
             }
             if let Some(items) = value
@@ -130,16 +149,16 @@ pub(crate) fn project_message(message: &mut ChatMessage) {
                 .and_then(Value::as_array_mut)
             {
                 for item in items {
-                    native(item);
+                    native(item, references);
                 }
             }
         }
-        "read_memory_source" => source(&mut value),
+        "read_memory_source" => source(&mut value, references),
         "search_memories" => {
             remove(&mut value, &["memory_state_generation"]);
             if let Some(memories) = value.get_mut("memories").and_then(Value::as_array_mut) {
                 for item in memories {
-                    memory(item);
+                    memory(item, references);
                 }
             }
         }
@@ -152,7 +171,7 @@ pub(crate) fn project_message(message: &mut ChatMessage) {
         }
         "manage_memories" => {
             if let Some(item) = value.get_mut("memory") {
-                memory(item);
+                memory(item, references);
             }
             if let Some(receipt) = value.get_mut("control_receipt") {
                 remove(

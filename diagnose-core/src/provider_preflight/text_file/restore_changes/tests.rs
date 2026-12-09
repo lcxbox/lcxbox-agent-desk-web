@@ -177,7 +177,10 @@ fn frozen_multi_root_approval_partitions_only_revoked_roots() {
         assert!(
             rejected.message.contains("d1")
                 && !rejected.message.contains("directory")
-                && rejected.message.contains("/tmp/work")
+                && !rejected.message.contains("/tmp/work")
+                && !rejected.message.contains("notes.txt"),
+            "model-facing revocation error must use dN handle without leaking paths: {}",
+            rejected.message
         );
     }
 }
@@ -359,7 +362,13 @@ fn overwrite_requires_a_later_read_and_freezes_its_identity_and_lineage() {
             json!({"change":"c1","files":["f1","f2"],"overwrite":["f1"]}),
         )
         .unwrap_err();
-        assert!(error.message.contains("already contains") && error.message.contains("notes.txt"));
+        assert!(
+            error.message.contains("already contains")
+                && error.message.contains("f1")
+                && !error.message.contains("notes.txt"),
+            "model-facing overwrite error must identify handle without leaking filename: {}",
+            error.message
+        );
         assert!(freeze(&session, json!({"change":"c1","files":["f2"]})).is_ok());
         session
             .ui_references

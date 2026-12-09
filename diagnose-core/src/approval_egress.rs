@@ -581,6 +581,50 @@ fn authorize_review_sources(
         source_payloads.push(bytes);
         exported.push(projection);
     }
+    // Register every frozen grant write-root displayed to the approval AI as
+    // `ReviewedStoredText::Directory` before sending, so egress authorization,
+    // audit, and denial provenance cover roots even when no message names them.
+    let action_value: serde_json::Value = serde_json::from_str(&candidate.action_json)
+        .map_err(|_| ApprovalReviewError::InvalidCandidate)?;
+    let frozen_roots =
+        crate::proposal_review::provenance::command_confirmation_directory_roots(&action_value)
+            .map_err(|()| ApprovalReviewError::InvalidContext)?;
+    for (request_id, path) in frozen_roots {
+        let known = session.file_scope.records().iter().any(|record| {
+            record.proposal.request_id == request_id && record.proposal.canonical_path == path
+        });
+        if !known {
+            return Err(ApprovalReviewError::InvalidContext);
+        }
+        let root = crate::model_content::StoredRoot::device_reported(
+            "directory",
+            &request_id,
+            "path",
+            &path,
+            vec![destination.clone()],
+        )
+        .map_err(|_| ApprovalReviewError::InvalidContext)?;
+        let mut exact = authorization.clone();
+        exact.source_envelope_ids = vec![root.label.envelope_id.clone()];
+        let exported_id = format!(
+            "approval-export-dir-{:x}",
+            Sha256::digest(
+                format!(
+                    "{}:{request_id}:{}",
+                    candidate.candidate_id, root.label.envelope_id
+                )
+                .as_bytes()
+            ),
+        );
+        let (mut projection, record) =
+            authorize_export(&root.label, &exported_id, &exact, now_unix_ms)
+                .map_err(|_| ApprovalReviewError::InvalidContext)?;
+        projection.provenance.source_envelope_ids = record.input_envelope_ids;
+        retention = retention.most_restrictive(projection.retention);
+        sensitivity = sensitivity.max(projection.sensitivity);
+        source_payloads.push(path.into_bytes());
+        exported.push(projection);
+    }
     let inputs = exported
         .iter()
         .zip(&source_payloads)
@@ -1907,5 +1951,218 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn df_frozen_command_roots_enter_egress_before_send_and_trace_denial_provenance() {
+        let now_unix_ms = desk_utils::datetime::parse_rfc3339("2026-11-17T00:00:10Z")
+            .map(desk_utils::datetime::unix_millis)
+            .unwrap() as u64;
+        let destination = DestinationIdentity::Model {
+            connection_id: "review-connection".into(),
+            connection_revision: 1,
+            model_id: "review-model".into(),
+            profile_revision: 1,
+        };
+        let delegation = ApprovalDelegation::new(
+            "delegation".into(),
+            "conversation".into(),
+            "owner".into(),
+            "device".into(),
+            "owner-open".into(),
+            1,
+        )
+        .unwrap();
+        let mut session = PersistedAgentSession::new(
+            "conversation",
+            "owner",
+            "device",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-11-17T00:00:00Z",
+        );
+        session.surface = AgentSessionSurface::AiAgent;
+        session.input_revision = 1;
+        session.latest_input_seq = 1;
+        session
+            .begin_turn(
+                "turn",
+                None,
+                None,
+                1,
+                session.scope_snapshot.clone(),
+                "2026-11-17T00:00:00Z",
+            )
+            .unwrap();
+        let subject = session
+            .file_scope_subject("owner", "device", "conversation")
+            .unwrap();
+        let dir_ref = desk_agent_protocol::computer_use::ObjectRef {
+            token: "dir-tok".into(),
+            object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
+            snapshot_id: "snap-1".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        };
+        let rev = session.file_scope.revision();
+        session
+            .file_scope
+            .propose(
+                &subject,
+                rev,
+                crate::file_scope::DirectoryProposal {
+                    request_id: "dir-req-1".into(),
+                    requested_path: "/Users/alice/project".into(),
+                    canonical_path: "/Users/alice/project".into(),
+                    directory: dir_ref.clone(),
+                    purpose: "work".into(),
+                    source: crate::file_scope::DirectoryConsentSource::ModelProposal,
+                    source_directory_handle: None,
+                },
+                1,
+            )
+            .unwrap();
+        session
+            .file_scope
+            .decide(&subject, rev + 1, "dir-req-1", true, 1)
+            .unwrap();
+
+        let canonical = serde_json::json!({
+            "schema_version": desk_agent_protocol::exec::COMMAND_DRAFT_SCHEMA_VERSION,
+            "shell": "bash",
+            "command": "make build",
+            "timeout_ms": 5000
+        })
+        .to_string();
+        let mut command_policy = crate::command_confirmation::test_policy();
+        command_policy.actor_id = "owner".into();
+        command_policy.target_device_id = "device".into();
+        command_policy.directory_grants =
+            crate::file_scope::TrustedDirectoryGrants::from_session(&session, "device", 1);
+        command_policy.exec_sandbox = crate::command_confirmation::DeviceExecSandbox::for_test(
+            desk_agent_protocol::exec::ExecSandboxSupport::Supported,
+            desk_agent_protocol::exec::ExecIdentity {
+                elevated: false,
+                system: false,
+                root: false,
+            },
+            "macos",
+        );
+        let confirmation = command_policy.prepare(&canonical, 1).unwrap();
+        let request = PermissionRequest {
+            input_source: None,
+            schema_version: PERMISSION_REQUEST_SCHEMA_VERSION,
+            request_id: "request".into(),
+            input_revision: 1,
+            state: PermissionRequestState::Pending,
+            items: vec![GrantRequestItem {
+                item_id: "call-exec".into(),
+                provider_id: "manager.exec".into(),
+                tool_name: crate::exec_tools::EXEC_TOOL_NAME.into(),
+                expected_effect: CapabilityEffect::ExecuteCommand,
+                resource_scope: confirmation.resource_scope().unwrap(),
+                operation_scope: vec!["exec_command".into()],
+                export_destinations: vec![],
+                canonical_input_json: Some(canonical.clone()),
+                canonical_input_digest_sha256: Some(format!(
+                    "{:x}",
+                    Sha256::digest(canonical.as_bytes())
+                )),
+                command_confirmation: Some(confirmation),
+                selected_device_target: None,
+                launch_confirmation: None,
+                suggested_ttl_seconds: 300,
+                suggested_max_uses: 1,
+                reason: "Run the build".into(),
+            }],
+            created_at: "2026-11-17T00:00:00Z".into(),
+            group: None,
+        };
+        let mut user = ChatMessage::text("user", ChatRole::User, "Run the build");
+        user.data_envelope = Some(envelope_for(&user, Sensitivity::UserContent));
+        let mut agent = ChatMessage::agent_tool_calls(
+            "assistant",
+            "",
+            vec![ToolCallRef {
+                id: "call-exec".into(),
+                name: crate::exec_tools::EXEC_TOOL_NAME.into(),
+                arguments_json: canonical,
+            }],
+        );
+        agent.turn_id = Some("turn".into());
+        agent.data_envelope = Some(envelope_for(&agent, Sensitivity::UserContent));
+        session.conversation.extend([user, agent]);
+        session.add_permission_request(request.clone()).unwrap();
+
+        // Neither the user message nor the command mentions `/Users/alice/project`;
+        // it appears ONLY as a frozen write root in command_confirmation.
+        let source = ApprovalSource::PermissionItem {
+            request_id: "request".into(),
+            item_id: "call-exec".into(),
+        };
+        let descriptor_json = serde_json::json!({
+            "tool_name": "exec_command",
+            "provider_id": "manager.exec",
+            "description": "exec",
+            "effect": "mutating",
+            "risk_tier": "r3"
+        })
+        .to_string();
+        let candidate = permission_review_candidate(PermissionReviewInput {
+            session: &session,
+            request: &request,
+            item_id: "call-exec",
+            delegation: &delegation,
+            goal: None,
+            descriptor_json: &descriptor_json,
+            risk: CapabilityRiskTier::R3,
+            input_kind: ApprovalInputKind::ExactCall,
+            current_authority: vec![ApprovalAuthorityFact {
+                source,
+                status: ApprovalAuthorityStatus::Pending,
+                decision_event_id: None,
+                active_grant_ids: vec![],
+                dispatch_ids: vec![],
+            }],
+            now_unix_ms,
+        })
+        .unwrap();
+
+        let authorized = authorize_permission_review_egress(
+            &candidate,
+            &session,
+            &request,
+            None,
+            &delegation,
+            &destination,
+            now_unix_ms,
+            &[],
+        )
+        .expect("frozen write root must be authorized before sending");
+        assert!(authorized.prompt.contains("/Users/alice/project"));
+        assert!(
+            authorized
+                .prompt_envelope
+                .provenance
+                .source_envelope_ids
+                .iter()
+                .any(|id| id.starts_with("approval-export-dir-")),
+            "frozen write root must enter pre-send egress lineage"
+        );
+
+        // Denial provenance reuses the same ReviewedStoredText::Directory entry.
+        let provenance =
+            crate::proposal_review::provenance::ReviewProvenance::from_candidate(&candidate);
+        assert!(provenance.verifiable);
+        assert!(provenance.stored.iter().any(|item| matches!(
+            item,
+            crate::proposal_review::provenance::ReviewedStoredText::Directory {
+                request_id,
+                path,
+            } if request_id == "dir-req-1" && path == "/Users/alice/project"
+        )));
     }
 }

@@ -149,7 +149,7 @@ pub(super) fn resolve(
     }
     match (requested, support) {
         (Some(true), ExecSandboxSupport::Unsupported(reason)) => Err(denied(format!(
-            "sandbox=true cannot be honored: {}. Set sandbox to false to run this command without the sandbox and explain why in reason, or omit sandbox",
+            "sandbox=true cannot be honored: {}. Set sandbox to false to run this command without the sandbox and explain why in your visible reply, or omit sandbox",
             device.unsupported_reason(reason)
         ))),
         (Some(true), ExecSandboxSupport::Supported) => sandboxed(),
@@ -174,7 +174,7 @@ pub(super) fn check_sandboxed_paths(
         && !is_absolute(cwd, device.is_windows())
     {
         return Err(denied(
-            "cwd must be an absolute path for a command that runs in the sandbox; use an absolute cwd, or set sandbox to false and explain why in reason",
+            "cwd must be an absolute path for a command that runs in the sandbox; use an absolute cwd, or set sandbox to false and explain why in your visible reply",
         ));
     }
     if let Some(root) = write_roots
@@ -264,7 +264,7 @@ const HOME_PERSISTENCE: &[&str] = &[
     "Library/LaunchAgents",
 ];
 
-fn is_protected_write_root(device: &DeviceExecSandbox, path: &str) -> bool {
+pub(super) fn is_protected_write_root(device: &DeviceExecSandbox, path: &str) -> bool {
     let os = device.os.as_str();
     let parts = components(path, os);
     // A filesystem root, or a Windows drive or share root.

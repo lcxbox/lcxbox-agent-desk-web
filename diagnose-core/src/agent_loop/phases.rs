@@ -413,6 +413,17 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     } else {
         Vec::new()
     };
+    let devices_changed = if !request_devices.is_empty() {
+        let source_instance_id = session
+            .agent_data
+            .as_ref()
+            .and_then(|data| data.source_instance_id.as_deref());
+        session
+            .ui_references
+            .observe_request_devices(&request_devices, source_instance_id)?
+    } else {
+        false
+    };
     let selected_reads = if !goal_control_only
         && planning_goal.is_none()
         && crate::request_devices::accepts_device_reads(session)
@@ -691,6 +702,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     // called on the next iteration with every call's result and fresh
     // authority.
     if session.released_permission_call.is_some() {
+        let mut display_sink =
+            crate::device_display::DisplaySink::from_session(sink, session, &request_devices, None);
         let outcome = crate::future::boxed(|| {
             released_dispatch::run(
                 deps,
@@ -710,7 +723,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     planning_goal: &planning_goal,
                 },
                 state,
-                sink,
+                &mut display_sink,
             )
         })
         .await?;
@@ -778,6 +791,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 )),
             );
         }
+        let mut shown_directories = std::collections::BTreeSet::new();
         if session.surface == crate::session::AgentSessionSurface::AiAgent {
             crate::runtime_context::append(
                 &mut system_prompt,
@@ -785,10 +799,12 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     crate::ai_agent::current_time_prompt(current_unix_ms(deps.clock)?),
                 ),
             );
-            crate::runtime_context::append(
-                &mut system_prompt,
-                &crate::directory_tools::scope_prompt(session, current_unix_ms(deps.clock)?),
+            let (directory_scope, shown) = crate::directory_tools::scope_prompt_with_shown(
+                session,
+                current_unix_ms(deps.clock)?,
             );
+            shown_directories = shown;
+            crate::runtime_context::append(&mut system_prompt, &directory_scope);
         }
         if deps
             .registry
@@ -913,6 +929,17 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     &selected_reads,
                     deps.tools.original_read_context(),
                     can_request_selected_command,
+                    &shown_directories,
+                ),
+            );
+        } else if exposed
+            .iter()
+            .any(|tool| tool.name() == crate::command_confirmation::COMMAND_TOOL)
+        {
+            crate::runtime_context::append(
+                &mut system_prompt,
+                &crate::model_content::ModelContent::server_text(
+                    "\n\nA sandboxed command can also write a few platform implicit locations (the user temp directory on macOS, /dev/shm on Linux, TEMP/TMP, low-integrity locations and other prepared sandbox roots of the same user on Windows); the approval card lists them.",
                 ),
             );
         }
@@ -1201,7 +1228,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             .collect();
         let protected = session.protected_references();
         let pruned = session.ui_references.retain_sources(&sources, &protected);
-        if history_changed || runtime_changed || pruned {
+        if devices_changed || history_changed || runtime_changed || pruned {
             deps.session_seam.save(session).await?;
         }
         // One platform-rule and owner-secret snapshot for the overhead
@@ -1590,6 +1617,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     },
                     |prepared| prepared.source_message_ids.iter().cloned().collect(),
                 );
+                if deps.model.command_completion_event_id().is_none() {
+                    session.delivered_handles =
+                        crate::result_candidates::DeliveredHandles::from_request(
+                            &request,
+                            &session.ui_references,
+                        );
+                }
                 if deps.model.command_completion_event_id().is_none() {
                     let projected_history = request
                         .messages
@@ -2195,7 +2229,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         let _observation_preflight = _observation_preflight;
                         let _correction_projection = correction_projection;
                         let _protocol_correction = protocol_correction;
-                        let mut observed_sink = tool_batch.observe_sink(sink);
+                        let mut display_sink = crate::device_display::DisplaySink::from_session(
+                            sink,
+                            session,
+                            &request_devices,
+                            Some(&turn.provider_meta.normalized_inputs),
+                        );
+                        let mut observed_sink = tool_batch.observe_sink(&mut display_sink);
                         let sink: &mut dyn TurnSink = &mut observed_sink;
                         crate::conversation_attachment::model_read::mark_consumed(
                             &mut session.conversation,

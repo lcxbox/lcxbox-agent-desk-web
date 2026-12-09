@@ -651,7 +651,7 @@ export default {
   'pages.aiAgent.directories.expired': 'Reference expired or unavailable. Remove this entry and add the directory again to revalidate and confirm its current identity.',
   'pages.aiAgent.directories.timeout': 'Directory update timed out. Synchronizing conversation state.',
   'pages.aiAgent.directories.requestTitle': 'AI requests a conversation directory',
-  'pages.aiAgent.directories.currentSession': 'Applies only to this conversation. Later file operations still follow permission rules. Sandboxed AI commands can write into approved directories.',
+  'pages.aiAgent.directories.currentSession': 'Applies only to this conversation. Later file operations still follow permission rules. Sandboxed AI commands can write into approved directories (except protected directories such as the home directory).',
   'pages.aiAgent.directories.requestDetails': 'Request details',
   'pages.aiAgent.directories.referenceExpires': 'Reference expires',
   'pages.aiAgent.directories.returnToReview': 'Return to approval',

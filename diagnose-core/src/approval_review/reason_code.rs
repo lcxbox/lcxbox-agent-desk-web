@@ -6,7 +6,8 @@
 
 macro_rules! approval_reason_codes {
     ($($variant:ident => $name:literal, $guidance:literal,)+) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
         pub enum ApprovalReasonCode {
             $($variant,)+
         }

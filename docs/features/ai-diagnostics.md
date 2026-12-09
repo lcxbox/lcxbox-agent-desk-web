@@ -373,7 +373,7 @@ On the controlled device, **Settings → Local AI Policy → Command runtime lim
 
 ### Command file changes and restore {#command-file-changes}
 
-Before a command that may change files runs, the device takes a best-effort snapshot of the folders it is expected to write. Every command outside the template catalog counts as possibly modifying; read-only template commands and interactive commands that need elevation are not snapshotted. The snapshot covers the command's working directory or, when the working directory is omitted, every directory approved in this conversation on that device. Without either, the command runs without a snapshot. With more than 32 approved directories, the command must specify a working directory. If a directory approval is added or removed after you approve a command that has no working directory, the command needs approval again.
+Before a command that may change files runs, the device takes a best-effort snapshot of the folders it is expected to write. Every command outside the template catalog counts as possibly modifying; read-only template commands and interactive commands that need elevation are not snapshotted. The snapshot covers the command's working directory or, when the working directory is omitted, every directory approved in this conversation on that device. For a sandboxed command without a working directory, protected directories that cannot be sandbox write roots (such as your home directory or a system directory) are automatically excluded from its default write and snapshot roots, and the 32-directory limit applies to the remaining writable directories. Without any remaining folder, the command runs without a snapshot. If an applicable directory approval is added or removed after you approve a command that has no working directory, the command needs approval again.
 
 The approval card lists the snapshot folders, the excluded names, the limits and what stays unprotected. The scans take up to 20 seconds in total and do not count against the command's timeout.
 
@@ -413,13 +413,13 @@ The agent chooses with the optional `sandbox` parameter of `exec_command`. The a
 
 | `sandbox` | How the command runs |
 |---|---|
-| Omitted | A command outside the read-only templates runs in the sandbox when it has a working directory, or the conversation has approved directories on that device, and the device supports the sandbox. Other commands, including read-only template commands and interactive commands that need elevation, run without it. |
+| Omitted | A command outside the read-only templates runs in the sandbox when it has a working directory, or the conversation has approved directories on that device, and the device supports the sandbox. When the working directory is omitted and all approved directories are protected (such as your home directory), the command still runs in the sandbox with only its temporary locations writable instead of failing. Other commands, including read-only template commands and interactive commands that need elevation, run without it. |
 | `true` | Always runs in the sandbox. Without a working directory or approved directories, only the command's temporary directory is writable. On a device that cannot sandbox commands, the request is refused before the approval card with the reason. An interactive command that elevates with `sudo` or `doas` is refused. |
 | `false` | Runs without the sandbox. |
 
 A sandboxed command can write to:
 
-- its snapshot folders: the working directory or, when it is omitted, every directory approved in this conversation on that device. Approving a directory for a conversation therefore lets a sandboxed command without a working directory write anywhere inside it;
+- its snapshot folders: the working directory or, when it is omitted, every non-protected directory approved in this conversation on that device (protected directories such as your home directory are excluded automatically and stay read-only unless explicitly passed as `cwd`, which the sandbox refuses). Approving a non-protected directory for a conversation therefore lets a sandboxed command without a working directory write anywhere inside it;
 - a new temporary directory created for the command and deleted when it ends. `TMPDIR`, `TEMP` and `TMP` point to it (`TEMP` and `TMP` on Windows);
 - on macOS, the user's temporary directory, where tools such as `mktemp` create files, except this product's own files there. On Linux, `/tmp` is not writable but `/dev/shm` is, for tools such as Python `multiprocessing`; other programs of the same user also keep shared memory there;
 - on Windows, the locations every low-integrity program may write, such as `AppData\LocalLow` and the registry key `HKCU\Software\AppDataLow`, and the snapshot folders of other sandboxed commands of the same user that are still prepared (see [Windows](#command-sandbox-windows) below), as well as the temporary directories of sandboxed commands running at the same time;

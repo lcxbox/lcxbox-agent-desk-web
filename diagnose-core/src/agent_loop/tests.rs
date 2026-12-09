@@ -28,6 +28,7 @@ mod egress;
 mod external_tools;
 mod issue_reply;
 mod original_results;
+mod p1_small_stack;
 mod retrieval_accounting;
 mod skills;
 mod subagents;

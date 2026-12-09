@@ -1107,6 +1107,7 @@ async fn decided_direct_call(approved: bool) {
                     item_id: "read".into(),
                     approved,
                     actor: crate::dynamic_run::PermissionDecisionActor::Owner,
+                    reason_code: None,
                 }],
             });
         assert!(stored.release_awaiting_permission(&request_id).unwrap());
@@ -1292,6 +1293,7 @@ async fn stop_beside_a_decided_call(approved: bool) {
                     item_id: "read".into(),
                     approved,
                     actor: crate::dynamic_run::PermissionDecisionActor::Owner,
+                    reason_code: None,
                 }],
             });
         assert!(stored.release_awaiting_permission(&request_id).unwrap());
@@ -1408,6 +1410,7 @@ async fn a_released_read_that_fails_after_running_answers_its_call_and_frees_the
                     item_id: "read".into(),
                     approved: true,
                     actor: crate::dynamic_run::PermissionDecisionActor::Owner,
+                    reason_code: None,
                 }],
             });
         assert!(stored.release_awaiting_permission(&request_id).unwrap());
@@ -1813,6 +1816,7 @@ fn decide(stored: &mut PersistedAgentSession, request_id: &str, item_id: &str, a
                 item_id: item_id.into(),
                 approved,
                 actor: crate::dynamic_run::PermissionDecisionActor::Owner,
+                reason_code: None,
             }],
         });
 }

@@ -1814,6 +1814,7 @@ mod tests {
                 item_id: "capture".into(),
                 approved: false,
                 actor,
+                reason_code: None,
             }],
         };
         for (actor, blocked) in [
@@ -1876,11 +1877,13 @@ mod tests {
                     item_id: "first".into(),
                     approved: true,
                     actor: PermissionDecisionActor::AiApproval,
+                    reason_code: None,
                 },
                 PermissionItemDisposition {
                     item_id: "second".into(),
                     approved: false,
                     actor: PermissionDecisionActor::AiApproval,
+                    reason_code: None,
                 },
             ],
         };

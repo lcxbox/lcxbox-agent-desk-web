@@ -866,3 +866,33 @@ fn setuid_programs_refused_by_no_new_privs_get_a_run_after_hint() {
     );
     assert!(unavailable_program_hint(Some(127), "sh: foo: command not found").is_none());
 }
+
+#[test]
+fn c2_and_df_worker_preparing_text_and_protected_root_refusal() {
+    let preparing = SandboxError::Preparing.to_string();
+    assert!(
+        preparing.contains("do not switch to sandbox=false"),
+        "worker preparing diagnostic must keep sandbox=false guidance: {preparing}"
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let private = base.join("private");
+    let home = base.join("home");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let sandbox = ExecSandbox::with_support(
+        ExecSandboxSupport::Supported,
+        private.clone(),
+        ProtectedRoots::new(Some(home.clone()), Vec::new(), [private]),
+        Vec::new(),
+    );
+    let dir_file = std::fs::File::open(&home).unwrap();
+    let err = sandbox
+        .prepare_handles(&[&dir_file], None)
+        .err()
+        .expect("worker must still refuse home directory as a sandbox write root");
+    assert!(
+        matches!(err, SandboxError::ForbiddenRoot(_)),
+        "unexpected error for home dir: {err:?}"
+    );
+}

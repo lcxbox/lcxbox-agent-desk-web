@@ -637,12 +637,14 @@ pub fn same_call_input_with_references(
     }
     project_arguments(tool, &mut left, locators);
     if let Some(references) = references {
+        references.alias_device_arguments(tool, &mut left);
         crate::file_model_input::project_handles(tool, &mut left, Some(references));
         references.alias_native_arguments(&mut right);
     }
     project_arguments(tool, &mut right, locators);
     if let Some(references) = references {
         // Projection names results by message id; the model used their aliases.
+        references.alias_device_arguments(tool, &mut right);
         crate::file_model_input::project_handles(tool, &mut right, Some(references));
         references.alias_result_ids(&mut right);
     }
@@ -703,7 +705,7 @@ pub(crate) fn project_tool_message(
     crate::browser_model_ids::project_result_message(message);
     crate::document_model_ids::project_result_message(message);
     crate::result_model_ids::project_result_message(message, references);
-    crate::agent_data_model::project_message(message);
+    crate::agent_data_model::project_message(message, references);
     project_tool_status(message);
     if message.role == ChatRole::Tool
         && let Ok(mut value) = serde_json::from_str::<Value>(&message.text)
@@ -896,6 +898,9 @@ fn redact_tool_descriptions(
 /// Tell the model which of its input fields the server ignored or treated as
 /// omitted. Only the wire copy changes; stored results keep their bytes.
 fn attach_input_notice(message: &mut ChatMessage, notice: &str) {
+    if notice.is_empty() {
+        return;
+    }
     if let Ok(Value::Object(mut object)) = serde_json::from_str::<Value>(&message.text) {
         object.insert("input_notice".into(), Value::String(notice.into()));
         message.replace_identifiers(Value::Object(object).to_string());
@@ -945,6 +950,7 @@ pub(crate) fn project_model_message(
             if let Some(references) = references {
                 references.alias_native_arguments(&mut value);
                 references.alias_conversation_arguments(&call.name, &mut value);
+                references.alias_device_arguments(&call.name, &mut value);
             }
             project_arguments(&call.name, &mut value, locators);
             crate::file_model_input::project_handles(&call.name, &mut value, references);

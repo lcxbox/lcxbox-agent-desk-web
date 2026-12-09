@@ -202,7 +202,15 @@ fn too_many_grants_without_cwd_are_rejected_whatever_the_sandbox_choice() {
         let policy = policy_on(&many, support, STANDARD, "linux");
         for sandbox in [None, Some(true), Some(false)] {
             let error = policy.prepare(&mutating(None, sandbox), 1).unwrap_err();
-            assert!(error.message.contains("set cwd"), "{}", error.message);
+            if support == UNSUPPORTED && sandbox == Some(true) {
+                assert!(
+                    error.message.contains("cannot be honored"),
+                    "{}",
+                    error.message
+                );
+            } else {
+                assert!(error.message.contains("set cwd"), "{}", error.message);
+            }
             policy.prepare(&mutating(Some("/repo"), sandbox), 1).ok();
         }
         // A read-only template has no roots and is not affected.
@@ -465,7 +473,8 @@ fn sandboxed_paths_get_advisory_host_checks() {
     }
     home.prepare(&mutating(Some("/home/alice/project"), None), 1)
         .unwrap();
-    // Approved directories are checked by their canonical path.
+    // Approved protected directories are stripped from default sandbox write
+    // roots when cwd is omitted, running as a zero-write-root sandbox.
     let mut granted = policy_on(&["r1"], ExecSandboxSupport::Supported, STANDARD, "linux");
     granted.directory_grants = crate::file_scope::TrustedDirectoryGrants::for_test(
         "device-1",
@@ -474,7 +483,10 @@ fn sandboxed_paths_get_advisory_host_checks() {
             ..grant("r1")
         }],
     );
-    assert!(granted.prepare(&mutating(None, None), 1).is_err());
+    let zero_root = granted.prepare(&mutating(None, None), 1).unwrap();
+    assert_eq!(resolved(&zero_root), SANDBOXED);
+    assert!(zero_root.plan.snapshot_roots.is_empty());
+    assert!(zero_root.snapshot.is_none());
     // Windows paths are case-insensitive and drive roots are refused.
     let windows = policy_on(&[], ExecSandboxSupport::Supported, STANDARD, "windows");
     for protected in [r"C:\", r"c:\windows\system32", r"C:\Program Files\App"] {
@@ -493,6 +505,141 @@ fn sandboxed_paths_get_advisory_host_checks() {
             .prepare(&mutating(Some("/work/repo"), None), 1)
             .is_err()
     );
+}
+
+#[test]
+fn df_default_sandbox_strips_protected_grants_and_counts_limit_post_filter() {
+    let make_grant = |id: &str, path: &str| crate::file_scope::TrustedDirectoryGrant {
+        canonical_path: path.into(),
+        ..grant(id)
+    };
+    let make_policy = |grants: Vec<crate::file_scope::TrustedDirectoryGrant>,
+                       support: ExecSandboxSupport,
+                       identity: ExecIdentity,
+                       os: &str,
+                       home: Option<&str>| {
+        let mut p = policy_on(&[], support, identity, os);
+        p.exec_sandbox.user_home = home.map(str::to_owned);
+        p.directory_grants =
+            crate::file_scope::TrustedDirectoryGrants::for_test("device-1", grants);
+        p
+    };
+
+    // Home + subdir: omitted sandbox and explicit true both strip home and keep subdir.
+    let home_and_sub = make_policy(
+        vec![
+            make_grant("home", "/Users/alice"),
+            make_grant("proj", "/Users/alice/project"),
+        ],
+        ExecSandboxSupport::Supported,
+        STANDARD,
+        "macos",
+        Some("/Users/alice"),
+    );
+    for sandbox in [None, Some(true)] {
+        let conf = home_and_sub.prepare(&mutating(None, sandbox), 1).unwrap();
+        assert_eq!(resolved(&conf), SANDBOXED);
+        assert_eq!(conf.plan.snapshot_roots.len(), 1);
+        let snap = conf.snapshot.as_ref().expect("subdir snapshot");
+        assert_eq!(snap.roots.len(), 1);
+        assert_eq!(snap.roots[0].path, "/Users/alice/project");
+    }
+
+    // Only home approved: zero-write-root sandbox (omitted and explicit true).
+    let home_only = make_policy(
+        vec![make_grant("home", "/Users/alice")],
+        ExecSandboxSupport::Supported,
+        STANDARD,
+        "macos",
+        Some("/Users/alice"),
+    );
+    for sandbox in [None, Some(true)] {
+        let conf = home_only.prepare(&mutating(None, sandbox), 1).unwrap();
+        assert_eq!(resolved(&conf), SANDBOXED);
+        assert!(conf.plan.snapshot_roots.is_empty());
+        assert!(conf.snapshot.is_none());
+    }
+
+    // Limit (32) checked AFTER stripping: 33 pre-filter (1 home + 32 projects) -> 32 passes.
+    let mut pre33 = vec![make_grant("home", "/Users/alice")];
+    for i in 0..desk_agent_protocol::exec::MAX_EXEC_SNAPSHOT_ROOTS {
+        pre33.push(make_grant(
+            &format!("p{i}"),
+            &format!("/Users/alice/proj-{i}"),
+        ));
+    }
+    let p33 = make_policy(
+        pre33.clone(),
+        ExecSandboxSupport::Supported,
+        STANDARD,
+        "macos",
+        Some("/Users/alice"),
+    );
+    let conf32 = p33.prepare(&mutating(None, None), 1).unwrap();
+    assert_eq!(
+        conf32.plan.snapshot_roots.len(),
+        desk_agent_protocol::exec::MAX_EXEC_SNAPSHOT_ROOTS
+    );
+    // Adding another stripped protected root keeps revalidate valid.
+    let mut with_extra_protected = pre33.clone();
+    with_extra_protected.push(make_grant("etc", "/etc"));
+    let p_extra = make_policy(
+        with_extra_protected,
+        ExecSandboxSupport::Supported,
+        STANDARD,
+        "macos",
+        Some("/Users/alice"),
+    );
+    p_extra
+        .revalidate(&conf32, &mutating(None, None), 1)
+        .expect("adding another stripped protected grant does not invalidate frozen plan");
+
+    // 33 post-filter rejects.
+    let mut post33 = pre33;
+    post33.push(make_grant("p-extra", "/Users/alice/proj-extra"));
+    let p_over = make_policy(
+        post33,
+        ExecSandboxSupport::Supported,
+        STANDARD,
+        "macos",
+        Some("/Users/alice"),
+    );
+    assert!(
+        p_over
+            .prepare(&mutating(None, None), 1)
+            .unwrap_err()
+            .message
+            .contains("set cwd")
+    );
+
+    // Reverse cases:
+    // 1. Explicit cwd == home in sandbox is still rejected.
+    assert!(
+        home_and_sub
+            .prepare(&mutating(Some("/Users/alice"), None), 1)
+            .is_err()
+    );
+    // 2. Read-only template with explicit absolute cwd runs unrestricted (zero write roots).
+    let ro = home_and_sub
+        .prepare(
+            &draft_input(
+                "powershell",
+                "Get-Service -Name Spooler",
+                Some("/Users/alice"),
+                CommandIoMode::NonInteractive,
+                None,
+            ),
+            1,
+        )
+        .unwrap();
+    assert_eq!(resolved(&ro), NEUTRAL);
+    assert!(ro.plan.snapshot_roots.is_empty());
+    // 3. sandbox=false keeps all grants (home is NOT stripped when unrestricted).
+    let unsandboxed = home_and_sub
+        .prepare(&mutating(None, Some(false)), 1)
+        .unwrap();
+    assert_eq!(resolved(&unsandboxed), PROMINENT);
+    assert_eq!(unsandboxed.plan.snapshot_roots.len(), 2);
 }
 
 #[test]

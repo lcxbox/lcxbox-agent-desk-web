@@ -208,6 +208,15 @@ REQUIRED = {
 REQUIRED['desk-diagnose-core'] += [
     '^desk_diagnose_core::ai_agent::read_projection::ReadProjectionProof::snapshot_envelope$',
     '^desk_diagnose_core::ai_agent::seam::AgentModelDataManifest::validate_for$',
+    '^desk_diagnose_core::model_input::lenient::(?:normalize_model_turn|AgentTurnIngress::apply)$',
+    '^desk_diagnose_core::result_candidates::(?:result_candidates|DeliveredHandles::from_request)$',
+    '^desk_diagnose_core::result_candidates::enrich_schema_error$',
+    'desk_diagnose_core::device_display::DisplaySink',
+    '^desk_diagnose_core::device_display::(?:display_arguments|format_display_arguments)$',
+    '^desk_diagnose_core::(?:approval_egress::authorize_permission_review_egress|proposal_review::provenance::command_confirmation_directory_roots)$',
+    '^desk_diagnose_core::agent_loop::released_dispatch::(?:refusal|run)',
+    '^desk_diagnose_core::command_confirmation::CommandPolicyContext::(?:prepare|raw_snapshot_roots)$',
+    '^desk_diagnose_core::approval_review::model_view::(?:permission_action|ReviewModelView::from_candidate)$',
 ]
 
 for _package, _host in [('desk-signal', 'desk_signal'),

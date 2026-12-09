@@ -47,14 +47,28 @@ fn call_ids(session: &PersistedAgentSession, call: &ToolCall) -> Result<(String,
 }
 
 fn summary_json(
+    session: &PersistedAgentSession,
     row: &desk_agent_data_store::entity::agent_subagent::Model,
     unfinished: u64,
 ) -> Result<serde_json::Value, DbErr> {
+    let devices = subagent_store::devices(row)
+        .map_err(store_error)?
+        .map(|ids| {
+            ids.into_iter()
+                .map(|id| {
+                    session
+                        .ui_references
+                        .device_alias(&id)
+                        .map(str::to_owned)
+                        .unwrap_or(id)
+                })
+                .collect::<Vec<_>>()
+        });
     Ok(serde_json::json!({
         "subagent_id": row.subagent_id,
         "name": row.name,
         "instructions": row.instructions,
-        "devices": subagent_store::devices(row).map_err(store_error)?.map_or_else(
+        "devices": devices.map_or_else(
             || serde_json::json!("all of this conversation's devices"),
             |devices| serde_json::json!(devices),
         ),
@@ -282,7 +296,7 @@ async fn run_operation(
             if created {
                 insert_child_session_on(txn, session, &row, &main_targets, now).await?;
             }
-            summary_json(&row, 0)
+            summary_json(session, &row, 0)
         })
         .await?,
         Operation::Update(request) => boxed(|| async move {
@@ -317,7 +331,7 @@ async fn run_operation(
             let unfinished = subagent_store::unfinished_count_on(txn, &row.subagent_id)
                 .await
                 .map_err(store_error)?;
-            summary_json(&row, unfinished)
+            summary_json(session, &row, unfinished)
         })
         .await?,
         Operation::List => boxed(|| async move {
@@ -329,7 +343,7 @@ async fn run_operation(
                 let unfinished = subagent_store::unfinished_count_on(txn, &row.subagent_id)
                     .await
                     .map_err(store_error)?;
-                let mut item = summary_json(&row, unfinished)?;
+                let mut item = summary_json(session, &row, unfinished)?;
                 let child = child_session_on(txn, &row).await?;
                 item["waiting_for_owner"] = serde_json::json!(
                     child

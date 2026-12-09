@@ -1263,3 +1263,87 @@ pub(super) fn validate_agentic_edge_exec(
 
     None
 }
+
+#[cfg(test)]
+mod df_tests {
+    use super::validate_agentic_edge_exec;
+    use desk_agent_protocol::authz::ExecAdmissionPolicy;
+    use desk_agent_protocol::exec::{
+        ApprovalId, ExecPlan, ExecRequestId, ExecSandboxMode, ExecSnapshotRoot,
+    };
+    use desk_agent_protocol::{ExecInput, ExecTarget, RiskLevel};
+
+    #[test]
+    fn df_daemon_validates_zero_write_root_sandbox_plan_and_rejects_tamper() {
+        let validation_input = ExecInput {
+            target: ExecTarget::Shell {
+                shell: "bash".into(),
+            },
+            command: "echo hi".into(),
+            cwd: None,
+            timeout_ms: 5_000,
+            max_stdout_bytes: 65_536,
+            max_stderr_bytes: 65_536,
+            io_mode: desk_agent_protocol::exec::ExecIoMode::NonInteractive,
+            run_mode: Default::default(),
+            snapshot_roots: Vec::new(),
+            sandbox_mode: ExecSandboxMode::Sandboxed,
+        };
+        let outcome = desk_diagnose_core::exec_classify::classify_command_with_policy(
+            &validation_input,
+            &[],
+            &[],
+            ExecAdmissionPolicy::OwnerInteractive,
+        );
+        let draft = outcome.draft.expect("valid sandboxed draft");
+        let plan = ExecPlan::from_draft(
+            ExecRequestId("exec-1".into()),
+            "gen-1",
+            ApprovalId("appr-1".into()),
+            draft,
+        );
+        assert_eq!(
+            validate_agentic_edge_exec(
+                &plan,
+                &validation_input,
+                ExecAdmissionPolicy::OwnerInteractive,
+                RiskLevel::Critical,
+                &[],
+                &[],
+            ),
+            None
+        );
+
+        // Tampering sandbox_mode on the plan fails daemon reclassification check.
+        let mut tampered_mode = plan.clone();
+        tampered_mode.sandbox_mode = ExecSandboxMode::Unrestricted;
+        assert_eq!(
+            validate_agentic_edge_exec(
+                &tampered_mode,
+                &validation_input,
+                ExecAdmissionPolicy::OwnerInteractive,
+                RiskLevel::Critical,
+                &[],
+                &[],
+            ),
+            Some("pep_rejected:agentic_reclassify_drift".into())
+        );
+
+        // Tampering frozen snapshot_roots on the plan fails daemon reclassification check.
+        let mut tampered_roots = plan;
+        tampered_roots.snapshot_roots.push(ExecSnapshotRoot::Cwd {
+            path: "/Users/alice".into(),
+        });
+        assert_eq!(
+            validate_agentic_edge_exec(
+                &tampered_roots,
+                &validation_input,
+                ExecAdmissionPolicy::OwnerInteractive,
+                RiskLevel::Critical,
+                &[],
+                &[],
+            ),
+            Some("pep_rejected:agentic_reclassify_drift".into())
+        );
+    }
+}
