@@ -97,12 +97,14 @@ async fn strict_compression_loop_keeps_authorized_summaries_after_time_advances(
             scope(),
             "2026-06-19T00:00:00Z",
         );
-        existing.conversation = vec![user("old-a", 5000), user("old-b", 6000)];
+        let mut old_b = user("old-b", 12_000);
+        old_b.role = ChatRole::Assistant;
+        existing.conversation = vec![user("old-a", 2000), old_b];
         if unlabeled_history {
             existing.conversation[0].data_envelope = None;
         }
         *sess.inner.borrow_mut() = Some(existing);
-        let current = user("current", 7000);
+        let current = user("current", 2000);
         let requests = Rc::new(RefCell::new(Vec::new()));
         let audits = Rc::new(RefCell::new(Vec::new()));
         let mut compression_turn =
@@ -123,7 +125,7 @@ async fn strict_compression_loop_keeps_authorized_summaries_after_time_advances(
                     "test",
                     "test",
                 ),
-                max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 4,
+                max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
             },
             policy: RefCell::new(policy),
             expire_after_compression,
@@ -134,7 +136,8 @@ async fn strict_compression_loop_keeps_authorized_summaries_after_time_advances(
         };
         let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
         let clock = || "2026-06-20T00:00:01Z".into();
-        let loop_deps = deps(&sess, &model, &tools, &reg, &clock);
+        let mut loop_deps = deps(&sess, &model, &tools, &reg, &clock);
+        loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
         let mut sink = Collector(Rc::new(RefCell::new(String::new())));
         let outcome = run_agent_turn(&loop_deps, claim(), current, &mut sink).await;
         assert_eq!(requests.borrow().len(), expected_calls);

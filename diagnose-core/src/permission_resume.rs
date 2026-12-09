@@ -50,6 +50,35 @@ fn is_resume_message(message: &ChatMessage, source_tool: &str) -> bool {
         })
 }
 
+/// Whether `message` is a genuine owner-authored conversation input (excluding
+/// internal resume control messages and Goal follow-up replies).
+pub fn is_real_owner_input(message: &ChatMessage) -> bool {
+    if message.role != ChatRole::User
+        || message.owner_input_kind == Some(crate::chat::OwnerInputKind::GoalFollowUp)
+        || is_resume_control_message(message)
+    {
+        return false;
+    }
+    match message.data_envelope.as_ref() {
+        Some(envelope) => {
+            envelope.provenance.source_provider_id == "ai-agent-user"
+                && envelope.provenance.source_tool_name
+                    == crate::model_message_labels::sources::USER_MESSAGE
+                && envelope.provenance.source_object_id.as_deref()
+                    == Some(message.message_id.as_str())
+        }
+        // Unlabelled synthetic user messages in unit tests remain eligible.
+        None => true,
+    }
+}
+
+/// Whether `message` belongs to the verbatim anchor candidate set after
+/// compaction: real owner inputs or claimed main-agent assignments in a
+/// subagent conversation.
+pub fn is_anchor_candidate(message: &ChatMessage) -> bool {
+    is_real_owner_input(message) || crate::subagent::mailbox::is_subagent_input(message)
+}
+
 /// Recover the latest actual user requirement without promoting a protocol bridge.
 pub fn latest_user_requirement(messages: &[ChatMessage]) -> Option<&ChatMessage> {
     messages

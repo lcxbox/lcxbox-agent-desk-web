@@ -153,6 +153,7 @@ pub mod trim;
 pub mod visual_evidence;
 pub mod wait_tools;
 pub mod web_research;
+pub(crate) mod work_state;
 
 /// Default model context budget when `max_context_bytes` is unset (128 KB).
 ///

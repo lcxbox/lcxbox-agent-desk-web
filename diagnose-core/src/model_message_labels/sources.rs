@@ -134,6 +134,7 @@ server_result_sources! {
     RuntimeContext => "runtime_context",
     ScheduledRunContext => "scheduled_run_context",
     TruncatedTurnRetry => "truncated_turn_retry",
+    WorkState => "work_state",
     // Host recovery of device actions.
     ChildMutationResultUnavailable => "child_mutation_result_unavailable",
     RecoverToolCall => "recover_tool_call",

@@ -23,6 +23,7 @@ pub fn is_targetless_web_tool(tool: &crate::registry::RegisteredTool) -> bool {
     tool.name() == crate::ai_agent::PREVIEW_COMPUTER_ACTION_TOOL
         || crate::web_research::is_web_tool(tool.name())
         || tool.name() == crate::conversation_attachment::READ_ATTACHMENT_TOOL
+        || tool.name() == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
         || crate::subagent::tools::effect(tool.name()).is_some()
         || matches!(
             tool.effect,
@@ -50,11 +51,7 @@ pub fn targetless_web_internal_tools() -> Vec<crate::registry::RegisteredTool> {
     // Commands the owner's turn runs on a selected device remain tasks of
     // this conversation; the registry offers these only while a task exists.
     tools.extend(crate::wait_tools::wait_tool_registry());
-    tools.extend(
-        crate::conversation_history::conversation_history_tool_registry()
-            .into_iter()
-            .filter(|tool| tool.name() == crate::conversation_attachment::READ_ATTACHMENT_TOOL),
-    );
+    tools.extend(crate::conversation_history::conversation_history_tool_registry());
     tools.push(
         crate::ai_agent::ai_agent_provider_registry_ref()
             .capability_for_tool(crate::ai_agent::PREVIEW_COMPUTER_ACTION_TOOL)

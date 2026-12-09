@@ -14,23 +14,30 @@ pub(crate) fn group_messages_for_policy(
         if message.tool_calls.is_empty() && message.replay_disposition.is_none() {
             continue;
         }
-        match &message.replay_disposition {
-            Some(ReplayDisposition::NotRequired { .. }) => {}
-            Some(ReplayDisposition::Present { envelope }) if envelope.validate().is_ok() => {}
-            _ => {
-                return Err(ModelContextError::ProtectedReplayUnsafe(
-                    message.message_id.clone(),
-                ));
-            }
+        let valid_replay = matches!(
+            &message.replay_disposition,
+            Some(ReplayDisposition::NotRequired { .. })
+        ) || matches!(
+            &message.replay_disposition,
+            Some(ReplayDisposition::Present { envelope }) if envelope.validate().is_ok()
+        );
+        // Under Window + preserve_history, invalid replay cannot be compressed or
+        // silently dropped. Under CheckpointSummary, whole-replacement summarizes
+        // facts without provider replay.
+        if !valid_replay && policy.strategy == ContextManagementStrategy::Window {
+            return Err(ModelContextError::ProtectedReplayUnsafe(
+                message.message_id.clone(),
+            ));
         }
-        group.replay_safe = true;
+        group.replay_safe = valid_replay;
         group.summary_eligible = true;
         group.discard_only = false;
-        if message
-            .replay_disposition
-            .as_ref()
-            .and_then(ReplayDisposition::source_context_key)
-            != Some(&policy.source_context_key)
+        if valid_replay
+            && message
+                .replay_disposition
+                .as_ref()
+                .and_then(ReplayDisposition::source_context_key)
+                != Some(&policy.source_context_key)
         {
             let mut portable = conversation[group.start..group.end].to_vec();
             project_portable_replay(&mut portable, policy);
@@ -189,14 +196,8 @@ mod tests {
             message,
             ChatMessage::tool_result("result", "call", "historical fact"),
         ];
-        let plan = plan_model_context(
-            &conversation,
-            &ModelContextState::default(),
-            &new,
-            &ContextProtectionSet::default(),
-            1,
-        )
-        .unwrap();
+        let plan =
+            plan_model_context(&conversation, &ModelContextState::default(), &new, 1).unwrap();
         let ContextBuildPlan::Ready(plan) = plan else {
             panic!("history must be ready")
         };

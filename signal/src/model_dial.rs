@@ -2490,9 +2490,11 @@ mod tests {
                 seam.profile.profile_revision,
                 131_072,
             )
+            .unwrap()
+            .with_request_overhead_bytes(20_000)
             .unwrap();
         seam.context_policy.set(policy.clone()).unwrap();
-        let conversation = [("old", 70_000), ("recent", 68_000)]
+        let conversation = [("old", 60_000), ("recent", 60_000)]
             .into_iter()
             .map(|(id, size)| {
                 ChatMessage::text(id, ChatRole::User, "x".repeat(size))
@@ -2500,14 +2502,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let state = ModelContextState::default();
-        let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(
-            &conversation,
-            &state,
-            &policy,
-            &ContextProtectionSet::default(),
-            7,
-        )
-        .unwrap() else {
+        let ContextBuildPlan::NeedsCompression(plan) =
+            plan_model_context(&conversation, &state, &policy, 7).unwrap()
+        else {
             panic!("oversized history must require compression");
         };
         assert!(
@@ -2596,14 +2593,7 @@ mod tests {
         let restored: ModelContextState =
             serde_json::from_str(&serde_json::to_string(&next).unwrap()).unwrap();
         assert!(matches!(
-            plan_model_context(
-                &conversation,
-                &restored,
-                &policy,
-                &ContextProtectionSet::default(),
-                7
-            )
-            .unwrap(),
+            plan_model_context(&conversation, &restored, &policy, 7).unwrap(),
             ContextBuildPlan::Ready(_)
         ));
     }
@@ -2816,6 +2806,7 @@ mod tests {
             custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
             known_secrets: Default::default(),
             issued_call_ids: Default::default(),
+            authorization_history: None,
         }
     }
 
@@ -3908,6 +3899,7 @@ mod tests {
                 custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
                 known_secrets: Default::default(),
                 issued_call_ids: Default::default(),
+                authorization_history: None,
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             let started = std::time::Instant::now();
@@ -4329,6 +4321,7 @@ mod tests {
                 custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
                 known_secrets: Default::default(),
                 issued_call_ids: Default::default(),
+                authorization_history: None,
             };
             let mut sink = desk_diagnose_core::seam::NullTurnSink;
             seam.call(request, &mut sink).await.unwrap()

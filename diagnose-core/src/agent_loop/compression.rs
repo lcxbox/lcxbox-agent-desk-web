@@ -13,15 +13,9 @@ pub(super) async fn apply_checkpoint(
     sink: &mut dyn TurnSink,
     planning_policy: &crate::model_context::PinnedContextPolicy,
     configuration_changed: bool,
-    thinking_bound: bool,
-    plan: Box<crate::model_context::CompressionPlan>,
+    mut plan: Box<crate::model_context::CompressionPlan>,
     compatible_state: &crate::model_context::ModelContextState,
-) -> Result<crate::model_context::ModelContextView, AgentError> {
-    if planning_policy.anthropic_prefix_binding && thinking_bound {
-        return Err(AgentError { kind: AgentErrorKind::InvalidInput,
-                message: "Anthropic thinking is bound to an active tool-chain prefix. Compression must wait until this chain finishes; no summary request was sent.".into(),
-                retryable: false, safe_for_model: true, error_code: None });
-    }
+) -> Result<(), AgentError> {
     if configuration_changed {
         return Err(AgentError { kind: AgentErrorKind::InvalidInput,
             message: "The current model cannot fit this conversation, including its existing summary, tools and output reserve. Select a model with a larger context or explicitly compress using the previous compatible configuration. No history was removed.".into(),
@@ -42,6 +36,83 @@ pub(super) async fn apply_checkpoint(
         .await);
     }
 
+    // Run zero-cost protocol fit checks before minting compression identity or
+    // reserving budget; if actual wire encoding exceeds the limit, drop the
+    // oldest remaining group and retry until it fits or the required batch fails.
+    let model_conversation = session.model_conversation();
+    let (authorized_input, mut request) = loop {
+        let authorized_input = match deps.model.model_egress_policy()? {
+            Some(policy) => match crate::model_context::authorize_compression_input(
+                &policy,
+                &plan,
+                &model_conversation,
+            ) {
+                Ok(input) => Some(input),
+                Err(_) => {
+                    let audit_context = compression_audit_context(&plan, &deps.content_safety);
+                    return Err(report_context_compression_failure(
+                        deps.model,
+                        FailureKind::StaleContext,
+                        Some(audit_context),
+                        None,
+                    )
+                    .await);
+                }
+            },
+            None => None,
+        };
+        let mut request = Box::new(ModelRequest {
+            observation: deps.model.observation_context(
+                crate::model_profile::ModelUseCase::ContextCompression,
+                crate::model_observability::Origin::System,
+            ),
+            messages: authorized_input.as_ref().map_or_else(
+                || crate::model_context::compression_request_messages(&plan),
+                |input| input.messages.clone(),
+            ),
+            tools: Vec::new(),
+            tool_requirements: crate::model_capability::ModelRequirements::TEXT_ONLY,
+            tool_choice: crate::chat::ToolChoice::None,
+            response_format: crate::prompt::ResponseFormatSpec::None,
+            use_case: crate::model_profile::ModelUseCase::ContextCompression,
+            thinking_prefix: None,
+            protected_replay_message_ids: Default::default(),
+            context_conversation_id: Some(session.conversation_id.clone()),
+            pinned_source_context_key: None,
+            ui_references: None,
+            result_locators: Default::default(),
+            previous_cache_projection: None,
+            delegation_call: None,
+            preparation: None,
+            agent_data: None,
+            compression_identity: None,
+            issue_reply: None,
+            caller_output_hard_cap: Some(i64::from(plan.policy.summary_max_output_tokens)),
+            custom_redaction: crate::redaction::custom::installed(),
+            known_secrets: deps.known_secrets.clone(),
+            issued_call_ids: Default::default(),
+            authorization_history: None,
+        });
+        if let Some(prepared) = deps.model.prepare_request(&request)? {
+            if prepared.context_bytes > prepared.maximum_context_bytes {
+                match plan
+                    .drop_oldest_group(&model_conversation)
+                    .map_err(model_context_error)?
+                {
+                    Some(smaller) => {
+                        *plan = smaller;
+                        continue;
+                    }
+                    None => {
+                        prepared.require_fit()?;
+                    }
+                }
+            }
+            request.preparation = Some(Box::new(prepared));
+        }
+        break (authorized_input, request);
+    };
+
     let audit_context = compression_audit_context(&plan, &deps.content_safety);
     let compression_identity = format!(
         "compression-{:x}",
@@ -54,6 +125,7 @@ pub(super) async fn apply_checkpoint(
                 &plan.covered_from_message_id,
                 &plan.covered_through_message_id,
                 &plan.covered_projection_sha256,
+                &plan.summary_omitted_through_message_id,
             ))
             .map_err(|_| crate::subagent::invalid("compression identity cannot be encoded"))?
         )
@@ -76,63 +148,9 @@ pub(super) async fn apply_checkpoint(
         plan.input_model_context_cost,
     );
     sink.on_context_compressing(turn_id, plan.generation);
-    let authorized_input = match deps.model.model_egress_policy()? {
-        Some(policy) => match crate::model_context::authorize_compression_input(
-            &policy,
-            &plan,
-            &session.model_conversation(),
-        ) {
-            Ok(input) => Some(input),
-            Err(_) => {
-                return Err(report_context_compression_failure(
-                    deps.model,
-                    FailureKind::StaleContext,
-                    Some(audit_context),
-                    None,
-                )
-                .await);
-            }
-        },
-        None => None,
-    };
-    let mut request = Box::new(ModelRequest {
-        observation: deps.model.observation_context(
-            crate::model_profile::ModelUseCase::ContextCompression,
-            crate::model_observability::Origin::System,
-        ),
-        messages: authorized_input.as_ref().map_or_else(
-            || crate::model_context::compression_request_messages(&plan),
-            |input| input.messages.clone(),
-        ),
-        tools: Vec::new(),
-        tool_requirements: crate::model_capability::ModelRequirements::TEXT_ONLY,
-        tool_choice: crate::chat::ToolChoice::None,
-        response_format: crate::prompt::ResponseFormatSpec::None,
-        use_case: crate::model_profile::ModelUseCase::ContextCompression,
-        thinking_prefix: None,
-        protected_replay_message_ids: Default::default(),
-        context_conversation_id: Some(session.conversation_id.clone()),
-        pinned_source_context_key: None,
-        ui_references: None,
-        result_locators: Default::default(),
-        previous_cache_projection: None,
-        delegation_call: None,
-        preparation: None,
-        agent_data: None,
-        compression_identity: None,
-        issue_reply: None,
-        caller_output_hard_cap: Some(i64::from(plan.policy.summary_max_output_tokens)),
-        custom_redaction: crate::redaction::custom::installed(),
-        known_secrets: deps.known_secrets.clone(),
-        issued_call_ids: Default::default(),
-    });
     let _observation_preflight =
         crate::model_observability::PreflightObservation::new(request.observation.clone());
     request.compression_identity = Some(compression_identity.clone());
-    if let Some(prepared) = deps.model.prepare_request(&request)? {
-        prepared.require_fit()?;
-        request.preparation = Some(Box::new(prepared));
-    }
     let identity = compression_identity;
     crate::future::boxed(|| agent_data::prepare_request(deps, session, &mut request)).await?;
     let budget = call_budget::reserve_model(
@@ -311,7 +329,63 @@ pub(super) async fn apply_checkpoint(
                 .await);
             }
         };
-    let candidate_check = assemble_context_request(template, &view, session).and_then(|request| {
+    let candidate_cp = next_state.checkpoint_for_key(&view.policy_key);
+    let now_ms = if session.surface == crate::session::AgentSessionSurface::AiAgent {
+        current_unix_ms(deps.clock)?
+    } else {
+        0
+    };
+    let mut preview_refs = session.ui_references.clone();
+    let preview_anchors = select_context_request_anchors(
+        template,
+        &view,
+        session,
+        plan.policy.history_context_bytes(),
+    );
+    let mut committed_omitted_anchors = Vec::new();
+    let candidate_check = preview_anchors.and_then(|anchors| {
+        committed_omitted_anchors = anchors.omitted_ids.clone();
+        crate::work_state::observe_handoff_aliases(
+            &mut preview_refs,
+            candidate_cp,
+            &anchors.omitted_ids,
+        )?;
+        let mut preview_template = template.clone();
+        preview_template.ui_references = Some(preview_refs.clone());
+        // Include `load_conversation_history` in the pre-commit rehearsal tool
+        // list when it will be exposed after compaction (excluding Goal-control-only
+        // or empty adjustment steps).
+        let history_tool_name = crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
+        let is_goal_control_only = !preview_template.tools.is_empty()
+            && preview_template.tools.iter().all(|spec| {
+                deps.registry.iter().any(|tool| {
+                    tool.name() == spec.name
+                        && tool.effect == crate::registry::ToolEffect::GoalControl
+                })
+            });
+        if !is_goal_control_only
+            && !preview_template.tools.is_empty()
+            && !preview_template
+                .tools
+                .iter()
+                .any(|spec| spec.name == history_tool_name)
+            && let Some(history_tool) = deps
+                .registry
+                .iter()
+                .find(|tool| tool.name() == history_tool_name)
+        {
+            preview_template.tools.push(history_tool.spec.clone());
+            preview_template.tools.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        let request = assemble_context_request(
+            &preview_template,
+            &view,
+            session,
+            candidate_cp,
+            &preview_refs,
+            now_ms,
+            plan.policy.history_context_bytes(),
+        )?;
         if let Some(prepared) = deps.model.prepare_request(&request)? {
             prepared.require_fit()?;
         }
@@ -338,13 +412,37 @@ pub(super) async fn apply_checkpoint(
     let previous_notices = session.context_notices.clone();
     let previous_observation = session.latest_model_context.clone();
     let previous_references = session.ui_references.clone();
+    let previous_conversation = session.conversation.clone();
+    let covered_from = plan.covered_from_message_id.clone();
+    let covered_through = plan.covered_through_message_id.clone();
     session.model_context_state = next_state;
-    if let Err(error) = session
-        .ui_references
-        .register_message_ids(session.model_context_state.checkpoint_message_ids())
-    {
+    if let Err(error) = (|| -> Result<(), AgentError> {
+        crate::conversation_attachment::model_read::settle_covered(
+            &mut session.conversation,
+            &covered_from,
+            &covered_through,
+        )?;
+        session
+            .ui_references
+            .register_message_ids(session.model_context_state.checkpoint_message_ids())?;
+        session.ui_references.register_message_ids(
+            session
+                .model_context_state
+                .checkpoint_boundary_message_ids(),
+        )?;
+        let active_cp = session
+            .model_context_state
+            .checkpoint_for_key(&view.policy_key);
+        crate::work_state::observe_handoff_aliases(
+            &mut session.ui_references,
+            active_cp,
+            &committed_omitted_anchors,
+        )?;
+        Ok(())
+    })() {
         session.model_context_state = previous_state;
         session.ui_references = previous_references;
+        session.conversation = previous_conversation;
         return Err(error);
     }
     if let Some(observation) = &mut session.latest_model_context {
@@ -362,6 +460,7 @@ pub(super) async fn apply_checkpoint(
         session.ui_references = previous_references;
         session.context_notices = previous_notices;
         session.latest_model_context = previous_observation;
+        session.conversation = previous_conversation;
         return Err(report_context_compression_failure(
             deps.model,
             FailureKind::StaleContext,
@@ -385,5 +484,5 @@ pub(super) async fn apply_checkpoint(
         .await;
     sink.on_context_compacted(turn_id, generation, covered_message_count);
     *pinned_context = planning_policy.clone();
-    Ok(view)
+    Ok(())
 }

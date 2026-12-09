@@ -70,6 +70,8 @@ pub(super) async fn run<M: FnMut() -> String>(
     // goes to an unknown outcome at execution, the rest of the step's calls
     // are not executed. `halted` holds the skip note.
     let mut halted = halted;
+    let mut deferred_unknown_events: Vec<(crate::session::ActionIdentity, ChatMessage)> =
+        Vec::new();
     let planning = permission_group::Planning {
         calls,
         exposed,
@@ -866,6 +868,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                         &calls[call_index + 1..],
                         &mut (state.mint),
                         &mut halted,
+                        &mut deferred_unknown_events,
                         sink,
                         &tool_observation,
                     )
@@ -1707,6 +1710,27 @@ pub(super) async fn run<M: FnMut() -> String>(
         if continuation {
             released_dispatch::set_dispatching(session, None);
         }
+    }
+    if !deferred_unknown_events.is_empty() {
+        for (action, event) in deferred_unknown_events {
+            if let Some(ExecutionState::OutcomeUnknown {
+                action: existing,
+                since,
+                ..
+            }) = session.execution_state.execution(&action.execution_id)
+                && existing == action
+            {
+                session
+                    .execution_state
+                    .insert(ExecutionState::OutcomeUnknown {
+                        action: existing,
+                        placeholder_message_id: event.message_id.clone(),
+                        since,
+                    });
+            }
+            session.conversation.push(event);
+        }
+        deps.session_seam.save(session).await?;
     }
     // Every call of the group has its saved result: a delivery a call settled
     // is now consumed. A lost ack only lets the publisher redeliver, which

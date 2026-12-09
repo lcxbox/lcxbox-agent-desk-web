@@ -1264,6 +1264,10 @@ impl UiReferenceState {
     }
 
     /// Aliases of the given message ids, used to protect them from recycling.
+    pub(crate) fn message_alias(&self, native: &str) -> Option<&str> {
+        self.alias(MESSAGE_PREFIX, native, None)
+    }
+
     pub(crate) fn message_aliases<'a>(
         &self,
         natives: impl IntoIterator<Item = &'a str>,
@@ -1427,6 +1431,20 @@ impl UiReferenceState {
         Ok(())
     }
 
+    /// Strict `msgN` alias expansion for `load_conversation_history`.
+    /// Rejects raw native message IDs and unregistered aliases.
+    pub(crate) fn expand_strict_message_id(&self, id: &str) -> Result<String, AgentError> {
+        match self.entries.get(id) {
+            Some(entry) if entry.prefix == MESSAGE_PREFIX => Ok(entry.native_id.clone()),
+            Some(_) => Err(invalid(
+                "ID has the wrong type; copy a message alias such as msg1 from a summary, work_state, or history page",
+            )),
+            None => Err(invalid(
+                "Unknown message alias; pass a registered msgN alias shown in a summary, work_state, or history page",
+            )),
+        }
+    }
+
     /// Expands one record id of the given prefix.
     pub(crate) fn expand_record_id(&self, prefix: &str, id: &str) -> Result<String, AgentError> {
         match self.entries.get(id) {
@@ -1573,10 +1591,12 @@ impl UiReferenceState {
             {
                 found.push(id.to_owned());
             }
-            if tool == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
-                && let Some(id) = value.get("before_message_id").and_then(Value::as_str)
-            {
-                found.push(id.to_owned());
+            if tool == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
+                for field in ["before_message_id", "around_message_id"] {
+                    if let Some(id) = value.get(field).and_then(Value::as_str) {
+                        found.push(id.to_owned());
+                    }
+                }
             }
             for request in
                 std::iter::once(value).chain(value["requests"].as_array().into_iter().flatten())
@@ -2120,11 +2140,14 @@ impl UiReferenceState {
         {
             *id = Value::String(self.expand_record_id(ATTACHMENT_PREFIX, selected)?);
         }
-        if tool == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
-            && let Some(id) = value.get_mut("before_message_id")
-            && let Some(selected) = id.as_str()
-        {
-            *id = Value::String(self.expand_record_id(MESSAGE_PREFIX, selected)?);
+        if tool == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
+            for field in ["before_message_id", "around_message_id"] {
+                if let Some(id) = value.get_mut(field)
+                    && let Some(selected) = id.as_str()
+                {
+                    *id = Value::String(self.expand_strict_message_id(selected)?);
+                }
+            }
         }
         if !Self::cursor_paths(tool).is_empty()
             && let Some(id) = value.get_mut("cursor")
@@ -3030,7 +3053,7 @@ mod record_tests {
             Ok(value["before_message_id"].as_str().unwrap().to_owned())
         };
         assert_eq!(before(&state, "msg1").unwrap(), "m_older");
-        assert_eq!(before(&state, "m_older").unwrap(), "m_older");
+        assert!(before(&state, "m_older").is_err());
         assert!(before(&state, "msg9").is_err());
         assert!(before(&state, "sc1").is_err());
 

@@ -255,3 +255,45 @@ fn work_completion_bridge_grants_nothing_and_is_not_a_requirement() {
     assert!(!is_permission_resume_message(&message));
     assert!(latest_user_requirement(&[message]).is_none());
 }
+
+#[test]
+fn anchor_candidate_includes_real_owner_and_subagent_assignment_and_excludes_goal_followup() {
+    let owner = crate::model_message_labels::model_bound_user_message(
+        "owner-1".into(),
+        "Check disk usage".into(),
+        destination(),
+    )
+    .unwrap();
+    assert!(is_real_owner_input(&owner));
+    assert!(is_anchor_candidate(&owner));
+
+    let mut followup = owner.clone();
+    followup.owner_input_kind = Some(crate::chat::OwnerInputKind::GoalFollowUp);
+    assert!(!is_real_owner_input(&followup));
+    assert!(!is_anchor_candidate(&followup));
+
+    let mut foreign_user = owner.clone();
+    foreign_user
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .provenance
+        .source_provider_id = "external-issue".into();
+    assert!(!is_real_owner_input(&foreign_user));
+    assert!(!is_anchor_candidate(&foreign_user));
+
+    let mut assignment = ChatMessage::text("assign-1", ChatRole::User, "Subagent task");
+    let mut env = owner.data_envelope.clone().unwrap();
+    env.provenance.source_provider_id = crate::dynamic_run::RUN_CONTROL_PROVIDER_ID.into();
+    env.provenance.source_tool_name =
+        crate::model_message_labels::sources::MAIN_AGENT_ASSIGNMENT.into();
+    assignment.set_label(Some(env));
+    assert!(!is_real_owner_input(&assignment));
+    assert!(is_anchor_candidate(&assignment));
+
+    let resume =
+        model_bound_permission_resume_message("resume-1".into(), destination(), "Check disk usage")
+            .unwrap();
+    assert!(!is_real_owner_input(&resume));
+    assert!(!is_anchor_candidate(&resume));
+}

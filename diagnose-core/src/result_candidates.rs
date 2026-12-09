@@ -58,6 +58,36 @@ impl DeliveredHandles {
         Self::from_projected_messages(&projected.messages, references)
     }
 
+    /// Merges handles observed in `request` onto existing delivered handles,
+    /// retaining prior pre-compaction delivery evidence (with original
+    /// `DeliveredSource`) within `MAX_DELIVERED_HANDLES`.
+    #[inline(never)]
+    pub(crate) fn merge_from_request(
+        &mut self,
+        request: &ModelRequest,
+        references: &UiReferenceState,
+    ) {
+        let observed = Self::from_request(request, references);
+        if self.entries.is_empty() {
+            *self = observed;
+            return;
+        }
+        let mut combined = std::mem::take(&mut self.entries);
+        combined.extend(observed.entries);
+        let mut seen = BTreeSet::new();
+        let mut deduped = Vec::new();
+        for entry in combined.into_iter().rev() {
+            if seen.insert((entry.handle.clone(), entry.source.clone())) {
+                deduped.push(entry);
+                if deduped.len() >= MAX_DELIVERED_HANDLES {
+                    break;
+                }
+            }
+        }
+        deduped.reverse();
+        self.entries = deduped;
+    }
+
     /// Extracts delivered handles from already-projected model messages.
     /// User and assistant messages are skipped so user prose never counts as
     /// server delivery evidence.
@@ -381,13 +411,25 @@ fn fixed_guidance(scope: CandidateScope<'_>) -> &'static str {
     }
 }
 
-/// Returns up to 4 eligible delivered candidates (ID, kind, fixed guidance —
-/// never file names, paths, or device content) for `scope` on `device`.
+/// Returns up to `MAX_CANDIDATES` eligible delivered candidates (ID, kind,
+/// fixed guidance — never file names, paths, or device content) for `scope` on `device`.
 pub(crate) fn result_candidates(
     session: &PersistedAgentSession,
     device: Option<&str>,
     scope: CandidateScope<'_>,
     now: u64,
+) -> Vec<CandidateItem> {
+    result_candidates_with_limit(session, device, scope, now, MAX_CANDIDATES)
+}
+
+/// Parameterized variant of [`result_candidates`] used by `work_state` to
+/// surface up to `limit` eligible delivered handles per kind and device.
+pub(crate) fn result_candidates_with_limit(
+    session: &PersistedAgentSession,
+    device: Option<&str>,
+    scope: CandidateScope<'_>,
+    now: u64,
+    limit: usize,
 ) -> Vec<CandidateItem> {
     let Some(device) = device.filter(|d| !d.is_empty()) else {
         return Vec::new();
@@ -395,7 +437,7 @@ pub(crate) fn result_candidates(
     let mut seen = BTreeSet::new();
     let mut items = Vec::new();
     for delivered in session.delivered_handles.entries.iter().rev() {
-        if items.len() >= MAX_CANDIDATES {
+        if items.len() >= limit {
             break;
         }
         if !seen.insert(delivered.handle.as_str()) {

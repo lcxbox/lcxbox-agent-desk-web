@@ -32,9 +32,80 @@ pub fn project_decisions(messages: &mut [ChatMessage]) -> Result<(), AgentError>
     pairs.extend(crate::skills::authoring::decided_pairs(messages));
     pairs.extend(crate::directory_tools::decided_pairs(messages));
     pairs.sort_by_key(|pair| pair.receipt);
+    let mut handled = std::collections::HashSet::with_capacity(pairs.len() * 2);
+    for pair in &pairs {
+        handled.insert(pair.draft);
+        handled.insert(pair.receipt);
+    }
     for pair in pairs {
         project_decided(messages, &pair)?;
     }
+    // Strip unverified reviewer reasons from orphan decision receipts whose
+    // paired draft or required parents are absent from this request/input.
+    for index in 0..messages.len() {
+        if handled.contains(&index) {
+            continue;
+        }
+        project_orphan_receipt(messages, index)?;
+    }
+    Ok(())
+}
+
+fn project_orphan_receipt(messages: &mut [ChatMessage], index: usize) -> Result<(), AgentError> {
+    let Some(label) = messages[index].data_envelope.clone() else {
+        return Ok(());
+    };
+    let Some(source) =
+        ServerResultSource::parse(&label.provenance.source_tool_name).filter(|s| s.reviewed())
+    else {
+        return Ok(());
+    };
+    let Ok(mut value) = serde_json::from_str::<Value>(&messages[index].text) else {
+        return Ok(());
+    };
+    let earlier = &messages[..index];
+    let roots = &messages[index].stored_roots;
+    let verifiable = label.envelope_id.starts_with(COMPOSED_RESULT_PREFIX)
+        && !label.provenance.source_envelope_ids.is_empty()
+        && label.provenance.source_envelope_ids.iter().all(|id| {
+            earlier
+                .iter()
+                .find(|m| {
+                    m.data_envelope
+                        .as_ref()
+                        .is_some_and(|parent| parent.envelope_id == *id)
+                })
+                .and_then(|m| {
+                    crate::proposal_review::provenance::delivered_label(
+                        earlier,
+                        m,
+                        m.data_envelope.clone()?,
+                        &label.allowed_destinations,
+                    )
+                })
+                .is_some()
+                || roots.iter().any(|root| root.label.envelope_id == *id)
+        });
+    if verifiable {
+        return Ok(());
+    }
+    without_reason(&mut value);
+    let proposing = label
+        .provenance
+        .source_envelope_ids
+        .first()
+        .and_then(|id| label_in(earlier, id))
+        .cloned();
+    let receipt_id = messages[index].message_id.clone();
+    messages[index] = messages[index].clone().with_content(
+        &crate::model_content::ModelContent::server_text(value.to_string()),
+        crate::model_content::Labelling {
+            issuing: Some(proposing.as_ref().unwrap_or(&label)),
+            call_id: &receipt_id,
+            source,
+            request_only: true,
+        },
+    )?;
     Ok(())
 }
 
@@ -358,5 +429,22 @@ mod tests {
         assert!(!reason_visible(&messages[3]));
         assert!(!reason_visible(&messages[6]), "{}", messages[6].text);
         assert_eq!(messages[6].role, ChatRole::SystemEvent);
+    }
+
+    #[test]
+    fn orphan_decision_receipt_strips_unverified_reason_and_rederives_server_label() {
+        let mut messages = decided(true, &["owner", "device"]);
+        // Drop the paired draft and earlier evidence as happens when oldest groups are dropped.
+        let mut orphan_only = vec![messages.pop().unwrap()];
+        assert!(reason_visible(&orphan_only[0]));
+        project_decisions(&mut orphan_only).unwrap();
+        assert!(!reason_visible(&orphan_only[0]));
+        assert!(orphan_only[0].text.contains("owner_not_requested"));
+        assert!(orphan_only[0].text.contains(REASON_NOTE));
+        let label = orphan_only[0].data_envelope.as_ref().unwrap();
+        assert_eq!(
+            label.provenance.source_tool_name,
+            ServerResultSource::SkillProposalDecision.as_str()
+        );
     }
 }

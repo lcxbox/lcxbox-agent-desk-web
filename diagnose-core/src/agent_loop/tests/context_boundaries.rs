@@ -278,14 +278,17 @@ async fn one_long_turn_can_compress_two_new_prefixes_without_replaying_tools() {
     let calls = Rc::new(RefCell::new(vec![]));
     let tools = RecordingTools {
         calls: calls.clone(),
-        reply: "x".repeat(10000),
+        reply: "x".repeat(13_500),
     };
     let registry = vec![read_tool("bulk_read", Capability::SystemInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut dependencies = deps(&sess, &model, &tools, &registry, &clock);
     dependencies.system_prompt = ChatMessage::public_system(
         "system",
-        "Follow the existing task and report actual results",
+        format!(
+            "Follow the existing task and report actual results. {}",
+            "p".repeat(2_500)
+        ),
     );
     let outcome = run_agent_turn(
         &dependencies,
@@ -351,7 +354,7 @@ async fn an_unsendable_compression_candidate_never_advances_the_durable_floor() 
     let calls = Rc::new(RefCell::new(vec![]));
     let tools = RecordingTools {
         calls: calls.clone(),
-        reply: "x".repeat(10000),
+        reply: "x".repeat(15_000),
     };
     let registry = vec![read_tool("bulk_read", Capability::SystemInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();

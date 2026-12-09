@@ -76,11 +76,6 @@ const ALLOWED: &[(&str, &str, usize)] = &[
         1,
     ),
     (
-        "diagnose-core/src/model_context/checkpoint.rs",
-        ".text = ",
-        1,
-    ),
-    (
         "diagnose-core/src/proposal_review/provenance.rs",
         "Unverified::new(",
         1,

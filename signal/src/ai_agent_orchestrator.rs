@@ -4337,9 +4337,11 @@ expected_revision: 0, summary_max_output_tokens: 4096, strategy: desk_signal_fac
         let context = model
             .context_policy(desk_diagnose_core::model_capability::ModelRequirements::TEXT_ONLY)
             .await
+            .unwrap()
+            .with_request_overhead_bytes(20_000)
             .unwrap();
         let policy = model.model_egress_policy().unwrap().unwrap();
-        let conversation = [("old", 70_000), ("recent", 68_000)]
+        let conversation = [("old", 60_000), ("recent", 60_000)]
             .into_iter()
             .map(|(id, size)| {
                 model_bound_user_message(id.into(), "x".repeat(size), policy.destination.clone())
@@ -4348,14 +4350,9 @@ expected_revision: 0, summary_max_output_tokens: 4096, strategy: desk_signal_fac
             })
             .collect::<Vec<_>>();
         let state = ModelContextState::default();
-        let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(
-            &conversation,
-            &state,
-            &context,
-            &ContextProtectionSet::default(),
-            7,
-        )
-        .unwrap() else {
+        let ContextBuildPlan::NeedsCompression(plan) =
+            plan_model_context(&conversation, &state, &context, 7).unwrap()
+        else {
             panic!("compression expected");
         };
         let input = authorize_compression_input(&policy, &plan, &conversation).unwrap();

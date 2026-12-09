@@ -74,6 +74,11 @@ pub struct ModelRequest {
     /// response repeating one gets a fresh id at the host's ingress
     /// ([`crate::tool_call_ids`]). Never serialized.
     pub issued_call_ids: std::collections::BTreeSet<String>,
+    /// Host-only full conversation snapshot populated only when a checkpoint
+    /// summary is adopted, so `ModelEgressPolicy::authorize_request` can
+    /// authorize post-checkpoint `UntrustedOutput` completions against their
+    /// covered issuing tool calls. Never serialized.
+    pub authorization_history: Option<std::sync::Arc<[ChatMessage]>>,
 }
 
 /// Content-free size and cardinality measurements captured immediately before
@@ -187,6 +192,7 @@ impl ModelRequest {
             custom_redaction: crate::redaction::custom::installed(),
             known_secrets: Default::default(),
             issued_call_ids: Default::default(),
+            authorization_history: None,
         }
     }
 
@@ -1866,6 +1872,7 @@ mod tests {
             custom_redaction: crate::redaction::CustomRules::none(),
             known_secrets: Default::default(),
             issued_call_ids: Default::default(),
+            authorization_history: None,
         };
 
         assert!(request.requirements().image_input);

@@ -14,7 +14,7 @@ mod checkpoint;
 
 pub use checkpoint::*;
 
-pub const MODEL_CONTEXT_STATE_SCHEMA_VERSION: u16 = 2;
+pub const MODEL_CONTEXT_STATE_SCHEMA_VERSION: u16 = 3;
 pub const CONTEXT_STRATEGY_SCHEMA_VERSION: u16 = 1;
 pub const PLATFORM_CONTEXT_POLICY_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;
@@ -305,28 +305,38 @@ impl ModelContextState {
             .flat_map(|fact| fact.source_message_ids.iter().map(String::as_str))
     }
 
-    /// Upgrade the only supported historical representation. Schema v1 reserved
-    /// `checkpoint` as null, so the migration is lossless and deliberately rejects
-    /// any non-null/unknown checkpoint before changing the version.
-    pub fn upgrade_from_v1(&mut self) -> Result<bool, ModelContextError> {
-        match self.schema_version {
-            MODEL_CONTEXT_STATE_SCHEMA_VERSION => {
-                validate_state(self)?;
-                Ok(false)
+    /// Boundary message ids (`covered_from`, `covered_through`,
+    /// `summary_omitted_through`) across all stored checkpoints.
+    pub(crate) fn checkpoint_boundary_message_ids(&self) -> Vec<&str> {
+        let mut ids = Vec::new();
+        for entry in &self.entries {
+            let Some(cp) = entry.checkpoint.as_ref().map(ContextCheckpoint::v1) else {
+                continue;
+            };
+            ids.push(cp.covered_from_message_id.as_str());
+            ids.push(cp.covered_through_message_id.as_str());
+            if let Some(omitted) = cp.summary_omitted_through_message_id.as_deref() {
+                ids.push(omitted);
             }
-            1 => {
-                if self.entries.iter().any(|entry| {
-                    entry.strategy != ContextManagementStrategy::Window
-                        || entry.checkpoint.is_some()
-                }) {
-                    return Err(ModelContextError::UnsupportedStrategy);
-                }
-                self.schema_version = MODEL_CONTEXT_STATE_SCHEMA_VERSION;
-                validate_state(self)?;
-                Ok(true)
-            }
-            version => Err(ModelContextError::UnsupportedStateSchema(version)),
         }
+        ids
+    }
+
+    /// Active checkpoint for `policy_key`, if one is stored.
+    pub(crate) fn checkpoint_for_key(
+        &self,
+        policy_key: &ContextPolicyKey,
+    ) -> Option<&ContextCheckpointV1> {
+        self.entries
+            .iter()
+            .find(|entry| &entry.policy_key == policy_key)
+            .and_then(|entry| entry.checkpoint.as_ref())
+            .map(ContextCheckpoint::v1)
+    }
+
+    /// Validate that the persisted context state matches the current schema.
+    pub fn validate(&self) -> Result<(), ModelContextError> {
+        validate_state(self)
     }
 }
 

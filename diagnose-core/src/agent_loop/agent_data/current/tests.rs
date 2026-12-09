@@ -489,8 +489,16 @@ async fn context_assembly_keeps_current_facts_after_personalization_and_before_t
         floor_group_head_message_id: None,
         floor_advanced: false,
     };
-    let mut assembled =
-        crate::agent_loop::assemble_context_request(&request, &view, &session).unwrap();
+    let mut assembled = crate::agent_loop::assemble_context_request(
+        &request,
+        &view,
+        &session,
+        None,
+        &session.ui_references,
+        0,
+        policy.history_context_bytes(),
+    )
+    .unwrap();
     prepare(
         &deps(&store, &model, &tools, &clock),
         &mut session,
@@ -507,6 +515,141 @@ async fn context_assembly_keeps_current_facts_after_personalization_and_before_t
     assert!(current_memory::is_projection(&assembled.messages[2]));
     assert_eq!(assembled.messages[3].message_id, "question");
     assert!(session.conversation.is_empty());
+}
+
+#[test]
+fn anchors_select_mandatory_then_newest_within_half_budget_for_main_and_subagent() {
+    use crate::chat::{ChatMessage, ChatRole, OwnerInputKind};
+    use crate::model_context::{ContextNoticeKind, ModelContextView, PinnedContextPolicy};
+    use crate::model_profile::WireProtocol;
+    use crate::replay::SourceContextKey;
+    use desk_agent_protocol::data_lineage::DestinationIdentity;
+
+    let dest = DestinationIdentity::Model {
+        connection_id: "gateway".into(),
+        connection_revision: 1,
+        model_id: "model".into(),
+        profile_revision: 1,
+    };
+    let make_owner = |id: &str, size: usize| {
+        crate::model_message_labels::model_bound_user_message(
+            id.into(),
+            "u".repeat(size),
+            dest.clone(),
+        )
+        .unwrap()
+    };
+    let scope = desk_agent_protocol::AgentScope {
+        granted: Vec::new(),
+        expires_at: None,
+        policy_name: None,
+    };
+    let mut session = crate::session::PersistedAgentSession::new(
+        "conv-anchor",
+        "actor",
+        "dev",
+        1,
+        scope,
+        "2026-12-09T00:00:00Z",
+    );
+    let mut followup = make_owner("u-followup", 100);
+    followup.owner_input_kind = Some(OwnerInputKind::GoalFollowUp);
+    session.conversation = vec![
+        make_owner("u1", 300),
+        make_owner("u2", 300),
+        followup,
+        make_owner("u3", 300),
+        make_owner("u4", 300),
+    ];
+    let policy = PinnedContextPolicy::checkpoint_summary(
+        SourceContextKey::derive(
+            WireProtocol::OpenAiChatCompletions,
+            "gateway",
+            "model",
+            "test",
+        ),
+        1,
+        4096,
+        0,
+    )
+    .unwrap();
+    let view = ModelContextView {
+        notice_kind: ContextNoticeKind::Compacted,
+        messages: vec![ChatMessage::context_summary("checkpoint:1", "{}")],
+        policy_key: policy.key(),
+        floor_group_head_message_id: None,
+        floor_advanced: false,
+    };
+    let mut template = crate::seam::ModelRequest::text_only(
+        vec![
+            ChatMessage::public_system("sys", "system"),
+            session.conversation[4]
+                .repeat_as(
+                    "runtime-latest-input-turn-1",
+                    crate::model_message_labels::ServerResultSource::LatestInputProjection,
+                )
+                .unwrap(),
+        ],
+        crate::prompt::ResponseFormatSpec::None,
+    );
+
+    // Budget = 2000 -> anchor_budget = 1000: mandatory u1 (~300) + u4 (~300) = ~600,
+    // newest-to-oldest picks u3 (~300), omits u2 (~300). GoalFollowUp is excluded.
+    let sel = crate::agent_loop::select_context_request_anchors(&template, &view, &session, 2000)
+        .unwrap();
+    assert!(sel.selected_ids.contains("u1"));
+    assert!(sel.selected_ids.contains("u3"));
+    assert!(sel.selected_ids.contains("u4"));
+    assert!(!sel.selected_ids.contains("u2"));
+    assert!(!sel.selected_ids.contains("u-followup"));
+    assert_eq!(sel.omitted_ids, vec!["u2".to_string()]);
+
+    // assemble_context_request deduplicates LatestInputProjection when u4 is inserted as anchor.
+    let assembled = crate::agent_loop::assemble_context_request(
+        &template,
+        &view,
+        &session,
+        None,
+        &session.ui_references,
+        0,
+        2000,
+    )
+    .unwrap();
+    assert!(
+        !assembled
+            .messages
+            .iter()
+            .any(|m| m.message_id == "runtime-latest-input-turn-1")
+    );
+    let ids: Vec<&str> = assembled
+        .messages
+        .iter()
+        .map(|m| m.message_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["sys", "u1", "u3", "u4", "checkpoint:1"]);
+
+    // Oversized mandatory anchors fail with ContextItemTooLarge.
+    let err = crate::agent_loop::select_context_request_anchors(&template, &view, &session, 400)
+        .unwrap_err();
+    assert_eq!(
+        err.error_code,
+        Some(desk_utils::error::DeskErrorCode::AI_CONTEXT_ITEM_TOO_LARGE.code())
+    );
+
+    // Subagent sessions (non-main) also anchor MAIN_AGENT_ASSIGNMENT inputs.
+    session.agent_role = crate::subagent::AgentRole::subagent_for_test("parent");
+    let mut assign = ChatMessage::text("assign-1", ChatRole::User, "Inspect logs");
+    let mut env = session.conversation[0].data_envelope.clone().unwrap();
+    env.provenance.source_provider_id = crate::dynamic_run::RUN_CONTROL_PROVIDER_ID.into();
+    env.provenance.source_tool_name =
+        crate::model_message_labels::sources::MAIN_AGENT_ASSIGNMENT.into();
+    assign.set_label(Some(env));
+    session.conversation = vec![assign];
+    template.messages.truncate(1);
+    let sub_sel =
+        crate::agent_loop::select_context_request_anchors(&template, &view, &session, 4096)
+            .unwrap();
+    assert!(sub_sel.selected_ids.contains("assign-1"));
 }
 
 #[tokio::test]

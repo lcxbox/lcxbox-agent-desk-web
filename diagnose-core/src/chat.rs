@@ -189,6 +189,15 @@ pub struct ToolCallRef {
 /// [`ChatRole::UntrustedOutput`] completion to the originating call.
 /// `background_task_id` is the server-issued execution request id carried by a
 /// background dispatch receipt or delayed completion.
+/// Classifies special server-written owner inputs that should not act as
+/// standalone top-level conversation anchors (for example, Goal follow-up
+/// replies appended after an owner-question prompt).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerInputKind {
+    GoalFollowUp,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     /// Request-only projected cost; durable source content is unchanged.
@@ -265,6 +274,9 @@ pub struct ChatMessage {
     /// Request-only server state. Extracted before history assembly, never persisted.
     #[serde(skip)]
     pub runtime_context: Option<Box<ChatMessage>>,
+    /// Optional classification for special server-written owner inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_input_kind: Option<OwnerInputKind>,
 }
 
 impl ChatMessage {
@@ -298,6 +310,7 @@ impl ChatMessage {
             pending_delivery_format: None,
             resolved_result: None,
             runtime_context: None,
+            owner_input_kind: None,
             reasoning: None,
         }
     }
@@ -359,6 +372,7 @@ impl ChatMessage {
             pending_delivery_format: None,
             resolved_result: None,
             runtime_context: None,
+            owner_input_kind: None,
             reasoning: None,
         }
     }
@@ -485,6 +499,7 @@ impl ChatMessage {
             pending_delivery_format: None,
             resolved_result: None,
             runtime_context: None,
+            owner_input_kind: None,
             reasoning: None,
         }
     }
@@ -519,6 +534,7 @@ impl ChatMessage {
             pending_delivery_format: None,
             resolved_result: None,
             runtime_context: None,
+            owner_input_kind: None,
             reasoning: None,
         }
     }
@@ -558,6 +574,7 @@ impl ChatMessage {
             pending_delivery_format: None,
             resolved_result: None,
             runtime_context: None,
+            owner_input_kind: None,
             reasoning: None,
         }
     }

@@ -332,8 +332,10 @@ fn close_question(
         }
         OwnerPrompt::FollowUp { .. } => match action {
             Some(OwnerQuestionAction::Reply { text, .. }) if question.accepts_reply(text) => {
-                let message = label_owner(text.clone())?;
+                let mut message = label_owner(text.clone())?;
                 let record = if question.goal.is_some() {
+                    message.owner_input_kind =
+                        Some(desk_diagnose_core::chat::OwnerInputKind::GoalFollowUp);
                     let record = message.message_id.clone();
                     session.conversation.push(message);
                     record

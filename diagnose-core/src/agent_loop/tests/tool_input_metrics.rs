@@ -91,6 +91,7 @@ async fn wait_observes_the_real_reference_check_and_never_dispatches_another_ope
         let batch = batch(&call, recorder.clone());
         let mut sink = NullTurnSink;
         let mut observed_sink = batch.observe_sink(&mut sink);
+        let mut deferred_unknown_events = Vec::new();
         let result = run_wait(
             &deps,
             &mut session,
@@ -98,6 +99,7 @@ async fn wait_observes_the_real_reference_check_and_never_dispatches_another_ope
             &[],
             &mut || "server-feedback".into(),
             &mut None,
+            &mut deferred_unknown_events,
             &mut observed_sink,
             &batch.input(0),
         )
