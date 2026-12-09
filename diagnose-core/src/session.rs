@@ -40,7 +40,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 50;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 51;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -662,6 +662,13 @@ pub struct PersistedAgentSession {
     pub agent_data: Option<Box<crate::ai_agent::data_control::AgentDataSession>>,
     /// Session-local model aliases; deleted with this session.
     pub ui_references: crate::ui_references::UiReferenceState,
+    /// Bounded per-handle delivery evidence from the latest model request,
+    /// persisted across approval pause and resume.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::result_candidates::DeliveredHandles::is_empty"
+    )]
+    pub(crate) delivered_handles: crate::result_candidates::DeliveredHandles,
     pub thinking_prefix: crate::thinking_context::ThinkingPrefixState,
     pub latest_model_context: Option<crate::thinking_context::ProviderContextObservation>,
     /// Bounded state owned by the current AI Agent user-input epoch.
@@ -1651,6 +1658,7 @@ impl PersistedAgentSession {
             capability_disclosure: crate::capability_disclosure::CapabilityDisclosureState::default(
             ),
             ui_references: Default::default(),
+            delivered_handles: Default::default(),
             thinking_prefix: Default::default(),
             latest_model_context: None,
             model_context_state: ModelContextState::default(),

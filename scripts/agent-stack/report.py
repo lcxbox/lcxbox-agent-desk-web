@@ -56,6 +56,7 @@ def protected(symbol):
         any(word in symbol for word in (
             'future', 'ai_agent', 'tool_result', 'ui_model_ids', 'ui_references',
             'change_handles', 'file_handles', 'file_model_input', 'request_devices', 'result_model_ids', 'document_model_ids', 'agent_data_model', 'model_controls', 'model_constraints', 'model_input',
+            'device_display', 'result_candidates', 'approval_egress', 'approval_review::model_view', 'command_confirmation', 'proposal_review::provenance',
             'conversation_attachment::model_read', 'provider_preflight',
         ))
         or ('ContextProtectionSet' in symbol and 'validate_references' in symbol)

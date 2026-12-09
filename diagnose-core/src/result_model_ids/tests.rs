@@ -904,3 +904,127 @@ fn a_recorded_file_handle_matches_only_its_resolved_input() {
         );
     }
 }
+
+#[test]
+fn b2_b3_projection_strips_snapshot_times_truncates_modified_at_and_omits_nullable_fields() {
+    // 1. Taken and Skipped ExecFileChanges both omit started/finished_at_unix_ms,
+    // while exec exit_code/termination_signal/failure keep explicit null and stdout keeps business JSON.
+    for snapshot in [json!("taken"), json!({"skipped": "storage_unavailable"})] {
+        let raw = json!({
+            "Exec": {
+                "exit_code": null,
+                "termination_signal": null,
+                "failure": null,
+                "stdout": "{\"started_at_unix_ms\":999,\"next_cursor\":null}",
+                "file_changes": {
+                    "snapshot": snapshot,
+                    "recovery_id": "a".repeat(64),
+                    "started_at_unix_ms": 1700000000123u64,
+                    "finished_at_unix_ms": 1700000000456u64,
+                    "roots": [],
+                    "changes": [],
+                    "truncated": false
+                }
+            }
+        });
+        let mut message = evidence("exec_command", "exec-1", json!({}), raw)
+            .pop()
+            .unwrap();
+        project_result_message(&mut message, None);
+        let projected: Value = serde_json::from_str(&message.text).unwrap();
+        let fc = &projected["Exec"]["file_changes"];
+        assert!(fc.get("recovery_id").is_none());
+        assert!(fc.get("started_at_unix_ms").is_none());
+        assert!(fc.get("finished_at_unix_ms").is_none());
+        assert_eq!(projected["Exec"]["exit_code"], Value::Null);
+        assert_eq!(projected["Exec"]["termination_signal"], Value::Null);
+        assert_eq!(projected["Exec"]["failure"], Value::Null);
+        assert_eq!(
+            projected["Exec"]["stdout"],
+            "{\"started_at_unix_ms\":999,\"next_cursor\":null}"
+        );
+    }
+
+    // 2. inspect_files truncates modified_at to seconds and omits null fields & pagination nulls.
+    let inspect = json!({
+        "ReadContext": {
+            "FileMetadataInspect": {
+                "snapshot_id": "snap",
+                "entries": [{
+                    "object_ref": {"token": "d", "snapshot_id": "s", "object_kind": "directory", "expires_at": "2099-01-01T00:00:00Z"},
+                    "display_name": "dir",
+                    "is_directory": true,
+                    "byte_len": null,
+                    "modified_at": "2026-12-06T08:15:23.987654321Z"
+                }],
+                "directory_entries": [{
+                    "exact_name": "a.txt",
+                    "object_ref": {"token": "f", "snapshot_id": "s", "object_kind": "file", "expires_at": "2099-01-01T00:00:00Z"},
+                    "parent_snapshot_id": "s",
+                    "display_name": "a.txt",
+                    "is_directory": false,
+                    "byte_len": 12,
+                    "modified_at": "2026-12-06T08:15:23.123456Z"
+                }, {
+                    "exact_name": "sub",
+                    "object_ref": null,
+                    "parent_snapshot_id": "s",
+                    "display_name": "sub",
+                    "is_directory": true,
+                    "byte_len": null,
+                    "modified_at": null
+                }],
+                "truncated": false,
+                "pagination_id": null,
+                "pagination_consistency": null,
+                "next_cursor": null
+            }
+        }
+    });
+    let mut inspect_msg = evidence("inspect_files", "list-1", json!({}), inspect)
+        .pop()
+        .unwrap();
+    project_result_message(&mut inspect_msg, None);
+    let projected: Value = serde_json::from_str(&inspect_msg.text).unwrap();
+    let body = &projected["ReadContext"]["FileMetadataInspect"];
+    assert!(body.get("next_cursor").is_none());
+    assert!(body.get("pagination_consistency").is_none());
+    assert!(body.get("pagination_id").is_none());
+    assert_eq!(body["entries"][0]["modified_at"], "2026-12-06T08:15:23Z");
+    assert!(body["entries"][0].get("byte_len").is_none());
+    assert_eq!(
+        body["directory_entries"][0]["modified_at"],
+        "2026-12-06T08:15:23Z"
+    );
+    assert!(body["directory_entries"][1].get("byte_len").is_none());
+    assert!(body["directory_entries"][1].get("modified_at").is_none());
+
+    // 3. read_text_file omits null next_start_byte.
+    let read = json!({
+        "ReadContext": {
+            "FileContentRead": {
+                "file": {"token": "f", "snapshot_id": "s", "object_kind": "file", "expires_at": "2099-01-01T00:00:00Z"},
+                "display_name": "a.txt",
+                "content_utf8": "hello",
+                "byte_len": 5,
+                "sha256": "a".repeat(64),
+                "total_lines": 1,
+                "start_line": 1,
+                "end_line": 1,
+                "truncated": false,
+                "next_start_byte": null,
+                "matches": []
+            }
+        }
+    });
+    let mut read_msg = evidence("read_text_file", "read-1", json!({}), read)
+        .pop()
+        .unwrap();
+    project_result_message(&mut read_msg, None);
+    let projected: Value = serde_json::from_str(&read_msg.text).unwrap();
+    assert!(
+        projected["ReadContext"]["FileContentRead"]
+            .get("next_start_byte")
+            .is_none()
+    );
+}

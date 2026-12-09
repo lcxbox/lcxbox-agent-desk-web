@@ -105,6 +105,14 @@ impl FileHandles {
             .collect();
     }
 
+    pub(crate) fn has_directory_grant_alias(&self, alias: &str) -> bool {
+        self.directory_grants.values().any(|id| id == alias)
+    }
+
+    pub(crate) fn has_file_alias(&self, alias: &str) -> bool {
+        self.handles.contains_key(alias) && alias.starts_with('f')
+    }
+
     pub(crate) fn retain_messages(&mut self, present: &BTreeSet<String>) -> bool {
         let before = self.receipts.len();
         self.receipts.retain(|id, _| present.contains(id));

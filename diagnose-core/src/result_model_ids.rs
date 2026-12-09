@@ -987,6 +987,8 @@ pub(crate) fn project_result_message(
     ) {
         crate::change_handles::project_report(&mut value, references);
     }
+    project_file_nulls_and_times(source, &mut value);
+    omit_null_pagination(&mut value);
     if let Some(handoff) = handoff(&original) {
         value = json!({"handoff_result_id":message.message_id,"verification":handoff.verification,"send_authority":handoff.send_authority,"surface":handoff.surface,"business_effect":"draft_prepared","message_sent":false});
     }
@@ -1015,6 +1017,112 @@ pub(crate) fn project_result_message(
     // Completion metadata and nested send receipts also occur outside artifact tools.
     if value != before {
         message.replace_identifiers(value.to_string());
+    }
+}
+
+pub(crate) fn truncate_rfc3339_to_seconds(value: &mut Value) {
+    let Some(raw) = value.as_str() else {
+        return;
+    };
+    let Ok(ts) = desk_utils::datetime::parse_rfc3339(raw) else {
+        return;
+    };
+    let Ok(sec) = jiff::Timestamp::from_second(ts.as_second()) else {
+        return;
+    };
+    *value = Value::String(sec.to_string());
+}
+
+pub(crate) fn omit_null_fields(object: &mut serde_json::Map<String, Value>, fields: &[&str]) {
+    for field in fields {
+        if object.get(*field).is_some_and(Value::is_null) {
+            object.remove(*field);
+        }
+    }
+}
+
+pub(crate) fn omit_null_pagination(value: &mut Value) {
+    const PAGINATION_NULLABLE: &[&str] =
+        &["next_cursor", "pagination_consistency", "next_start_byte"];
+    if let Some(object) = value.as_object_mut() {
+        omit_null_fields(object, PAGINATION_NULLABLE);
+    }
+    if let Some(read_ctx) = value.get_mut("ReadContext").and_then(Value::as_object_mut) {
+        for inner in read_ctx.values_mut() {
+            if let Some(object) = inner.as_object_mut() {
+                omit_null_fields(object, PAGINATION_NULLABLE);
+            }
+        }
+    }
+}
+
+pub(crate) fn project_file_entry_fields(entry: &mut Value) {
+    let Some(object) = entry.as_object_mut() else {
+        return;
+    };
+    omit_null_fields(
+        object,
+        &["byte_len", "modified_at", "object_ref", "exact_name"],
+    );
+    if let Some(modified) = object.get_mut("modified_at") {
+        truncate_rfc3339_to_seconds(modified);
+    }
+}
+
+fn project_file_nulls_and_times(source: &str, value: &mut Value) {
+    if source == crate::tool_names::INSPECT_FILES
+        && let Some(inspect) = value
+            .pointer_mut("/ReadContext/FileMetadataInspect")
+            .and_then(Value::as_object_mut)
+    {
+        omit_null_fields(
+            inspect,
+            &["pagination_id", "pagination_consistency", "next_cursor"],
+        );
+        for key in ["entries", "directory_entries"] {
+            if let Some(entries) = inspect.get_mut(key).and_then(Value::as_array_mut) {
+                for entry in entries {
+                    project_file_entry_fields(entry);
+                }
+            }
+        }
+        return;
+    }
+    if source == crate::tool_names::READ_TEXT_FILE
+        && let Some(read) = value
+            .pointer_mut("/ReadContext/FileContentRead")
+            .and_then(Value::as_object_mut)
+    {
+        omit_null_fields(read, &["next_start_byte"]);
+        return;
+    }
+    if matches!(
+        source,
+        crate::tool_names::CREATE_TEXT_FILE
+            | crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
+            | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
+            | crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
+    ) {
+        if let Some(object) = value.as_object_mut() {
+            omit_null_fields(object, &["message"]);
+        }
+        if let Some(payload) = value
+            .pointer_mut("/output/value")
+            .and_then(Value::as_object_mut)
+        {
+            omit_null_fields(
+                payload,
+                &[
+                    "updated_file",
+                    "updated_size_bytes",
+                    "updated_sha256",
+                    "original_sha256",
+                    "artifact",
+                    "recovery_id",
+                    "message",
+                ],
+            );
+        }
     }
 }
 

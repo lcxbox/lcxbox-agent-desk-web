@@ -114,12 +114,68 @@ impl ReviewedStoredText {
     }
 }
 
+/// Extracts every frozen grant directory `(directory_request_id, path)`
+/// displayed in a `command_confirmation` action. Returns `Err(())` if the
+/// frozen snapshot root labels and `validation_input.snapshot_roots` disagree.
+pub(crate) fn command_confirmation_directory_roots(
+    action: &serde_json::Value,
+) -> Result<Vec<(String, String)>, ()> {
+    let Some(command) = action
+        .get("command_confirmation")
+        .filter(|value| !value.is_null())
+    else {
+        return Ok(Vec::new());
+    };
+    let labels = command
+        .pointer("/snapshot/roots")
+        .and_then(serde_json::Value::as_array);
+    let Some(labels) = labels else {
+        return Ok(Vec::new());
+    };
+    let Some(roots) = command
+        .pointer("/validation_input/snapshot_roots")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return if labels.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(())
+        };
+    };
+    if labels.len() != roots.len() {
+        return Err(());
+    }
+    let mut result = Vec::new();
+    for (root, label) in roots.iter().zip(labels.iter()) {
+        if label.get("kind").and_then(serde_json::Value::as_str) == Some("grant") {
+            let request_id = root
+                .get("directory_request_id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(())?;
+            let path = label
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or(())?;
+            result.push((request_id.to_owned(), path.to_owned()));
+        }
+    }
+    Ok(result)
+}
+
 impl ReviewProvenance {
     pub fn from_candidate(candidate: &ApprovalReviewCandidate) -> Self {
         let action =
             serde_json::from_str::<serde_json::Value>(&candidate.action_json).unwrap_or_default();
         let mut stored = Vec::new();
         let mut verifiable = true;
+        match command_confirmation_directory_roots(&action) {
+            Ok(roots) => {
+                for (request_id, path) in roots {
+                    stored.push(ReviewedStoredText::Directory { request_id, path });
+                }
+            }
+            Err(()) => verifiable = false,
+        }
         match &candidate.source {
             // An update shows text merged from its base version, and a
             // removal shows that version itself.

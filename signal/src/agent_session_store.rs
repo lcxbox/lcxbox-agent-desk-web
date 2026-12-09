@@ -281,6 +281,7 @@ impl SignalAgentSessionStore {
                 .collect(),
             context_notices: session.context_notices,
             context_attachments: session.context_attachments,
+            device_aliases: session.ui_references.native_to_device_alias_map(),
         }))
     }
 
@@ -1669,6 +1670,7 @@ pub struct SessionSnapshot {
     pub messages: Vec<desk_diagnose_core::chat::ChatMessage>,
     pub context_notices: Vec<desk_diagnose_core::model_context::ContextNotice>,
     pub context_attachments: Vec<ContextAttachment>,
+    pub device_aliases: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1743,6 +1745,7 @@ fn snapshot_from_session(
             .collect(),
         context_notices: session.context_notices,
         context_attachments: session.context_attachments,
+        device_aliases: session.ui_references.native_to_device_alias_map(),
     }
 }
 

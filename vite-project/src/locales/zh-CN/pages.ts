@@ -651,7 +651,7 @@ export default {
   'pages.aiAgent.directories.expired': '引用已过期或不可用。请移除此条目后重新添加目录，重新校验并确认当前目录身份。',
   'pages.aiAgent.directories.timeout': '目录更新超时，正在同步会话状态。',
   'pages.aiAgent.directories.requestTitle': 'AI 请求添加会话目录',
-  'pages.aiAgent.directories.currentSession': '仅作用于当前会话；后续文件操作仍需按权限规则执行。AI 在沙箱中执行的命令可以写入已授权目录。',
+  'pages.aiAgent.directories.currentSession': '仅作用于当前会话；后续文件操作仍需按权限规则执行。AI 在沙箱中执行的命令可以写入已授权目录（主目录等受保护目录除外）。',
   'pages.aiAgent.directories.requestDetails': '申请详情',
   'pages.aiAgent.directories.referenceExpires': '引用到期时间',
   'pages.aiAgent.directories.returnToReview': '返回审批卡',

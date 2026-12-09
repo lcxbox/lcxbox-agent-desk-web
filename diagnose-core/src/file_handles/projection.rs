@@ -84,8 +84,13 @@ impl UiReferenceState {
                 } else {
                     o.insert("notice".into(), "No usable handle for this entry.".into());
                 }
+                crate::result_model_ids::project_file_entry_fields(item);
             }
             list.insert("entries".into(), Value::Array(entries));
+            crate::result_model_ids::omit_null_fields(
+                list,
+                &["pagination_id", "pagination_consistency", "next_cursor"],
+            );
             if let Some(root) = receipts
                 .and_then(|ids| ids.first())
                 .filter(|id| id.starts_with('d'))
@@ -98,24 +103,40 @@ impl UiReferenceState {
             .and_then(Value::as_object_mut)
         {
             read.remove("file");
+            crate::result_model_ids::omit_null_fields(read, &["next_start_byte"]);
             if let Some(alias) = self.file_alias_for_message(id, None) {
                 read.insert("file".into(), alias.into());
             }
             value = Value::Object(std::mem::take(read));
-        } else if let Some(payload) = value.pointer_mut("/output/value") {
-            for path in ["", "/updated_file", "/artifact"] {
-                if let Some(body) = payload.pointer_mut(path).and_then(Value::as_object_mut) {
-                    for field in [
-                        "original",
-                        "file",
-                        "directory",
-                        "destination_parent",
-                        "content",
-                        "original_sha256",
-                        "updated_sha256",
-                        "recovery",
-                    ] {
-                        body.remove(field);
+        } else if value.pointer("/output/value").is_some() {
+            if let Some(object) = value.as_object_mut() {
+                crate::result_model_ids::omit_null_fields(object, &["message"]);
+            }
+            if let Some(payload) = value.pointer_mut("/output/value") {
+                for path in ["", "/updated_file", "/artifact"] {
+                    if let Some(body) = payload.pointer_mut(path).and_then(Value::as_object_mut) {
+                        for field in [
+                            "original",
+                            "file",
+                            "directory",
+                            "destination_parent",
+                            "content",
+                            "original_sha256",
+                            "updated_sha256",
+                            "recovery",
+                        ] {
+                            body.remove(field);
+                        }
+                        crate::result_model_ids::omit_null_fields(
+                            body,
+                            &[
+                                "updated_file",
+                                "updated_size_bytes",
+                                "artifact",
+                                "recovery_id",
+                                "message",
+                            ],
+                        );
                     }
                 }
             }

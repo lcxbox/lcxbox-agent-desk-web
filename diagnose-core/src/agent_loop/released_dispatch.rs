@@ -317,7 +317,7 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
     AgentError,
 > {
     if let Some(refusal) = refusal(session, request_id, &call.id) {
-        close(session, call, context, mint, sink, refusal)?;
+        close_content(session, call, context, mint, sink, &refusal)?;
         return Ok((None, None));
     }
     // The secrets of this turn's snapshot decide; one deleted while the
@@ -474,7 +474,7 @@ fn refusal(
     session: &crate::session::PersistedAgentSession,
     request_id: &str,
     call_id: &str,
-) -> Option<&'static str> {
+) -> Option<crate::model_content::ModelContent> {
     // A call waiting on an equivalent request of an earlier call reads that
     // request's own item: a direct call's request lists it first.
     let item_id = session
@@ -492,14 +492,19 @@ fn refusal(
     match item {
         Some(item) if item.approved => None,
         Some(item) if item.actor == crate::dynamic_run::PermissionDecisionActor::Owner => {
-            Some("not executed: the owner refused this call")
+            Some(crate::model_content::ModelContent::constant(
+                "not executed: the owner refused this call",
+            ))
         }
         Some(item) if item.actor == crate::dynamic_run::PermissionDecisionActor::AiApproval => {
-            Some(
-                "not executed: AI review refused this call; see the approval record for the reason",
-            )
+            // Closed reason code + fixed guidance only; never persist raw reviewer text.
+            Some(crate::approval_review::action_denial_content(
+                item.reason_code,
+            ))
         }
-        Some(_) => Some("not executed: this call was not approved"),
+        Some(_) => Some(crate::model_content::ModelContent::constant(
+            "not executed: this call was not approved",
+        )),
         None if session.permission_requests.iter().any(|request| {
             request.request_id == request_id
                 && matches!(
@@ -510,9 +515,13 @@ fn refusal(
                 )
         }) =>
         {
-            Some(EXPIRED_OR_WITHDRAWN)
+            Some(crate::model_content::ModelContent::constant(
+                EXPIRED_OR_WITHDRAWN,
+            ))
         }
-        None => Some("not executed: this call was not approved"),
+        None => Some(crate::model_content::ModelContent::constant(
+            "not executed: this call was not approved",
+        )),
     }
 }
 
@@ -535,12 +544,30 @@ fn close<F: FnMut() -> String>(
     sink: &mut dyn TurnSink,
     text: &'static str,
 ) -> Result<(), AgentError> {
+    close_content(
+        session,
+        call,
+        context,
+        mint,
+        sink,
+        &crate::model_content::ModelContent::constant(text),
+    )
+}
+
+fn close_content<F: FnMut() -> String>(
+    session: &mut crate::session::PersistedAgentSession,
+    call: &crate::chat::ToolCall,
+    context: permission_proposal::ProposalContext<'_>,
+    mint: &mut F,
+    sink: &mut dyn TurnSink,
+    content: &crate::model_content::ModelContent,
+) -> Result<(), AgentError> {
     append_internal_tool_result(
         session,
         context.parent_envelope,
         mint(),
         &call.id,
-        &crate::model_content::ModelContent::constant(text),
+        content,
         ServerResultSource::PermissionResumeNotExecuted,
     )?;
     finish_tool(session, &call.id, false, sink);
@@ -627,6 +654,7 @@ mod tests {
     #[test]
     fn a_release_that_never_ran_is_closed_once_and_frees_the_slot() {
         let mut session = session_with_call("read_text_file");
+        session.input_revision = 1;
         session.pause_for_permission(crate::session::AwaitingPermission {
             tool_call_id: "call".into(),
             request_id: "request".into(),
@@ -753,5 +781,99 @@ mod tests {
         goal.trigger_origin = crate::session::TriggerOrigin::GoalContinuation;
         fail(&mut goal, true);
         assert_eq!(results(&goal), [crate::session::RECOVER_OUTCOME_UNKNOWN]);
+    }
+
+    #[test]
+    fn d_b_released_dispatch_ai_refusal_persists_only_closed_code_and_guidance() {
+        use crate::approval_review::ApprovalReasonCode;
+        use crate::dynamic_run::{
+            AGENT_RUN_EVENT_SCHEMA_VERSION, AgentRunEvent, AgentRunEventKind,
+            AiPermissionDecisionEvidence, PermissionDecidedEvent, PermissionDecisionItem,
+            PermissionDecisionProjection, PermissionDecisionSource, PermissionItemDecision,
+            PermissionRequestState,
+        };
+        let raw_secret_reviewer_text = "SENSITIVE_REVIEWER_RAW_TEXT_DO_NOT_PERSIST";
+        let decided_event = PermissionDecidedEvent {
+            event: AgentRunEvent {
+                schema_version: AGENT_RUN_EVENT_SCHEMA_VERSION,
+                event_id: "evt-1".into(),
+                run_id: "run".into(),
+                event_seq: 1,
+                input_revision: 1,
+                kind: AgentRunEventKind::PermissionDecided,
+                correlation_id: Some("req-1".into()),
+                source_envelope_ids: Vec::new(),
+                result_envelope_ids: Vec::new(),
+                created_at: "2026-11-17T00:00:00Z".into(),
+            },
+            request_id: "req-1".into(),
+            request_input_revision: 1,
+            resulting_state: PermissionRequestState::Denied,
+            items: vec![PermissionDecisionItem {
+                item_id: "call".into(),
+                decision: PermissionItemDecision::Deny,
+            }],
+            decision_source: PermissionDecisionSource::AutomaticReview {
+                delegation_id: "del-1".into(),
+                delegation_revision: 1,
+                reviews: vec![AiPermissionDecisionEvidence {
+                    item_id: "call".into(),
+                    candidate_id: "cand-1".into(),
+                    candidate_expires_at_unix_ms: 9_999_999_999_000,
+                    model_config_revision: 1,
+                    reason_code: "exceeds_task".into(),
+                    reason: raw_secret_reviewer_text.into(),
+                    provenance: None,
+                }],
+                failures: Vec::new(),
+                goal_binding: None,
+            },
+        };
+        let projection = PermissionDecisionProjection::from_event(&decided_event).unwrap();
+        assert_eq!(
+            projection.items[0].reason_code,
+            Some(ApprovalReasonCode::ExceedsTask)
+        );
+
+        let mut session = session_with_call("read_text_file");
+        session.input_revision = 1;
+        let registry = crate::ai_agent::ai_agent_provider_registry();
+        let mut req = crate::permission_tools::build_permission_request(
+            &crate::chat::ToolCall {
+                id: "call".into(),
+                name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
+                arguments_json: serde_json::json!({
+                    "items": [{
+                        "item_id": "call",
+                        "tool_name": "read_current_screen",
+                        "exact_input": {"display": "main"},
+                        "suggested_ttl_seconds": 300,
+                        "suggested_max_uses": 1,
+                        "reason": "Inspect"
+                    }]
+                })
+                .to_string(),
+            },
+            &registry,
+            "req-1".into(),
+            1,
+            "2026-11-17T00:00:00Z".into(),
+        )
+        .unwrap();
+        req.state = PermissionRequestState::Denied;
+        session.permission_requests.push(req);
+        session.permission_decisions.push(projection);
+
+        // Save and reload session JSON to verify reason_code persists cleanly.
+        let encoded = session.encode_json_for_storage().unwrap();
+        let reloaded = crate::session::PersistedAgentSession::decode_json(&encoded).unwrap();
+        let content = refusal(&reloaded, "req-1", "call").expect("refusal content");
+        let text = content.text();
+        assert!(text.contains("reason_code=exceeds_task"));
+        assert!(text.contains(ApprovalReasonCode::ExceedsTask.guidance()));
+        assert!(
+            !text.contains(raw_secret_reviewer_text),
+            "raw reviewer text must never be written into persisted tool result"
+        );
     }
 }

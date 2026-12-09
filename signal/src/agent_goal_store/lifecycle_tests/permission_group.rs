@@ -75,6 +75,7 @@ async fn decide(db: &DatabaseConnection, cid: &str, request_id: &str) {
                 item_id,
                 approved: true,
                 actor: PermissionDecisionActor::Owner,
+                reason_code: None,
             }],
         });
     write(db, &row, &session).await;

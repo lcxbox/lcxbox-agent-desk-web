@@ -349,6 +349,8 @@ pub(crate) fn project_report(value: &mut Value, references: Option<&UiReferenceS
     for path in ["/Exec/file_changes", "/output/value/file_changes"] {
         if let Some(report) = value.pointer_mut(path).and_then(Value::as_object_mut) {
             report.remove("recovery_id");
+            report.remove("started_at_unix_ms");
+            report.remove("finished_at_unix_ms");
             if let Some(roots) = report.get_mut("roots").and_then(Value::as_array_mut) {
                 for root in roots {
                     if let Some(native) = root.get("root") {

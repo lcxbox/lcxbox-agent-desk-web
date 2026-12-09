@@ -105,42 +105,120 @@ pub(super) fn native_schema() -> Value {
     schema
 }
 
+#[allow(clippy::too_many_arguments)]
 fn select(
     session: &PersistedAgentSession,
     binding: &ChangeBinding,
+    change_alias: &str,
     device: &str,
+    list_name: &str,
+    selector_index: usize,
     selector: &Selector,
+    selected_indices: Option<&BTreeSet<usize>>,
     now: u64,
 ) -> Result<usize, AgentError> {
-    let (root, path) = match selector {
+    let file_scope = if list_name == "overwrite" {
+        crate::result_candidates::CandidateScope::RestoreOverwrite {
+            change: change_alias,
+            selected: selected_indices,
+        }
+    } else {
+        crate::result_candidates::CandidateScope::RestoreFile {
+            change: change_alias,
+        }
+    };
+    let dir_scope = crate::result_candidates::CandidateScope::RestoreDirectory {
+        change: change_alias,
+    };
+    let (root, path, path_field) = match selector {
         Selector::File(alias) => {
-            let file = crate::file_handles::file(session, alias, device, now)?;
-            (
-                grant_index(binding, &file.directory_request_id)?,
-                file.name.as_deref().ok_or_else(unavailable)?,
-            )
+            let field = format!("{list_name}[{selector_index}]");
+            let file = crate::file_handles::file(session, alias, device, now).map_err(|err| {
+                crate::result_candidates::format_field_error(
+                    session,
+                    Some(device),
+                    &field,
+                    &err.message,
+                    file_scope,
+                    now,
+                )
+            })?;
+            let root = grant_index(binding, &file.directory_request_id).map_err(|err| {
+                crate::result_candidates::format_field_error(
+                    session,
+                    Some(device),
+                    &field,
+                    &err.message,
+                    file_scope,
+                    now,
+                )
+            })?;
+            (root, file.name.as_deref().ok_or_else(unavailable)?, field)
         }
         Selector::Path(DirectoryPath { directory, path }) => {
+            let dir_field = format!("{list_name}[{selector_index}].directory");
             let root = if let Some(index) = binding.cwd_aliases.get(directory) {
                 usize::from(*index)
             } else {
                 let grant =
-                    crate::file_handles::directory_request_id(session, directory, device, now)?;
-                grant_index(binding, grant)?
+                    crate::file_handles::directory_request_id(session, directory, device, now)
+                        .map_err(|err| {
+                            crate::result_candidates::format_field_error(
+                                session,
+                                Some(device),
+                                &dir_field,
+                                &err.message,
+                                dir_scope,
+                                now,
+                            )
+                        })?;
+                grant_index(binding, grant).map_err(|err| {
+                    crate::result_candidates::format_field_error(
+                        session,
+                        Some(device),
+                        &dir_field,
+                        &err.message,
+                        dir_scope,
+                        now,
+                    )
+                })?
             };
-            (root, path.as_str())
+            (
+                root,
+                path.as_str(),
+                format!("{list_name}[{selector_index}].path"),
+            )
         }
     };
     binding
         .entries
         .iter()
         .position(|entry| usize::from(entry.root) == root && entry.path == path)
-        .ok_or_else(|| invalid("Select a protected path exactly as reported by this change."))
+        .ok_or_else(|| {
+            crate::result_candidates::format_field_error(
+                session,
+                Some(device),
+                &path_field,
+                "Select a protected path exactly as reported by this change.",
+                file_scope,
+                now,
+            )
+        })
 }
 
 fn grant_index(binding: &ChangeBinding, id: &str) -> Result<usize, AgentError> {
     binding.roots.iter().position(|root| matches!(&root.root, ExecSnapshotRoot::Grant { directory_request_id, .. } if directory_request_id == id))
         .ok_or_else(|| invalid("This file's directory approval is not an original root of the change."))
+}
+
+pub(crate) fn overwrite_eligible(
+    session: &PersistedAgentSession,
+    binding: &ChangeBinding,
+    index: usize,
+    device: &str,
+    now: u64,
+) -> bool {
+    overwrite_read(session, binding, index, device, now, &mut Vec::new()).is_ok()
 }
 
 fn overwrite_read(
@@ -153,10 +231,9 @@ fn overwrite_read(
 ) -> Result<RestoreOverwrite, AgentError> {
     let change = &binding.entries[index];
     let failed = || {
-        invalid(format!(
-            "Overwrite of {:?} requires a verified read_text_file of this file after its conflict, in its original approved directory.",
-            change.path
-        ))
+        invalid(
+            "Overwrite for this restore entry requires a verified read_text_file of this file after its conflict, in its original approved directory.",
+        )
     };
     let ExecSnapshotRoot::Grant {
         directory_request_id,
@@ -201,8 +278,7 @@ fn overwrite_read(
     }
     if change.before_sha256.as_deref() == Some(evidence.sha256()) {
         return Err(invalid(format!(
-            "The selected file {alias} ({:?}) already contains the version this change would restore. Omit this file to restore the remaining entries.",
-            change.path
+            "The selected file {alias} already contains the version this change would restore. Omit this file to restore the remaining entries."
         )));
     }
     sources.push(OverwriteSources {
@@ -231,10 +307,56 @@ pub(crate) fn freeze_restore_input(
     value: &mut Value,
     now: u64,
 ) -> Result<(), AgentError> {
-    let selection: Selection = serde_json::from_value(value.clone())
-        .map_err(|_| invalid("Use change and optional files and overwrite selectors."))?;
-    let binding = crate::change_handles::resolve(session, &selection.change, device)?;
-    let indices = |selectors: &[Selector]| -> Result<BTreeSet<usize>, AgentError> {
+    if let Some(map) = value.as_object_mut() {
+        for optional in ["files", "overwrite"] {
+            if map.get(optional).is_some_and(Value::is_null) {
+                map.remove(optional);
+            }
+        }
+    }
+    let change_alias = value
+        .get("change")
+        .filter(|v| !v.is_null())
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            crate::result_candidates::format_field_error(
+                session,
+                Some(device),
+                "change",
+                "Select a change handle from a protected change on this device.",
+                crate::result_candidates::CandidateScope::Change,
+                now,
+            )
+        })?
+        .to_owned();
+    let binding =
+        crate::change_handles::resolve(session, &change_alias, device).map_err(|err| {
+            crate::result_candidates::format_field_error(
+                session,
+                Some(device),
+                "change",
+                &err.message,
+                crate::result_candidates::CandidateScope::Change,
+                now,
+            )
+        })?;
+    let selection: Selection = serde_json::from_value(value.clone()).map_err(|_| {
+        crate::result_candidates::format_field_error(
+            session,
+            Some(device),
+            "files",
+            "Use change and optional files and overwrite selectors.",
+            crate::result_candidates::CandidateScope::RestoreFile {
+                change: &change_alias,
+            },
+            now,
+        )
+    })?;
+    let change_alias = &selection.change;
+    let resolve_list = |list_name: &str,
+                        selectors: &[Selector],
+                        selected_indices: Option<&BTreeSet<usize>>|
+     -> Result<BTreeSet<usize>, AgentError> {
         if selectors.is_empty() || selectors.len() > MAX_COMMAND_RESTORE_ENTRIES {
             return Err(invalid(
                 "Select a nonempty bounded subset of the recorded files.",
@@ -242,22 +364,42 @@ pub(crate) fn freeze_restore_input(
         }
         selectors
             .iter()
-            .map(|s| select(session, binding, device, s, now))
+            .enumerate()
+            .map(|(idx, s)| {
+                select(
+                    session,
+                    binding,
+                    change_alias,
+                    device,
+                    list_name,
+                    idx,
+                    s,
+                    selected_indices,
+                    now,
+                )
+            })
             .collect()
     };
     let selected = if let Some(files) = &selection.files {
-        indices(files)?
+        resolve_list("files", files, None)?
     } else if !binding.truncated {
         (0..binding.entries.len()).collect()
     } else {
-        return Err(invalid(
+        return Err(crate::result_candidates::format_field_error(
+            session,
+            Some(device),
+            "files",
             "The change report was truncated. Select the protected files to restore explicitly.",
+            crate::result_candidates::CandidateScope::RestoreFile {
+                change: change_alias,
+            },
+            now,
         ));
     };
     let overwrite = selection
         .overwrite
         .as_deref()
-        .map(indices)
+        .map(|items| resolve_list("overwrite", items, Some(&selected)))
         .transpose()?
         .unwrap_or_default();
     if selected.is_empty() || selected.len() > MAX_COMMAND_RESTORE_ENTRIES {
@@ -270,15 +412,23 @@ pub(crate) fn freeze_restore_input(
             binding.entries[*i].kind != ExecFileChangeKind::Deleted && !overwrite.contains(i)
         });
     if !overwrite.is_subset(&selected) || missing_overwrite {
-        return Err(invalid(
-            "Overwrite must be a subset of the selected files. An unknown original mutation requires a verified overwrite for every selected entry.",
+        return Err(crate::result_candidates::format_field_error(
+            session,
+            Some(device),
+            "overwrite",
+            "Overwrite must be a subset of the selected files. An unknown original mutation requires a verified overwrite for every selected non-deleted entry.",
+            crate::result_candidates::CandidateScope::RestoreOverwrite {
+                change: change_alias,
+                selected: Some(&selected),
+            },
+            now,
         ));
     }
     let mut entries = Vec::with_capacity(selected.len());
     let mut overwrite_sources = Vec::new();
     let grants = crate::file_scope::TrustedDirectoryGrants::from_session(session, device, now);
     let mut grant_paths = BTreeMap::new();
-    for i in selected {
+    for &i in &selected {
         let change = &binding.entries[i];
         let root = &binding.roots[usize::from(change.root)];
         let authorization_source = match &root.root {
@@ -310,14 +460,22 @@ pub(crate) fn freeze_restore_input(
             before_sha256: change.before_sha256.clone(),
             after_sha256: change.after_sha256.clone(),
             overwrite: if overwrite.contains(&i) {
-                Some(overwrite_read(
-                    session,
-                    binding,
-                    i,
-                    device,
-                    now,
-                    &mut overwrite_sources,
-                )?)
+                Some(
+                    overwrite_read(session, binding, i, device, now, &mut overwrite_sources)
+                        .map_err(|err| {
+                            crate::result_candidates::format_field_error(
+                                session,
+                                Some(device),
+                                "overwrite",
+                                &err.message,
+                                crate::result_candidates::CandidateScope::RestoreOverwrite {
+                                    change: change_alias,
+                                    selected: Some(&selected),
+                                },
+                                now,
+                            )
+                        })?,
+                )
             } else {
                 None
             },
@@ -512,26 +670,29 @@ pub(super) fn build(
     let (active, revoked) =
         partition_restore_entries(session, device, &record.entries, commands_enabled, now);
     if !revoked.is_empty() && (!dispatch || active.is_empty()) {
-        let reason = revoked
+        let handles: BTreeSet<&str> = revoked
             .iter()
-            .map(|entry| {
-                let root = match &entry.root {
-                    ExecSnapshotRoot::Cwd { path } => path.as_str(),
-                    ExecSnapshotRoot::Grant {
-                        directory_request_id,
-                        ..
-                    } => session
-                        .ui_references
-                        .directory_alias_for_request(directory_request_id)
-                        .unwrap_or("revoked_directory"),
-                };
-                format!("{root} / {:?}: revoked", entry.rel_path)
+            .filter_map(|entry| match &entry.root {
+                ExecSnapshotRoot::Grant {
+                    directory_request_id,
+                    ..
+                } => session
+                    .ui_references
+                    .directory_alias_for_request(directory_request_id),
+                ExecSnapshotRoot::Cwd { .. } => None,
             })
-            .collect::<Vec<_>>()
-            .join(", ");
+            .collect();
+        let message = if handles.is_empty() {
+            "Original restore authorization was revoked for one or more selected entries.".into()
+        } else {
+            format!(
+                "Original restore authorization was revoked ({}).",
+                handles.into_iter().collect::<Vec<_>>().join(", ")
+            )
+        };
         return Err(error(
             AgentErrorKind::PermissionDenied,
-            format!("Original restore authorization revoked: {reason}."),
+            message,
             false,
             true,
         ));

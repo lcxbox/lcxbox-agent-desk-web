@@ -30,6 +30,9 @@ pub(crate) enum ReferenceSource {
     /// Durable record marker: keeps a record alias expandable after the
     /// message that first showed it leaves the conversation.
     Record,
+    /// Stable per-session device marker: keeps a device alias (`devN`) stable
+    /// across directory observations, context pruning, and device removals.
+    Device(String),
 }
 
 impl PartialEq for UiReferenceState {
@@ -354,6 +357,12 @@ fn result_alias_shape(id: &str) -> bool {
 }
 
 const CURSOR_PREFIX: &str = "cur";
+pub(crate) const DEVICE_PREFIX: &str = "dev";
+
+pub(crate) fn is_device_alias_shape(id: &str) -> bool {
+    id.strip_prefix(DEVICE_PREFIX)
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
 
 impl UiReferenceState {
     pub(crate) fn next_alias(&mut self, prefix: &str) -> Result<String, AgentError> {
@@ -452,6 +461,168 @@ impl UiReferenceState {
             .exact_alias("c", record, &reference)
             .expect("registered change")
             .clone())
+    }
+
+    /// Registers a stable per-session alias (`devN`) for a device's public
+    /// reference. Existing aliases are reused without changing their number.
+    pub fn ensure_device_alias(&mut self, public_reference: &str) -> Result<String, AgentError> {
+        self.ensure_device_alias_with_binding(public_reference, None)
+            .map(|(alias, _)| alias)
+    }
+
+    fn ensure_device_alias_with_binding(
+        &mut self,
+        public_reference: &str,
+        binding_id: Option<&str>,
+    ) -> Result<(String, bool), AgentError> {
+        if let Some(id) = self
+            .alias(DEVICE_PREFIX, public_reference, None)
+            .map(str::to_owned)
+        {
+            let mut changed = false;
+            if let Some(binding_id) = binding_id
+                && let Some(entry) = self.entries.get_mut(&id)
+                && entry.reference.get("binding_id").and_then(Value::as_str) != Some(binding_id)
+            {
+                entry.reference["binding_id"] = Value::String(binding_id.into());
+                changed = true;
+            }
+            return Ok((id, changed));
+        }
+        let mut reference = serde_json::json!({ "target_ref": public_reference });
+        if let Some(binding_id) = binding_id {
+            reference["binding_id"] = Value::String(binding_id.into());
+        }
+        self.register_entry(
+            DEVICE_PREFIX,
+            public_reference.into(),
+            &reference,
+            ReferenceSource::Device(public_reference.into()),
+        )?;
+        let id = self
+            .alias(DEVICE_PREFIX, public_reference, None)
+            .expect("registered device alias")
+            .to_owned();
+        Ok((id, true))
+    }
+
+    /// Ensures every current request device has a stable `devN` alias. Does not
+    /// remove aliases of previously observed devices.
+    pub(crate) fn observe_request_devices(
+        &mut self,
+        devices: &[crate::request_devices::RequestDevice],
+        source_instance_id: Option<&str>,
+    ) -> Result<bool, AgentError> {
+        let mut changed = false;
+        for device in devices {
+            let binding = source_instance_id.map(|instance| {
+                crate::native_ids::stable(
+                    crate::native_ids::Kind::AgentDeviceBinding,
+                    &(instance, device.target_ref.as_str()),
+                )
+            });
+            let (_, added) =
+                self.ensure_device_alias_with_binding(&device.target_ref, binding.as_deref())?;
+            changed |= added;
+        }
+        Ok(changed)
+    }
+
+    /// Returns the session alias (`devN`) for a device's public reference, if registered.
+    pub fn device_alias(&self, public_reference: &str) -> Option<&str> {
+        self.alias(DEVICE_PREFIX, public_reference, None)
+    }
+
+    /// Returns the session alias (`devN`) matching either a device's public
+    /// reference or its OSS `AgentDeviceBinding` id.
+    pub(crate) fn device_alias_for_source(&self, device_ref: &str) -> Option<&str> {
+        if let Some(alias) = self.device_alias(device_ref) {
+            return Some(alias);
+        }
+        self.entries.iter().find_map(|(id, entry)| {
+            (entry.prefix == DEVICE_PREFIX
+                && entry.reference.get("binding_id").and_then(Value::as_str) == Some(device_ref))
+            .then_some(id.as_str())
+        })
+    }
+
+    /// Resolves a `devN` alias to its public reference, if registered.
+    pub fn resolve_device_alias(&self, alias: &str) -> Option<&str> {
+        self.entries
+            .get(alias)
+            .filter(|entry| entry.prefix == DEVICE_PREFIX)
+            .map(|entry| entry.native_id.as_str())
+    }
+
+    /// Snapshot of `devN -> public_reference` for ingress normalization.
+    pub fn device_alias_map(&self) -> BTreeMap<String, String> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.prefix == DEVICE_PREFIX)
+            .map(|(alias, entry)| (alias.clone(), entry.native_id.clone()))
+            .collect()
+    }
+
+    /// Snapshot of `public_reference -> devN` for display formatting.
+    pub fn native_to_device_alias_map(&self) -> BTreeMap<String, String> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.prefix == DEVICE_PREFIX)
+            .map(|(alias, entry)| (entry.native_id.clone(), alias.clone()))
+            .collect()
+    }
+
+    /// Replaces native public device references with `devN` in tool-contract
+    /// device fields (`target_ref`, `device_refs[]`, and nested grant inputs).
+    pub(crate) fn alias_device_arguments(&self, tool: &str, value: &mut Value) {
+        let Some(object) = value.as_object_mut() else {
+            return;
+        };
+        if let Some(target) = object.get_mut("target_ref")
+            && let Some(alias) = target.as_str().and_then(|native| self.device_alias(native))
+        {
+            *target = Value::String(alias.into());
+        }
+        if let Some(refs) = object.get_mut("device_refs").and_then(Value::as_array_mut) {
+            for item in refs {
+                if let Some(alias) = item.as_str().and_then(|native| self.device_alias(native)) {
+                    *item = Value::String(alias.into());
+                }
+            }
+        }
+        if tool == crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME
+            && let Some(items) = object.get_mut("items").and_then(Value::as_array_mut)
+        {
+            for item in items {
+                if let Some(target) = item.pointer_mut("/exact_input/target_ref")
+                    && let Some(alias) =
+                        target.as_str().and_then(|native| self.device_alias(native))
+                {
+                    *target = Value::String(alias.into());
+                }
+            }
+        }
+    }
+
+    /// Replaces native public device references with `devN` inside subagent
+    /// receipt `devices[]` arrays.
+    fn project_subagent_devices(&self, value: &mut Value) {
+        fn replace_list(state: &UiReferenceState, value: &mut Value) {
+            if let Some(devices) = value.get_mut("devices").and_then(Value::as_array_mut) {
+                for item in devices {
+                    if let Some(alias) = item.as_str().and_then(|native| state.device_alias(native))
+                    {
+                        *item = Value::String(alias.into());
+                    }
+                }
+            }
+        }
+        replace_list(self, value);
+        if let Some(items) = value.get_mut("subagents").and_then(Value::as_array_mut) {
+            for item in items {
+                replace_list(self, item);
+            }
+        }
     }
 
     /// Accepted device observations and server-issued selectors allocate aliases.
@@ -957,7 +1128,9 @@ impl UiReferenceState {
             let before = entry.sources.len();
             entry.sources.retain(|source| match source {
                 ReferenceSource::Message(id) => sources.contains(id),
-                ReferenceSource::Attachment { .. } | ReferenceSource::Record => true,
+                ReferenceSource::Attachment { .. }
+                | ReferenceSource::Record
+                | ReferenceSource::Device(_) => true,
             });
             let retained = !entry.sources.is_empty() || protected.contains(id);
             changed |= !retained || before != entry.sources.len();
@@ -1331,6 +1504,23 @@ impl UiReferenceState {
                 {
                     *id = Value::String(alias.into());
                 }
+                if let Some(device) = memory
+                    .get_mut("source_device")
+                    .and_then(Value::as_object_mut)
+                    && let Some(native) = device
+                        .get("device_ref")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                {
+                    match self.device_alias_for_source(&native) {
+                        Some(alias) => {
+                            device.insert("device_ref".into(), Value::String(alias.into()));
+                        }
+                        None => {
+                            device.remove("device_ref");
+                        }
+                    }
+                }
             }
         }
         message.replace_identifiers(value.to_string());
@@ -1595,7 +1785,7 @@ impl UiReferenceState {
                     entry.sources.iter().any(|source| match source {
                         ReferenceSource::Message(id) => id == original,
                         ReferenceSource::Attachment { message, .. } => message == original,
-                        ReferenceSource::Record => false,
+                        ReferenceSource::Record | ReferenceSource::Device(_) => false,
                     })
                 })
                 .map(|(number, _)| ReferenceSource::Message(number.clone()))
@@ -1623,7 +1813,7 @@ impl UiReferenceState {
                     entry.sources.iter().any(|locator| match locator {
                         ReferenceSource::Message(id) => id == source,
                         ReferenceSource::Attachment { message, .. } => message == source,
-                        ReferenceSource::Record => false,
+                        ReferenceSource::Record | ReferenceSource::Device(_) => false,
                     })
                 })
                 .then_some((id, entry))
@@ -1771,6 +1961,7 @@ impl UiReferenceState {
             };
             if let Some(body) = body {
                 crate::subagent::model_ids::omit_internal_selectors(body);
+                self.project_subagent_devices(body);
                 self.shorten_value(body, None);
             }
             message.replace_identifiers(value.to_string());
@@ -1790,7 +1981,7 @@ impl UiReferenceState {
                         && entry.sources.iter().any(|origin| match origin {
                             ReferenceSource::Message(id) => id == &source,
                             ReferenceSource::Attachment { message, .. } => message == &source,
-                            ReferenceSource::Record => false,
+                            ReferenceSource::Record | ReferenceSource::Device(_) => false,
                         })
                 }))
         {

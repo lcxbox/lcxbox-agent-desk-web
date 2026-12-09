@@ -39,11 +39,22 @@ pub fn scope_prompt(
     session: &crate::session::PersistedAgentSession,
     now_unix_ms: u64,
 ) -> crate::model_content::ModelContent {
+    scope_prompt_with_shown(session, now_unix_ms).0
+}
+
+pub(crate) fn scope_prompt_with_shown(
+    session: &crate::session::PersistedAgentSession,
+    now_unix_ms: u64,
+) -> (
+    crate::model_content::ModelContent,
+    std::collections::BTreeSet<(String, String)>,
+) {
     use crate::model_content::{ModelContent, ServerText, StoredSpec};
+    let mut shown = std::collections::BTreeSet::new();
     if session.surface != crate::session::AgentSessionSurface::AiAgent
         || session.device_id.is_empty()
     {
-        return ModelContent::constant("");
+        return (ModelContent::constant(""), shown);
     }
     let mut cites = Vec::new();
     let mut entries = Vec::new();
@@ -74,6 +85,7 @@ pub fn scope_prompt(
             break;
         }
         bytes += len;
+        shown.insert((record.device_id.clone(), record.proposal.request_id.clone()));
         cites.push(StoredSpec::device_reported(
             "directory",
             record.proposal.request_id.clone(),
@@ -83,7 +95,7 @@ pub fn scope_prompt(
         entries.push(entry);
     }
     // The paths are cited as the device reported them.
-    cites
+    let content = cites
         .into_iter()
         .fold(
             ModelContent::builder().server(&ServerText::generated(format!(
@@ -92,7 +104,8 @@ pub fn scope_prompt(
             ))),
             |builder, spec| builder.cite(spec),
         )
-        .build()
+        .build();
+    (content, shown)
 }
 
 pub fn registry() -> Vec<RegisteredTool> {

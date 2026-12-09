@@ -551,13 +551,44 @@ pub async fn get_ai_agent_session(
                         .map(|output| (message.message_id.clone(), output.envelope_id.clone()))
                 })
                 .collect::<std::collections::BTreeMap<_, _>>();
-            let mut message_page = project_snapshot_message_window(
-                snapshot.messages,
-                query.message_before.as_deref(),
-                query.message_around.as_deref(),
-                query.message_limit,
-                conversation_limits.page_bytes as usize,
-            )
+            let device_names = if snapshot.device_aliases.is_empty() {
+                std::collections::BTreeMap::new()
+            } else {
+                let registry = connection_map.get_ref().read().await;
+                snapshot
+                    .device_aliases
+                    .keys()
+                    .filter_map(|reference| {
+                        let state = registry.current_oss_server(reference).filter(|state| {
+                            !state.lifecycle.is_retired()
+                                && state
+                                    .model
+                                    .ai_agent_settings
+                                    .as_ref()
+                                    .is_some_and(|settings| settings.enabled)
+                        })?;
+                        let name = state
+                            .model
+                            .peer
+                            .display_name
+                            .as_deref()
+                            .filter(|name| !name.is_empty())?;
+                        Some((reference.clone(), name.to_owned()))
+                    })
+                    .collect()
+            };
+            let mut message_page =
+                desk_signal_facade::controller::ai_agent_session::project_snapshot_message_window_with_devices(
+                    snapshot.messages,
+                    query.message_before.as_deref(),
+                    query.message_around.as_deref(),
+                    query.message_limit,
+                    conversation_limits.page_bytes as usize,
+                    desk_signal_facade::controller::ai_agent_session::SnapshotDeviceDisplay {
+                        aliases: Some(&snapshot.device_aliases),
+                        names: Some(&device_names),
+                    },
+                )
             .map_err(|message| {
                 DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, message)
             })?;

@@ -1090,6 +1090,7 @@ pub struct PermissionItemDisposition {
     pub item_id: String,
     pub approved: bool,
     pub actor: PermissionDecisionActor,
+    pub reason_code: Option<crate::approval_review::ApprovalReasonCode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1110,10 +1111,24 @@ impl PermissionDecisionProjection {
             items: event
                 .items
                 .iter()
-                .map(|item| PermissionItemDisposition {
-                    item_id: item.item_id.clone(),
-                    approved: matches!(&item.decision, PermissionItemDecision::Approve { .. }),
-                    actor: event.decision_source.item_actor(&item.item_id),
+                .map(|item| {
+                    let reason_code = match &event.decision_source {
+                        PermissionDecisionSource::AutomaticReview { reviews, .. } => reviews
+                            .iter()
+                            .find(|review| review.item_id == item.item_id)
+                            .and_then(|review| {
+                                crate::approval_review::ApprovalReasonCode::parse(
+                                    &review.reason_code,
+                                )
+                            }),
+                        _ => None,
+                    };
+                    PermissionItemDisposition {
+                        item_id: item.item_id.clone(),
+                        approved: matches!(&item.decision, PermissionItemDecision::Approve { .. }),
+                        actor: event.decision_source.item_actor(&item.item_id),
+                        reason_code,
+                    }
                 })
                 .collect(),
         })
@@ -1814,11 +1829,13 @@ mod tests {
                     item_id: "write-report".into(),
                     approved: true,
                     actor: PermissionDecisionActor::AiApproval,
+                    reason_code: None,
                 },
                 PermissionItemDisposition {
                     item_id: "other-item".into(),
                     approved: false,
                     actor: PermissionDecisionActor::AiApproval,
+                    reason_code: None,
                 },
             ],
         };

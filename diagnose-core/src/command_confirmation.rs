@@ -752,8 +752,8 @@ impl CommandPolicyContext {
         // A mutating command's write roots: snapshotted, and the only
         // writable directories when it runs sandboxed. An interactive
         // elevation runs as root in the daemon and has none.
-        let (roots, labels) = if mutating && !elevated {
-            self.snapshot_roots(input.cwd.as_deref())?
+        let (mut roots, mut labels) = if mutating && !elevated {
+            self.raw_snapshot_roots(input.cwd.as_deref())
         } else {
             (Vec::new(), Vec::new())
         };
@@ -764,6 +764,28 @@ impl CommandPolicyContext {
             elevated,
             !roots.is_empty(),
         )?;
+        // When cwd is omitted and the command runs sandboxed, drop protected
+        // session grants (such as the home directory) from default write roots;
+        // enforce the 32-root limit on the remaining frozen roots.
+        if input.cwd.is_none() && sandbox.mode == ExecSandboxMode::Sandboxed {
+            let mut kept_roots = Vec::with_capacity(roots.len());
+            let mut kept_labels = Vec::with_capacity(labels.len());
+            for (root, label) in roots.into_iter().zip(labels) {
+                let protected_grant = matches!(root, ExecSnapshotRoot::Grant { .. })
+                    && sandbox::is_protected_write_root(&self.exec_sandbox, &label.path);
+                if !protected_grant {
+                    kept_roots.push(root);
+                    kept_labels.push(label);
+                }
+            }
+            roots = kept_roots;
+            labels = kept_labels;
+        }
+        if input.cwd.is_none() && roots.len() > MAX_EXEC_SNAPSHOT_ROOTS {
+            return Err(denied(format!(
+                "this conversation has more than {MAX_EXEC_SNAPSHOT_ROOTS} approved directories on the device; set cwd for a command that changes files"
+            )));
+        }
         if sandbox.mode == ExecSandboxMode::Sandboxed {
             sandbox::check_sandboxed_paths(&self.exec_sandbox, input.cwd.as_deref(), &labels)?;
         }
@@ -830,28 +852,23 @@ impl CommandPolicyContext {
         })
     }
 
-    /// Snapshot roots of a mutating command: its `cwd`, or else every
-    /// directory the session currently has approved on the target device.
-    fn snapshot_roots(
+    /// Unfiltered snapshot roots of a mutating command: its `cwd`, or else
+    /// every directory the session currently has approved on the target device.
+    fn raw_snapshot_roots(
         &self,
         cwd: Option<&str>,
-    ) -> Result<(Vec<ExecSnapshotRoot>, Vec<ExecSnapshotRootLabel>), AgentError> {
+    ) -> (Vec<ExecSnapshotRoot>, Vec<ExecSnapshotRootLabel>) {
         if let Some(path) = cwd {
-            return Ok((
+            return (
                 vec![ExecSnapshotRoot::Cwd { path: path.into() }],
                 vec![ExecSnapshotRootLabel {
                     kind: ExecSnapshotRootKind::Cwd,
                     path: path.into(),
                 }],
-            ));
+            );
         }
-        let grants = self.directory_grants.grants();
-        if grants.len() > MAX_EXEC_SNAPSHOT_ROOTS {
-            return Err(denied(format!(
-                "this conversation has more than {MAX_EXEC_SNAPSHOT_ROOTS} approved directories on the device; set cwd for a command that changes files"
-            )));
-        }
-        Ok(grants
+        self.directory_grants
+            .grants()
             .iter()
             .map(|grant| {
                 (
@@ -865,7 +882,7 @@ impl CommandPolicyContext {
                     },
                 )
             })
-            .unzip())
+            .unzip()
     }
 
     pub fn revalidate(

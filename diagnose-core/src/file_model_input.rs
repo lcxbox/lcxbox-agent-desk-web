@@ -300,7 +300,17 @@ pub(crate) fn expand_handles(
         if let Some(attachment) = value.get_mut("attachment").and_then(Value::as_object_mut) {
             let alias = attachment
                 .remove("file")
-                .ok_or_else(|| invalid("Choose a verified creation using attachment.file."))?;
+                .filter(|v| !v.is_null())
+                .ok_or_else(|| {
+                    crate::result_candidates::format_field_error(
+                        session,
+                        Some(device),
+                        "attachment.file",
+                        "Choose a verified creation using attachment.file.",
+                        crate::result_candidates::CandidateScope::CreatedFile,
+                        now,
+                    )
+                })?;
             if ["artifact", "artifact_result_id", "source_message_id"]
                 .iter()
                 .any(|k| attachment.contains_key(*k))
@@ -308,11 +318,27 @@ pub(crate) fn expand_handles(
                 return Err(invalid("Choose the creation using only its file handle."));
             }
             let binding =
-                crate::file_handles::file(session, alias.as_str().unwrap_or(""), device, now)?;
-            let id = binding
-                .created
-                .as_deref()
-                .ok_or_else(|| invalid("This file has no current verified creation receipt."))?;
+                crate::file_handles::file(session, alias.as_str().unwrap_or(""), device, now)
+                    .map_err(|err| {
+                        crate::result_candidates::format_field_error(
+                            session,
+                            Some(device),
+                            "attachment.file",
+                            &err.message,
+                            crate::result_candidates::CandidateScope::CreatedFile,
+                            now,
+                        )
+                    })?;
+            let id = binding.created.as_deref().ok_or_else(|| {
+                crate::result_candidates::format_field_error(
+                    session,
+                    Some(device),
+                    "attachment.file",
+                    "This file has no current verified creation receipt.",
+                    crate::result_candidates::CandidateScope::CreatedFile,
+                    now,
+                )
+            })?;
             let (_, artifact) =
                 crate::result_model_ids::created_source(session, device, id, now, true)?;
             attachment.insert("artifact".into(), json!(artifact));
@@ -350,7 +376,7 @@ pub(crate) fn expand_handles(
             return Err(invalid("Use the observed file or directory handle."));
         }
     }
-    if let Some(alias) = fields.remove("directory") {
+    if let Some(alias) = fields.remove("directory").filter(|v| !v.is_null()) {
         if !(list || creates) {
             return Err(invalid(
                 "This action derives its directory from the file handle.",
@@ -361,37 +387,92 @@ pub(crate) fn expand_handles(
             alias.as_str().unwrap_or(""),
             device,
             now,
-        )?;
+        )
+        .map_err(|err| {
+            crate::result_candidates::format_field_error(
+                session,
+                Some(device),
+                "directory",
+                &err.message,
+                crate::result_candidates::CandidateScope::Directory,
+                now,
+            )
+        })?;
         fields.insert("directory_request_id".into(), json!(id));
     } else if list {
-        return Err(invalid("Select an approved directory with directory: dN."));
+        return Err(crate::result_candidates::format_field_error(
+            session,
+            Some(device),
+            "directory",
+            "Select an approved directory with directory: dN.",
+            crate::result_candidates::CandidateScope::Directory,
+            now,
+        ));
     }
     if copy {
         let out = fields
             .get_mut("output")
             .and_then(Value::as_object_mut)
-            .ok_or_else(|| invalid("Select an output directory."))?;
+            .ok_or_else(|| {
+                crate::result_candidates::format_field_error(
+                    session,
+                    Some(device),
+                    "output.directory",
+                    "Select an output directory.",
+                    crate::result_candidates::CandidateScope::Directory,
+                    now,
+                )
+            })?;
         if out.contains_key("directory_request_id") || out.contains_key("destination_parent") {
             return Err(invalid(
                 "Select an approved output directory with output.directory.",
             ));
         }
-        if let Some(alias) = out.remove("directory") {
+        if let Some(alias) = out.remove("directory").filter(|v| !v.is_null()) {
             let id = crate::file_handles::directory_request_id(
                 session,
                 alias.as_str().unwrap_or(""),
                 device,
                 now,
-            )?;
+            )
+            .map_err(|err| {
+                crate::result_candidates::format_field_error(
+                    session,
+                    Some(device),
+                    "output.directory",
+                    &err.message,
+                    crate::result_candidates::CandidateScope::Directory,
+                    now,
+                )
+            })?;
             out.insert("directory_request_id".into(), json!(id));
         }
     }
     if read || mutation {
         let alias = fields
             .remove("file")
-            .ok_or_else(|| invalid("Select a file using its observed file handle."))?;
-        let binding =
-            crate::file_handles::file(session, alias.as_str().unwrap_or(""), device, now)?;
+            .filter(|v| !v.is_null())
+            .ok_or_else(|| {
+                crate::result_candidates::format_field_error(
+                    session,
+                    Some(device),
+                    "file",
+                    "Select a file using its observed file handle.",
+                    crate::result_candidates::CandidateScope::File,
+                    now,
+                )
+            })?;
+        let binding = crate::file_handles::file(session, alias.as_str().unwrap_or(""), device, now)
+            .map_err(|err| {
+                crate::result_candidates::format_field_error(
+                    session,
+                    Some(device),
+                    "file",
+                    &err.message,
+                    crate::result_candidates::CandidateScope::File,
+                    now,
+                )
+            })?;
         if mutation {
             let version = binding.version.as_ref().ok_or_else(|| {
                 invalid(format!(
@@ -449,16 +530,48 @@ pub(crate) fn expand_handles(
     }
     if office {
         let recorded = crate::file_handles::recorded_sources(session, call_id);
-        let freeze = |source: &mut Value, frozen: Option<&Value>| -> Result<String, AgentError> {
+        let freeze = |source: &mut Value,
+                      frozen: Option<&Value>,
+                      field_path: &str|
+         -> Result<String, AgentError> {
             let fields = source
                 .as_object_mut()
                 .filter(|v| v.len() == 1)
-                .ok_or_else(|| invalid("Select each Office source with its file handle."))?;
+                .ok_or_else(|| {
+                    crate::result_candidates::format_field_error(
+                        session,
+                        Some(device),
+                        field_path,
+                        "Select each Office source with its file handle.",
+                        crate::result_candidates::CandidateScope::File,
+                        now,
+                    )
+                })?;
             let alias = fields
                 .remove("file")
-                .ok_or_else(|| invalid("Select each Office source with its file handle."))?;
+                .filter(|v| !v.is_null())
+                .ok_or_else(|| {
+                    crate::result_candidates::format_field_error(
+                        session,
+                        Some(device),
+                        field_path,
+                        "Select each Office source with its file handle.",
+                        crate::result_candidates::CandidateScope::File,
+                        now,
+                    )
+                })?;
             let binding =
-                crate::file_handles::file(session, alias.as_str().unwrap_or(""), device, now)?;
+                crate::file_handles::file(session, alias.as_str().unwrap_or(""), device, now)
+                    .map_err(|err| {
+                        crate::result_candidates::format_field_error(
+                            session,
+                            Some(device),
+                            field_path,
+                            &err.message,
+                            crate::result_candidates::CandidateScope::File,
+                            now,
+                        )
+                    })?;
             if let Some(frozen) = frozen {
                 let call = frozen["file_result_call_id"]
                     .as_str()
@@ -520,19 +633,31 @@ pub(crate) fn expand_handles(
                 })
                 .transpose()?;
             for (index, source) in sources.iter_mut().enumerate() {
-                freeze(source, frozen.map(|values| &values[index]))?;
+                let field_path = format!("sources[{index}].file");
+                freeze(source, frozen.map(|values| &values[index]), &field_path)?;
             }
         } else {
             let id = freeze(
                 fields
                     .get_mut("source")
-                    .ok_or_else(|| invalid("Select the Office source with its file handle."))?,
+                    .filter(|v| !v.is_null())
+                    .ok_or_else(|| {
+                        crate::result_candidates::format_field_error(
+                            session,
+                            Some(device),
+                            "source.file",
+                            "Select the Office source with its file handle.",
+                            crate::result_candidates::CandidateScope::File,
+                            now,
+                        )
+                    })?,
                 recorded
                     .map(|r| {
                         r.get("source")
                             .ok_or_else(|| invalid("Missing approved source."))
                     })
                     .transpose()?,
+                "source.file",
             )?;
             if creates {
                 fields.entry("directory_request_id").or_insert(json!(id));
