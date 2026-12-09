@@ -293,7 +293,9 @@ impl ActionResultOrigin {
         // boundary, rather than the older read's remaining observation TTL.
         // Source identity/version/expiry and the live exact grant are still
         // checked at dispatch; sensitivity and lineage remain conservative.
-        if crate::provider_preflight::text_file::TextMutationPreflight::supports(&call.name) {
+        if crate::provider_preflight::text_file::TextMutationPreflight::is_exact_r3_file_mutation(
+            &call.name,
+        ) {
             retention = parent.retention;
             if let ContentRef::EphemeralObservation {
                 expires_at_unix_ms, ..

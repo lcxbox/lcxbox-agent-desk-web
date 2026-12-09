@@ -105,7 +105,7 @@ pub(crate) async fn resolve_candidate(
             .await
             .map_err(|_| {
                 error(
-                    AgentErrorKind::TransportError,
+                    AgentErrorKind::Timeout,
                     desk_diagnose_core::device_privacy_prompt::remote_wait_timeout(
                         desk_diagnose_core::device_privacy_prompt::Waiter::Device,
                         "directory resolution",

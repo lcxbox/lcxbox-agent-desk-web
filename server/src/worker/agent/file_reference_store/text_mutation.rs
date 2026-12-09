@@ -303,11 +303,17 @@ fn replace(
             ));
         }
         committed = true;
-        let settled = context.finish(vault, &saved, ChangeState::Succeeded);
+        let finished = context.finish(vault, &saved, ChangeState::Succeeded);
+        let verified = finished.is_some();
+        let settled = finished.unwrap_or(false);
         // Reference registration and maintenance cannot undo a successful syscall.
-        let updated = staged.as_ref().and_then(|staged| {
-            issue_updated(root, file_name, staged, replacement.as_deref().unwrap())
-        });
+        let updated = if verified {
+            staged.as_ref().and_then(|staged| {
+                issue_updated(root, file_name, staged, replacement.as_deref().unwrap())
+            })
+        } else {
+            None
+        };
         (hooks.after_commit)();
         for directory in [&parent.handle, &recovery] {
             if let Err(cause) = directory.sync_all() {
@@ -318,19 +324,27 @@ fn replace(
             file_name: file_name.clone(),
             original_size_bytes: original.len() as u64,
             original_sha256: Some(expected_sha256.clone()),
-            verified: true,
+            verified,
             recovery: RecoveryContext::descriptor(&saved, !settled),
-            updated_sha256: replacement.as_deref().map(digest),
-            updated_size_bytes: replacement.as_ref().map(|value| value.len() as u64),
+            updated_sha256: verified
+                .then(|| replacement.as_deref().map(digest))
+                .flatten(),
+            updated_size_bytes: verified
+                .then(|| replacement.as_ref().map(|value| value.len() as u64))
+                .flatten(),
             file: updated,
-            message: match (planned.kind, staged.is_some()) {
-                (RecordKind::TextRestore, true) => RESTORED_MESSAGE,
-                (RecordKind::TextRestore, false) => RESTORE_DELETED_MESSAGE,
-                (_, true) => {
-                    "text update succeeded; prior version saved in device-private backup storage; no post-write readback was performed"
-                }
-                (_, false) => {
-                    "selected file deleted; prior version saved in device-private backup storage"
+            message: if !verified {
+                "file change outcome could not be persisted; recovery transaction retained; do not replay"
+            } else {
+                match (planned.kind, staged.is_some()) {
+                    (RecordKind::TextRestore, true) => RESTORED_MESSAGE,
+                    (RecordKind::TextRestore, false) => RESTORE_DELETED_MESSAGE,
+                    (_, true) => {
+                        "text update succeeded; prior version saved in device-private backup storage; no post-write readback was performed"
+                    }
+                    (_, false) => {
+                        "selected file deleted; prior version saved in device-private backup storage"
+                    }
                 }
             },
         })
@@ -417,7 +431,7 @@ fn recreate(
         if !matches!(open_relative_unix(&parent.handle, leaf), Err(ref cause) if cause.kind() == std::io::ErrorKind::NotFound)
             || open_verified(&root.path)?.identity != parent.identity
         {
-            return Err(conflict());
+            return Err(text_version_conflict());
         }
         (hooks.commit_guard)()?;
         vault
@@ -435,14 +449,20 @@ fn recreate(
         {
             let cause = std::io::Error::last_os_error();
             return Err(if cause.kind() == std::io::ErrorKind::AlreadyExists {
-                conflict()
+                text_version_conflict()
             } else {
                 io_error("commit restored file", cause)
             });
         }
         committed = true;
-        let settled = context.finish(vault, &saved, ChangeState::Succeeded);
-        let updated = issue_updated(root, file_name, &staged, &content);
+        let finished = context.finish(vault, &saved, ChangeState::Succeeded);
+        let verified = finished.is_some();
+        let settled = finished.unwrap_or(false);
+        let updated = if verified {
+            issue_updated(root, file_name, &staged, &content)
+        } else {
+            None
+        };
         (hooks.after_commit)();
         for directory in [&parent.handle, &recovery] {
             if let Err(cause) = directory.sync_all() {
@@ -453,12 +473,16 @@ fn recreate(
             file_name: file_name.clone(),
             original_size_bytes: 0,
             original_sha256: None,
-            verified: true,
+            verified,
             recovery: RecoveryContext::descriptor(&saved, !settled),
-            updated_sha256: Some(digest(&content)),
-            updated_size_bytes: Some(content.len() as u64),
+            updated_sha256: verified.then(|| digest(&content)),
+            updated_size_bytes: verified.then_some(content.len() as u64),
             file: updated,
-            message: RECREATED_MESSAGE,
+            message: if verified {
+                RECREATED_MESSAGE
+            } else {
+                "file restore outcome could not be persisted; recovery transaction retained; do not replay"
+            },
         })
     })();
     if !committed {

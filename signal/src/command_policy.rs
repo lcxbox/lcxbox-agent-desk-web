@@ -56,10 +56,16 @@ pub(crate) async fn current(
     let readiness = crate::computer_use_readiness::global_computer_use_readiness_cache()
         .get_fresh(target_connection_id, jiff::Timestamp::now())
         .ok_or_else(denied)?;
-    let commands_enabled = crate::model_provider::load(db)
-        .await
-        .map_err(|_| denied())?
-        .exec_enabled;
+    let shell_ready = readiness.readiness.capabilities.iter().any(|item| {
+        item.capability == desk_agent_protocol::Capability::ShellExecConfirmed
+            && item.supported
+            && item.ready
+    });
+    let commands_enabled = shell_ready
+        && crate::model_provider::load(db)
+            .await
+            .map_err(|_| denied())?
+            .exec_enabled;
     Ok(CommandPolicyContext {
         directory_grants: TrustedDirectoryGrants::from_session(session, &device, now_unix_ms),
         actor_id: actor_id.into(),

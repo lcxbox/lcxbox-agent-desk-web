@@ -211,6 +211,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
     const acceptGhost = useCallback(() => {
         const g = ghostRef.current
         if (!g) return false
+        ghostRef.current = null
         fillCommand(g.suffix)
         inputLineRef.current += g.suffix
         currentPrefixRef.current = inputLineRef.current
@@ -531,9 +532,19 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
             // handling, which is also what cancels the browser default, so the default
             // (moving focus to the next element) is cancelled here.
             term.attachCustomKeyEventHandler((e) => {
-                if (e.key === 'Tab' && ghostRef.current) {
+                if (
+                    e.type === 'keydown'
+                    && e.key === 'Tab'
+                    && !e.isComposing
+                    && e.keyCode !== 229
+                    && !e.shiftKey
+                    && !e.ctrlKey
+                    && !e.altKey
+                    && !e.metaKey
+                    && ghostRef.current
+                ) {
                     e.preventDefault()
-                    if (e.type === 'keydown') acceptGhostRef.current()
+                    acceptGhostRef.current()
                     return false
                 }
                 return true

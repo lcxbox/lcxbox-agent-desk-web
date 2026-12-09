@@ -155,14 +155,29 @@ describe('TerminalView AI entries', () => {
         requesterIsOwner = true;
         renderTerminal();
         const socket = await typeAfterStart('git sta');
+        // Modified Tab or IME composition must not accept the ghost.
+        for (const ignored of [
+            new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, cancelable: true }),
+            new KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, cancelable: true }),
+            new KeyboardEvent('keydown', { key: 'Tab', isComposing: true, cancelable: true }),
+        ]) {
+            expect(terminalKeyHandler!(ignored)).toBe(true);
+            expect(ignored.defaultPrevented).toBe(false);
+        }
         const tab = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true });
+        const repeat = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true });
         let handled = true;
+        let second = false;
         act(() => {
             handled = terminalKeyHandler!(tab);
+            // A second keydown before React commits must not send the suffix twice.
+            second = terminalKeyHandler!(repeat);
         });
         expect(handled).toBe(false);
         expect(tab.defaultPrevented).toBe(true);
-        expect(socket.sent.some((frame) => frame.includes('"content":"tus"'))).toBe(true);
+        expect(second).toBe(true);
+        expect(repeat.defaultPrevented).toBe(false);
+        expect(socket.sent.filter((frame) => frame.includes('"content":"tus"'))).toHaveLength(1);
         // With no ghost left, Tab reaches the shell for its native completion.
         const next = new KeyboardEvent('keydown', { key: 'Tab', cancelable: true });
         expect(terminalKeyHandler!(next)).toBe(true);

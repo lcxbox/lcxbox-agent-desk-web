@@ -359,7 +359,9 @@ pub(crate) fn restore(
                     && (target.expected_sha256 == entry.after_sha256
                         || target.requires_overwrite && entry.after_sha256.is_none())
                     && target.restored_sha256 == entry.before_sha256
-                    && (!target.requires_overwrite || entry.overwrite.is_some())
+                    && (!target.requires_overwrite
+                        || entry.overwrite.is_some()
+                        || target.kind == ChangeKind::Deleted)
             })
             .cloned()
         else {

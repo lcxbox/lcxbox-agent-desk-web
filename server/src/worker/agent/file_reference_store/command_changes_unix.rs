@@ -61,11 +61,32 @@ fn parent<'a>(root: &Root, path: &'a str, create: bool) -> std::io::Result<(File
             leaf,
         ));
     }
-    let mut current = root.0.try_clone()?;
-    for part in directory.split('/') {
-        current = open_at(&current, part, libc::O_RDONLY | libc::O_DIRECTORY)?;
+    #[cfg(target_os = "linux")]
+    {
+        return Ok((
+            desk_file_recovery::linux::open_beneath(
+                &root.0,
+                std::path::Path::new(directory),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )?,
+            leaf,
+        ));
     }
-    Ok((current, leaf))
+    #[cfg(not(target_os = "linux"))]
+    {
+        let root_device = root.0.metadata()?.dev();
+        let mut current = root.0.try_clone()?;
+        for part in directory.split('/') {
+            current = open_at(&current, part, libc::O_RDONLY | libc::O_DIRECTORY)?;
+            if current.metadata()?.dev() != root_device {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "directory crosses filesystem mount boundary",
+                ));
+            }
+        }
+        Ok((current, leaf))
+    }
 }
 
 /// The regular single-link file at `leaf`, or `None` when nothing is there.

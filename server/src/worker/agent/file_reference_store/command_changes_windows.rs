@@ -15,9 +15,9 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
-    FileDispositionInfo, SetFileInformationByHandle,
+    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_TRAVERSE, FileDispositionInfo, SetFileInformationByHandle,
 };
 
 pub(super) struct Root {
@@ -94,21 +94,36 @@ fn absent(path: &Path) -> bool {
     matches!(std::fs::symlink_metadata(path), Err(ref cause) if cause.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// The file at `path` opened for reading and deletion with only read sharing,
-/// so it cannot change while it is held; `None` when nothing is there.
+/// The single-link regular file at `path` opened for reading and deletion with
+/// only read sharing, so it cannot change while it is held; `None` when nothing is there.
 fn open_current(path: &Path) -> std::io::Result<Option<OpenedFile>> {
-    if absent(path) {
-        return Ok(None);
-    }
-    let opened = open_verified_with_access(path, (FILE_GENERIC_READ | DELETE).0, FILE_SHARE_READ.0)
-        .map_err(|cause| std::io::Error::other(cause.message))?;
-    if !opened.metadata.is_file() {
+    let file = match OpenOptions::new()
+        .access_mode((FILE_GENERIC_READ | DELETE).0)
+        .share_mode(FILE_SHARE_READ.0)
+        .custom_flags((FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).0)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(cause) => return Err(cause),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "not a regular file",
         ));
     }
-    Ok(Some(opened))
+    let id = file_identity(&file, FileKind::File)?;
+    Ok(Some(OpenedFile {
+        handle: file,
+        metadata,
+        identity: FileIdentity {
+            primary: u64::from(id.volume_serial),
+            secondary: id.file_index,
+            content_revision: [0; 32],
+        },
+    }))
 }
 
 fn read_all(file: &File) -> std::io::Result<Vec<u8>> {
@@ -187,6 +202,7 @@ fn stage(parent: &Path, stage: &str, content: &[u8]) -> std::io::Result<(File, N
 
 fn moved(result: Result<(), desk_file_recovery::windows::MoveError>) -> Result<(), Applied> {
     result.map_err(|cause| match cause.outcome {
+        MoveOutcome::NotStarted if cause.is_already_exists() => Applied::Conflict,
         MoveOutcome::NotStarted => Applied::NotStarted,
         MoveOutcome::OutcomeUnknown => Applied::Unknown,
     })
@@ -261,7 +277,7 @@ pub(super) fn apply(
                 parent_id,
                 leaf,
             ));
-            if result == Err(Applied::NotStarted) {
+            if matches!(result, Err(Applied::NotStarted | Applied::Conflict)) {
                 let _ = delete_on_close(&staged);
             }
             result
@@ -312,7 +328,7 @@ fn replace(
         parent_id,
         &aside,
     )) {
-        if applied == Applied::NotStarted {
+        if matches!(applied, Applied::NotStarted | Applied::Conflict) {
             let _ = delete_on_close(&staged);
         }
         return Err(applied);
@@ -330,7 +346,7 @@ fn replace(
             }
             Ok(())
         }
-        Err(Applied::NotStarted) => {
+        Err(applied @ (Applied::NotStarted | Applied::Conflict)) => {
             let _ = delete_on_close(&staged);
             moved(move_no_replace(
                 &current.handle,
@@ -340,7 +356,7 @@ fn replace(
                 leaf,
             ))
             .map_err(|_| Applied::Unknown)?;
-            Err(Applied::NotStarted)
+            Err(applied)
         }
         Err(applied) => Err(applied),
     }

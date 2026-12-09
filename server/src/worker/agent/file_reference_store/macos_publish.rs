@@ -114,8 +114,25 @@ pub(super) fn publish_with_limit(
                 "artifact read-back differs from requested bytes",
             ));
         }
-        let file = issue_durable_artifact(&stored.path.join(file_name))
-            .map_err(|error| std::io::Error::other(error.message))?;
+        use std::os::unix::fs::MetadataExt;
+        selected.handle.sync_all()?;
+        let metadata = verified.metadata()?;
+        if metadata.nlink() != 1 || unix_file_identity(&verified)? != created_identity {
+            return Err(std::io::Error::other(
+                "artifact changed before reference issuance",
+            ));
+        }
+        let file = issue_opened_with_lifetime(
+            &stored.path.join(file_name),
+            OpenedFile {
+                handle: verified,
+                metadata,
+                identity: created_identity,
+            },
+            DURABLE_ARTIFACT_REF_TTL_SECS,
+            true,
+        )
+        .map_err(|error| std::io::Error::other(error.message))?;
         Ok(CreatedTextArtifact {
             file,
             file_name: file_name.to_string(),

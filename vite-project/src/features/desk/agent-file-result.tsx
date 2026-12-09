@@ -8,7 +8,7 @@ import { Download, FileSearch, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { TextFileChangeView, validTextEdits, type TextEditReview } from './ai-agent-file-confirmation';
 
-type FileReceipt = { operation: 'create' | 'update' | 'delete' | 'restore'; verified: boolean; fileName?: string; bytes?: number; digest?: string; referenceUnavailable?: boolean; recovery?: { id: string; expiresAt: number; cleanupPending: boolean } };
+type FileReceipt = { operation: 'create' | 'update' | 'delete' | 'restore'; verified: boolean; fileName?: string; bytes?: number; digest?: string; referenceUnavailable?: boolean; exportable?: boolean; recovery?: { id: string; expiresAt: number; cleanupPending: boolean } };
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const digest = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
@@ -39,12 +39,12 @@ export function parseFileReceipt(text: string): FileReceipt | null {
             const recovery = create ? fileBackup(value.recovery) : undefined;
             if (create && !recovery) return null;
             if (create && artifact == null && completion.result === 'outcome_unknown') {
-                return { operation: 'create', verified: false, recovery };
+                return { operation: 'create', verified: false, exportable: false, recovery };
             }
             if (completion.result !== 'verified' || !record(artifact) || typeof artifact.file_name !== 'string'
                 || !digest(artifact.digest_sha256) || !Number.isSafeInteger(artifact.size_bytes) || (artifact.size_bytes as number) < 0) return null;
             return { operation: 'create', verified: true, fileName: artifact.file_name, bytes: artifact.size_bytes as number,
-                digest: artifact.digest_sha256, ...(recovery && { recovery }) };
+                digest: artifact.digest_sha256, ...(recovery && { exportable: false, recovery }) };
         }
         // Only a restore that recreated a missing file has no previous content.
         const recreated = value.operation === 'restore' && value.original_sha256 == null && value.original_size_bytes === 0;
@@ -60,11 +60,11 @@ export function parseFileReceipt(text: string): FileReceipt | null {
         if (value.verified && operation !== 'delete' && updated != null) {
             if (!record(updated) || typeof updated.file_name !== 'string' || !digest(updated.digest_sha256)
                 || !Number.isSafeInteger(updated.size_bytes) || (updated.size_bytes as number) < 0) return null;
-            return { operation, verified: true, fileName: updated.file_name, bytes: updated.size_bytes as number, digest: updated.digest_sha256, recovery };
+            return { operation, verified: true, fileName: updated.file_name, bytes: updated.size_bytes as number, digest: updated.digest_sha256, exportable: !recreated, recovery };
         }
         if (value.verified && operation === 'update') return { operation, verified: true, fileName: value.original_file_name, recovery, referenceUnavailable: true };
         if (updated != null) return null;
-        return { operation, verified: value.verified, fileName: value.original_file_name, recovery,
+        return { operation, verified: value.verified, fileName: value.original_file_name, exportable: !recreated, recovery,
             ...(recreated ? {} : { bytes: value.original_size_bytes as number, digest: value.original_sha256 as string }) };
     } catch { return null; }
 }
@@ -104,15 +104,15 @@ export function AgentFileResult({ receipt, text, change, onExportBackup, onViewC
             {receipt.digest && <div><dt>SHA-256</dt><dd className="break-all font-mono text-xs">{receipt.digest}</dd></div>}
             {receipt.referenceUnavailable && <p>{t('pages.aiAgent.fileReceipt.referenceUnavailable')}</p>}
             {change && receipt.operation === 'update' && <TextFileChangeView edits={change.edits} write={change.write} />}
-            {receipt.recovery && receipt.verified && <p>{t('pages.aiAgent.fileReceipt.restorable')}</p>}
+            {receipt.recovery && receipt.verified && <p>{t(receipt.operation === 'create' ? 'pages.aiAgent.fileReceipt.createdRestorable' : 'pages.aiAgent.fileReceipt.restorable')}</p>}
             {receipt.recovery && <div><dt>{t('pages.aiAgent.fileReceipt.recovery')}</dt><dd>{t('pages.aiAgent.fileReceipt.backupUntil', { time: formatLocalTime(new Date(receipt.recovery.expiresAt).toISOString()) })}</dd><p className="mt-1 text-xs text-muted-foreground">{t('pages.aiAgent.fileReceipt.recoveryHint')}</p>{receipt.recovery.cleanupPending && <p className="text-amber-700 dark:text-amber-300">{t('pages.aiAgent.fileReceipt.cleanupPending')}</p>}</div>}
             {!receipt.verified && <p className="text-amber-700 dark:text-amber-300">{t('pages.aiAgent.fileReceipt.unknownHint')}</p>}
         </dl>
-        {receipt.recovery && (onExportBackup || onViewChanges) && <div className="mt-3 space-y-2">
+        {receipt.recovery && ((onExportBackup && receipt.exportable !== false) || onViewChanges) && <div className="mt-3 space-y-2">
             <div className="flex flex-wrap gap-2">
                 {onViewChanges && <Button type="button" size="sm" variant="outline" onClick={() => onViewChanges(receipt.recovery!.id)}>
                     <FileSearch className="size-4" />{t('pages.fileRecovery.viewChanges')}</Button>}
-                {onExportBackup && <Button type="button" size="sm" variant="outline" disabled={exporting} onClick={() => void download()}>
+                {onExportBackup && receipt.exportable !== false && <Button type="button" size="sm" variant="outline" disabled={exporting} onClick={() => void download()}>
                     {exporting ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}{t('pages.fileRecovery.export')}
                 </Button>}
             </div>

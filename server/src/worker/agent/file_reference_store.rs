@@ -517,11 +517,6 @@ fn prepare_directory(
     Ok((canonical, canonical_path, reopened))
 }
 
-#[cfg(target_os = "macos")]
-fn issue_durable_artifact(path: &Path) -> Result<ObjectRef, AgentError> {
-    issue_with_lifetime(path, DURABLE_ARTIFACT_REF_TTL_SECS, true)
-}
-
 fn issue_with_lifetime(
     path: &Path,
     ttl_seconds: i64,
@@ -1177,12 +1172,14 @@ fn enumerate_directory_from(
         .handle
         .try_clone()
         .map_err(|cause| io_error("duplicate selected directory handle", cause))?;
-    let stream = unsafe { libc::fdopendir(duplicate.into_raw_fd()) };
+    let raw_fd = duplicate.into_raw_fd();
+    let stream = unsafe { libc::fdopendir(raw_fd) };
     if stream.is_null() {
-        return Err(io_error(
-            "enumerate selected directory handle",
-            std::io::Error::last_os_error(),
-        ));
+        let cause = std::io::Error::last_os_error();
+        unsafe {
+            libc::close(raw_fd);
+        }
+        return Err(io_error("enumerate selected directory handle", cause));
     }
     let stream = DirectoryStream(stream);
     let mut rows = Vec::new();
@@ -1215,7 +1212,14 @@ fn enumerate_directory_from(
         }
         let child = match open_relative_unix(&opened.handle, name) {
             Ok(child) => child,
-            Err(cause) if cause.raw_os_error() == Some(libc::ELOOP) => continue,
+            Err(cause)
+                if matches!(
+                    cause.raw_os_error(),
+                    Some(libc::ELOOP | libc::ENXIO | libc::EOPNOTSUPP)
+                ) =>
+            {
+                continue;
+            }
             Err(cause) => return Err(io_error("open selected directory child", cause)),
         };
         let metadata = child
@@ -2576,7 +2580,7 @@ fn unix_open(path: &Path, extra_flags: i32) -> std::io::Result<File> {
 
     OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | extra_flags)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC | extra_flags)
         .open(path)
 }
 
@@ -2645,7 +2649,7 @@ fn open_relative_unix_with_flags(
         libc::openat(
             directory.as_raw_fd(),
             name.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags,
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags,
         )
     };
     if raw < 0 {
@@ -3886,5 +3890,36 @@ mod tests {
         );
         assert!(!truncated);
         assert_eq!(files[0].bytes, b"a,b\n1,2\n");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unix_directory_enumeration_skips_fifo_without_blocking() {
+        use std::ffi::CString;
+        let _guard = file_store_test_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let fifo = temp.path().join("pipe.fifo");
+        let fifo_c = CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+        std::fs::write(temp.path().join("regular.txt"), b"ok").unwrap();
+        reset_worker_incarnation();
+        let dir = issue(temp.path()).unwrap();
+        let output = inspect(&FileMetadataInspectParams {
+            roots: vec![dir],
+            max_entries: 16,
+            max_bytes: 64 * 1024,
+            enumerate_directories: true,
+            file_extensions: vec![],
+            file_name: None,
+            paginate: false,
+            cursor: None,
+            min_file_bytes: None,
+            max_file_bytes: None,
+            modified_after: None,
+            modified_before: None,
+        })
+        .unwrap();
+        assert_eq!(output.directory_entries.len(), 1);
+        assert_eq!(output.directory_entries[0].display_name, "regular.txt");
     }
 }

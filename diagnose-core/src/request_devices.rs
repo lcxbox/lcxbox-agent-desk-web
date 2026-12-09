@@ -642,10 +642,26 @@ pub(crate) async fn plan_device_permission_with(
                     .ok()
                     .and_then(|time| u64::try_from(desk_utils::datetime::unix_millis(time)).ok())
                     .ok_or_else(invalid)?;
+                let needs_command_policy = items.iter().any(|item| {
+                    item["tool_name"].as_str()
+                        == Some(crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL)
+                });
+                let owned_registry = if needs_command_policy {
+                    match command_policy {
+                        Some(policy) => Some(registry.clone().with_command_policy(policy.clone())),
+                        None => tools
+                            .selected_command_policy(session, reference)
+                            .await
+                            .ok()
+                            .map(|policy| registry.clone().with_command_policy(policy)),
+                    }
+                } else {
+                    None
+                };
                 return action::permission_request(
                     session,
                     device,
-                    registry,
+                    owned_registry.as_ref().unwrap_or(registry),
                     surface.ok_or_else(invalid)?,
                     tools.original_read_context(),
                     &ToolCall {

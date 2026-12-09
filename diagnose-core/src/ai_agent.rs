@@ -880,15 +880,13 @@ pub fn provider_readiness_reports(
             &entry.adapter.version,
         )?);
         if entry.capability == Capability::FilePatchConfirmed {
-            for capability_id in [RESTORE_CHANGES_CAPABILITY_ID] {
-                reports.push(make_report(
-                    entry,
-                    TEXT_FILE_PROVIDER_ID,
-                    capability_id,
-                    adapter_id,
-                    &entry.adapter.version,
-                )?);
-            }
+            reports.push(make_report(
+                entry,
+                TEXT_FILE_PROVIDER_ID,
+                RESTORE_CHANGES_CAPABILITY_ID,
+                adapter_id,
+                &entry.adapter.version,
+            )?);
         }
     }
     Ok(reports)

@@ -1643,3 +1643,125 @@ async fn interactive_commands_are_requested_only_while_the_owner_is_at_hand() {
         }
     }
 }
+
+#[tokio::test]
+async fn selected_device_restore_changes_loads_command_policy_for_cwd_roots() {
+    use desk_agent_protocol::computer_use::ObjectKind;
+    use desk_agent_protocol::exec::{
+        ExecFileChange, ExecFileChangeKind, ExecFileChangeRoot, ExecSnapshotRoot,
+    };
+
+    struct DeviceCommandPolicy(crate::command_confirmation::CommandPolicyContext);
+
+    #[async_trait::async_trait(?Send)]
+    impl ToolSeam for DeviceCommandPolicy {
+        async fn run_read(&self, _: &ToolCall) -> Result<ToolRunOutput, AgentError> {
+            unreachable!("planning a permission cannot run a tool")
+        }
+
+        async fn selected_command_policy(
+            &self,
+            _session: &PersistedAgentSession,
+            target_ref: &str,
+        ) -> Result<crate::command_confirmation::CommandPolicyContext, AgentError> {
+            if target_ref == "a" {
+                Ok(self.0.clone())
+            } else {
+                Err(AgentError {
+                    kind: desk_agent_protocol::AgentErrorKind::PermissionDenied,
+                    message: "commands disabled".into(),
+                    retryable: false,
+                    safe_for_model: true,
+                    error_code: None,
+                })
+            }
+        }
+    }
+
+    let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+    let restore_cap = registry
+        .capability_for_tool(crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL)
+        .unwrap();
+    let mut devices = [
+        device("a", vec![restore_cap.wire.capability_id.clone()]),
+        device("b", vec![]),
+    ];
+    devices[0].ready_capabilities = vec![
+        restore_cap.required_capability,
+        Capability::ShellExecConfirmed,
+    ];
+    let mut session = session();
+    let cwd_dir = desk_agent_protocol::computer_use::ObjectRef {
+        token: "cwd-root".into(),
+        snapshot_id: "snap".into(),
+        object_kind: ObjectKind::Directory,
+        expires_at: "2099-01-01T00:00:00Z".into(),
+    };
+    let binding = json!({
+        "device_id": "a",
+        "recovery_id": "e".repeat(64),
+        "source_message_id": "source-receipt",
+        "source_call_id": "snapshot",
+        "source_envelope_id": "original-envelope",
+        "roots": [ExecFileChangeRoot {
+            root: ExecSnapshotRoot::Cwd { path: "/tmp/work".into() },
+            directory: cwd_dir,
+        }],
+        "entries": [ExecFileChange {
+            root: 0,
+            path: "notes.txt".into(),
+            kind: ExecFileChangeKind::Modified,
+            before_sha256: Some("a".repeat(64)),
+            after_sha256: Some("b".repeat(64)),
+            size_bytes: 2,
+            protected: true,
+        }],
+        "truncated": false,
+        "outcome_unknown": false,
+        "observed_restore_calls": [],
+        "conflicts": {},
+        "cwd_aliases": {"d7": 0}
+    });
+    session
+        .ui_references
+        .files
+        .changes
+        .insert("c1".into(), serde_json::from_value(binding).unwrap());
+    let mut args = json!({"change":"c1"});
+    crate::provider_preflight::text_file::freeze_restore_input(
+        &session,
+        "a",
+        &mut args,
+        1_700_000_000_000,
+    )
+    .unwrap();
+    let reads = read_tools(&devices, &session, registry, true, None);
+    let mut policy = crate::command_confirmation::test_policy();
+    policy.actor_id = session.actor_id.clone();
+    policy.target_device_id = "a".into();
+    policy.commands_enabled = true;
+    let seam = DeviceCommandPolicy(policy);
+    let request = plan_device_permission(
+        &seam,
+        Some(registry),
+        Some(desk_agent_protocol::capability_provider::ProductSurface::OssPersonalOwner),
+        &session,
+        &devices,
+        &reads,
+        &proposal(
+            crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL,
+            "a",
+            args,
+        ),
+        "restore-permission",
+        NOW,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(request.items.len(), 1);
+    assert_eq!(
+        request.items[0].tool_name,
+        crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
+    );
+}

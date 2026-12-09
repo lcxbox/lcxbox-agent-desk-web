@@ -1107,6 +1107,7 @@ fn project_review_message(
                     references.project_file_message(&mut projected);
                     references.project_change_message(&mut projected);
                 }
+                project_review_evidence_json(&mut projected, references);
                 evidence["text"] = Value::String(projected.text);
             }
         }
@@ -1114,6 +1115,36 @@ fn project_review_message(
     message
         .text
         .replace_range(start..end, &format!("\n{candidate}\n"));
+}
+
+fn project_review_evidence_json(
+    message: &mut ChatMessage,
+    references: Option<&crate::ui_references::UiReferenceState>,
+) {
+    let Ok(mut value) = serde_json::from_str::<Value>(&message.text) else {
+        return;
+    };
+    let original = value.clone();
+    if let Some(object) = value.as_object_mut()
+        && [
+            "work_id",
+            "action_request_id",
+            "execution_generation",
+            "result",
+            "facts",
+        ]
+        .iter()
+        .all(|field| object.contains_key(*field))
+    {
+        for field in ["work_id", "action_request_id", "execution_generation"] {
+            object.remove(field);
+        }
+    }
+    crate::result_model_ids::hide_internal(&mut value);
+    crate::change_handles::project_report(&mut value, references);
+    if value != original {
+        message.replace_identifiers(value.to_string());
+    }
 }
 
 pub fn project_tool(tool: &mut crate::chat::ToolSpec) {

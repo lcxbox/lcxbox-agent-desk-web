@@ -1025,6 +1025,7 @@ export default {
   'pages.aiAgent.fileReceipt.delete': "可恢复删除",
   'pages.aiAgent.fileReceipt.restore': "恢复",
   'pages.aiAgent.fileReceipt.restorable': "已保存旧版本，可恢复。",
+  'pages.aiAgent.fileReceipt.createdRestorable': "已记录新建文件，可撤销。",
   'pages.aiAgent.readWindow.lines': "第 {{start}}–{{end}} 行，共 {{total}} 行",
   'pages.aiAgent.readWindow.matches': "匹配 {{count}} 处",
   'pages.aiAgent.readWindow.truncated': "已截断",

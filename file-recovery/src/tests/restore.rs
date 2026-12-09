@@ -367,13 +367,24 @@ fn only_confirmed_members_of_a_partial_restore_can_be_restored_again() {
         )
         .unwrap();
     assert_eq!(confirmed.entry_count(), 2);
+    assert_eq!(confirmed.change, ChangeState::OutcomeUnknown);
+    assert_eq!(vault.unknown_outcome_count(Some(&scope())), 1);
+    assert_eq!(
+        vault
+            .oldest_pending_record(Some(&scope()), Some("c"))
+            .map(|r| r.id),
+        Some(record.id.clone())
+    );
     let targets = vault
         .restore_targets(&scope(), "c", &record.id, None, 3001)
         .unwrap();
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].path, "done");
+    assert!(!targets[0].requires_overwrite);
+    // Expiry cleanup must not purge a partial restore that still holds an unknown outcome.
+    vault.cleanup(confirmed.expires_at_ms + 1).unwrap();
     let unknown = vault
-        .entry_material(&scope(), "c", &record.id, 1, 3001)
+        .entry_material(&scope(), "c", &record.id, 1, confirmed.expires_at_ms + 1)
         .unwrap();
     assert_eq!(unknown.entry.rel_path, "unknown");
     assert_eq!(unknown.before.as_deref(), Some(b"B".as_slice()));

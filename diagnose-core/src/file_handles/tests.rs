@@ -501,3 +501,45 @@ fn change_handles_survive_storage_and_only_cover_reported_protected_files() {
         assert!(crate::change_handles::resolve(&loaded, invalid, "device").is_err());
     }
 }
+
+#[test]
+fn read_text_file_prefers_newer_version_and_falls_back_when_listing_expired() {
+    let mut s = crate::file_model_input::tests::metadata_session(&["notes.txt"], false);
+    let updated_ref = ObjectRef {
+        token: "file-notes-updated".into(),
+        snapshot_id: "upd-snap".into(),
+        object_kind: ObjectKind::File,
+        expires_at: "2099-01-01T00:00:00Z".into(),
+    };
+    read(&mut s, "read-after-update", "fresh", &updated_ref);
+    let call = ToolCall {
+        id: "reread".into(),
+        name: crate::tool_names::READ_TEXT_FILE.into(),
+        arguments_json: json!({"file":"f1"}).to_string(),
+    };
+    let resolved =
+        crate::ui_model_ids::resolve_session_call_with_context(&call, &s, 1, None).unwrap();
+    let args: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
+    assert_eq!(args["file_result_call_id"], "read-after-update");
+    assert!(args.get("entry_name").is_none());
+
+    // Even when a listing is newer than version, if the listing envelope has expired,
+    // fall back to the still-fresh version.
+    let listing_id = file(&s, "f1", "device", 1)
+        .unwrap()
+        .listing
+        .clone()
+        .unwrap();
+    let listing_msg = s
+        .conversation
+        .iter_mut()
+        .find(|m| m.message_id == listing_id)
+        .unwrap();
+    if let Some(envelope) = listing_msg.data_envelope.as_mut() {
+        envelope.retention.expires_at_unix_ms = Some(5);
+    }
+    let resolved =
+        crate::ui_model_ids::resolve_session_call_with_context(&call, &s, 10, None).unwrap();
+    let args: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
+    assert_eq!(args["file_result_call_id"], "read-after-update");
+}
