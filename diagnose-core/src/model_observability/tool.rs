@@ -848,7 +848,7 @@ mod tests {
     #[test]
     fn attachment_paging_distinguishes_bad_selection_expired_cursor_and_unavailable_source() {
         use crate::conversation_attachment::{
-            AttachmentMetadata, Availability, ContentKind,
+            AttachmentMetadata, AttachmentSource, Availability, ContentKind,
             read::{ReadMode, ReadRequest, read_page_observed},
         };
         let content = "private-source-line-one\nprivate-source-line-two\n";
@@ -858,7 +858,9 @@ mod tests {
             actor_id: "1".into(),
             device_id: "device".into(),
             message_id: "original-result".into(),
-            tool_call_id: "provider-call".into(),
+            source: AttachmentSource::ToolResult {
+                tool_call_id: "provider-call".into(),
+            },
             part: "body".into(),
             kind: ContentKind::Text,
             media_type: "text/plain".into(),

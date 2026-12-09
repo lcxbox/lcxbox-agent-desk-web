@@ -157,6 +157,9 @@ pub struct AiAgentAsk {
     /// stored secrets before anything else reads the input.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secret_inputs: Vec<String>,
+    /// Server-issued staged upload IDs bound to this owner message in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upload_ids: Vec<String>,
 }
 
 /// Browser to central brain: independently reconcile the durable context
@@ -517,6 +520,7 @@ mod tests {
             previous_completed_goal_id: None,
             selected_issues: Vec::new(),
             secret_inputs: Vec::new(),
+            upload_ids: Vec::new(),
         };
         let value = serde_json::to_value(&ask).unwrap();
         assert!(value.get("action").is_none());

@@ -879,3 +879,52 @@ async fn workbench_dispatch_proposals_are_scoped_and_activation_is_atomic() {
             && saved.first_dispatch_json.is_none()
     );
 }
+
+#[tokio::test]
+async fn enqueue_tracked_distinguishes_replay_and_cancel_cleans_linked_uploads() {
+    let TestStore { db } = setup().await;
+    let prepared =
+        desk_diagnose_core::conversation_attachment::upload::prepare_upload("q.txt", b"hello")
+            .unwrap();
+    let staged = crate::upload_store::stage(&db, "owner", &prepared, 10)
+        .await
+        .unwrap();
+
+    let mut req_input = input("m-up", "See uploaded file");
+    req_input.ask.upload_ids = vec![staged.id.clone()];
+
+    let txn = db.begin().await.unwrap();
+    let (row, created) = queue::enqueue_tracked(&txn, "owner", "root", &req_input, None, 4, 100)
+        .await
+        .unwrap();
+    assert!(created);
+    crate::upload_store::link_request(
+        &txn,
+        "owner",
+        std::slice::from_ref(&staged.id),
+        &row.request_id,
+    )
+    .await
+    .unwrap();
+    let (replayed, replay_created) =
+        queue::enqueue_tracked(&txn, "owner", "root", &req_input, None, 4, 101)
+            .await
+            .unwrap();
+    assert!(!replay_created);
+    assert_eq!(replayed.request_id, row.request_id);
+    txn.commit().await.unwrap();
+
+    let txn = db.begin().await.unwrap();
+    queue::cancel_owner_request(&txn, "owner", "root", &row.request_id, 200)
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+
+    assert!(
+        crate::entity::agent_upload::Entity::find_by_id(&staged.id)
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

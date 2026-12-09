@@ -8,7 +8,9 @@ fn metadata(id: &str, kind: ContentKind, content: &str) -> AttachmentMetadata {
         actor_id: "owner".into(),
         device_id: "device".into(),
         message_id: "message".into(),
-        tool_call_id: "call".into(),
+        source: AttachmentSource::ToolResult {
+            tool_call_id: "call".into(),
+        },
         part: "body".into(),
         kind,
         media_type: "text/plain".into(),

@@ -664,6 +664,7 @@ async fn delete_expired_session_candidates(
             .all(&txn)
             .await?;
         desk_agent_data_store::secret_store::delete_for_requests(&txn, &queued).await?;
+        desk_agent_data_store::upload_store::delete_for_requests(&txn, &queued).await?;
         desk_agent_data_store::secret_store::delete_for_scope_or_container(
             &txn,
             run_ids.iter().map(String::as_str),
@@ -745,6 +746,11 @@ pub async fn cleanup_once(
         desk_agent_data_store::secret_store::purge_unbound_expired(db, now.timestamp_millis()).await
     {
         log::warn!("Unbound owner secret cleanup failed: {error:?}");
+    }
+    if let Err(error) =
+        desk_agent_data_store::upload_store::purge_unbound_expired(db, now.timestamp_millis()).await
+    {
+        log::warn!("Unbound owner upload cleanup failed: {error:?}");
     }
     let (settled, sessions) = cleanup_agent_sessions(
         db,

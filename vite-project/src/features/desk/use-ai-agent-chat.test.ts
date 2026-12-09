@@ -3217,4 +3217,53 @@ describe('sectioned snapshot reads', () => {
             expect(result.current.messages.map(message => message.text)).toEqual(['Older', 'First']);
         } finally { unmount(); }
     });
+
+    it('freezes upload_ids on send/retry, preserves snapshot uploads, and keeps draft/strip on AI_UPLOAD_UNAVAILABLE', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
+        let listener: SignalingSubscriber | null = null;
+        const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!)
+            .mockImplementationOnce(() => { throw new Error('offline'); });
+        const { result, unmount } = renderHook(() => useAiAgentChat({
+            deskId: 'upload-chat',
+            subscribe: cb => { listener = cb; return () => { listener = null; }; },
+            sendMessage,
+        }));
+        const preview = { attachmentId: '', fileName: 'app.log', mediaType: 'text/plain', sizeBytes: 42, lineCount: 2 };
+        act(() => {
+            expect(result.current.start('Analyze log', 'en-US', [], false, null, [], undefined, [], ['stg-1', 'stg-2'], [preview])).toBe(true);
+        });
+        expect(sendMessage.mock.calls[0][1]).toMatchObject({ upload_ids: ['stg-1', 'stg-2'] });
+        expect(result.current.messages.at(-1)?.uploads).toEqual([preview]);
+
+        await act(async () => { await result.current.retryDelivery(); });
+        expect(sendMessage.mock.calls[1]).toEqual(sendMessage.mock.calls[0]);
+        const reqId = sendMessage.mock.calls[0][3]!;
+
+        act(() => {
+            listener?.({
+                signaling_type: SIGNALING_TYPE_CODE_ERROR,
+                request_id: reqId,
+                response_state: {
+                    error_code: deskErrorCodeEnum.AI_UPLOAD_UNAVAILABLE,
+                    message: 'Upload unavailable',
+                },
+            });
+        });
+        expect(result.current.acceptedInput).toBeNull();
+        expect(result.current.error).toContain('no longer available');
+
+        const projected = projectPersistedSnapshot({
+            ...snapshotFields,
+            messages: [{
+                id: 'u1',
+                role: 'user',
+                text: 'Analyze log',
+                uploads: [{ attachmentId: 'att-1', fileName: 'app.log', mediaType: 'text/plain', sizeBytes: 42, lineCount: 2 }],
+            }],
+            latestInputSeq: 1,
+            handledInputSeq: 1,
+        });
+        expect(projected.messages[0].uploads?.[0].attachmentId).toBe('att-1');
+        unmount();
+    });
 });

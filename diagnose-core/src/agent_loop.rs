@@ -1645,6 +1645,7 @@ fn assemble_context_request(
     session: &crate::session::PersistedAgentSession,
     active_checkpoint: Option<&crate::model_context::ContextCheckpointV1>,
     ui_references: &crate::ui_references::UiReferenceState,
+    unavailable_attachment_ids: &std::collections::BTreeSet<String>,
     now_unix_ms: u64,
     history_budget: usize,
 ) -> Result<Box<ModelRequest>, AgentError> {
@@ -1714,6 +1715,7 @@ fn assemble_context_request(
         ui_references,
         checkpoint_for_state,
         &anchors.omitted_ids,
+        unavailable_attachment_ids,
         now_unix_ms,
         &ws_id,
     )? {
@@ -1786,6 +1788,7 @@ async fn prepare_model_context(
     compression_attempted: &mut HashSet<String>,
     pressure_release_step: &mut Option<u32>,
     template: &ModelRequest,
+    unavailable_attachment_ids: &std::collections::BTreeSet<String>,
     sink: &mut dyn TurnSink,
 ) -> Result<Option<crate::model_context::ModelContextView>, AgentError> {
     let mut planning_policy = pinned_context.clone();
@@ -1974,6 +1977,7 @@ async fn prepare_model_context(
                     session,
                     active_cp,
                     &session.ui_references,
+                    unavailable_attachment_ids,
                     now_ms,
                     planning_policy.history_context_bytes(),
                 )?;
@@ -2091,6 +2095,7 @@ async fn prepare_model_context(
                         pinned_context,
                         compression_attempted,
                         template,
+                        unavailable_attachment_ids,
                         sink,
                         &planning_policy,
                         configuration_changed,
@@ -4806,6 +4811,7 @@ async fn read_conversation_attachment(
         if session.ui_references.observe_attachment(&part)? {
             deps.session_seam.save(session).await?;
         }
+        let custom_redaction = crate::redaction::custom::installed();
         let (content, mut receipt) = model_read::text_page_with_references(
             &part,
             &input,
@@ -4813,6 +4819,8 @@ async fn read_conversation_attachment(
             *remaining_budget,
             maximum_response_bytes,
             observation,
+            &custom_redaction,
+            &deps.known_secrets,
             &mut session.ui_references,
         )?;
         deps.session_seam.save(session).await?;

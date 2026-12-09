@@ -1,9 +1,11 @@
-import { Bot } from 'lucide-react';
+import { Bot, Paperclip } from 'lucide-react';
 import { Fragment, memo, useEffect, useRef, useState, type ComponentProps } from 'react';
 import { matchesAgentMessage, type AgentMessageFocus } from './agent-message-history';
 import { useTranslation } from 'react-i18next';
 import { MarkdownContent } from '@/components/markdown-content';
 import { SecretText } from '@/components/secret-placeholder';
+import { Button } from '@/components/ui/button';
+import { formatBytes } from '@/lib/utils';
 import { agentCitations } from './agent-data-api';
 import type { ContextNoticeDto } from '@/services/types';
 import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
@@ -12,7 +14,7 @@ import { AgentReasoning } from './agent-reasoning';
 import { AgentToolGroup } from './agent-tool-group';
 import { AgentToolCall, isHistoricalPermissionSkip } from './agent-tool-call';
 import { AgentCommandResult } from './agent-command-result';
-import { AgentResultAttachments } from './agent-attachments';
+import { AgentAttachments, AgentResultAttachments } from './agent-attachments';
 import { AgentContextNotices, noticeMessageId, type ContextSummarySourceNavigation } from './agent-context-notices';
 
 /** Main and delegated sessions share presentation, never their input authority. */
@@ -30,7 +32,11 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
     const { t } = useTranslation();
     // A summary source jump temporarily takes over the requested focus.
     const [sourceFocus, setSourceFocus] = useState<AgentMessageFocus>();
-    useEffect(() => setSourceFocus(undefined), [requestedFocus?.messageId, sessionId]);
+    const [selectedUploadId, setSelectedUploadId] = useState<string | null>(null);
+    useEffect(() => {
+        setSourceFocus(undefined);
+        setSelectedUploadId(null);
+    }, [requestedFocus?.messageId, sessionId]);
     const focus = sourceFocus ?? requestedFocus;
     const loaded = (id: string) => messages.some(message => matchesAgentMessage(message, id));
     const sources: ContextSummarySourceNavigation = {
@@ -82,8 +88,28 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
             </> : message.role === 'assistant'
                 ? <><AgentReasoning text={message.reasoning} />{message.text && <MarkdownContent disableLinks agentSources={agentCitations(message)}>{message.text}</MarkdownContent>}
                     {message.citationsIncomplete && <p className="text-xs text-muted-foreground">{t('pages.aiAgent.memory.citationsIncomplete')}</p>}</>
-                : <p className="whitespace-pre-wrap">{message.id === focusedId && focus?.parts
-                    ? <><SecretText text={focus.parts.before} /><mark className="bg-primary/20 text-foreground"><SecretText text={focus.parts.match} /></mark><SecretText text={focus.parts.after} /></> : <SecretText text={message.text} />}</p>}
+                : <><p className="whitespace-pre-wrap">{message.id === focusedId && focus?.parts
+                    ? <><SecretText text={focus.parts.before} /><mark className="bg-primary/20 text-foreground"><SecretText text={focus.parts.match} /></mark><SecretText text={focus.parts.after} /></> : <SecretText text={message.text} />}</p>
+                    {message.uploads && message.uploads.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                            {message.uploads.map((upload, index) => (
+                                <Button
+                                    key={upload.attachmentId || `${message.id}-upload-${index}`}
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 gap-1.5 px-2 text-xs"
+                                    disabled={!sessionId || !upload.attachmentId}
+                                    onClick={() => upload.attachmentId && setSelectedUploadId(upload.attachmentId)}
+                                >
+                                    <Paperclip className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                    <span className="max-w-44 truncate">{upload.fileName}</span>
+                                    <span className="text-muted-foreground">{formatBytes(upload.sizeBytes)}</span>
+                                </Button>
+                            ))}
+                        </div>
+                    )}
+                </>}
         </div>}
         <AgentContextNotices sessionId={sessionId} sources={sources}
             notices={notices.filter(notice => noticeMessageId(notice, messages) === message.id)} />
@@ -99,5 +125,12 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
                 focused={group.some(message => message.id === focusedId)} />} />
         <AgentContextNotices historical sessionId={sessionId} sources={sources}
             notices={notices.filter(notice => !noticeMessageId(notice, messages))} />
+        <AgentAttachments
+            sessionId={sessionId}
+            attachmentIds={selectedUploadId ? [selectedUploadId] : undefined}
+            open={Boolean(sessionId && selectedUploadId)}
+            onOpenChange={open => { if (!open) setSelectedUploadId(null); }}
+            showTrigger={false}
+        />
     </div>;
 });

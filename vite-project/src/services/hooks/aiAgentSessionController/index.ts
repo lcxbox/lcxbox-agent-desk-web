@@ -11,6 +11,7 @@ export type { DecideAiAgentPermissionMutationKey } from "./useDecideAiAgentPermi
 export type { DecideAiAgentSkillProposalMutationKey } from "./useDecideAiAgentSkillProposal.ts";
 export type { DeleteAgentAttachmentsMutationKey } from "./useDeleteAgentAttachments.ts";
 export type { DeleteAgentImageMutationKey } from "./useDeleteAgentImage.ts";
+export type { DeleteAgentUploadsMutationKey } from "./useDeleteAgentUploads.ts";
 export type { DeleteAiAgentSecretMutationKey } from "./useDeleteAiAgentSecret.ts";
 export type { DeleteAiAgentSessionMutationKey } from "./useDeleteAiAgentSession.ts";
 export type { DeleteAiAgentSubagentMutationKey } from "./useDeleteAiAgentSubagent.ts";
@@ -65,6 +66,7 @@ export type { SetAiAgentIssueSubscriptionEnabledMutationKey } from "./useSetAiAg
 export type { StopAiAgentSessionMutationKey } from "./useStopAiAgentSession.ts";
 export type { UpdateAiAgentApprovalModeMutationKey } from "./useUpdateAiAgentApprovalMode.ts";
 export type { UpdateAiAgentDeviceRosterMutationKey } from "./useUpdateAiAgentDeviceRoster.ts";
+export type { UploadAgentFileMutationKey } from "./useUploadAgentFile.ts";
 export { cancelAiAgentBackgroundTaskMutationKey } from "./useCancelAiAgentBackgroundTask.ts";
 export { cancelAiAgentBackgroundTaskMutationOptions } from "./useCancelAiAgentBackgroundTask.ts";
 export { useCancelAiAgentBackgroundTask } from "./useCancelAiAgentBackgroundTask.ts";
@@ -104,6 +106,9 @@ export { useDeleteAgentAttachments } from "./useDeleteAgentAttachments.ts";
 export { deleteAgentImageMutationKey } from "./useDeleteAgentImage.ts";
 export { deleteAgentImageMutationOptions } from "./useDeleteAgentImage.ts";
 export { useDeleteAgentImage } from "./useDeleteAgentImage.ts";
+export { deleteAgentUploadsMutationKey } from "./useDeleteAgentUploads.ts";
+export { deleteAgentUploadsMutationOptions } from "./useDeleteAgentUploads.ts";
+export { useDeleteAgentUploads } from "./useDeleteAgentUploads.ts";
 export { deleteAiAgentSecretMutationKey } from "./useDeleteAiAgentSecret.ts";
 export { deleteAiAgentSecretMutationOptions } from "./useDeleteAiAgentSecret.ts";
 export { useDeleteAiAgentSecret } from "./useDeleteAiAgentSecret.ts";
@@ -266,3 +271,6 @@ export { useUpdateAiAgentApprovalMode } from "./useUpdateAiAgentApprovalMode.ts"
 export { updateAiAgentDeviceRosterMutationKey } from "./useUpdateAiAgentDeviceRoster.ts";
 export { updateAiAgentDeviceRosterMutationOptions } from "./useUpdateAiAgentDeviceRoster.ts";
 export { useUpdateAiAgentDeviceRoster } from "./useUpdateAiAgentDeviceRoster.ts";
+export { uploadAgentFileMutationKey } from "./useUploadAgentFile.ts";
+export { uploadAgentFileMutationOptions } from "./useUploadAgentFile.ts";
+export { useUploadAgentFile } from "./useUploadAgentFile.ts";

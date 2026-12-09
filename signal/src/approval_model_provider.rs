@@ -510,6 +510,7 @@ mod tests {
                 message,
                 created_at: now.to_rfc3339(),
                 entered_secret_refs: Vec::new(),
+                upload_ids: Vec::new(),
             })
             .await
             .unwrap();

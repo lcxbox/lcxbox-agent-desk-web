@@ -420,6 +420,28 @@ pub struct SnapshotToolCallDto {
 
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct MessageUploadDto {
+    pub attachment_id: String,
+    pub file_name: String,
+    pub media_type: String,
+    pub size_bytes: u64,
+    pub line_count: u64,
+}
+
+impl From<&desk_diagnose_core::session::OwnerUploadRef> for MessageUploadDto {
+    fn from(value: &desk_diagnose_core::session::OwnerUploadRef) -> Self {
+        Self {
+            attachment_id: value.attachment_id.clone(),
+            file_name: value.file_name.clone(),
+            media_type: value.media_type.clone(),
+            size_bytes: value.size_bytes,
+            line_count: value.line_count,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct SnapshotMessageDto {
     /// Stable message id used to key and deduplicate rendered turns.
     pub id: String,
@@ -428,6 +450,8 @@ pub struct SnapshotMessageDto {
     /// Wire role token. An `assistant` message is AI-generated.
     pub role: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uploads: Vec<MessageUploadDto>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub citations: Vec<desk_agent_protocol::ai_agent::source::AgentCitation>,
     #[schema(required = false)]
@@ -529,6 +553,7 @@ impl SnapshotMessagePageProjection {
 pub struct SnapshotDeviceDisplay<'a> {
     pub aliases: Option<&'a std::collections::BTreeMap<String, String>>,
     pub names: Option<&'a std::collections::BTreeMap<String, String>>,
+    pub owner_uploads: Option<&'a [desk_diagnose_core::session::OwnerUploadRef]>,
 }
 
 pub fn project_snapshot_message_page(
@@ -557,6 +582,7 @@ pub fn project_snapshot_message_page_with_devices(
     let empty_names = std::collections::BTreeMap::new();
     let aliases = device_display.aliases.unwrap_or(&empty_aliases);
     let names = device_display.names.unwrap_or(&empty_names);
+    let owner_uploads = device_display.owner_uploads.unwrap_or(&[]);
     let has_device_display = !aliases.is_empty() || !names.is_empty();
     let limit = requested_limit.unwrap_or(DEFAULT_SNAPSHOT_MESSAGE_PAGE_SIZE);
     if limit == 0 || limit > MAX_SNAPSHOT_MESSAGE_PAGE_SIZE {
@@ -599,7 +625,15 @@ pub fn project_snapshot_message_page_with_devices(
                         names,
                     );
                 }
-                SnapshotMessageDto::from(message)
+                let mut dto = SnapshotMessageDto::from(message);
+                if !owner_uploads.is_empty() && dto.role == "user" {
+                    dto.uploads = owner_uploads
+                        .iter()
+                        .filter(|upload| upload.message_id == dto.id)
+                        .map(MessageUploadDto::from)
+                        .collect();
+                }
+                dto
             })
             .collect::<Vec<_>>();
         let group_bytes = serde_json::to_vec(&group)
@@ -774,6 +808,7 @@ impl From<ChatMessage> for SnapshotMessageDto {
                 None
             },
             text: message.text,
+            uploads: Vec::new(),
             citations: Vec::new(),
             citations_incomplete: false,
             tool_calls: message
@@ -3945,6 +3980,7 @@ mod configured_page_budget_tests {
         let display = SnapshotDeviceDisplay {
             aliases: Some(&aliases),
             names: Some(&names),
+            owner_uploads: None,
         };
         // Tight page budget fits only one formatted message because long_name expanded before sizing.
         let tight = project_snapshot_message_page_with_devices(
@@ -4454,5 +4490,62 @@ mod snapshot_section_tests {
             let value = sectioned_snapshot(&complete, Some(known)).unwrap();
             assert_eq!(value["omittedSections"], serde_json::json!([]), "{known}");
         }
+    }
+
+    #[test]
+    fn snapshot_message_uploads_use_camel_case_and_count_toward_group_bytes() {
+        let uploads = vec![
+            desk_diagnose_core::session::OwnerUploadRef {
+                attachment_id: "att-1".into(),
+                message_id: "m1".into(),
+                file_name: "a.log".into(),
+                media_type: "text/plain".into(),
+                size_bytes: 120,
+                line_count: 5,
+            },
+            desk_diagnose_core::session::OwnerUploadRef {
+                attachment_id: "att-2".into(),
+                message_id: "m2".into(),
+                file_name: "b.log".into(),
+                media_type: "text/plain".into(),
+                size_bytes: 240,
+                line_count: 10,
+            },
+        ];
+        let m1 = ChatMessage::text("m1", desk_diagnose_core::chat::ChatRole::User, "first");
+        let m2 = ChatMessage::text("m2", desk_diagnose_core::chat::ChatRole::User, "second");
+        let display = SnapshotDeviceDisplay {
+            owner_uploads: Some(&uploads),
+            ..Default::default()
+        };
+        let full = project_snapshot_message_page_with_devices(
+            vec![m1.clone(), m2.clone()],
+            None,
+            None,
+            8192,
+            display,
+        )
+        .unwrap();
+        assert_eq!(full.messages.len(), 2);
+        let serialized = serde_json::to_value(&full.messages).unwrap();
+        assert_eq!(serialized[0]["uploads"][0]["attachmentId"], "att-1");
+        assert_eq!(serialized[0]["uploads"][0]["fileName"], "a.log");
+        assert_eq!(serialized[0]["uploads"][0]["mediaType"], "text/plain");
+        assert_eq!(serialized[0]["uploads"][0]["sizeBytes"], 120);
+        assert_eq!(serialized[0]["uploads"][0]["lineCount"], 5);
+        assert_eq!(serialized[1]["uploads"][0]["attachmentId"], "att-2");
+
+        let single_budget = serde_json::to_vec(&full.messages[1..2]).unwrap().len() + 2;
+        let tight = project_snapshot_message_page_with_devices(
+            vec![m1, m2],
+            None,
+            None,
+            single_budget,
+            display,
+        )
+        .unwrap();
+        assert_eq!(tight.messages.len(), 1);
+        assert_eq!(tight.messages[0].id, "m2");
+        assert!(tight.page.has_more);
     }
 }

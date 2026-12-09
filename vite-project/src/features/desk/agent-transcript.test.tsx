@@ -1,18 +1,27 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentTranscript } from './agent-transcript';
 import type { AiAgentMessage } from './use-ai-agent-chat';
+import { listAgentAttachments } from '@/services/clients';
 
 const { renders } = vi.hoisted(() => ({ renders: { count: 0 } }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
+vi.mock('@/services/clients', () => ({
+    deleteAgentAttachments: vi.fn(), getAgentAttachment: vi.fn(),
+    listAgentAttachments: vi.fn(), readAgentAttachment: vi.fn(),
+}));
 vi.mock('./agent-images', () => ({
-    AgentImages: () => {
+    AgentImages: ({ messages, renderMessage }: {
+        messages: AiAgentMessage[];
+        renderMessage: (message: AiAgentMessage) => unknown;
+    }) => {
         renders.count += 1;
-        return null;
+        return messages.map(renderMessage);
     },
 }));
+afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 const first = [{ id: 'm1', role: 'assistant', text: 'hello' }] as unknown as AiAgentMessage[];
 const second = [...first, { id: 'm2', role: 'assistant', text: 'again' }] as unknown as AiAgentMessage[];
@@ -38,5 +47,51 @@ describe('agent transcript', () => {
         expect(renders.count).toBe(initial);
         fireEvent.click(screen.getByRole('button', { name: 'more' }));
         expect(renders.count).toBeGreaterThan(initial);
+    });
+
+    it('opens AgentAttachments filtered to a clicked uploaded file under a user message', async () => {
+        vi.mocked(listAgentAttachments).mockResolvedValue({
+            success: true,
+            code: 0,
+            data: {
+                attachments: [{
+                    attachment_id: 'att-user-1',
+                    message_id: 'u1',
+                    origin: 'owner_upload',
+                    tool_call_id: null,
+                    file_name: 'crash.log',
+                    part: 'owner_upload',
+                    kind: 'text',
+                    media_type: 'text/plain',
+                    original_bytes: 120,
+                    stored_bytes: 120,
+                    source_truncated: false,
+                    storage_truncated: false,
+                    created_at_unix_ms: 1000,
+                    last_accessed_at_unix_ms: 1000,
+                    status: 'evicted',
+                    unavailable_at_unix_ms: 2000,
+                }],
+                used_bytes: 0,
+                capacity_bytes: 104857600,
+                cursor: null,
+            },
+        });
+        const uploaded: AiAgentMessage[] = [{
+            id: 'u1',
+            role: 'user',
+            text: 'Check this log',
+            uploads: [{
+                attachmentId: 'att-user-1',
+                fileName: 'crash.log',
+                mediaType: 'text/plain',
+                sizeBytes: 120,
+                lineCount: 3,
+            }],
+        }];
+        render(<AgentTranscript sessionId="session-1" messages={uploaded} tools={tools} running={false} />);
+        fireEvent.click(screen.getByRole('button', { name: /crash\.log/ }));
+        await screen.findByText(/pages\.aiAgent\.attachments\.evicted/);
+        expect(listAgentAttachments).toHaveBeenCalledWith({ session: 'session-1', before: undefined }, expect.anything());
     });
 });

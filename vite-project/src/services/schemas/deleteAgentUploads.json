@@ -1,0 +1,1 @@
+{"type":"object","required":["upload_ids"],"properties":{"upload_ids":{"type":"array","items":{"type":"string"}}},"additionalProperties":false,"x-readme-ref-name":"DeleteAgentUploads"}

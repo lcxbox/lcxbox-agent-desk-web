@@ -1536,6 +1536,7 @@ async fn prepare_composed_turn(
                 ) == Ok(desk_diagnose_core::agent_policy::TargetlessSubject::Child)
         });
     if delegated.is_none() && !resumed_child {
+        desk_agent_data_store::upload_store::validate_upload_count(&ask.upload_ids)?;
         desk_diagnose_core::agent_policy::validate_agent_ask_scope(&ask, !targetless)
             .map_err(transport_error)?;
     }
@@ -3501,6 +3502,7 @@ async fn prepare_composed_turn(
             message: *user,
             created_at: accepted_at.clone(),
             entered_secret_refs,
+            upload_ids: ask.upload_ids,
         });
         let event_store = crate::agent_run_event_store::SignalAgentRunEventStore::new(db.clone());
         let admission = owner_queue.as_deref().map_or(OwnerAdmission::Native, OwnerQueueTurn::admission);
@@ -3831,6 +3833,7 @@ mod tests {
     mod desktop_permission;
     mod live_subagents;
     mod original_input;
+    mod owner_uploads;
     mod permission_object;
     mod reply_history;
     mod scheduled;

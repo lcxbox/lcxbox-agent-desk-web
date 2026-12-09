@@ -22,6 +22,7 @@ it('opens the shared owner approval settings without retargeting a child permiss
     view.rerender(<AgentSubagentMenu onSelect={onSelect} />);
     fireEvent.click(screen.getByRole('button', { name: tMock('pages.aiAgent.workspace.actions') }));
     expect(screen.queryByRole('button', { name: tMock('pages.aiAgent.autoApprovalTitle') })).toBeNull();
+    expect(screen.queryByRole('button', { name: tMock('pages.aiAgent.uploads.addFiles') })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: tMock('pages.aiAgent.permissionHistory') }));
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('permissions');
     expect(onApprovalSettings).toHaveBeenCalledTimes(1);

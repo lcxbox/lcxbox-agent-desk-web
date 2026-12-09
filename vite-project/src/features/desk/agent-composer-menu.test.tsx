@@ -10,11 +10,11 @@ vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(module => m
 beforeEach(() => { viewport.mobile = false; });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-function Fixture({ onAction, onContext, disabled = false }: {
-    onAction: (action: string) => void; onContext: () => void; disabled?: boolean;
+function Fixture({ onAction, onContext, onUploadFiles, disabled = false }: {
+    onAction: (action: string) => void; onContext: () => void; onUploadFiles?: () => void; disabled?: boolean;
 }) {
     const [checked, setChecked] = useState(false);
-    return <AgentComposerMenu onContext={onContext} goal={{ checked, disabled, onCheckedChange: setChecked,
+    return <AgentComposerMenu onContext={onContext} onUploadFiles={onUploadFiles} goal={{ checked, disabled, onCheckedChange: setChecked,
         summary: checked ? <p>Goal budget</p> : undefined }} sections={[
         { label: 'Resources', actions: [{ label: 'Attachments', disabled, onSelect: () => onAction('attachments') }] },
         { label: 'Manage', actions: [{ label: 'AI approval', onSelect: () => onAction('approval') }] },
@@ -93,5 +93,16 @@ describe.each([false, true])('composer + menu on mobile=%s', mobile => {
         expect(resetGoal).toHaveAttribute(mobile ? 'aria-pressed' : 'aria-checked', 'false');
         expect(resetGoal.querySelector('svg')).toHaveClass('lucide-toggle-left');
         expect(screen.queryByText('Goal budget')).toBeNull();
+    });
+
+    it('invokes onUploadFiles and closes the menu when upload entry is enabled', async () => {
+        const onUploadFiles = vi.fn();
+        render(<Fixture onAction={vi.fn()} onContext={vi.fn()} onUploadFiles={onUploadFiles} />);
+        await openMenu();
+        const upload = screen.getByRole(mobile ? 'button' : 'menuitem', { name: 'Upload files' });
+        expect(upload.querySelector('svg')).toHaveClass('lucide-paperclip');
+        fireEvent.click(upload);
+        expect(onUploadFiles).toHaveBeenCalledOnce();
+        await waitFor(() => expect(screen.queryByRole(mobile ? 'dialog' : 'menu')).toBeNull());
     });
 });

@@ -62,6 +62,9 @@ pub fn targetless_web_internal_tools() -> Vec<crate::registry::RegisteredTool> {
 }
 
 pub fn validate_agent_ask_scope(ask: &AiAgentAsk, device_bound: bool) -> Result<(), &'static str> {
+    if ask.upload_ids.len() > crate::conversation_attachment::upload::MAX_UPLOADS_PER_MESSAGE {
+        return Err("cannot attach more than 8 files per message");
+    }
     if device_bound {
         return if ask.target_refs.is_empty() {
             Ok(())
@@ -871,6 +874,17 @@ mod tests {
         ask.selected_capability_ids
             .push("device-system-info".into());
         assert!(validate_agent_ask_scope(&ask, false).is_err());
+
+        let mut capped = AiAgentAsk {
+            conversation_id: Some("personal-thread".into()),
+            upload_ids: (0..8).map(|i| format!("up{i}")).collect(),
+            ..Default::default()
+        };
+        assert!(validate_agent_ask_scope(&capped, false).is_ok());
+        assert!(validate_agent_ask_scope(&capped, true).is_ok());
+        capped.upload_ids.push("up8".into());
+        assert!(validate_agent_ask_scope(&capped, false).is_err());
+        assert!(validate_agent_ask_scope(&capped, true).is_err());
     }
 
     #[test]

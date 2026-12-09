@@ -790,7 +790,7 @@ class Reports(unittest.TestCase):
                         if 'closure' in pattern and any(name in pattern for name in [
                             'agent_data_store::', 'schedule_store::', 'agent_goal_store::claim_slice',
                             'agent_run_event_store::', 'agent_subagent_store::main_save::'])]
-            self.assertEqual(len(patterns), 72 if package == 'desk-signal' else 75)
+            self.assertEqual(len(patterns), 79 if package == 'desk-signal' else 80)
             for pattern in patterns:
                 constructor = pattern.removeprefix('^').split('.*', 1)[0].split(r'::_\{', 1)[0].rstrip(':')
                 depth = 2 if pattern.count('closure') == 2 else 1
@@ -801,6 +801,35 @@ class Reports(unittest.TestCase):
                     if depth == 2:
                         self.assertTrue(report.check_ceiling({'frames': {constructor + '::_{{closure}}': 16}}, report.HARD_FRAME_LIMIT, [pattern]))
                     self.assertEqual(report.check_ceiling({'frames': {poll: 65536}}, report.HARD_FRAME_LIMIT, [pattern]), [])
+
+    def test_upload_required_poll_frames_and_core_functions(self):
+        core = gate.required_patterns('desk-diagnose-core', 'debug')
+        for fn in ('prepare_upload', 'read_page_observed', 'text_page_with_references', 'text_page_impl'):
+            self.assertTrue(any(fn in pattern for pattern in core), fn)
+        self.assertEqual(
+            report.check_ceiling(
+                {'frames': {
+                    'desk_diagnose_core::conversation_attachment::upload::prepare_upload': 1024,
+                    'desk_diagnose_core::conversation_attachment::read::read_page_observed': 1024,
+                    'desk_diagnose_core::conversation_attachment::model_read::text_page_with_references': 1024,
+                    'desk_diagnose_core::conversation_attachment::model_read::text_page_impl::_{{closure}}': 1024,
+                }},
+                report.HARD_FRAME_LIMIT,
+                [p for p in core if 'conversation_attachment::' in p],
+            ),
+            [],
+        )
+        for package, host in [('desk-signal', 'desk_signal'),
+                              ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service')]:
+            patterns = [p for p in gate.required_patterns(package, 'debug')
+                        if any(k in p for k in ('upload_store::', 'agent_attachment_store::', 'enqueue_admitted_input_on', 'admit_uploads_on', 'persist_upload_tails_on'))]
+            self.assertEqual(len(patterns), 9 if package == 'desk-signal' else 7)
+            for p in patterns:
+                ctor = p.removeprefix('^').split(r'::_\{\{closure\}\}', 1)[0]
+                poll = ctor + '::_{{closure}}'
+                self.assertTrue(report.check_ceiling({'frames': {ctor: 64}}, report.HARD_FRAME_LIMIT, [p]), ctor)
+                self.assertTrue(report.check_ceiling({'frames': {'core::ptr::drop_in_place<' + poll + '>': 64}}, report.HARD_FRAME_LIMIT, [p]), poll)
+                self.assertEqual(report.check_ceiling({'frames': {poll: 4096}}, report.HARD_FRAME_LIMIT, [p]), [], poll)
 
     def test_memory_stores_and_shared_contracts_enforce_the_same_ceiling(self):
         for parts in [

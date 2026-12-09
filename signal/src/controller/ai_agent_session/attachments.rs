@@ -43,24 +43,17 @@ pub async fn get_agent_attachment(
         return Ok(not_accessible());
     };
     match store::read(db, &query.session, &actor, id, true).await {
-        Ok(part) => {
-            let extension = match part.metadata.kind {
-                desk_diagnose_core::conversation_attachment::ContentKind::Json => "json",
-                desk_diagnose_core::conversation_attachment::ContentKind::Text => "txt",
-                desk_diagnose_core::conversation_attachment::ContentKind::Image => "image",
-            };
-            Ok(HttpResponse::Ok()
-                .insert_header(("Cache-Control", "private, no-store"))
-                .insert_header(("X-Content-Type-Options", "nosniff"))
-                .insert_header(("Content-Security-Policy", "default-src 'none'; sandbox"))
-                .insert_header((
-                    "Content-Disposition",
-                    format!("attachment; filename=attachment.{extension}"),
-                ))
-                .insert_header(("X-Agent-Attachment", "content"))
-                .content_type("application/octet-stream")
-                .body(part.content))
-        }
+        Ok(part) => Ok(HttpResponse::Ok()
+            .insert_header(("Cache-Control", "private, no-store"))
+            .insert_header(("X-Content-Type-Options", "nosniff"))
+            .insert_header(("Content-Security-Policy", "default-src 'none'; sandbox"))
+            .insert_header((
+                "Content-Disposition",
+                attachment_content_disposition(&part.metadata),
+            ))
+            .insert_header(("X-Agent-Attachment", "content"))
+            .content_type("application/octet-stream")
+            .body(part.content)),
         Err(_) => Ok(not_accessible()),
     }
 }

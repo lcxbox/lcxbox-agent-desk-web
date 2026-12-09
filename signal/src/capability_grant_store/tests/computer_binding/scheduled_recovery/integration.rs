@@ -49,6 +49,7 @@ pub(in crate::capability_grant_store::tests) async fn owner_session(
             message: user,
             created_at: now.clone(),
             entered_secret_refs: Vec::new(),
+            upload_ids: Vec::new(),
         })
         .await
         .unwrap();

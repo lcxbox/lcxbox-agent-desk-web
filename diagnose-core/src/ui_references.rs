@@ -1278,6 +1278,20 @@ impl UiReferenceState {
             .collect()
     }
 
+    /// Aliases of the given attachment ids, used to protect owner uploads from recycling.
+    pub(crate) fn attachment_aliases<'a>(
+        &self,
+        natives: impl IntoIterator<Item = &'a str>,
+    ) -> BTreeSet<String> {
+        natives
+            .into_iter()
+            .filter_map(|native| {
+                self.alias(ATTACHMENT_PREFIX, native, None)
+                    .map(str::to_owned)
+            })
+            .collect()
+    }
+
     fn alias_message_id(&self, id: &mut Value) {
         if let Some(alias) = id
             .as_str()

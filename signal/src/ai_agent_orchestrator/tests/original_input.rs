@@ -577,6 +577,7 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
                 message,
                 created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
                 entered_secret_refs: Vec::new(),
+                upload_ids: Vec::new(),
             };
             SignalAgentRunEventStore::new(db.clone())
                 .admit_user_input(
@@ -1763,6 +1764,7 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
             .unwrap(),
             created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
             entered_secret_refs: Vec::new(),
+            upload_ids: Vec::new(),
         };
         let request_id = if retired {
             None

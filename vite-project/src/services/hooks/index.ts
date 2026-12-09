@@ -69,6 +69,7 @@ export type { DecideAiAgentPermissionMutationKey } from "./aiAgentSessionControl
 export type { DecideAiAgentSkillProposalMutationKey } from "./aiAgentSessionController/useDecideAiAgentSkillProposal.ts";
 export type { DeleteAgentAttachmentsMutationKey } from "./aiAgentSessionController/useDeleteAgentAttachments.ts";
 export type { DeleteAgentImageMutationKey } from "./aiAgentSessionController/useDeleteAgentImage.ts";
+export type { DeleteAgentUploadsMutationKey } from "./aiAgentSessionController/useDeleteAgentUploads.ts";
 export type { DeleteAiAgentSecretMutationKey } from "./aiAgentSessionController/useDeleteAiAgentSecret.ts";
 export type { DeleteAiAgentSessionMutationKey } from "./aiAgentSessionController/useDeleteAiAgentSession.ts";
 export type { DeleteAiAgentSubagentMutationKey } from "./aiAgentSessionController/useDeleteAiAgentSubagent.ts";
@@ -123,6 +124,7 @@ export type { SetAiAgentIssueSubscriptionEnabledMutationKey } from "./aiAgentSes
 export type { StopAiAgentSessionMutationKey } from "./aiAgentSessionController/useStopAiAgentSession.ts";
 export type { UpdateAiAgentApprovalModeMutationKey } from "./aiAgentSessionController/useUpdateAiAgentApprovalMode.ts";
 export type { UpdateAiAgentDeviceRosterMutationKey } from "./aiAgentSessionController/useUpdateAiAgentDeviceRoster.ts";
+export type { UploadAgentFileMutationKey } from "./aiAgentSessionController/useUploadAgentFile.ts";
 export type { GetApprovalMetricsOverviewQueryKey } from "./aiApprovalController/useGetApprovalMetricsOverview.ts";
 export type { GetApprovalMetricsOverviewSuspenseQueryKey } from "./aiApprovalController/useGetApprovalMetricsOverviewSuspense.ts";
 export type { GetApprovalReviewQueryKey } from "./aiApprovalController/useGetApprovalReview.ts";
@@ -541,6 +543,9 @@ export { useDeleteAgentAttachments } from "./aiAgentSessionController/useDeleteA
 export { deleteAgentImageMutationKey } from "./aiAgentSessionController/useDeleteAgentImage.ts";
 export { deleteAgentImageMutationOptions } from "./aiAgentSessionController/useDeleteAgentImage.ts";
 export { useDeleteAgentImage } from "./aiAgentSessionController/useDeleteAgentImage.ts";
+export { deleteAgentUploadsMutationKey } from "./aiAgentSessionController/useDeleteAgentUploads.ts";
+export { deleteAgentUploadsMutationOptions } from "./aiAgentSessionController/useDeleteAgentUploads.ts";
+export { useDeleteAgentUploads } from "./aiAgentSessionController/useDeleteAgentUploads.ts";
 export { deleteAiAgentSecretMutationKey } from "./aiAgentSessionController/useDeleteAiAgentSecret.ts";
 export { deleteAiAgentSecretMutationOptions } from "./aiAgentSessionController/useDeleteAiAgentSecret.ts";
 export { useDeleteAiAgentSecret } from "./aiAgentSessionController/useDeleteAiAgentSecret.ts";
@@ -703,6 +708,9 @@ export { useUpdateAiAgentApprovalMode } from "./aiAgentSessionController/useUpda
 export { updateAiAgentDeviceRosterMutationKey } from "./aiAgentSessionController/useUpdateAiAgentDeviceRoster.ts";
 export { updateAiAgentDeviceRosterMutationOptions } from "./aiAgentSessionController/useUpdateAiAgentDeviceRoster.ts";
 export { useUpdateAiAgentDeviceRoster } from "./aiAgentSessionController/useUpdateAiAgentDeviceRoster.ts";
+export { uploadAgentFileMutationKey } from "./aiAgentSessionController/useUploadAgentFile.ts";
+export { uploadAgentFileMutationOptions } from "./aiAgentSessionController/useUploadAgentFile.ts";
+export { useUploadAgentFile } from "./aiAgentSessionController/useUploadAgentFile.ts";
 export { getApprovalMetricsOverviewQueryKey } from "./aiApprovalController/useGetApprovalMetricsOverview.ts";
 export { getApprovalMetricsOverviewQueryOptions } from "./aiApprovalController/useGetApprovalMetricsOverview.ts";
 export { useGetApprovalMetricsOverview } from "./aiApprovalController/useGetApprovalMetricsOverview.ts";

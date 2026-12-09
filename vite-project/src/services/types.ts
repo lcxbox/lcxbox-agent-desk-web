@@ -1100,6 +1100,31 @@ export type AgentSecretView = {
     secretRef: string;
 };
 
+export type AgentUploadDto = {
+    /**
+     * @type string
+    */
+    file_name: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    line_count: number;
+    /**
+     * @type string
+    */
+    media_type: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    size_bytes: number;
+    /**
+     * @type string
+    */
+    upload_id: string;
+};
+
 export type IssueSelection = {
     /**
      * @type string
@@ -1189,6 +1214,11 @@ export type AiAgentAsk = {
      * @type boolean,null
     */
     temporary_conversation?: boolean | null;
+    /**
+     * @description Server-issued staged upload IDs bound to this owner message in order.
+     * @type array | undefined
+    */
+    upload_ids?: string[];
 };
 
 export const aiAgentAttentionReasonEnum = {
@@ -2692,6 +2722,31 @@ export type SnapshotToolCallDto = {
     name: string;
 };
 
+export type MessageUploadDto = {
+    /**
+     * @type string
+    */
+    attachmentId: string;
+    /**
+     * @type string
+    */
+    fileName: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    lineCount: number;
+    /**
+     * @type string
+    */
+    mediaType: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    sizeBytes: number;
+};
+
 export type SnapshotMessageDto = {
     /**
      * @description Server-issued id that correlates a delayed background completion with\nthe task originally returned by `exec_command`.
@@ -2741,6 +2796,10 @@ export type SnapshotMessageDto = {
      * @type string,null
     */
     turnId?: string | null;
+    /**
+     * @type array | undefined
+    */
+    uploads?: MessageUploadDto[];
 };
 
 export const permissionDecisionSourceDtoEnum = {
@@ -5861,6 +5920,10 @@ export type AttachmentDto = {
     */
     created_at_unix_ms: number;
     /**
+     * @type string,null
+    */
+    file_name?: string | null;
+    /**
      * @type string
     */
     kind: string;
@@ -5877,6 +5940,10 @@ export type AttachmentDto = {
      * @type string
     */
     message_id: string;
+    /**
+     * @type string
+    */
+    origin: string;
     /**
      * @minLength 0
      * @type integer, int64
@@ -5904,9 +5971,9 @@ export type AttachmentDto = {
     */
     stored_bytes: number;
     /**
-     * @type string
+     * @type string,null
     */
-    tool_call_id: string;
+    tool_call_id?: string | null;
     /**
      * @minLength 0
      * @type integer,null, int64
@@ -7126,6 +7193,13 @@ export type DeleteAgentSecret = {
     session_id: string;
 };
 
+export type DeleteAgentUploads = {
+    /**
+     * @type array
+    */
+    upload_ids: string[];
+};
+
 export type DeleteAiAgentSessionBody = {
     /**
      * @type string,null
@@ -7270,6 +7344,10 @@ export const deskErrorCodeEnum = {
     AI_SECRETS_DISABLED: 119,
     AI_SECRET_NOT_ALLOWED: 120,
     AI_SECRET_OVERLAP: 121,
+    AI_UPLOAD_TOO_LARGE: 122,
+    AI_UPLOAD_UNSUPPORTED: 123,
+    AI_UPLOAD_LIMIT_REACHED: 124,
+    AI_UPLOAD_UNAVAILABLE: 125,
     ACTION_NEED_RETRY: 1001,
     REMOTE_DESK_OFFLINE: 10003,
     TIMEOUT: 10004,
@@ -12874,6 +12952,48 @@ export type RestResponseAgentSourceResolution = {
          * @type string,null
         */
         statement_timezone?: string | null;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseAgentUploadDto = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type string
+        */
+        file_name: string;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        line_count: number;
+        /**
+         * @type string
+        */
+        media_type: string;
+        /**
+         * @minLength 0
+         * @type integer, int64
+        */
+        size_bytes: number;
+        /**
+         * @type string
+        */
+        upload_id: string;
     };
     /**
      * @type string,null
@@ -21512,6 +21632,17 @@ export type UpdateWebResearchPolicy = {
     maxFetchBytes: number;
 };
 
+export type UploadAgentFile = {
+    /**
+     * @type string
+    */
+    content_base64: string;
+    /**
+     * @type string
+    */
+    file_name: string;
+};
+
 /**
  * @description Usage-retention windows, one per rollup family, in whole days.
 */
@@ -25422,6 +25553,30 @@ export type GetAgentSourceQueryResponse = GetAgentSource200;
 export type GetAgentSourceQuery = {
     Response: GetAgentSource200;
     QueryParams: GetAgentSourceQueryParams;
+    Errors: any;
+};
+
+export type UploadAgentFile200 = RestResponseAgentUploadDto;
+
+export type UploadAgentFileMutationRequest = UploadAgentFile;
+
+export type UploadAgentFileMutationResponse = UploadAgentFile200;
+
+export type UploadAgentFileMutation = {
+    Response: UploadAgentFile200;
+    Request: UploadAgentFileMutationRequest;
+    Errors: any;
+};
+
+export type DeleteAgentUploads200 = RestResponseBool;
+
+export type DeleteAgentUploadsMutationRequest = DeleteAgentUploads;
+
+export type DeleteAgentUploadsMutationResponse = DeleteAgentUploads200;
+
+export type DeleteAgentUploadsMutation = {
+    Response: DeleteAgentUploads200;
+    Request: DeleteAgentUploadsMutationRequest;
     Errors: any;
 };
 

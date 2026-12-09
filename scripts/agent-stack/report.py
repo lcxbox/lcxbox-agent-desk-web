@@ -57,7 +57,7 @@ def protected(symbol):
             'future', 'ai_agent', 'tool_result', 'ui_model_ids', 'ui_references',
             'change_handles', 'file_handles', 'file_model_input', 'request_devices', 'result_model_ids', 'document_model_ids', 'agent_data_model', 'model_controls', 'model_constraints', 'model_input',
             'device_display', 'result_candidates', 'approval_egress', 'approval_review::model_view', 'command_confirmation', 'proposal_review::provenance',
-            'conversation_attachment::model_read', 'provider_preflight', 'work_state', 'conversation_history',
+            'conversation_attachment::model_read', 'conversation_attachment::upload', 'conversation_attachment::read', 'provider_preflight', 'work_state', 'conversation_history',
         ))
         or ('ContextProtectionSet' in symbol and 'validate_references' in symbol)
         or ('GoalRun' in symbol and 'finish_agent_context_wait_slice' in symbol)
@@ -82,7 +82,7 @@ def protected(symbol):
         'PersistedAgentSession', 'SessionManagementMetadata', 'retire_unsupported', 'conversation_title', 'load_title_limit', 'store_title',
         'CommandConfirmation', 'ExecInput', 'apply_automatic_grant_failure',
         'decide_permission_request_with_authority', 'decide_with_authority',
-        'agent_stack_probe', 'for_agent_turn', 'agent_data_store', 'agent_run_event_store',
+        'agent_stack_probe', 'for_agent_turn', 'agent_data_store', 'agent_run_event_store', 'upload_store', 'agent_attachment_store',
         'agent_data_request_manifest', 'file_recovery_scope_store',
         'read_context_output_with_archive_on', 'manage_schedule_tool',
     ))

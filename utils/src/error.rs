@@ -529,6 +529,17 @@ desk_error_codes! {
     /// Two recognized secrets in one input partially overlap; the owner
     /// inserts the secret explicitly instead.
     AI_SECRET_OVERLAP = 121,
+    /// An uploaded conversation text file is empty, exceeds the 4 MiB raw
+    /// upload limit or 2 MiB UTF-8 limit, or exceeds 8 files per message.
+    AI_UPLOAD_TOO_LARGE = 122,
+    /// An uploaded file is binary (contains NUL bytes) or is not valid UTF-8
+    /// or BOM-prefixed UTF-16 text.
+    AI_UPLOAD_UNSUPPORTED = 123,
+    /// The owner already holds 16 unsent staged uploads.
+    AI_UPLOAD_LIMIT_REACHED = 124,
+    /// One or more referenced upload IDs are expired, deleted, already bound,
+    /// or belong to a different owner.
+    AI_UPLOAD_UNAVAILABLE = 125,
 
     ACTION_NEED_RETRY = 1001,
 

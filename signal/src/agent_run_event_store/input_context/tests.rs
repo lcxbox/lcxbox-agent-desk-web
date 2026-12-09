@@ -265,6 +265,7 @@ fn input(id: &str, mut objects: Vec<ContextAttachment>) -> AppendUserFollowupPar
         .unwrap(),
         created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
         entered_secret_refs: Vec::new(),
+        upload_ids: Vec::new(),
     }
 }
 

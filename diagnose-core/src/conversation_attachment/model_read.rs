@@ -89,11 +89,24 @@ pub fn text_page(
     budget: usize,
     observation: &crate::model_observability::tool::ToolObservation,
 ) -> Result<(String, ReadReceipt), AgentError> {
-    text_page_impl(part, input, call_id, budget, None, observation, None)
+    let custom = crate::redaction::CustomRules::none();
+    let known = Default::default();
+    text_page_impl(
+        part,
+        input,
+        call_id,
+        budget,
+        None,
+        observation,
+        &custom,
+        &known,
+        None,
+    )
 }
 
 /// `framed_limit` bounds the encoded tool response, including JSON escaping
 /// and protocol framing, when the turn shares a response byte budget.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn text_page_with_references(
     part: &PreparedAttachment,
     input: &Input,
@@ -101,6 +114,8 @@ pub(crate) fn text_page_with_references(
     budget: usize,
     framed_limit: Option<u32>,
     observation: &crate::model_observability::tool::ToolObservation,
+    custom_redaction: &crate::redaction::CustomRules,
+    known_secrets: &crate::redaction::KnownSecrets,
     references: &mut crate::ui_references::UiReferenceState,
 ) -> Result<(String, ReadReceipt), AgentError> {
     text_page_impl(
@@ -110,10 +125,13 @@ pub(crate) fn text_page_with_references(
         budget,
         framed_limit,
         observation,
+        custom_redaction,
+        known_secrets,
         Some(references),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn text_page_impl(
     part: &PreparedAttachment,
     input: &Input,
@@ -121,6 +139,8 @@ fn text_page_impl(
     budget: usize,
     framed_limit: Option<u32>,
     observation: &crate::model_observability::tool::ToolObservation,
+    custom_redaction: &crate::redaction::CustomRules,
+    known_secrets: &crate::redaction::KnownSecrets,
     mut references: Option<&mut crate::ui_references::UiReferenceState>,
 ) -> Result<(String, ReadReceipt), AgentError> {
     if part.metadata.kind == ContentKind::Image {
@@ -129,14 +149,13 @@ fn text_page_impl(
     let mut request = input.request()?;
     super::read::verify_observed(&part.metadata, &part.content, observation)?;
     let mut projected = project_json_part(part, references.as_deref())?;
-    // Credentials are hidden in the whole view before search, line split and
-    // paging, so a multi-line key is recognized as one block. This view uses
-    // the built-in rules only; page text is processed again with the request
-    // and its platform rules, a pass that can only hide more.
+    // Credentials (owner secrets, built-in rules, and platform custom rules)
+    // are hidden in the whole view before search, line split, and paging so
+    // secrets crossing page boundaries are recognized before truncation/slicing.
     let view = std::str::from_utf8(&projected.as_ref().unwrap_or(part).content)
         .map_err(|_| invalid("Invalid attachment encoding"))?;
     if let std::borrow::Cow::Owned(redacted) =
-        crate::redaction::redact_model_text(view, &crate::redaction::CustomRules::none())
+        crate::redaction::redact_model_egress(view, custom_redaction, known_secrets)
     {
         let mut derived = projected.take().unwrap_or_else(|| part.clone());
         derived.content = redacted.into_bytes();
@@ -228,9 +247,14 @@ fn project_json_part(
     let Some(source) = &part.metadata.source_envelope else {
         return Ok(None);
     };
+    let call_id = part
+        .metadata
+        .source
+        .tool_call_id()
+        .ok_or_else(|| invalid("JSON attachment requires a tool_call_id source"))?;
     let mut message = ChatMessage::tool_result(
         &part.metadata.message_id,
-        &part.metadata.tool_call_id,
+        call_id,
         std::str::from_utf8(&part.content)
             .map_err(|_| invalid("Invalid JSON attachment encoding"))?,
     );
@@ -586,6 +610,8 @@ mod tests {
         let (part, mut input) = fixture();
         input.max_bytes = Some(1024);
         let mut references = crate::ui_references::UiReferenceState::default();
+        let custom = crate::redaction::CustomRules::none();
+        let known = Default::default();
         let (first, _) = text_page_with_references(
             &part,
             &input,
@@ -593,6 +619,8 @@ mod tests {
             100000,
             None,
             &crate::model_observability::tool::ToolObservation::default(),
+            &custom,
+            &known,
             &mut references,
         )
         .unwrap();
@@ -620,6 +648,8 @@ mod tests {
             100000,
             None,
             &crate::model_observability::tool::ToolObservation::default(),
+            &custom,
+            &known,
             &mut references,
         )
         .unwrap();
@@ -645,6 +675,8 @@ mod tests {
         let native = part.metadata.attachment_id.clone();
         let observation = crate::model_observability::tool::ToolObservation::default();
         let mut unregistered = crate::ui_references::UiReferenceState::default();
+        let custom = crate::redaction::CustomRules::none();
+        let known = Default::default();
         let (content, _) = text_page_with_references(
             &part,
             &input,
@@ -652,6 +684,8 @@ mod tests {
             100000,
             None,
             &observation,
+            &custom,
+            &known,
             &mut unregistered,
         )
         .unwrap();
@@ -669,6 +703,8 @@ mod tests {
             100000,
             None,
             &observation,
+            &custom,
+            &known,
             &mut references,
         )
         .unwrap();
@@ -751,6 +787,8 @@ mod tests {
             crate::ai_agent::history::serialized_tool_response_bytes("read", content, None).unwrap()
         };
         let mut unbounded = crate::ui_references::UiReferenceState::default();
+        let custom = crate::redaction::CustomRules::none();
+        let known = Default::default();
         let (full, _) = text_page_with_references(
             &part,
             &input,
@@ -758,6 +796,8 @@ mod tests {
             1_000_000,
             None,
             &observation,
+            &custom,
+            &known,
             &mut unbounded,
         )
         .unwrap();
@@ -771,6 +811,8 @@ mod tests {
             1_000_000,
             Some(32768),
             &observation,
+            &custom,
+            &known,
             &mut references,
         )
         .unwrap();
@@ -1105,5 +1147,200 @@ mod tests {
         );
         assert_eq!(receipt.projection_version, 2);
         part.metadata.verify(&part.content).unwrap();
+    }
+
+    #[test]
+    fn full_view_applies_custom_rules_and_owner_secrets_across_pages_and_invalidates_stale_cursors()
+    {
+        let custom_secret = "acme_0123456789abcdef0123456789abcdef";
+        let owner_secret = "owner-top-secret-phrase-42";
+        let body = format!(
+            "header line\n{custom_secret}\n{owner_secret}\n{}",
+            "padding line\n".repeat(1400)
+        );
+        let prepared_upload =
+            super::super::upload::prepare_upload("notes.log", body.as_bytes()).unwrap();
+        let part = super::super::upload::attachment_record(
+            "up-redact-1",
+            "run",
+            "owner",
+            "",
+            "message",
+            None,
+            &prepared_upload,
+            1,
+        )
+        .unwrap();
+        let mut input = Input {
+            attachment_id: part.metadata.attachment_id.clone(),
+            cursor: None,
+            queries: None,
+            start_line: None,
+            end_line: None,
+            ignore_case: false,
+            before_context: 0,
+            after_context: 0,
+            max_bytes: Some(28),
+        };
+        let custom = crate::redaction::CustomRules::compile(
+            1,
+            &[crate::redaction::CustomRule {
+                kind: "acme_tok".into(),
+                matcher: crate::redaction::CustomMatcher::Pattern("acme_[0-9a-f]{32}".into()),
+            }],
+        )
+        .unwrap();
+        let known =
+            crate::redaction::KnownSecrets::new([("abcdefghijklmnop".into(), owner_secret.into())]);
+        let obs = crate::model_observability::tool::ToolObservation::default();
+        let mut refs = crate::ui_references::UiReferenceState::default();
+
+        let (p1_wire, _) = text_page_with_references(
+            &part, &input, "r1", 100_000, None, &obs, &custom, &known, &mut refs,
+        )
+        .unwrap();
+        let p1: ReadPage = serde_json::from_str(&p1_wire).unwrap();
+        assert!(!p1_wire.contains(custom_secret) && !p1_wire.contains(owner_secret));
+        let cur1 = p1.cursor.clone().unwrap();
+
+        let call = crate::chat::ToolCall {
+            id: "r2".into(),
+            name: super::super::READ_ATTACHMENT_TOOL.into(),
+            arguments_json: serde_json::json!({
+                "attachment_id": input.attachment_id,
+                "cursor": cur1
+            })
+            .to_string(),
+        };
+        let (expanded, _) = refs.expand_call(&call).unwrap();
+        input.cursor = serde_json::from_str::<serde_json::Value>(&expanded.arguments_json).unwrap()
+            ["cursor"]
+            .as_str()
+            .map(str::to_owned);
+
+        let (p2_wire, _) = text_page_with_references(
+            &part, &input, "r2", 100_000, None, &obs, &custom, &known, &mut refs,
+        )
+        .unwrap();
+        assert!(!p2_wire.contains(custom_secret) && !p2_wire.contains(owner_secret));
+        assert!(p2_wire.contains("<redacted:acme_tok>") || p1_wire.contains("<redacted:acme_tok>"));
+
+        // Changing custom rules or adding an owner secret invalidates the old cursor.
+        let other_known = crate::redaction::KnownSecrets::new([
+            ("abcdefghijklmnop".into(), owner_secret.into()),
+            ("qrstuvwxyz234567".into(), "header line".into()),
+        ]);
+        assert!(
+            text_page_with_references(
+                &part,
+                &input,
+                "r3",
+                100_000,
+                None,
+                &obs,
+                &custom,
+                &other_known,
+                &mut refs,
+            )
+            .is_err()
+        );
+        assert!(
+            text_page_with_references(
+                &part,
+                &input,
+                "r4",
+                100_000,
+                None,
+                &obs,
+                &crate::redaction::CustomRules::none(),
+                &known,
+                &mut refs,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn two_mib_upload_redacted_read_and_search() {
+        let mut raw = String::with_capacity(super::super::MAX_UPLOAD_BYTES);
+        let line = "2026-12-09T10:00:00Z INFO request completed ok without errors 0123456789\n";
+        while raw.len() + 256 < super::super::MAX_UPLOAD_BYTES {
+            raw.push_str(line);
+        }
+        raw.push_str(
+            "ERROR needle_match acme_0123456789abcdef0123456789abcdef owner-top-secret-phrase-42\n",
+        );
+        let prepared = super::super::upload::prepare_upload("large.log", raw.as_bytes()).unwrap();
+        let part = super::super::upload::attachment_record(
+            "up-bench-1",
+            "run",
+            "owner",
+            "",
+            "message",
+            None,
+            &prepared,
+            1,
+        )
+        .unwrap();
+        let custom = crate::redaction::CustomRules::compile(
+            1,
+            &[crate::redaction::CustomRule {
+                kind: "acme_tok".into(),
+                matcher: crate::redaction::CustomMatcher::Pattern("acme_[0-9a-f]{32}".into()),
+            }],
+        )
+        .unwrap();
+        let known = crate::redaction::KnownSecrets::new([(
+            "abcdefghijklmnop".into(),
+            "owner-top-secret-phrase-42".into(),
+        )]);
+        let obs = crate::model_observability::tool::ToolObservation::default();
+        let mut refs = crate::ui_references::UiReferenceState::default();
+
+        let page_input = Input {
+            attachment_id: part.metadata.attachment_id.clone(),
+            cursor: None,
+            queries: None,
+            start_line: Some(1),
+            end_line: None,
+            ignore_case: false,
+            before_context: 0,
+            after_context: 0,
+            max_bytes: None,
+        };
+        let (page_wire, _) = text_page_with_references(
+            &part,
+            &page_input,
+            "b1",
+            100_000,
+            None,
+            &obs,
+            &custom,
+            &known,
+            &mut refs,
+        )
+        .unwrap();
+        assert!(!page_wire.is_empty());
+
+        let search_input = Input {
+            queries: Some(vec!["needle_match".into()]),
+            start_line: None,
+            ..page_input
+        };
+        let (search_wire, _) = text_page_with_references(
+            &part,
+            &search_input,
+            "b2",
+            100_000,
+            None,
+            &obs,
+            &custom,
+            &known,
+            &mut refs,
+        )
+        .unwrap();
+        assert!(search_wire.contains("needle_match"));
+        assert!(search_wire.contains("<redacted:acme_tok>"));
+        assert!(!search_wire.contains("owner-top-secret-phrase-42"));
     }
 }

@@ -45,6 +45,7 @@ pub mod agent_subagent;
 pub mod agent_subagent_mailbox;
 pub mod agent_subagent_task;
 pub mod agent_task_budget_reservation;
+pub mod agent_upload;
 
 /// Add agent tables to the host schema transaction.
 #[cfg(any(feature = "schema-sync", test))]
@@ -95,4 +96,5 @@ pub fn register_schema(schema: sea_orm::SchemaBuilder) -> sea_orm::SchemaBuilder
         .register(agent_decision_resume::Entity)
         .register(agent_owner_question::Entity)
         .register(agent_secret::Entity)
+        .register(agent_upload::Entity)
 }
