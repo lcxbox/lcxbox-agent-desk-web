@@ -390,7 +390,16 @@ fn replace(
                 &expected_sha256,
             ));
         }
-        settled = Some(context.finish(vault, &saved, ChangeState::Succeeded));
+        let Some(finished) = context.finish(vault, &saved, ChangeState::Succeeded) else {
+            settled = Some(false);
+            return Ok(unknown_outcome(
+                &saved,
+                file_name,
+                original.len(),
+                &expected_sha256,
+            ));
+        };
+        settled = Some(finished);
         // Registration failure cannot undo an already verified filesystem change.
         let updated = staged.as_ref().and_then(|staged| {
             issue_updated(root, file_name, staged, replacement.as_deref().unwrap())
@@ -406,7 +415,7 @@ fn replace(
             original_size_bytes: original.len() as u64,
             original_sha256: Some(expected_sha256.clone()),
             verified: true,
-            recovery: RecoveryContext::descriptor(&saved, false),
+            recovery: RecoveryContext::descriptor(&saved, !finished),
             updated_sha256: replacement.as_deref().map(digest),
             updated_size_bytes: replacement.as_ref().map(|value| value.len() as u64),
             file: updated,
@@ -514,7 +523,7 @@ fn recreate(
         if !is_absent(&parent.handle, file_name)
             || open_verified(&root.path)?.identity != parent.identity
         {
-            return Err(conflict());
+            return Err(text_version_conflict());
         }
         recovery
             .sync_all()
@@ -524,7 +533,7 @@ fn recreate(
             .transition(&context.scope, &saved.id, ChangeState::CommitIntent)
             .map_err(|e| io_error("save file commit intent", e))?;
         if !is_absent(&parent.handle, file_name) {
-            return Err(conflict());
+            return Err(text_version_conflict());
         }
         (hooks.commit_guard)()?;
         submission_attempted = true;
@@ -538,7 +547,7 @@ fn recreate(
             if cause.raw_os_error() == Some(libc::EEXIST) {
                 // The name appeared after the last check; nothing was moved.
                 submission_attempted = false;
-                return Err(conflict());
+                return Err(text_version_conflict());
             }
             tracing::warn!(error_kind = ?cause.kind(), "file restore returned without a known outcome");
             return Ok(unknown_outcome(&saved, file_name, 0, ""));
@@ -550,7 +559,11 @@ fn recreate(
         if !verified {
             return Ok(unknown_outcome(&saved, file_name, 0, ""));
         }
-        settled = Some(context.finish(vault, &saved, ChangeState::Succeeded));
+        let Some(finished) = context.finish(vault, &saved, ChangeState::Succeeded) else {
+            settled = Some(false);
+            return Ok(unknown_outcome(&saved, file_name, 0, ""));
+        };
+        settled = Some(finished);
         let updated = issue_updated(root, file_name, &staged, &content);
         (hooks.after_commit)();
         Ok(TextMutationReceipt {
@@ -558,7 +571,7 @@ fn recreate(
             original_size_bytes: 0,
             original_sha256: None,
             verified: true,
-            recovery: RecoveryContext::descriptor(&saved, false),
+            recovery: RecoveryContext::descriptor(&saved, !finished),
             updated_sha256: Some(digest(&content)),
             updated_size_bytes: Some(content.len() as u64),
             file: updated,
@@ -608,7 +621,9 @@ fn finish_unsettled(
 ) -> Result<TextMutationReceipt, AgentError> {
     let settled = match settled {
         Some(settled) => settled,
-        None if !submission_attempted => context.finish(vault, saved, ChangeState::Aborted),
+        None if !submission_attempted => context
+            .finish(vault, saved, ChangeState::Aborted)
+            .unwrap_or(false),
         None => {
             context.settle(vault, saved);
             false

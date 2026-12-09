@@ -21,6 +21,11 @@ pub struct MoveError {
     pub outcome: MoveOutcome,
     source: io::Error,
 }
+impl MoveError {
+    pub fn is_already_exists(&self) -> bool {
+        self.source.kind() == io::ErrorKind::AlreadyExists
+    }
+}
 impl std::fmt::Display for MoveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -69,6 +74,12 @@ pub fn move_no_replace(
                 encoded.len(),
             );
         }
+        const STATUS_ACCESS_DENIED: i32 = 0xC000_0022u32 as i32;
+        const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034u32 as i32;
+        const STATUS_OBJECT_NAME_COLLISION: i32 = 0xC000_0035u32 as i32;
+        const STATUS_OBJECT_PATH_NOT_FOUND: i32 = 0xC000_003Au32 as i32;
+        const STATUS_SHARING_VIOLATION: i32 = 0xC000_0043u32 as i32;
+
         attempted = true;
         let status = unsafe {
             NtSetInformationFile(
@@ -80,6 +91,22 @@ pub fn move_no_replace(
             )
         };
         if status.0 != 0 {
+            if status.0 == STATUS_OBJECT_NAME_COLLISION {
+                attempted = false;
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("transaction rename collision NTSTATUS {:#x}", status.0),
+                ));
+            }
+            if matches!(
+                status.0,
+                STATUS_ACCESS_DENIED
+                    | STATUS_OBJECT_NAME_NOT_FOUND
+                    | STATUS_OBJECT_PATH_NOT_FOUND
+                    | STATUS_SHARING_VIOLATION
+            ) {
+                attempted = false;
+            }
             return Err(io::Error::other(format!(
                 "transaction rename NTSTATUS {:#x}",
                 status.0

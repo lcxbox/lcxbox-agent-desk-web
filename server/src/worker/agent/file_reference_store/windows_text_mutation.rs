@@ -276,29 +276,36 @@ fn replace(
     drop(source);
     // A commit that moved files but was not verified stays CommitIntent and
     // recovers as an unknown outcome.
-    let settled = match (&result, attempted) {
+    let finished = match (&result, attempted) {
         (_, false) => context.finish(vault, &saved, ChangeState::Aborted),
         (Ok((true, _)), true) => context.finish(vault, &saved, ChangeState::Succeeded),
         _ => {
             context.settle(vault, &saved);
-            false
+            None
         }
     };
+    let settled = finished.unwrap_or(false);
     // Reference issuance or maintenance after native commit cannot be reported
     // as a definitely failed/no-effect operation.
-    let (verified, updated_file) = match result {
+    let (mut verified, mut updated_file) = match result {
         Ok(result) => result,
         Err(_) if attempted => (false, None),
         Err(error) => return Err(error),
     };
+    if verified && finished.is_none() {
+        verified = false;
+        updated_file = None;
+    }
     Ok(TextMutationReceipt {
         file_name: name,
         original_size_bytes: size,
         original_sha256: Some(original_sha256),
         verified,
         recovery: RecoveryContext::descriptor(&saved, !settled),
-        updated_sha256: content.as_deref().map(digest),
-        updated_size_bytes: content.as_ref().map(|value| value.len() as u64),
+        updated_sha256: verified.then(|| content.as_deref().map(digest)).flatten(),
+        updated_size_bytes: verified
+            .then(|| content.as_ref().map(|value| value.len() as u64))
+            .flatten(),
         file: updated_file,
         message: match (verified, planned.kind, content.is_some()) {
             (false, ..) => {
@@ -372,7 +379,7 @@ fn recreate(
             || file_identity(&parent.handle, FileKind::Directory).map_err(|_| conflict())?
                 != parent_id
         {
-            return Err(conflict());
+            return Err(text_version_conflict());
         }
         commit_guard()?;
         vault
@@ -380,6 +387,9 @@ fn recreate(
             .map_err(|e| io_error("save file commit intent", e))?;
         if let Err(cause) = move_no_replace(&staged, staged_id, &parent.handle, parent_id, name) {
             attempted = cause.outcome != MoveOutcome::NotStarted;
+            if !attempted && cause.is_already_exists() {
+                return Err(text_version_conflict());
+            }
             return Err(io_error(
                 "commit restored file",
                 std::io::Error::other(cause),
@@ -420,27 +430,32 @@ fn recreate(
             tracing::warn!("restore staging file could not be removed");
         }
     }
-    let settled = match (&result, attempted) {
+    let finished = match (&result, attempted) {
         (_, false) => context.finish(vault, &saved, ChangeState::Aborted),
         (Ok(_), true) => context.finish(vault, &saved, ChangeState::Succeeded),
         (Err(_), true) => {
             context.settle(vault, &saved);
-            false
+            None
         }
     };
-    let (verified, file) = match result {
+    let settled = finished.unwrap_or(false);
+    let (mut verified, mut file) = match result {
         Ok(file) => (true, Some(file)),
         Err(_) if attempted => (false, None),
         Err(error) => return Err(error),
     };
+    if verified && finished.is_none() {
+        verified = false;
+        file = None;
+    }
     Ok(TextMutationReceipt {
         file_name: name.into(),
         original_size_bytes: 0,
         original_sha256: None,
         verified,
         recovery: RecoveryContext::descriptor(&saved, !settled),
-        updated_sha256: Some(digest(&content)),
-        updated_size_bytes: Some(content.len() as u64),
+        updated_sha256: verified.then(|| digest(&content)),
+        updated_size_bytes: verified.then_some(content.len() as u64),
         file,
         message: if verified {
             RECREATED_MESSAGE

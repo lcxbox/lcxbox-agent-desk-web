@@ -184,7 +184,9 @@ fn open_child(directory: &File, name: &str, want_directory: bool) -> io::Result<
 /// are opened without following links, so a link planted in the path is
 /// rejected instead of being written through.
 pub fn create_directories(root: &File, path: &str) -> io::Result<File> {
+    use std::os::unix::fs::MetadataExt;
     crate::validate_rel_path(path, false)?;
+    let root_device = root.metadata()?.dev();
     let mut current = root.try_clone()?;
     for part in path.split('/') {
         let name = component(part)?;
@@ -195,6 +197,12 @@ pub fn create_directories(root: &File, path: &str) -> io::Result<File> {
             }
         }
         current = open(&current, part, true)?;
+        if current.metadata()?.dev() != root_device {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "directory crosses filesystem mount boundary",
+            ));
+        }
     }
     Ok(current)
 }

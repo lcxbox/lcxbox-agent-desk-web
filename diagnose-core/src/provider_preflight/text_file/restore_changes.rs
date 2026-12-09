@@ -79,7 +79,7 @@ impl RestoreChangesReview {
                     ExecFileChangeKind::Modified => "rewrite_previous",
                     ExecFileChangeKind::Deleted => "delete",
                 },
-                "overwrite":entry.overwrite.as_ref().map(|read| json!({"read_call_id":read.read_call_id, "approved_current_sha256": read.sha256})),
+                "overwrite":entry.overwrite.is_some(),
             })
         }).collect::<Vec<_>>()})
     }
@@ -191,6 +191,7 @@ fn overwrite_read(
     if source.provenance.source_tool_name != crate::tool_names::READ_TEXT_FILE {
         return Err(failed());
     }
+    crate::result_model_ids::require_model_source(session, source)?;
     let evidence = resolve_file_result_from_history(&session.conversation, read_call, now)?;
     if evidence.source_envelope_id() != Some(&source.envelope_id)
         || evidence.sha256() != version.sha256
@@ -264,7 +265,11 @@ pub(crate) fn freeze_restore_input(
             "Select a smaller nonempty group of protected files.",
         ));
     }
-    if !overwrite.is_subset(&selected) || (binding.outcome_unknown && overwrite != selected) {
+    let missing_overwrite = binding.outcome_unknown
+        && selected.iter().any(|i| {
+            binding.entries[*i].kind != ExecFileChangeKind::Deleted && !overwrite.contains(i)
+        });
+    if !overwrite.is_subset(&selected) || missing_overwrite {
         return Err(invalid(
             "Overwrite must be a subset of the selected files. An unknown original mutation requires a verified overwrite for every selected entry.",
         ));
@@ -515,7 +520,10 @@ pub(super) fn build(
                     ExecSnapshotRoot::Grant {
                         directory_request_id,
                         ..
-                    } => directory_request_id.as_str(),
+                    } => session
+                        .ui_references
+                        .directory_alias_for_request(directory_request_id)
+                        .unwrap_or("revoked_directory"),
                 };
                 format!("{root} / {:?}: revoked", entry.rel_path)
             })

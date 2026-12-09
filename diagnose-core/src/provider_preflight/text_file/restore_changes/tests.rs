@@ -174,7 +174,11 @@ fn frozen_multi_root_approval_partitions_only_revoked_roots() {
                 .err()
                 .unwrap();
         assert_eq!(rejected.kind, AgentErrorKind::PermissionDenied);
-        assert!(rejected.message.contains("directory") && rejected.message.contains("/tmp/work"));
+        assert!(
+            rejected.message.contains("d1")
+                && !rejected.message.contains("directory")
+                && rejected.message.contains("/tmp/work")
+        );
     }
 }
 
@@ -399,4 +403,373 @@ fn overwrite_evidence_reload_fits_small_stacks() {
             .join()
             .unwrap();
     }
+}
+
+#[test]
+fn overwrite_rejects_read_from_different_model_destination() {
+    let mut session = fixture();
+    let observed = ObjectRef {
+        token: "file-notes-new".into(),
+        snapshot_id: "new-read".into(),
+        object_kind: ObjectKind::File,
+        expires_at: "2099-01-01T00:00:00Z".into(),
+    };
+    let first_root = session.ui_references.files.changes["c1"].roots[0]
+        .root
+        .clone();
+    let conflict = crate::file_handles::tests::observed(
+        &mut session,
+        RESTORE_CHANGES_TOOL,
+        "first-restore",
+        json!({"change":"c1","files":["f1"]}),
+        json!({"change":"c1"}),
+        json!(ComputerActionCompleted {
+            work_id: "work".into(),
+            action_request_id: "first-restore".into(),
+            execution_generation: "gen".into(),
+            result: ComputerActionResultClass::Verified,
+            facts: vec![],
+            message: None,
+            output: Some(ComputerActionOutput::RestoreChanges(
+                desk_agent_protocol::exec::RestoreChangesOutput {
+                    results: vec![desk_agent_protocol::exec::RestoreChangeResult {
+                        root: first_root,
+                        authorization_source: RestoreAuthorizationSource::DirectoryGrant,
+                        rel_path: "notes.txt".into(),
+                        outcome: desk_agent_protocol::exec::CommandChangeRestoreOutcome::Conflict,
+                    }],
+                    file_changes: desk_agent_protocol::exec::ExecFileChanges {
+                        snapshot: desk_agent_protocol::exec::ExecSnapshotOutcome::Skipped(
+                            desk_agent_protocol::exec::ExecSnapshotSkipReason::StorageUnavailable,
+                        ),
+                        recovery_id: None,
+                        started_at_unix_ms: 1,
+                        finished_at_unix_ms: 2,
+                        roots: vec![],
+                        changes: vec![],
+                        truncated: false,
+                    },
+                },
+            )),
+        }),
+    );
+    assert!(conflict.data_envelope.is_some());
+    crate::file_handles::tests::read(&mut session, "new-read", "new", &observed);
+    // Restrict the read envelope to a different model destination than the owner requirement.
+    let other_destination = desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+        connection_id: "other-conn".into(),
+        connection_revision: 9,
+        model_id: "other-model".into(),
+        profile_revision: 1,
+    };
+    session
+        .conversation
+        .last_mut()
+        .unwrap()
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .allowed_destinations = vec![other_destination];
+    let err = freeze(
+        &session,
+        json!({"change":"c1","files":["f1"],"overwrite":["f1"]}),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, AgentErrorKind::InvalidInput);
+}
+
+#[test]
+fn unknown_delete_allows_recreate_without_overwrite_and_review_projection_hides_ids() {
+    let mut session = fixture();
+    {
+        let binding = session.ui_references.files.changes.get_mut("c1").unwrap();
+        binding.outcome_unknown = true;
+        binding.entries[0].kind = ExecFileChangeKind::Deleted;
+        binding.entries[0].after_sha256 = None;
+    }
+    // An unknown delete can safely attempt recreate without a verified overwrite read.
+    let delete_call = freeze(&session, json!({"change":"c1","files":["f1"]})).unwrap();
+    let delete_review = review_restore_input(Some(&delete_call.arguments_json)).unwrap();
+    assert_eq!(
+        delete_review.projection()["files"][0]["overwrite"],
+        json!(false)
+    );
+    // An unknown edit still requires overwrite.
+    assert!(freeze(&session, json!({"change":"c1","files":["f2"]})).is_err());
+
+    // Review projection must not expose raw read_call_id or approved_current_sha256.
+    let observed = ObjectRef {
+        token: "file-notes-new".into(),
+        snapshot_id: "new-read".into(),
+        object_kind: ObjectKind::File,
+        expires_at: "2099-01-01T00:00:00Z".into(),
+    };
+    let source = crate::chat::ChatMessage::tool_result("source-receipt", "snapshot", "{}");
+    let mut source = source;
+    source.data_envelope = Some(
+        session
+            .conversation
+            .last()
+            .unwrap()
+            .data_envelope
+            .clone()
+            .unwrap(),
+    );
+    session.conversation.push(source);
+    crate::file_handles::tests::read(&mut session, "new-read", "new", &observed);
+    let overwrite_call = freeze(
+        &session,
+        json!({"change":"c1","files":["f1"],"overwrite":["f1"]}),
+    )
+    .unwrap();
+    let projection = review_restore_input(Some(&overwrite_call.arguments_json))
+        .unwrap()
+        .projection();
+    assert_eq!(projection["files"][0]["overwrite"], json!(true));
+    assert!(!projection.to_string().contains("new-read"));
+    assert!(!projection.to_string().contains("approved_current_sha256"));
+}
+
+#[test]
+fn review_evidence_projection_strips_exec_and_restore_internal_fields() {
+    let session = fixture();
+    let exec_evidence = json!({
+        "Exec": {
+            "stdout": "ok",
+            "file_changes": {
+                "snapshot": "taken",
+                "recovery_id": "e".repeat(64),
+                "started_at_unix_ms": 1,
+                "finished_at_unix_ms": 2,
+                "roots": [{
+                    "root": {
+                        "kind": "grant",
+                        "directory_request_id": "directory",
+                        "directory": {
+                            "token": "secret-token",
+                            "snapshot_id": "snap",
+                            "object_kind": "directory",
+                            "expires_at": "2099-01-01T00:00:00Z"
+                        }
+                    },
+                    "directory": {
+                        "token": "secret-token",
+                        "snapshot_id": "snap",
+                        "object_kind": "directory",
+                        "expires_at": "2099-01-01T00:00:00Z"
+                    }
+                }],
+                "changes": [{
+                    "root": 0,
+                    "path": "notes.txt",
+                    "kind": "modified",
+                    "before_sha256": "a".repeat(64),
+                    "after_sha256": "b".repeat(64),
+                    "size_bytes": 3,
+                    "protected": true
+                }],
+                "truncated": false
+            }
+        }
+    });
+    let restore_evidence = json!({
+        "work_id": "work-1",
+        "action_request_id": "req-1",
+        "execution_generation": "gen-1",
+        "result": "verified",
+        "facts": [],
+        "output": {
+            "kind": "restore_changes",
+            "value": {
+                "results": [{
+                    "root": {
+                        "kind": "grant",
+                        "directory_request_id": "directory",
+                        "directory": {
+                            "token": "secret-token",
+                            "snapshot_id": "snap",
+                            "object_kind": "directory",
+                            "expires_at": "2099-01-01T00:00:00Z"
+                        }
+                    },
+                    "authorization_source": "directory_grant",
+                    "rel_path": "notes.txt",
+                    "outcome": "restored"
+                }],
+                "file_changes": {
+                    "snapshot": "taken",
+                    "recovery_id": "f".repeat(64),
+                    "started_at_unix_ms": 1,
+                    "finished_at_unix_ms": 2,
+                    "roots": [],
+                    "changes": [{
+                        "root": 0,
+                        "path": "notes.txt",
+                        "kind": "modified",
+                        "before_sha256": "b".repeat(64),
+                        "after_sha256": "a".repeat(64),
+                        "size_bytes": 3,
+                        "protected": true
+                    }],
+                    "truncated": false
+                }
+            }
+        }
+    });
+    let review_json = json!({
+        "tool_name": "restore_changes",
+        "context": {
+            "evidence": [
+                {"event_id": "ev-exec", "trust": "untrusted_content", "text": exec_evidence.to_string()},
+                {"event_id": "ev-restore", "trust": "untrusted_content", "text": restore_evidence.to_string()}
+            ]
+        }
+    });
+    let mut message = crate::chat::ChatMessage::text(
+        "review",
+        crate::chat::ChatRole::User,
+        format!("<candidate_json>\n{review_json}\n</candidate_json>"),
+    );
+    crate::ui_model_ids::project_model_message(
+        &mut message,
+        Some(&session.ui_references),
+        &[],
+        crate::model_profile::ModelUseCase::Approval,
+    );
+    for forbidden in [
+        "recovery_id",
+        "directory_request_id",
+        "before_sha256",
+        "after_sha256",
+        "secret-token",
+        "work_id",
+        "action_request_id",
+        "execution_generation",
+    ] {
+        assert!(
+            !message.text.contains(forbidden),
+            "review evidence leaked {forbidden}: {}",
+            message.text
+        );
+    }
+}
+
+#[test]
+fn validate_text_create_completion_enforces_digest_size_index_and_not_started() {
+    use desk_agent_protocol::computer_use::{
+        ComputerActionStepFact, CreatedFileArtifactOutput, FileRecoveryDescriptor, TextCreateOutput,
+    };
+    use sha2::{Digest, Sha256};
+
+    let content = "hello";
+    let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
+    let artifact = CreatedFileArtifactOutput {
+        file: ObjectRef {
+            token: "created-file".into(),
+            snapshot_id: "snap".into(),
+            object_kind: ObjectKind::File,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        },
+        file_name: "notes.txt".into(),
+        media_type: crate::provider_preflight::TEXT_ARTIFACT_MEDIA_TYPE.into(),
+        size_bytes: content.len() as u64,
+        digest_sha256: digest.clone(),
+        content: desk_agent_protocol::data_lineage::ContentRef::Artifact {
+            artifact_id: "created-file".into(),
+            sha256: digest,
+            size_bytes: content.len() as u64,
+            media_type: crate::provider_preflight::TEXT_ARTIFACT_MEDIA_TYPE.into(),
+        },
+    };
+    let mut ok = ComputerActionCompleted {
+        work_id: "w".into(),
+        action_request_id: "c".into(),
+        execution_generation: "g".into(),
+        result: ComputerActionResultClass::Verified,
+        facts: vec![ComputerActionStepFact {
+            index: 0,
+            changed: true,
+            verified: true,
+            summary: "created".into(),
+        }],
+        message: None,
+        output: Some(ComputerActionOutput::TextCreate(TextCreateOutput {
+            recovery: FileRecoveryDescriptor {
+                recovery_id: "c".repeat(64),
+                created_at_unix_ms: 1,
+                expires_at_unix_ms: 2,
+                cleanup_pending: false,
+            },
+            artifact: Some(artifact),
+        })),
+    };
+    assert!(
+        crate::provider_preflight::validate_text_create_completion("notes.txt", content, &ok, 10)
+            .is_ok()
+    );
+    assert!(
+        crate::provider_preflight::validate_text_create_completion("notes.txt", "other", &ok, 10)
+            .is_err()
+    );
+    ok.facts[0].index = 1;
+    assert!(
+        crate::provider_preflight::validate_text_create_completion("notes.txt", content, &ok, 10)
+            .is_err()
+    );
+    let bad_not_started = ComputerActionCompleted {
+        result: ComputerActionResultClass::DefinitelyNotStarted,
+        facts: vec![ComputerActionStepFact {
+            index: 0,
+            changed: true,
+            verified: false,
+            summary: "created".into(),
+        }],
+        output: None,
+        ..ok
+    };
+    assert!(
+        crate::provider_preflight::validate_text_create_completion(
+            "notes.txt",
+            content,
+            &bad_not_started,
+            10,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn unknown_file_outcome_clears_single_file_call_so_replay_preserves_later_read() {
+    let mut session = fixture();
+    let file_ref = ObjectRef {
+        token: "file-notes.txt".into(),
+        snapshot_id: "read-1".into(),
+        object_kind: ObjectKind::File,
+        expires_at: "2099-01-01T00:00:00Z".into(),
+    };
+    crate::file_handles::tests::read(&mut session, "read-1", "v1", &file_ref);
+    let update = ToolCall {
+        id: "upd-1".into(),
+        name: UPDATE_TEXT_TOOL.into(),
+        arguments_json: json!({"file":"f1"}).to_string(),
+    };
+    crate::file_handles::remember_call(&mut session, &update, &update);
+    session.ui_references.unknown_file_outcome("upd-1");
+    assert!(
+        crate::file_handles::file(&session, "f1", "device", NOW)
+            .unwrap()
+            .version
+            .is_none()
+    );
+    crate::file_handles::tests::read(&mut session, "read-2", "v2", &file_ref);
+    // Replaying unknown_file_outcome for the earlier call must not wipe the later read.
+    session.ui_references.unknown_file_outcome("upd-1");
+    assert_eq!(
+        crate::file_handles::file(&session, "f1", "device", NOW)
+            .unwrap()
+            .version
+            .as_ref()
+            .map(|v| v.message_id.as_str()),
+        Some("receipt-read-2")
+    );
 }

@@ -472,12 +472,14 @@ fn validate_output(
 ) -> Result<(), AgentError> {
     if let ComputerActionKind::File(
         desk_agent_protocol::computer_use::FilePatchAction::CreateTextArtifact {
-            file_name, ..
+            file_name,
+            content_utf8,
         },
     ) = action
     {
         return desk_diagnose_core::provider_preflight::validate_text_create_completion(
             file_name,
+            content_utf8,
             completed,
             jiff::Timestamp::now().as_millisecond(),
         )

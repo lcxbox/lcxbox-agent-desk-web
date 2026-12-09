@@ -413,13 +413,34 @@ pub(crate) fn expand_handles(
                 json!(binding.directory_request_id),
             );
         } else {
+            let freshness = |id: &str| {
+                let Some((position, message)) = session
+                    .conversation
+                    .iter()
+                    .enumerate()
+                    .find(|(_, message)| message.message_id == id)
+                else {
+                    return (false, 0usize);
+                };
+                let fresh = message
+                    .trusted_tool_result()
+                    .data_envelope
+                    .as_ref()
+                    .is_some_and(|envelope| {
+                        envelope.validate().is_ok()
+                            && !crate::model_egress::envelope_expires_by(envelope, now)
+                    });
+                (fresh, position + 1)
+            };
             let current = binding.version.as_ref().map(|v| v.message_id.as_str());
-            let (id, listed) = binding
-                .listing
-                .as_deref()
-                .map(|id| (id, true))
-                .or(current.map(|id| (id, false)))
-                .ok_or_else(|| invalid("List the approved directory to refresh this file."))?;
+            let (id, listed) = [
+                binding.listing.as_deref().map(|id| (id, true)),
+                current.map(|id| (id, false)),
+            ]
+            .into_iter()
+            .flatten()
+            .max_by_key(|(id, _)| freshness(id))
+            .ok_or_else(|| invalid("List the approved directory to refresh this file."))?;
             fields.insert("file_result_call_id".into(), json!(id));
             if listed {
                 fields.insert("entry_name".into(), json!(binding.name));

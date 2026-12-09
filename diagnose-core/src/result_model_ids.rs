@@ -963,6 +963,7 @@ pub(crate) fn project_result_message(
     // These are typed artifact metadata paths, never user-authored content JSON.
     for path in [
         "/output/value/content",
+        "/output/value/artifact/content",
         "/output/value/updated_file/content",
     ] {
         if (created.is_some()

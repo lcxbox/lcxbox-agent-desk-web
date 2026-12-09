@@ -1026,12 +1026,14 @@ pub(super) fn directory_file_target_on_device(
             if entry.object_ref.as_ref() != Some(target) {
                 continue;
             }
+            let Some(name) = entry.exact_name.as_deref() else {
+                continue;
+            };
             let read = ToolCall {
                 id: "source-resolution".into(),
                 name: crate::tool_names::READ_TEXT_FILE.into(),
-                arguments_json:
-                    serde_json::json!({"file_result_call_id":id,"entry_name":entry.display_name})
-                        .to_string(),
+                arguments_json: serde_json::json!({"file_result_call_id":id,"entry_name":name})
+                    .to_string(),
             };
             if let Ok(file) = batch_source_file_on_device(session, device_id, &read, now)
                 && &file == target

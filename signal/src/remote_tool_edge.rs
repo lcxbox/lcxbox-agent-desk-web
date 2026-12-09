@@ -3935,12 +3935,12 @@ impl SignalAiAgentTools {
                 false,
             ));
         }
-        let registration = desk_diagnose_core::future::boxed(|| self.prepare_file_recovery_registration(&plan)).await?;
         if call.name == RESTORE_CHANGES_TOOL {
             let current = desk_diagnose_core::future::boxed(|| self.restore_changes_preflight(call, jiff::Timestamp::now().as_millisecond() as u64)).await?;
             plan.actions[0].target = current.target().clone();
             plan.actions[0].action = ComputerActionKind::File(current.action().clone());
         }
+        let registration = desk_diagnose_core::future::boxed(|| self.prepare_file_recovery_registration(&plan)).await?;
 
         plan.validate().map_err(|validation_error| {
             error(
@@ -4008,6 +4008,23 @@ impl SignalAiAgentTools {
         desk_diagnose_core::future::boxed(|| async { store.bind_computer_transport(&self.target_connection_id, &plan, &session, call, self.model_egress_policy.as_ref())
             .await }).await.map_err(|_| error(AgentErrorKind::Internal,
                 "failed to freeze original Computer Action transport", false, false))?;
+        if self.selected_device_fence.is_some() {
+            store
+                .validate_claimed_dispatch_for_target(
+                    &dispatch_id,
+                    prepare(),
+                    self.selected_device_fence.as_ref(),
+                )
+                .await
+                .map_err(|_| {
+                    error(
+                        AgentErrorKind::PermissionDenied,
+                        "Device action authority changed before dispatch",
+                        false,
+                        true,
+                    )
+                })?;
+        }
         Ok::<_, AgentError>((target, generation, text, plan))
     }
     .await;
@@ -4052,23 +4069,6 @@ impl SignalAiAgentTools {
                 })
                 .await?;
                 return Err(dispatch_error);
-            }
-            if self.selected_device_fence.is_some() {
-                store
-                    .validate_claimed_dispatch_for_target(
-                        &dispatch_id,
-                        prepare(),
-                        self.selected_device_fence.as_ref(),
-                    )
-                    .await
-                    .map_err(|_| {
-                        error(
-                            AgentErrorKind::PermissionDenied,
-                            "Device action authority changed before dispatch",
-                            false,
-                            true,
-                        )
-                    })?;
             }
             let sent = desk_diagnose_core::future::boxed(|| async { target.session.write().await })
                 .await
@@ -4900,6 +4900,35 @@ impl SignalAiAgentTools {
                     false
                 ))
         );
+        if self.selected_device_fence.is_some()
+            && store
+                .validate_claimed_dispatch_for_target(
+                    &dispatch_id,
+                    prepare(),
+                    self.selected_device_fence.as_ref(),
+                )
+                .await
+                .is_err()
+        {
+            let dispatch_error = error(
+                AgentErrorKind::PermissionDenied,
+                "Device action authority changed before dispatch",
+                false,
+                true,
+            );
+            desk_diagnose_core::future::boxed(|| async {
+                record_computer_action_pre_send_failure(
+                    &store,
+                    &dispatch_id,
+                    &server_call_id,
+                    now_unix_ms,
+                    &dispatch_error,
+                )
+                .await
+            })
+            .await?;
+            return Err(dispatch_error);
+        }
         let (completion_tx, completion_rx) = oneshot::channel();
         if !global_computer_action_pending().register(
             generation.clone(),
@@ -4924,9 +4953,6 @@ impl SignalAiAgentTools {
             })
             .await?;
             return Err(dispatch_error);
-        }
-        if self.selected_device_fence.is_some() {
-            store.validate_claimed_dispatch_for_target(&dispatch_id, prepare(), self.selected_device_fence.as_ref()).await.map_err(|_| error(AgentErrorKind::PermissionDenied, "Device action authority changed before dispatch", false, true))?;
         }
         let sent = desk_diagnose_core::future::boxed(|| async { target.session.write().await })
             .await

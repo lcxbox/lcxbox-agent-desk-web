@@ -16,12 +16,25 @@ pub const DOCX_ARTIFACT_MEDIA_TYPE: &str =
 /// Validate a text publication and its backup as one device receipt.
 pub fn validate_text_create_completion(
     file_name: &str,
+    content_utf8: &str,
     completed: &desk_agent_protocol::computer_use::ComputerActionCompleted,
     now_unix_ms: i64,
 ) -> Result<(), AgentError> {
     use desk_agent_protocol::computer_use::{ComputerActionOutput, ComputerActionResultClass};
+    use sha2::{Digest, Sha256};
     let verified = completed.result == ComputerActionResultClass::Verified;
     let Some(output) = &completed.output else {
+        if completed.result == ComputerActionResultClass::DefinitelyNotStarted {
+            return if completed
+                .facts
+                .iter()
+                .all(|fact| !fact.changed && !fact.verified)
+            {
+                Ok(())
+            } else {
+                Err(unavailable())
+            };
+        }
         return if !verified && completed.facts.iter().all(|fact| !fact.verified) {
             Ok(())
         } else {
@@ -44,11 +57,15 @@ pub fn validate_text_create_completion(
         };
     };
     if verified
-        && matches!(completed.facts.as_slice(), [fact] if fact.changed && fact.verified)
+        && matches!(
+            completed.facts.as_slice(),
+            [fact] if fact.index == 0 && fact.changed && fact.verified
+        )
         && file.validate().is_ok()
         && file.file_name == file_name
         && file.media_type == TEXT_ARTIFACT_MEDIA_TYPE
-        && file.size_bytes <= 128 * 1024 * 1024
+        && file.size_bytes == content_utf8.len() as u64
+        && file.digest_sha256 == format!("{:x}", Sha256::digest(content_utf8.as_bytes()))
         && desk_utils::datetime::parse_rfc3339(&file.file.expires_at)
             .is_ok_and(|expiry| desk_utils::datetime::unix_millis(expiry) > now_unix_ms)
     {

@@ -284,11 +284,18 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
     let projected: Value = serde_json::from_str(&model.text).unwrap();
     assert!(
         projected
-            .pointer("/output/value/content/artifact_id")
+            .pointer("/output/value/artifact/content/artifact_id")
             .is_none()
     );
-    assert!(projected.pointer("/output/value/content/sha256").is_none());
-    assert_eq!(projected["output"]["value"]["content"]["size_bytes"], 3);
+    assert!(
+        projected
+            .pointer("/output/value/artifact/content/sha256")
+            .is_none()
+    );
+    assert_eq!(
+        projected["output"]["value"]["artifact"]["content"]["size_bytes"],
+        3
+    );
     assert_eq!(history.last().unwrap(), &raw);
     let mut session = crate::file_model_input::tests::metadata_session(&["notes.txt"], false);
     history[2].message_id = "created-receipt".into();

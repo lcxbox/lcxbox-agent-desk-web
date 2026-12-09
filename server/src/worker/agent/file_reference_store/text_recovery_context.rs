@@ -274,18 +274,20 @@ impl RecoveryContext {
     }
 
     /// Record a final outcome and remove the transaction, then settle.
-    /// Returns whether no transaction remains.
+    /// Returns `Some(true)` when persisted and cleaned, `Some(false)` when
+    /// persisted with cleanup pending, or `None` when persisting the ledger
+    /// failed (leaving `CommitIntent` on disk).
     pub(super) fn finish(
         &self,
         vault: &mut LockedVault,
         record: &Record,
         outcome: ChangeState,
-    ) -> bool {
+    ) -> Option<bool> {
         let settled = match vault.finish(&self.scope, &record.id, outcome) {
-            Ok(settled) => settled,
+            Ok(settled) => Some(settled),
             Err(e) => {
                 tracing::warn!(error_kind = ?e.kind(), "file change outcome needs journal recovery");
-                false
+                None
             }
         };
         self.settle(vault, record);

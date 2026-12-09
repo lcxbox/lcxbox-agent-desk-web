@@ -4,12 +4,14 @@ use super::*;
 fn classification_uses_whole_path_components_and_preserves_literal_keys() {
     for (root, category) in [
         ("/Users/u/Desktop", "desktop"),
+        ("/users/u/desktop", "desktop"),
         ("/Users/u/Documents", "documents"),
-        ("/Users/U/Documents", "documents"),
+        ("/Users/U/DOCUMENTS", "documents"),
         ("/Users/u/Downloads", "downloads"),
         ("/Users/u/Library/Mobile Documents", "icloud_drive"),
         ("/Users/u/Library/CloudStorage/Example", "cloud_storage"),
         ("/Volumes/share", "volume"),
+        ("/volumes/Share", "volume"),
     ] {
         for path in [PathBuf::from(root), Path::new(root).join("a/b")] {
             assert_eq!(protected_root(&path), Some((PathBuf::from(root), category)));
@@ -232,6 +234,14 @@ async fn device_directory_request_waits_for_active_root_and_validates_before_adm
     registration.access.start(Duration::ZERO).unwrap();
     assert_eq!(
         resolve_directory_request(root.join("folder").to_str().unwrap().into())
+            .await
+            .unwrap_err(),
+        pending()
+    );
+    // Different ASCII case spellings of the same root coalesce on case-insensitive APFS.
+    let lowered = root.join("folder").to_str().unwrap().to_ascii_lowercase();
+    assert_eq!(
+        resolve_directory_request(lowered.as_str().into())
             .await
             .unwrap_err(),
         pending()

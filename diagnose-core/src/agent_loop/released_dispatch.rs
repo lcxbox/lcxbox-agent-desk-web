@@ -254,6 +254,7 @@ fn record_failure<F: FnMut() -> String>(
         return Ok(());
     }
     if matches!(tool.effect, ToolEffect::Mutating) {
+        session.ui_references.unknown_file_outcome(&call.id);
         append_internal_tool_result(
             session,
             context.parent_envelope,

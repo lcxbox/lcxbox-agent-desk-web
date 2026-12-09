@@ -126,16 +126,29 @@ impl Drop for Registration {
     }
 }
 
+fn root_key(root: &Path) -> PathBuf {
+    root.components()
+        .map(|component| match component {
+            std::path::Component::Normal(part) => part
+                .to_str()
+                .map(|text| std::ffi::OsString::from(text.to_ascii_lowercase()))
+                .unwrap_or_else(|| part.to_os_string()),
+            other => other.as_os_str().to_os_string(),
+        })
+        .collect()
+}
+
 impl Registry {
     async fn reserve(
         self: &Arc<Self>,
         root: &Path,
         budget: Instant,
     ) -> Result<Registration, AgentError> {
+        let key = root_key(root);
         loop {
             let (mut changed, wake) = {
                 let mut roots = self.roots.lock().unwrap();
-                if let Some(current) = roots.get(root) {
+                if let Some(current) = roots.get(&key) {
                     let changed = current.changed.subscribe();
                     let phase = current.phase.lock().unwrap();
                     let now = Instant::now();
@@ -154,10 +167,10 @@ impl Registry {
                         phase: Mutex::new(Phase::Registered(budget)),
                         changed: watch::channel(()).0,
                     });
-                    roots.insert(root.into(), Arc::clone(&access));
+                    roots.insert(key.clone(), Arc::clone(&access));
                     return Ok(Registration {
                         registry: Arc::clone(self),
-                        root: root.into(),
+                        root: key,
                         access,
                     });
                 }

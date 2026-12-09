@@ -775,6 +775,7 @@ impl UiReferenceState {
             }
         }
         // A replayed unknown receipt must not invalidate later successful reads.
+        call.file = None;
         call.restore_files.clear();
     }
     pub(crate) fn file_devices(&self, input: &Value, devices: &mut Vec<BTreeSet<String>>) {

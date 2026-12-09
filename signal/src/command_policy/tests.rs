@@ -207,7 +207,11 @@ async fn fixture() -> Fixture {
         )
         .await,
     );
-    mark_ready(&connection_id, "desktop", &[]);
+    mark_ready(
+        &connection_id,
+        "desktop",
+        &[desk_agent_protocol::Capability::ShellExecConfirmed],
+    );
     Fixture {
         db,
         connections,
@@ -359,7 +363,7 @@ async fn current_policy_resolves_the_sandbox_from_the_cached_readiness() {
     mark_ready_with(
         &fixture.connection_id,
         "desktop",
-        &[],
+        &[desk_agent_protocol::Capability::ShellExecConfirmed],
         kernel,
         STANDARD_USER,
     );
@@ -382,7 +386,7 @@ async fn current_policy_resolves_the_sandbox_from_the_cached_readiness() {
     mark_ready_with(
         &fixture.connection_id,
         "desktop",
-        &[],
+        &[desk_agent_protocol::Capability::ShellExecConfirmed],
         ExecSandboxSupport::Supported,
         ExecIdentity {
             root: true,
@@ -399,6 +403,9 @@ async fn current_policy_resolves_the_sandbox_from_the_cached_readiness() {
         "{}",
         error.message
     );
+    // Dropping ShellExecConfirmed from readiness disables commands under current policy.
+    mark_ready(&fixture.connection_id, "desktop", &[]);
+    assert!(!fixture.policy(&approved_with).await.commands_enabled);
 }
 
 #[actix_web::test]
@@ -445,7 +452,10 @@ async fn an_approved_command_needs_new_approval_after_a_sandbox_identity_or_work
     mark_ready(
         &fixture.connection_id,
         "desktop",
-        &[desk_agent_protocol::Capability::ShellExecConfirmed],
+        &[
+            desk_agent_protocol::Capability::ShellExecConfirmed,
+            desk_agent_protocol::Capability::SystemInfo,
+        ],
     );
     assert!(
         revalidate(&fixture.policy(&approved_with).await)
@@ -474,7 +484,13 @@ async fn an_approved_command_needs_new_approval_after_a_sandbox_identity_or_work
         ),
     ];
     for (incarnation, support, identity) in changes {
-        mark_ready_with(&fixture.connection_id, incarnation, &[], support, identity);
+        mark_ready_with(
+            &fixture.connection_id,
+            incarnation,
+            &[desk_agent_protocol::Capability::ShellExecConfirmed],
+            support,
+            identity,
+        );
         for result in revalidate(&fixture.policy(&approved_with).await) {
             assert_eq!(
                 result.unwrap_err(),

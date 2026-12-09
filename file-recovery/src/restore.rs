@@ -90,8 +90,11 @@ impl LockedVault {
             (record.kind, record.change),
             (RecordKind::CommandSnapshot, ChangeState::Completed)
                 | (
-                    RecordKind::CommandRestore
-                        | RecordKind::TextCreate
+                    RecordKind::CommandRestore,
+                    ChangeState::Succeeded | ChangeState::OutcomeUnknown
+                )
+                | (
+                    RecordKind::TextCreate
                         | RecordKind::TextEdit
                         | RecordKind::TextDelete
                         | RecordKind::TextRestore,
@@ -147,10 +150,11 @@ impl LockedVault {
                 kind,
                 expected_sha256: entry.after.map(|object| object.sha256),
                 restored_sha256: entry.before.map(|object| object.sha256),
-                requires_overwrite: matches!(
-                    record.change,
-                    ChangeState::OutcomeUnknown | ChangeState::CommitIntent
-                ),
+                requires_overwrite: record.kind.is_text()
+                    && matches!(
+                        record.change,
+                        ChangeState::OutcomeUnknown | ChangeState::CommitIntent
+                    ),
             });
         }
         Ok(targets)
@@ -272,6 +276,7 @@ impl LockedVault {
         if entries.len() != applied.len() {
             return Err(invalid("restore results do not match the record"));
         }
+        let has_unknown = applied.contains(&RestoreSettlement::Unknown);
         let confirmed = applied.contains(&RestoreSettlement::Restored);
         let kept: Vec<Entry> = entries
             .into_iter()
@@ -286,12 +291,17 @@ impl LockedVault {
             })
             .collect();
         if kept.is_empty() {
+            let previous = self.ledger.records[id].clone();
             let record = self.ledger.records.get_mut(id).unwrap();
             record.expires_at_ms = now_ms.min(record.expires_at_ms);
-            self.finish(scope, id, ChangeState::Aborted)?;
+            if let Err(err) = self.finish(scope, id, ChangeState::Aborted) {
+                self.ledger.records.insert(id.into(), previous);
+                return Err(err);
+            }
             return Ok(self.ledger.records[id].clone());
         }
-        if kept.len() != applied.len() || applied.contains(&RestoreSettlement::Unknown) {
+        let previous = self.ledger.records[id].clone();
+        if kept.len() != applied.len() || has_unknown {
             let (table, frame) = Self::table_storage(&EntryTable {
                 entries: kept,
                 ..EntryTable::default()
@@ -306,16 +316,19 @@ impl LockedVault {
         }
         let record = self.ledger.records.get_mut(id).unwrap();
         record.snapshot.as_mut().unwrap().finished_at_ms = Some(now_ms);
-        Self::rebill(record)?;
-        self.finish(
-            scope,
-            id,
-            if confirmed {
-                ChangeState::Succeeded
-            } else {
-                ChangeState::OutcomeUnknown
-            },
-        )?;
+        if let Err(err) = Self::rebill(record) {
+            self.ledger.records.insert(id.into(), previous);
+            return Err(err);
+        }
+        let outcome = if has_unknown || !confirmed {
+            ChangeState::OutcomeUnknown
+        } else {
+            ChangeState::Succeeded
+        };
+        if let Err(err) = self.finish(scope, id, outcome) {
+            self.ledger.records.insert(id.into(), previous);
+            return Err(err);
+        }
         Ok(self.ledger.records[id].clone())
     }
 }

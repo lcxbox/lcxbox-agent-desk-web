@@ -10,29 +10,34 @@ pub(crate) fn protected_root(path: &Path) -> Option<(PathBuf, &'static str)> {
         Component::Normal(part) => part.to_str(),
         _ => None,
     };
-    let (depth, category) = match name()? {
-        "Volumes" => {
-            name()?;
-            (2, "volume")
-        }
-        "Users" => {
-            name()?;
-            match name()? {
-                "Desktop" => (3, "desktop"),
-                "Documents" => (3, "documents"),
-                "Downloads" => (3, "downloads"),
-                "Library" => match name()? {
-                    "Mobile Documents" => (4, "icloud_drive"),
-                    "CloudStorage" => {
-                        name()?;
-                        (5, "cloud_storage")
-                    }
-                    _ => return None,
-                },
-                _ => return None,
+    let first = name()?;
+    let (depth, category) = if first.eq_ignore_ascii_case("Volumes") {
+        name()?;
+        (2, "volume")
+    } else if first.eq_ignore_ascii_case("Users") {
+        name()?;
+        let folder = name()?;
+        if folder.eq_ignore_ascii_case("Desktop") {
+            (3, "desktop")
+        } else if folder.eq_ignore_ascii_case("Documents") {
+            (3, "documents")
+        } else if folder.eq_ignore_ascii_case("Downloads") {
+            (3, "downloads")
+        } else if folder.eq_ignore_ascii_case("Library") {
+            let sub = name()?;
+            if sub.eq_ignore_ascii_case("Mobile Documents") {
+                (4, "icloud_drive")
+            } else if sub.eq_ignore_ascii_case("CloudStorage") {
+                name()?;
+                (5, "cloud_storage")
+            } else {
+                return None;
             }
+        } else {
+            return None;
         }
-        _ => return None,
+    } else {
+        return None;
     };
     Some((path.components().take(depth + 1).collect(), category))
 }
