@@ -299,7 +299,9 @@ pub fn prepare_delivery(
                 actor_id: identity.actor_id.into(),
                 device_id: identity.device_id.into(),
                 message_id: identity.message_id.into(),
-                tool_call_id: identity.tool_call_id.into(),
+                source: super::AttachmentSource::ToolResult {
+                    tool_call_id: identity.tool_call_id.into(),
+                },
                 part: part.name.clone(),
                 kind,
                 media_type,

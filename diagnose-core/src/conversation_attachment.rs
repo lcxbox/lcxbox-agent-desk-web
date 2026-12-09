@@ -11,6 +11,7 @@ pub mod read;
 pub mod source;
 #[cfg(test)]
 mod tests;
+pub mod upload;
 
 pub const READ_ATTACHMENT_TOOL: &str = "read_conversation_attachment";
 /// Larger text results are externalized and read by page; a typical small
@@ -21,6 +22,7 @@ pub const INLINE_TEXT_BYTES: usize = 16 * 1024;
 pub const INLINE_JSON_BYTES: usize = 16 * 1024;
 pub const MAX_JSON_BYTES: usize = 32 * 1024;
 pub const MAX_TEXT_BYTES: usize = 400_000;
+pub const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_PAGE_BYTES: usize = 32 * 1024;
 pub const MAX_SESSION_BYTES: u64 = 100 * 1024 * 1024;
 
@@ -30,6 +32,36 @@ pub enum ContentKind {
     Json,
     Text,
     Image,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "origin", rename_all = "snake_case")]
+pub enum AttachmentSource {
+    ToolResult { tool_call_id: String },
+    OwnerUpload { file_name: String },
+}
+
+impl AttachmentSource {
+    pub fn tool_call_id(&self) -> Option<&str> {
+        match self {
+            Self::ToolResult { tool_call_id } => Some(tool_call_id.as_str()),
+            Self::OwnerUpload { .. } => None,
+        }
+    }
+
+    pub fn file_name(&self) -> Option<&str> {
+        match self {
+            Self::ToolResult { .. } => None,
+            Self::OwnerUpload { file_name } => Some(file_name.as_str()),
+        }
+    }
+
+    pub fn origin_str(&self) -> &'static str {
+        match self {
+            Self::ToolResult { .. } => "tool_result",
+            Self::OwnerUpload { .. } => "owner_upload",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,7 +79,7 @@ pub struct AttachmentMetadata {
     pub actor_id: String,
     pub device_id: String,
     pub message_id: String,
-    pub tool_call_id: String,
+    pub source: AttachmentSource,
     pub part: String,
     pub kind: ContentKind,
     pub media_type: String,
@@ -73,7 +105,6 @@ impl AttachmentMetadata {
             &self.conversation_id,
             &self.actor_id,
             &self.message_id,
-            &self.tool_call_id,
         ]
         .iter()
         .any(|value| value.is_empty() || value.len() > 256)
@@ -87,6 +118,24 @@ impl AttachmentMetadata {
         {
             return Err(invalid("Attachment metadata exceeds its identity bounds"));
         }
+        match &self.source {
+            AttachmentSource::ToolResult { tool_call_id } => {
+                if tool_call_id.is_empty() || tool_call_id.len() > 256 {
+                    return Err(invalid("Attachment metadata exceeds its identity bounds"));
+                }
+            }
+            AttachmentSource::OwnerUpload { file_name } => {
+                if file_name.is_empty()
+                    || file_name.len() > upload::MAX_FILENAME_BYTES
+                    || self.kind != ContentKind::Text
+                    || self.image_source.is_some()
+                    || self.source_truncated
+                    || self.storage_truncated
+                {
+                    return Err(invalid("Uploaded attachment metadata is invalid"));
+                }
+            }
+        }
         match self.availability {
             Availability::Available => {}
             Availability::Deleted { .. } => return Err(invalid("Attachment was deleted")),
@@ -99,10 +148,11 @@ impl AttachmentMetadata {
         if self.size_bytes != content.len() as u64 {
             return Err(invalid("Attachment integrity check failed"));
         }
-        let limit = match self.kind {
-            ContentKind::Json => MAX_JSON_BYTES,
-            ContentKind::Text => MAX_TEXT_BYTES,
-            ContentKind::Image => crate::image_input::MAX_IMAGE_DECODED_BYTES,
+        let limit = match (&self.source, self.kind) {
+            (_, ContentKind::Json) => MAX_JSON_BYTES,
+            (AttachmentSource::OwnerUpload { .. }, ContentKind::Text) => MAX_UPLOAD_BYTES,
+            (AttachmentSource::ToolResult { .. }, ContentKind::Text) => MAX_TEXT_BYTES,
+            (_, ContentKind::Image) => crate::image_input::MAX_IMAGE_DECODED_BYTES,
         };
         if content.len() > limit
             || self.original_bytes < self.size_bytes
@@ -144,7 +194,7 @@ impl AttachmentMetadata {
                 || source.frame.evidence_id != self.attachment_id
                 || source.frame.conversation_id != self.conversation_id
                 || !source.matches_device_scope(&self.device_id)
-                || source.frame.tool_call_id != self.tool_call_id
+                || self.source.tool_call_id() != Some(source.frame.tool_call_id.as_str())
                 || source.frame.media_type.as_deref() != Some(self.media_type.as_str())
                 || source.message.message_id != self.message_id
                 || source.message.image_data_url.is_some()

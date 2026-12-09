@@ -495,6 +495,7 @@ async fn context_assembly_keeps_current_facts_after_personalization_and_before_t
         &session,
         None,
         &session.ui_references,
+        &Default::default(),
         0,
         policy.history_context_bytes(),
     )
@@ -611,6 +612,7 @@ fn anchors_select_mandatory_then_newest_within_half_budget_for_main_and_subagent
         &session,
         None,
         &session.ui_references,
+        &Default::default(),
         0,
         2000,
     )

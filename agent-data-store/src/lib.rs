@@ -37,6 +37,7 @@ pub mod source_lifecycle;
 pub mod source_rows;
 pub mod subagent_store;
 pub mod suppression;
+pub mod upload_store;
 pub mod workbench;
 
 use entity::agent_quota as quota;

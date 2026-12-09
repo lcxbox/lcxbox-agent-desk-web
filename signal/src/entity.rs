@@ -23,6 +23,7 @@ pub mod turn_usage;
 pub use desk_agent_data_store::entity::agent_task_budget_reservation;
 
 pub use desk_agent_data_store::entity::agent_secret;
+pub use desk_agent_data_store::entity::agent_upload;
 
 pub use desk_agent_data_store::entity::{
     agent_decision_resume, agent_skill, agent_skill_proposal, agent_skill_scan, agent_skill_scope,

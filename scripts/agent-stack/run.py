@@ -309,6 +309,28 @@ for _package, _store in [
 for _package in ('desk-signal', 'lcxbox-agent-desk-manager'):
     REQUIRED[_package].append(r'^desk_signal_facade::service::lease_heartbeat::renew_until_lost::_\{\{closure\}\}::_\{\{closure\}\}$')
 
+# Owner conversation uploads enforce 128 KiB ceiling across core parsing/redaction
+# and host admission/storage execution polls.
+REQUIRED['desk-diagnose-core'].extend([
+    r'^desk_diagnose_core::conversation_attachment::upload::prepare_upload$',
+    r'^desk_diagnose_core::conversation_attachment::read::read_page_observed$',
+    r'^desk_diagnose_core::conversation_attachment::model_read::text_page_with_references$',
+    r'^desk_diagnose_core::conversation_attachment::model_read::text_page_impl(?:::_\{\{closure\}\})?$',
+])
+for _package, _host in [('desk-signal', 'desk_signal'),
+                        ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service')]:
+    for _method in ('admit_input_uploads', 'take_entered', 'take_request', 'link_request'):
+        REQUIRED[_package].append(
+            r'^desk_agent_data_store::upload_store::' + _method + r'::_\{\{closure\}\}$')
+    for _method in ('insert_in', 'unavailable_attachment_ids'):
+        REQUIRED[_package].append(
+            '^' + _host + r'::agent_attachment_store::' + _method + r'::_\{\{closure\}\}$')
+    REQUIRED[_package].append(
+        '^' + _host + r'::agent_run_event_store::enqueue_admitted_input_on::_\{\{closure\}\}$')
+for _fn in ('admit_uploads_on', 'persist_upload_tails_on'):
+    REQUIRED['desk-signal'].append(
+        r'^desk_signal::agent_run_event_store::' + _fn + r'::_\{\{closure\}\}$')
+
 
 def pinned_future_poll(future):
     symbol = '<core::pin::Pin<alloc::boxed::Box<' + future + '>> as core::future::future::Future>::poll'
@@ -393,6 +415,8 @@ def required_patterns(package, profile, binary=False):
     owners = {
         'memory_write::sources::load_on': '^' + host + r'::agent_data_store::memory_write::write_on::_\{\{closure\}\}$',
         'memory_write::receipts::collect_on': '^' + host + r'::agent_data_store::output_archive::gc::collect_actor_transaction::_\{\{closure\}\}$',
+        '::upload_store::link_request::': '^' + host + r'::agent_run_event_store::enqueue_admitted_input_on::_\{\{closure\}\}$',
+        '::agent_attachment_store::unavailable_attachment_ids::': '^' + host + r'::(?:agent_loop_driver|ai_agent_orchestrator)::prepare_composed_turn::_\{\{closure\}\}$',
     }
     if package == 'desk-signal':
         # LLVM can inline handled_outcome's body into this concrete poll. The
@@ -400,6 +424,11 @@ def required_patterns(package, profile, binary=False):
         # and ack_from_existing; boxing and drop do not execute the body.
         future = '<desk_signal::agent_run_event_store::SignalAgentRunEventStore>::handled_outcome::{closure#0}'
         owners['::handled_outcome::'] = pinned_future_poll(future)
+        for _op in ('admit_input_uploads', 'take_entered', 'take_request'):
+            owners['::upload_store::' + _op + '::'] = r'^desk_signal::agent_run_event_store::admit_uploads_on::_\{\{closure\}\}$'
+    if package == 'lcxbox-agent-desk-manager':
+        for _op in ('admit_input_uploads', 'take_entered', 'take_request'):
+            owners['::upload_store::' + _op + '::'] = '^' + host + r'::agent_run_event_store::ManagerRunEventStore::admit_user_input::_\{\{closure\}\}$'
     if package == 'lcxbox-agent-desk-manager':
         # This poll contains fresh_task's authority checks, initial_session,
         # validate_source_context and AgentDataSession::validate in release.

@@ -40,7 +40,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 52;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 53;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -609,6 +609,19 @@ pub struct MainCoordinationLease {
     pub expires_at_ms: i64,
 }
 
+/// Owner-uploaded conversation text attachment tracked across turns and
+/// context compactions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerUploadRef {
+    pub attachment_id: String,
+    pub message_id: String,
+    pub file_name: String,
+    pub media_type: String,
+    pub size_bytes: u64,
+    pub line_count: u64,
+}
+
 /// One agent conversation + session, in the shape the manager persists (and the
 /// Direct runtime keeps in memory).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -658,6 +671,8 @@ pub struct PersistedAgentSession {
     #[serde(default)]
     pub conversation_schema_version: u16,
     pub conversation: Vec<crate::chat::ChatMessage>,
+    /// Owner-uploaded text attachments bound to user messages in this session.
+    pub owner_uploads: Vec<OwnerUploadRef>,
     /// Personal agent data state, frozen only when its first input commits.
     pub agent_data: Option<Box<crate::ai_agent::data_control::AgentDataSession>>,
     /// Session-local model aliases; deleted with this session.
@@ -1063,6 +1078,33 @@ impl PersistedAgentSession {
         Ok(files || history || checkpoints || boundaries)
     }
 
+    pub fn admit_owner_uploads(
+        &mut self,
+        message_id: &str,
+        uploads: Vec<OwnerUploadRef>,
+    ) -> Result<(), desk_agent_protocol::AgentError> {
+        for upload in &uploads {
+            self.ui_references
+                .register_attachment(&upload.attachment_id, message_id)?;
+        }
+        self.owner_uploads.extend(uploads);
+        Ok(())
+    }
+
+    pub fn matches_message_uploads(&self, message_id: &str, requested_ids: &[String]) -> bool {
+        let mut bound = self
+            .owner_uploads
+            .iter()
+            .filter(|upload| upload.message_id == message_id)
+            .map(|upload| upload.attachment_id.as_str());
+        for requested in requested_ids {
+            if bound.next() != Some(requested.as_str()) {
+                return false;
+            }
+        }
+        bound.next().is_none()
+    }
+
     pub(crate) fn protected_references(&self) -> std::collections::BTreeSet<String> {
         let mut protected = self
             .ui_references
@@ -1083,6 +1125,15 @@ impl PersistedAgentSession {
                     .map(|m| m.message_id.as_str()),
             ),
         );
+        if !self.owner_uploads.is_empty() {
+            protected.extend(
+                self.ui_references.attachment_aliases(
+                    self.owner_uploads
+                        .iter()
+                        .map(|upload| upload.attachment_id.as_str()),
+                ),
+            );
+        }
         if let Some(data) = &self.agent_data {
             protected.extend(
                 self.ui_references.record_aliases(
@@ -1648,6 +1699,7 @@ impl PersistedAgentSession {
             surface: AgentSessionSurface::Unknown,
             conversation_schema_version: CONVERSATION_SCHEMA_VERSION,
             conversation: Vec::new(),
+            owner_uploads: Vec::new(),
             agent_data: None,
             focus_epoch: crate::focus_epoch::FocusEpochState::default(),
             capability_disclosure: crate::capability_disclosure::CapabilityDisclosureState::default(
@@ -7237,5 +7289,57 @@ mod turn_state_name_tests {
                 format!("\"{}\"", state.as_str())
             );
         }
+    }
+
+    #[test]
+    fn owner_uploads_protect_attachment_aliases_across_storage_encoding() {
+        let mut session = super::PersistedAgentSession::new(
+            "conv-1",
+            "owner-1",
+            "",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-09T00:00:00Z",
+        );
+        session
+            .admit_owner_uploads(
+                "m1",
+                vec![
+                    super::OwnerUploadRef {
+                        attachment_id: "att-native-1".into(),
+                        message_id: "m1".into(),
+                        file_name: "a.log".into(),
+                        media_type: "text/plain".into(),
+                        size_bytes: 10,
+                        line_count: 1,
+                    },
+                    super::OwnerUploadRef {
+                        attachment_id: "att-native-2".into(),
+                        message_id: "m1".into(),
+                        file_name: "b.log".into(),
+                        media_type: "text/plain".into(),
+                        size_bytes: 20,
+                        line_count: 2,
+                    },
+                ],
+            )
+            .unwrap();
+        let protected = session.protected_references();
+        assert!(protected.contains("att1"));
+        assert!(protected.contains("att2"));
+        assert!(
+            session.matches_message_uploads("m1", &["att-native-1".into(), "att-native-2".into()])
+        );
+        assert!(
+            !session.matches_message_uploads("m1", &["att-native-2".into(), "att-native-1".into()])
+        );
+
+        let json = session.encode_json_for_storage().unwrap();
+        let decoded = super::PersistedAgentSession::decode_json(&json).unwrap();
+        assert_eq!(decoded.protected_references(), protected);
     }
 }

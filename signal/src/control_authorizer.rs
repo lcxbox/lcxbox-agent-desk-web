@@ -355,6 +355,21 @@ impl SignalControlAuthorizer {
                     .await;
             }
         };
+        if let Err(err) =
+            desk_agent_data_store::upload_store::validate_upload_count(&ask.upload_ids)
+        {
+            return self
+                .reject_frame(
+                    actor,
+                    model,
+                    DeskErrorCode::from_wire(
+                        err.error_code
+                            .unwrap_or(DeskErrorCode::AI_UPLOAD_TOO_LARGE.code()),
+                    ),
+                    err.message,
+                )
+                .await;
+        }
         if let Err(message) =
             desk_diagnose_core::agent_policy::validate_agent_ask_scope(&ask, !device_id.is_empty())
         {

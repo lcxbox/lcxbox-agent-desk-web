@@ -1,0 +1,1 @@
+{"type":"object","required":["attachmentId","fileName","mediaType","sizeBytes","lineCount"],"properties":{"attachmentId":{"type":"string"},"fileName":{"type":"string"},"lineCount":{"type":"integer","format":"int64","minimum":0},"mediaType":{"type":"string"},"sizeBytes":{"type":"integer","format":"int64","minimum":0}},"x-readme-ref-name":"MessageUploadDto"}

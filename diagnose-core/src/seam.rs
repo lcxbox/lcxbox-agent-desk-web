@@ -1450,6 +1450,16 @@ pub trait SessionSeam {
         ))
     }
 
+    /// Returns the subset of `attachment_ids` currently marked unavailable
+    /// (deleted or evicted) without reading attachment bodies.
+    async fn unavailable_attachment_ids(
+        &self,
+        _session: &PersistedAgentSession,
+        _attachment_ids: &[String],
+    ) -> Result<std::collections::BTreeSet<String>, AgentError> {
+        Ok(std::collections::BTreeSet::new())
+    }
+
     /// Store verified pixels before publishing screenshot success. None is an
     /// explicitly transient runtime; durable runtimes must override this hook.
     async fn store_image(

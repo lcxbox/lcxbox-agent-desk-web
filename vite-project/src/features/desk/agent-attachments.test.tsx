@@ -11,7 +11,7 @@ vi.mock('@/services/clients', () => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 const key = (name: string) => `pages.aiAgent.attachments.${name}`;
 const item = {
-    attachment_id: 'attachment-a', message_id: 'message', tool_call_id: 'call', part: 'stdout',
+    attachment_id: 'attachment-a', message_id: 'message', origin: 'tool_output', tool_call_id: 'call', file_name: null, part: 'stdout',
     kind: 'text', media_type: 'text/plain', original_bytes: 5000, stored_bytes: 5000,
     source_truncated: false, storage_truncated: false, created_at_unix_ms: 1000, last_accessed_at_unix_ms: 1000,
     status: 'available', unavailable_at_unix_ms: null,
@@ -114,6 +114,39 @@ it('filters type and availability with the themed menus and disables unavailable
     expect(getAgentAttachment).not.toHaveBeenCalled();
 });
 
+it('displays file_name for owner uploads, uses it on download, and shows evicted status', async () => {
+    const ownerUpload = {
+        ...item,
+        attachment_id: 'att-upload-1',
+        origin: 'owner_upload',
+        tool_call_id: null,
+        file_name: 'error-2026.log',
+        part: 'owner_upload',
+        status: 'available',
+    };
+    vi.mocked(listAgentAttachments).mockResolvedValue({
+        ...listing(),
+        data: { ...listing().data, attachments: [ownerUpload] },
+    });
+    vi.mocked(getAgentAttachment).mockResolvedValue(new Blob(['line\n'], { type: 'application/octet-stream' }));
+    const clicked: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        clicked.push(this.download);
+    });
+
+    const view = render(<AgentAttachments sessionId="run" attachmentIds={['att-upload-1']} open onOpenChange={() => {}} showTrigger={false} />);
+    await screen.findByText(/error-2026\.log/);
+    fireEvent.click(screen.getByRole('button', { name: key('download') }));
+    await waitFor(() => expect(clicked).toEqual(['error-2026.log']));
+
+    vi.mocked(listAgentAttachments).mockResolvedValue({
+        ...listing('evicted'),
+        data: { ...listing('evicted').data, attachments: [{ ...ownerUpload, status: 'evicted' }] },
+    });
+    view.rerender(<AgentAttachments sessionId="run-evicted" attachmentIds={['att-upload-1']} open onOpenChange={() => {}} showTrigger={false} />);
+    await screen.findByText(new RegExp(key('evicted')));
+});
+
 it('opens only references from the result without fetching bodies automatically', async () => {
     vi.mocked(listAgentAttachments).mockResolvedValue({ ...listing(), data: {
         ...listing().data, attachments: [item, { ...item, attachment_id: 'unrelated', part: 'other-stream' }],
@@ -125,4 +158,37 @@ it('opens only references from the result without fetching bodies automatically'
     expect(screen.getAllByRole('button', { name: key('view') })).toHaveLength(1);
     expect(readAgentAttachment).not.toHaveBeenCalled();
     expect(getAgentAttachment).not.toHaveBeenCalled();
+});
+
+it('displays file_name for owner uploads, uses it on download, and shows evicted status', async () => {
+    const ownerUpload = {
+        ...item,
+        attachment_id: 'att-upload-1',
+        origin: 'owner_upload',
+        tool_call_id: null,
+        file_name: 'error-2026.log',
+        part: 'owner_upload',
+        status: 'available',
+    };
+    vi.mocked(listAgentAttachments).mockResolvedValue({
+        ...listing(),
+        data: { ...listing().data, attachments: [ownerUpload] },
+    });
+    vi.mocked(getAgentAttachment).mockResolvedValue(new Blob(['line\n'], { type: 'application/octet-stream' }));
+    const clicked: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        clicked.push(this.download);
+    });
+
+    const view = render(<AgentAttachments sessionId="run" attachmentIds={['att-upload-1']} open onOpenChange={() => {}} showTrigger={false} />);
+    await screen.findByText(/error-2026\.log/);
+    fireEvent.click(screen.getByRole('button', { name: key('download') }));
+    await waitFor(() => expect(clicked).toEqual(['error-2026.log']));
+
+    vi.mocked(listAgentAttachments).mockResolvedValue({
+        ...listing('evicted'),
+        data: { ...listing('evicted').data, attachments: [{ ...ownerUpload, status: 'evicted' }] },
+    });
+    view.rerender(<AgentAttachments sessionId="run-evicted" attachmentIds={['att-upload-1']} open onOpenChange={() => {}} showTrigger={false} />);
+    await screen.findByText(new RegExp(key('evicted')));
 });

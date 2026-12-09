@@ -135,7 +135,8 @@ function AttachmentPanel({ sessionId, attachmentIds }: { sessionId: string; atta
             if (signal.aborted) return;
             const url = URL.createObjectURL(blob);
             const anchor = document.createElement('a');
-            anchor.href = url; anchor.download = `attachment.${item.kind === 'json' ? 'json' : item.kind === 'text' ? 'txt' : item.media_type === 'image/jpeg' ? 'jpg' : 'png'}`;
+            anchor.href = url;
+            anchor.download = item.file_name || `attachment.${item.kind === 'json' ? 'json' : item.kind === 'text' ? 'txt' : item.media_type === 'image/jpeg' ? 'jpg' : 'png'}`;
             anchor.click(); URL.revokeObjectURL(url);
         } catch { if (!signal.aborted) { setFailed(true); void load(); } }
         finally { if (!signal.aborted) setBusy(false); }
@@ -182,8 +183,8 @@ function AttachmentPanel({ sessionId, attachmentIds }: { sessionId: string; atta
                     const next = new Set(previous); if (checked === true) next.add(item.attachment_id); else next.delete(item.attachment_id); return next;
                 })} />
                 <div className="min-w-0 flex-1 break-all">
-                    <p>{label(item.kind)} · {item.part} · {label(item.status)} · {item.stored_bytes.toLocaleString()} B</p>
-                    <p className="text-xs text-muted-foreground">{new Date(item.created_at_unix_ms).toLocaleString()} · {item.tool_call_id}</p>
+                    <p>{item.file_name ? `${item.file_name} · ` : ''}{label(item.kind)} · {item.part} · {label(item.status)} · {item.stored_bytes.toLocaleString()} B</p>
+                    <p className="text-xs text-muted-foreground">{new Date(item.created_at_unix_ms).toLocaleString()}{item.tool_call_id ? ` · ${item.tool_call_id}` : ''}</p>
                     {item.source_truncated && <p>{label('sourceTruncated')}</p>}
                     {item.storage_truncated && <p>{t('pages.aiAgent.attachments.truncated', { original: item.original_bytes, stored: item.stored_bytes })}</p>}
                 </div>
@@ -194,7 +195,7 @@ function AttachmentPanel({ sessionId, attachmentIds }: { sessionId: string; atta
         </ul>
         {list?.cursor && <Button variant="outline" disabled={busy} onClick={() => void load(list.cursor!)}>{label('more')}</Button>}
         {detail && <section className="space-y-2 border-t pt-3" aria-label={label('detail')}>
-            <div className="flex items-center justify-between"><p className="text-sm">{detail.part} · {label(detail.kind)}</p><Button variant="ghost" size="sm" onClick={clearDetail}>{label('close')}</Button></div>
+            <div className="flex items-center justify-between"><p className="text-sm">{detail.file_name ?? detail.part} · {label(detail.kind)}</p><Button variant="ghost" size="sm" onClick={clearDetail}>{label('close')}</Button></div>
             {detail.kind === 'text' && <form className="flex gap-2" onSubmit={event => { event.preventDefault(); void view(detail, undefined, queries.split('\n').map(value => value.trim()).filter(Boolean)); }}>
                 <Textarea rows={2} aria-label={label('queries')} value={queries} onChange={event => setQueries(event.target.value)} placeholder={label('queries')} />
                 <Button size="sm" disabled={busy || !queries.trim()}>{label('search')}</Button>

@@ -10,6 +10,7 @@ pub(super) async fn apply_checkpoint(
     pinned_context: &mut crate::model_context::PinnedContextPolicy,
     compression_attempted: &mut HashSet<String>,
     template: &ModelRequest,
+    unavailable_attachment_ids: &std::collections::BTreeSet<String>,
     sink: &mut dyn TurnSink,
     planning_policy: &crate::model_context::PinnedContextPolicy,
     configuration_changed: bool,
@@ -383,6 +384,7 @@ pub(super) async fn apply_checkpoint(
             session,
             candidate_cp,
             &preview_refs,
+            unavailable_attachment_ids,
             now_ms,
             plan.policy.history_context_bytes(),
         )?;

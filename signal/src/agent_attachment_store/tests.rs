@@ -259,3 +259,93 @@ async fn local_attachments_are_durable_scoped_atomic_and_do_not_resurrect() {
     db.close().await.unwrap();
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[tokio::test]
+async fn owner_uploads_use_insert_in_two_mib_read_content_and_lru_unavailable_ids() {
+    use desk_diagnose_core::conversation_attachment::{
+        MAX_UPLOAD_BYTES,
+        upload::{PreparedUpload, attachment_record},
+    };
+    let directory =
+        std::env::temp_dir().join(format!("attachment-upload-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", directory.join("test.db").display());
+    let db = crate::config::test_support::Database::connect(&url)
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    let scope = AgentScope {
+        granted: vec![],
+        expires_at: None,
+        policy_name: None,
+    };
+    let mut session = PersistedAgentSession::new("conv-up", "owner", "", 1, scope, "now");
+    session.adopt_client_metadata(Some("client-up"), AgentSessionSurface::AiAgent);
+    agent_session::ActiveModel {
+        conversation_id: Set(session.conversation_id.clone()),
+        actor_id: Set(session.actor_id.clone()),
+        device_id: Set(session.device_id.clone()),
+        state_json: Set(session.encode_json_for_storage().unwrap()),
+        version: Set(session.version),
+        lease_token: Set(session.lease_token as i64),
+        created_at: Set(desk_agent_data_store::datetime::utc_now()),
+        updated_at: Set(desk_agent_data_store::datetime::utc_now()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+
+    // Insert 50 x 2 MiB = 100 MiB (fills quota), then 1 more x 2 MiB to trigger LRU eviction of upload-0.
+    let two_mib = vec![b'z'; MAX_UPLOAD_BYTES];
+    let mut ids = Vec::new();
+    for i in 0..51 {
+        let id = format!("up-{i:02}");
+        ids.push(id.clone());
+        let prepared = PreparedUpload {
+            file_name: format!("chunk-{i:02}.log"),
+            media_type: "text/plain".into(),
+            content: two_mib.clone(),
+            size_bytes: MAX_UPLOAD_BYTES as u64,
+            line_count: 1,
+        };
+        let record = attachment_record(
+            &id,
+            &session.conversation_id,
+            &session.actor_id,
+            &session.device_id,
+            &format!("msg-{i:02}"),
+            None,
+            &prepared,
+            1000 + i as u64,
+        )
+        .unwrap();
+        let txn = crate::db::begin_write(&db, agent_session::Entity)
+            .await
+            .unwrap();
+        insert_in(&txn, &session, &[record]).await.unwrap();
+        txn.commit().await.unwrap();
+    }
+
+    // 2 MiB read_content succeeds for available attachment up-50.
+    let latest = read(&db, "conv-up", "owner", &ids[50], false)
+        .await
+        .unwrap();
+    assert_eq!(latest.content.len(), MAX_UPLOAD_BYTES);
+
+    // up-00 was evicted by 100 MiB LRU quota -> unavailable_attachment_ids reports it (and missing IDs).
+    let unavailable = unavailable_attachment_ids(
+        &db,
+        &session,
+        &[ids[0].clone(), ids[50].clone(), "missing-id".into()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        unavailable,
+        std::collections::BTreeSet::from([ids[0].clone(), "missing-id".into()])
+    );
+
+    db.close().await.unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+}

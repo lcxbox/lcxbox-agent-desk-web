@@ -792,6 +792,8 @@ pub(crate) mod tests {
             100000,
             None,
             &crate::model_observability::tool::ToolObservation::default(),
+            &crate::redaction::CustomRules::none(),
+            &Default::default(),
             &mut session.ui_references,
         )
         .unwrap();

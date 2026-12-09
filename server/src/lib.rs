@@ -383,6 +383,8 @@ pub fn configure_api_surface(
                         .service(desk_signal::controller::ai_agent_session::get_agent_attachment)
                         .service(desk_signal::controller::ai_agent_session::read_agent_attachment)
                         .service(desk_signal::controller::ai_agent_session::delete_agent_attachments)
+                        .service(desk_signal::controller::ai_agent_session::upload_agent_file)
+                        .service(desk_signal::controller::ai_agent_session::delete_agent_uploads)
                         .service(get_agent_image)
                         .service(delete_agent_image)
                         .service(desk_signal::controller::ai_agent_session::list_ai_agent_secrets)

@@ -282,6 +282,7 @@ impl SignalAgentSessionStore {
             context_notices: session.context_notices,
             context_attachments: session.context_attachments,
             device_aliases: session.ui_references.native_to_device_alias_map(),
+            owner_uploads: session.owner_uploads,
         }))
     }
 
@@ -1671,6 +1672,7 @@ pub struct SessionSnapshot {
     pub context_notices: Vec<desk_diagnose_core::model_context::ContextNotice>,
     pub context_attachments: Vec<ContextAttachment>,
     pub device_aliases: std::collections::BTreeMap<String, String>,
+    pub owner_uploads: Vec<desk_diagnose_core::session::OwnerUploadRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1746,6 +1748,7 @@ fn snapshot_from_session(
         context_notices: session.context_notices,
         context_attachments: session.context_attachments,
         device_aliases: session.ui_references.native_to_device_alias_map(),
+        owner_uploads: session.owner_uploads,
     }
 }
 
@@ -2290,6 +2293,16 @@ impl SessionSeam for SignalAgentSessionStore {
         crate::agent_attachment_store::usage(&self.db, &session.conversation_id, &session.actor_id)
             .await
             .map_err(|e| internal(format!("Attachment usage failed: {e}")))
+    }
+
+    async fn unavailable_attachment_ids(
+        &self,
+        session: &PersistedAgentSession,
+        attachment_ids: &[String],
+    ) -> Result<std::collections::BTreeSet<String>, AgentError> {
+        crate::agent_attachment_store::unavailable_attachment_ids(&self.db, session, attachment_ids)
+            .await
+            .map_err(|e| internal(format!("Attachment availability check failed: {e}")))
     }
 
     async fn store_attachment_batch(
@@ -4058,6 +4071,7 @@ mod tests {
             message,
             created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
             entered_secret_refs: Vec::new(),
+            upload_ids: Vec::new(),
         }
     }
 

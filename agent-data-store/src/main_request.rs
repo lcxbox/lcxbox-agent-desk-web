@@ -565,6 +565,7 @@ pub async fn delete_for_conversation(
         .all(txn)
         .await?;
     crate::secret_store::delete_for_requests(txn, &request_ids).await?;
+    crate::upload_store::delete_for_requests(txn, &request_ids).await?;
     request::Entity::delete_many()
         .filter(request::Column::ActorId.eq(actor_id))
         .filter(request::Column::ConversationId.eq(conversation_id))
@@ -1183,6 +1184,7 @@ pub async fn cancel_owner_request(
         .await?;
     if cancelled.rows_affected == 1 {
         crate::issue_authority::stop_request(txn, actor_id, request_id, now_ms).await?;
+        crate::upload_store::delete_for_requests(txn, &[request_id.to_owned()]).await?;
     }
     let Some(receipt) = receipts(txn, actor_id, conversation_id, Some(request_id))
         .await?
@@ -1209,6 +1211,30 @@ pub async fn enqueue(
     pending_limit: u64,
     now_ms: i64,
 ) -> Result<request::Model, AgentStoreError> {
+    Ok(enqueue_tracked(
+        txn,
+        actor_id,
+        conversation_id,
+        input,
+        reply_connection_id,
+        pending_limit,
+        now_ms,
+    )
+    .await?
+    .0)
+}
+
+/// Inserts a new queued request or validates an idempotent replay, also
+/// returning `true` when the row was newly created.
+pub async fn enqueue_tracked(
+    txn: &impl ConnectionTrait,
+    actor_id: &str,
+    conversation_id: &str,
+    input: &FrozenRequestInput,
+    reply_connection_id: Option<&str>,
+    pending_limit: u64,
+    now_ms: i64,
+) -> Result<(request::Model, bool), AgentStoreError> {
     let message_id = &input.ask.client_message_id;
     let request_id = input.issue_source.as_ref().map_or_else(
         || owner_request_id(actor_id, conversation_id, message_id),
@@ -1229,12 +1255,12 @@ pub async fn enqueue(
                 "Agent request differs from its original source",
             ));
         }
-        return Ok(existing);
+        return Ok((existing, false));
     }
     if pending_for(actor_id, conversation_id).count(txn).await? >= pending_limit {
         return Err(AgentStoreError::Capacity);
     }
-    Ok(request::Entity::insert(request::ActiveModel {
+    let row = request::Entity::insert(request::ActiveModel {
         request_id: Set(request_id),
         actor_id: Set(actor_id.into()),
         conversation_id: Set(conversation_id.into()),
@@ -1262,7 +1288,8 @@ pub async fn enqueue(
         ..Default::default()
     })
     .exec_with_returning(txn)
-    .await?)
+    .await?;
+    Ok((row, true))
 }
 
 pub async fn replay(

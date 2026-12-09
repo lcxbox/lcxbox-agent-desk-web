@@ -87,6 +87,25 @@ pub async fn store_batch(
     session: &PersistedAgentSession,
     incoming: &[PreparedAttachment],
 ) -> Result<Vec<AttachmentMetadata>, DbErr> {
+    validate_batch(session, incoming)?;
+    let txn = crate::db::begin_write(db, agent_session::Entity).await?;
+    lock_parent(
+        &txn,
+        &session.conversation_id,
+        &session.actor_id,
+        &session.device_id,
+        Some((session.version, session.lease_token)),
+    )
+    .await?;
+    let saved = insert_in(&txn, session, incoming).await?;
+    txn.commit().await?;
+    Ok(saved)
+}
+
+fn validate_batch(
+    session: &PersistedAgentSession,
+    incoming: &[PreparedAttachment],
+) -> Result<(), DbErr> {
     for part in incoming {
         if part.metadata.conversation_id != session.conversation_id
             || part.metadata.actor_id != session.actor_id
@@ -97,19 +116,24 @@ pub async fn store_batch(
     }
     // Validate even an empty-store batch before acquiring a database lock.
     plan_batch(&[], incoming).map_err(|e| DbErr::Custom(e.message))?;
-    let root = content_root(db).await?;
-    let txn = crate::db::begin_write(db, agent_session::Entity).await?;
-    lock_parent(
-        &txn,
-        &session.conversation_id,
-        &session.actor_id,
-        &session.device_id,
-        Some((session.version, session.lease_token)),
-    )
-    .await?;
+    Ok(())
+}
+
+/// Inserts attachments inside an already-locked session transaction without
+/// re-acquiring the parent session lock.
+pub(crate) async fn insert_in(
+    txn: &DatabaseTransaction,
+    session: &PersistedAgentSession,
+    incoming: &[PreparedAttachment],
+) -> Result<Vec<AttachmentMetadata>, DbErr> {
+    if incoming.is_empty() {
+        return Ok(Vec::new());
+    }
+    validate_batch(session, incoming)?;
+    let root = content_root(txn).await?;
     let rows = attachment::Entity::find()
         .filter(attachment::Column::ConversationId.eq(&session.conversation_id))
-        .all(&txn)
+        .all(txn)
         .await?;
     let existing = rows.iter().map(decode).collect::<Result<Vec<_>, _>>()?;
     let active_goal = goal_row::Entity::find()
@@ -117,7 +141,7 @@ pub async fn store_batch(
         .filter(goal_row::Column::ActorId.eq(&session.actor_id))
         .filter(goal_row::Column::DeviceId.eq(&session.device_id))
         .filter(goal_row::Column::Status.is_not_in(["completed", "failed", "cancelled"]))
-        .one(&txn)
+        .one(txn)
         .await?;
     let mut protected = Vec::new();
     if let Some(row) = active_goal {
@@ -132,7 +156,7 @@ pub async fn store_batch(
     }
     let plan = plan_batch_protecting(&existing, incoming, &protected)
         .map_err(|e| DbErr::Custom(e.message))?;
-    let time = database_time(&txn).await?;
+    let time = database_time(txn).await?;
     for id in &plan.evict_ids {
         let mut meta = existing
             .iter()
@@ -147,7 +171,7 @@ pub async fn store_batch(
             )
             .col_expr(attachment::Column::Available, Expr::value(false))
             .filter(attachment::Column::Id.eq(id))
-            .exec(&txn)
+            .exec(txn)
             .await?;
     }
     let mut saved = Vec::new();
@@ -183,11 +207,10 @@ pub async fn store_batch(
             available: Set(true),
             content_key: Set(Some(content_key)),
         }
-        .insert(&txn)
+        .insert(txn)
         .await?;
         saved.push(meta);
     }
-    txn.commit().await?;
     Ok(saved)
 }
 
@@ -248,8 +271,8 @@ pub async fn image_id_by_call(
 ) -> Result<String, DbErr> {
     let parent = subject(db, run, actor).await?;
     let field = match db.get_database_backend() {
-        DbBackend::Sqlite => "json_extract(metadata_json, '$.tool_call_id') = ?",
-        DbBackend::Postgres => "(metadata_json::jsonb ->> 'tool_call_id') = ?",
+        DbBackend::Sqlite => "json_extract(metadata_json, '$.source.tool_call_id') = ?",
+        DbBackend::Postgres => "(metadata_json::jsonb -> 'source' ->> 'tool_call_id') = ?",
         _ => return Err(invalid()),
     };
     let ids = attachment::Entity::find()
@@ -407,7 +430,8 @@ async fn read_content(root: &std::path::Path, key: Option<&str>) -> Result<Vec<u
     use tokio::io::AsyncReadExt;
     let path = content_path(root, key.ok_or_else(invalid)?)?;
     let file = tokio::fs::File::open(path).await.map_err(|_| invalid())?;
-    let limit = desk_diagnose_core::conversation_attachment::MAX_TEXT_BYTES;
+    let limit = desk_diagnose_core::conversation_attachment::MAX_UPLOAD_BYTES
+        .max(desk_diagnose_core::conversation_attachment::MAX_TEXT_BYTES);
     let mut content = Vec::new();
     file.take(limit as u64 + 1)
         .read_to_end(&mut content)
@@ -496,6 +520,38 @@ pub async fn usage(db: &DatabaseConnection, run: &str, actor: &str) -> Result<u6
 
 /// The SQLite writer reservation excludes concurrent file staging. Content
 /// removal follows committed tombstones; a rollback never deletes live bytes.
+/// Returns the subset of `ids` currently unavailable (evicted, deleted, or missing)
+/// without reading attachment bodies.
+pub async fn unavailable_attachment_ids(
+    db: &DatabaseConnection,
+    session: &PersistedAgentSession,
+    ids: &[String],
+) -> Result<std::collections::BTreeSet<String>, DbErr> {
+    if ids.is_empty() {
+        return Ok(std::collections::BTreeSet::new());
+    }
+    let rows: Vec<(String, bool)> = attachment::Entity::find()
+        .select_only()
+        .column(attachment::Column::Id)
+        .column(attachment::Column::Available)
+        .filter(attachment::Column::ConversationId.eq(&session.conversation_id))
+        .filter(attachment::Column::ActorId.eq(&session.actor_id))
+        .filter(attachment::Column::DeviceId.eq(&session.device_id))
+        .filter(attachment::Column::Id.is_in(ids.iter().cloned()))
+        .into_tuple()
+        .all(db)
+        .await?;
+    let available: std::collections::HashSet<&str> = rows
+        .iter()
+        .filter_map(|(id, ok)| ok.then_some(id.as_str()))
+        .collect();
+    Ok(ids
+        .iter()
+        .filter(|id| !available.contains(id.as_str()))
+        .cloned()
+        .collect())
+}
+
 pub async fn cleanup(db: &DatabaseConnection) -> Result<(), DbErr> {
     let root = content_root(db).await?;
     let txn = crate::db::begin_write(db, attachment::Entity).await?;

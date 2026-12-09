@@ -157,6 +157,7 @@ pub(super) fn validate_replay(
         || params.message.data_envelope.as_ref() != Some(&event.message_envelope)
         || stored != expected
         || selection != params.read_context
+        || !session.matches_message_uploads(&params.message.message_id, &params.upload_ids)
         || !event.matches_targets(&params.target_refs, session)
         || event.input_seq > session.latest_input_seq
         || event.event.input_revision > session.input_revision
@@ -456,6 +457,7 @@ async fn original_with_time_on(
         message,
         created_at: event.event.created_at,
         entered_secret_refs: Vec::new(),
+        upload_ids: Vec::new(),
     };
     validate_replay(row, &params, session)?;
 

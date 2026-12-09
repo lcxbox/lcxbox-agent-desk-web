@@ -1,5 +1,7 @@
 //! Public attachment metadata excludes source envelopes and internal references.
-use desk_diagnose_core::conversation_attachment::{AttachmentMetadata, Availability, ContentKind};
+use desk_diagnose_core::conversation_attachment::{
+    AttachmentMetadata, AttachmentSource, Availability, ContentKind,
+};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -21,7 +23,11 @@ pub struct DeleteAttachments {
 pub struct AttachmentDto {
     pub attachment_id: String,
     pub message_id: String,
-    pub tool_call_id: String,
+    pub origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
     pub part: String,
     pub kind: String,
     pub media_type: String,
@@ -42,10 +48,18 @@ impl From<AttachmentMetadata> for AttachmentDto {
             Availability::Deleted { at_unix_ms } => ("deleted", Some(at_unix_ms)),
             Availability::Evicted { at_unix_ms } => ("evicted", Some(at_unix_ms)),
         };
+        let (origin, tool_call_id, file_name) = match value.source {
+            AttachmentSource::ToolResult { tool_call_id } => {
+                ("tool_result", Some(tool_call_id), None)
+            }
+            AttachmentSource::OwnerUpload { file_name } => ("owner_upload", None, Some(file_name)),
+        };
         Self {
             attachment_id: value.attachment_id,
             message_id: value.message_id,
-            tool_call_id: value.tool_call_id,
+            origin: origin.into(),
+            tool_call_id,
+            file_name,
             part: value.part,
             kind: match value.kind {
                 ContentKind::Json => "json",
@@ -72,6 +86,78 @@ pub struct AttachmentListDto {
     pub cursor: Option<String>,
     pub used_bytes: u64,
     pub capacity_bytes: u64,
+}
+
+/// Format a hardened `Content-Disposition` header for owner attachment download.
+/// Owner uploads keep their sanitized filename (with RFC 5987 UTF-8 encoding),
+/// while tool results preserve the legacy synthetic extension name.
+pub fn attachment_content_disposition(metadata: &AttachmentMetadata) -> String {
+    match &metadata.source {
+        AttachmentSource::OwnerUpload { file_name } => {
+            let safe_name =
+                desk_diagnose_core::conversation_attachment::upload::sanitize_file_name(file_name);
+            let ascii_fallback: String = safe_name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | ';') {
+                        c
+                    } else if c == ' ' {
+                        ' '
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let ascii_fallback = if ascii_fallback.trim().is_empty() {
+                "upload.txt".to_string()
+            } else {
+                ascii_fallback
+            };
+            let encoded = percent_encode_rfc5987(&safe_name);
+            format!("attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}")
+        }
+        AttachmentSource::ToolResult { .. } => {
+            let extension = match metadata.kind {
+                ContentKind::Json => "json",
+                ContentKind::Text => "txt",
+                ContentKind::Image => "image",
+            };
+            format!("attachment; filename=attachment.{extension}")
+        }
+    }
+}
+
+fn percent_encode_rfc5987(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let is_attr_char = matches!(
+            *byte,
+            b'a'..=b'z'
+                | b'A'..=b'Z'
+                | b'0'..=b'9'
+                | b'!'
+                | b'#'
+                | b'$'
+                | b'&'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        );
+        if is_attr_char {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0F) as usize] as char);
+        }
+    }
+    out
 }
 
 /// Binary download only; failures use the standard JSON business-error body.
@@ -195,7 +281,9 @@ mod tests {
             actor_id: "owner".into(),
             device_id: "device".into(),
             message_id: "message".into(),
-            tool_call_id: "call".into(),
+            source: AttachmentSource::ToolResult {
+                tool_call_id: "call".into(),
+            },
             part: "body".into(),
             kind: ContentKind::Text,
             media_type: "text/plain".into(),
@@ -258,5 +346,44 @@ mod tests {
             vec![(3, 8, "-line-x\n", true), (4, 0, "end", true)]
         );
         assert!(!second.has_more);
+    }
+
+    #[test]
+    fn attachment_dto_projects_tool_result_and_owner_upload_origins() {
+        let tool = AttachmentDto::from(text_metadata("line\n"));
+        assert_eq!(tool.origin, "tool_result");
+        assert_eq!(tool.tool_call_id.as_deref(), Some("call"));
+        assert_eq!(tool.file_name, None);
+        let tool_json = serde_json::to_value(&tool).unwrap();
+        assert!(tool_json.get("file_name").is_none());
+        assert_eq!(tool_json["tool_call_id"], "call");
+
+        let mut upload_meta = text_metadata("line\n");
+        upload_meta.source = AttachmentSource::OwnerUpload {
+            file_name: "app.log".into(),
+        };
+        upload_meta.part = "upload".into();
+        let upload = AttachmentDto::from(upload_meta);
+        assert_eq!(upload.origin, "owner_upload");
+        assert_eq!(upload.tool_call_id, None);
+        assert_eq!(upload.file_name.as_deref(), Some("app.log"));
+        let upload_json = serde_json::to_value(&upload).unwrap();
+        assert!(upload_json.get("tool_call_id").is_none());
+        assert_eq!(upload_json["file_name"], "app.log");
+        assert_eq!(
+            attachment_content_disposition(&text_metadata("line\n")),
+            "attachment; filename=attachment.txt"
+        );
+        let mut utf8_upload = text_metadata("line\n");
+        utf8_upload.source = AttachmentSource::OwnerUpload {
+            file_name: "错误日志 final.log".into(),
+        };
+        utf8_upload.part = "upload".into();
+        let disposition = attachment_content_disposition(&utf8_upload);
+        assert!(disposition.contains("filename=\"____ final.log\""));
+        assert!(
+            disposition
+                .contains("filename*=UTF-8''%E9%94%99%E8%AF%AF%E6%97%A5%E5%BF%97%20final.log")
+        );
     }
 }

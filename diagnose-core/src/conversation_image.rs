@@ -33,7 +33,9 @@ impl ImageAttachment {
         session: &PersistedAgentSession,
         pixels: &[u8],
     ) -> Result<crate::conversation_attachment::batch::PreparedAttachment, AgentError> {
-        use crate::conversation_attachment::{AttachmentMetadata, Availability, ContentKind};
+        use crate::conversation_attachment::{
+            AttachmentMetadata, AttachmentSource, Availability, ContentKind,
+        };
         if self.frame.conversation_id != session.conversation_id
             || !self.matches_device_scope(&session.device_id)
             || (session.device_id.is_empty() && !session.admits_agent_device(&self.frame.device_id))
@@ -46,7 +48,9 @@ impl ImageAttachment {
             actor_id: session.actor_id.clone(),
             device_id: session.device_id.clone(),
             message_id: self.message.message_id.clone(),
-            tool_call_id: self.frame.tool_call_id.clone(),
+            source: AttachmentSource::ToolResult {
+                tool_call_id: self.frame.tool_call_id.clone(),
+            },
             part: "image".into(),
             kind: ContentKind::Image,
             media_type: self

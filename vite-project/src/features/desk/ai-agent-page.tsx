@@ -16,6 +16,8 @@ import { AgentQueuedMessages } from './agent-queued-messages';
 import { AgentCapabilityGrants } from './agent-capability-grants';
 import { AgentAttachments } from './agent-attachments';
 import { AgentComposerInput } from './agent-composer-input';
+import { AgentComposerUploads } from './agent-composer-uploads';
+import { useAgentUploads } from './use-agent-uploads';
 import { AgentObservationResult } from './agent-observation-result';
 import { useFollowLatest } from '@/hooks/use-follow-latest';
 import './agent-responsive.css';
@@ -365,6 +367,10 @@ export function AiAgentWorkspace({
     const [goalDetailsOpen, setGoalDetailsOpen] = useState(false);
     const goalReplyRef = useRef<HTMLTextAreaElement>(null);
     const goalComposerRequested = useRef(false);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const [dragOverFiles, setDragOverFiles] = useState(false);
+    const uploads = useAgentUploads();
+    const { clear: clearUploads } = uploads;
     const focusGoalComposer = () => {
         if (goalDetailsOpen) {
             goalComposerRequested.current = true;
@@ -517,12 +523,14 @@ export function AiAgentWorkspace({
         setGoalTargetRef(null);
         setPreviousCompletedGoalId(null);
         setSelectedCapabilityIds(current => current.filter(id => id !== CURRENT_SCREEN_CAPABILITY_ID));
-    }, [chat.acceptedInput]);
+        clearUploads();
+    }, [chat.acceptedInput, clearUploads]);
 
     const canQueueInput = !startGoal;
+    const composerDisabled = !agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing;
     const sendDisabled = (!canQueueInput && chat.turnRunning) || chat.stopping || !!chat.deliveryState
         || !agentEnabled || !question.trim() || !isConnected || chat.hydrating || chat.historyRestoreFailed || !chat.sessionTargetReady
-        || chat.sessionTargetResolving || chat.contextUpdating || modelMissing
+        || chat.sessionTargetResolving || chat.contextUpdating || modelMissing || uploads.uploading
         || !requestDevices.ready || (startGoal && (!goalBudgetPolicy || (!hasDevice && !goalDevice)));
     const submit = (event: FormEvent) => {
         event.preventDefault();
@@ -530,7 +538,8 @@ export function AiAgentWorkspace({
         const selectedContext = featureProfile.object_context ? selectedCapabilityIds : [];
         const { texts: [text], secretInputs } = serializeSecretTexts([question], secretValues);
         chat.start(text, i18n.language, selectedContext, startGoal, previousCompletedGoalId, selectedIssues,
-            startGoal && goalDevice ? [goalDevice.id] : requestDevices.selected.map(device => device.id), secretInputs);
+            startGoal && goalDevice ? [goalDevice.id] : requestDevices.selected.map(device => device.id),
+            secretInputs, uploads.uploadIds, uploads.readyUploads);
     };
 
     const resetConversation = (temporary = false) => {
@@ -539,6 +548,7 @@ export function AiAgentWorkspace({
         setSelectedIssues([]);
         setStartGoal(false);
         setPreviousCompletedGoalId(null);
+        uploads.discardAll();
     };
 
     const displayNameForTool = useCallback((name: string) => {
@@ -872,12 +882,13 @@ export function AiAgentWorkspace({
                         </div>
                         <div className="agent-header-actions flex shrink-0 items-center gap-1">
                             <AgentHistory deskId={deskId} deviceId={recoveryConnection?.device_id} disabled={chat.hydrating || chat.contextUpdating || chat.permissionUpdating || !!chat.grantRevoking}
-                                onDeleted={id => { if (chat.forgetConversation(id)) { setSelectedCapabilityIds([]); setSelectedIssues([]); } }}
+                                onDeleted={id => { if (chat.forgetConversation(id)) { setSelectedCapabilityIds([]); setSelectedIssues([]); uploads.discardAll(); } }}
                                 onSelect={(id) => {
                                     if (!chat.selectConversation(id)) return false;
                                     setQuestion('');
                                     setSelectedCapabilityIds([]);
                                     setSelectedIssues([]);
+                                    uploads.discardAll();
                                     return true;
                                 }} onNew={resetConversation} />
                         </div>
@@ -1091,7 +1102,41 @@ export function AiAgentWorkspace({
                     </div>
                     {!subagents.selected && <AgentRunningCommands key={`running:${permissionHistoryKey}`} commands={chat.commandTasks}
                         connected={isConnected} cancelling={chat.taskCancelling} onCancel={chat.cancelTask} />}
-                    <form onSubmit={submit} className="agent-composer mx-auto w-full max-w-[840px] shrink-0 space-y-2 rounded-xl border bg-background p-3 shadow-sm">
+                    <form onSubmit={submit} className="agent-composer mx-auto w-full max-w-[840px] shrink-0 space-y-2 rounded-xl border bg-background p-3 shadow-sm transition-colors data-[drag-over=true]:border-primary data-[drag-over=true]:ring-2 data-[drag-over=true]:ring-primary/30"
+                        data-drag-over={dragOverFiles || undefined}
+                        onDragOver={event => {
+                            if (composerDisabled || !Array.from(event.dataTransfer?.types ?? []).includes('Files')) return;
+                            event.preventDefault();
+                            setDragOverFiles(true);
+                        }}
+                        onDragLeave={event => {
+                            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                                setDragOverFiles(false);
+                            }
+                        }}
+                        onDrop={event => {
+                            setDragOverFiles(false);
+                            if (composerDisabled || !event.dataTransfer?.files?.length) return;
+                            event.preventDefault();
+                            uploads.addFiles(event.dataTransfer.files);
+                        }}
+                    >
+                        <input
+                            ref={fileInputRef}
+                            type="file"
+                            multiple
+                            className="hidden"
+                            data-testid="agent-upload-input"
+                            onChange={event => {
+                                if (event.target.files?.length) uploads.addFiles(event.target.files);
+                                event.target.value = '';
+                            }}
+                        />
+                        {dragOverFiles && (
+                            <p role="status" className="text-xs font-medium text-primary">
+                                {t('pages.aiAgent.uploads.dropHere')}
+                            </p>
+                        )}
 
 
                         {chat.deliveryState && <div role="status" className="flex items-center justify-between gap-2 text-sm">
@@ -1123,6 +1168,7 @@ export function AiAgentWorkspace({
                                 </Link>
                             </p>
                         )}
+                        <AgentComposerUploads items={uploads.items} limitError={uploads.limitError} onRemove={uploads.removeFile} />
                         <AgentComposerInput
                             ref={goalReplyRef}
                             sendDisabled={sendDisabled}
@@ -1130,16 +1176,21 @@ export function AiAgentWorkspace({
                             secretKeys={secretKeys}
                             onChange={(event) => setQuestion(event.target.value)}
                             placeholder={t('pages.aiAgent.questionPlaceholder')}
-                            disabled={!agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing}
+                            disabled={composerDisabled}
                             className="min-h-16 max-h-40 w-full resize-y rounded-md border-0 bg-background px-3 py-2 shadow-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                         />
                         <div className="flex min-w-0 items-center gap-1">
-                            <AgentComposerMenu key={`${permissionHistoryKey}:${subagents.selected?.subagent_id ?? 'main'}`} sections={menuSections} onContext={hasDevice || issueSources ? () => setPanel('context') : undefined}
+                            <AgentComposerMenu
+                                key={`${permissionHistoryKey}:${subagents.selected?.subagent_id ?? 'main'}`}
+                                sections={menuSections}
+                                onUploadFiles={composerDisabled ? undefined : () => fileInputRef.current?.click()}
+                                onContext={hasDevice || issueSources ? () => setPanel('context') : undefined}
                                 goal={(hasDevice || personalScope) ? {
                                     checked: startGoal, disabled: !agentEnabled || chat.turnRunning || !!chat.deliveryState,
                                     onCheckedChange: checked => { setStartGoal(checked); setPreviousCompletedGoalId(null); },
                                     summary: startGoal && goalBudgetPolicy ? <GoalLimitsSummary policy={goalBudgetPolicy} /> : undefined,
-                                } : undefined} />
+                                } : undefined}
+                            />
                             {secretsAvailable && <SecretInsertButton target={goalReplyRef} count={secretKeys.size} onInsert={insertSecret}
                                 disabled={!agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing} />}
                             {startGoal && personalScope && <DropdownMenu>

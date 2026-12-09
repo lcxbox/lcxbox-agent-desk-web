@@ -1078,6 +1078,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                         .unwrap(),
                         created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
                         entered_secret_refs: Vec::new(),
+                        upload_ids: Vec::new(),
                     })
                     .await
                     .unwrap();

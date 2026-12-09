@@ -1,0 +1,1 @@
+{"type":"object","required":["file_name","content_base64"],"properties":{"content_base64":{"type":"string"},"file_name":{"type":"string"}},"additionalProperties":false,"x-readme-ref-name":"UploadAgentFile"}

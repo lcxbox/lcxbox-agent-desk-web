@@ -22,6 +22,7 @@ import type {
     CapabilityGrantDto,
     ContextNoticeDto,
     DecisionPauseDto,
+    MessageUploadDto,
     PermissionDecisionBody,
     PermissionRequestDto,
     AiAgentMainRequestsDto,
@@ -84,6 +85,7 @@ export type AiAgentMessage = {
     turnId?: string | null;
     text: string;
     reasoning?: string | null;
+    uploads?: MessageUploadDto[];
 };
 
 /** An owner input waiting outside the saved conversation. */
@@ -107,6 +109,7 @@ type SentInput = {
     busy: boolean;
     requestId?: string;
     confirmedOrder?: number;
+    uploads?: MessageUploadDto[];
 };
 
 const isWaitingReceipt = (state: string) => state === 'queued' || state === 'activated';
@@ -260,6 +263,7 @@ type PersistedSnapshotMessage = {
     toolOk?: boolean | null;
     backgroundTaskId?: string | null;
     toolCalls?: PersistedToolCall[];
+    uploads?: MessageUploadDto[];
 };
 
 export type AiAgentGoal = {
@@ -388,6 +392,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 citations: message.citations,
                 citationsIncomplete: message.citationsIncomplete,
                 reasoning: message.role === 'assistant' ? message.reasoning : undefined,
+                ...(message.role === 'user' && message.uploads?.length ? { uploads: message.uploads } : {}),
             });
         }
         for (const call of message.toolCalls ?? []) {
@@ -1849,6 +1854,8 @@ export function useAiAgentChat({
         selectedIssues: IssueSelection[] = [],
         requestTargetRefs = targetRefs,
         secretInputs: readonly string[] = [],
+        uploadIds: readonly string[] = [],
+        uploadPreviews: readonly MessageUploadDto[] = [],
     ) => {
         const trimmed = question.trim();
         if (!trimmed || hydrating || historyRestoreFailed || approvalInitializing || contextRequest.current
@@ -1885,7 +1892,14 @@ export function useAiAgentChat({
                 || (view.requestQueue?.conversation === conversation
                     && view.requestQueue.items.some(item => isWaitingReceipt(item.state)))
                 || sentInputs.current.some(item => item.conversation === conversation));
-            updateSentInputs(items => [...items, { id: clientMessageId, question: trimmed, conversation, streamId: requestId, busy }]);
+            updateSentInputs(items => [...items, {
+                id: clientMessageId,
+                question: trimmed,
+                conversation,
+                streamId: requestId,
+                busy,
+                ...(uploadPreviews.length ? { uploads: [...uploadPreviews] } : {}),
+            }]);
         }
         if (nativeTurn) {
             setDraft(null);
@@ -1912,6 +1926,7 @@ export function useAiAgentChat({
                 ...(selectedIssues.length ? { selected_issues: selectedIssues.map(issue => ({ ...issue })) } : {}),
                 // Values stay in memory only; the host replaces them with stored placeholders.
                 ...(secretInputs.length ? { secret_inputs: [...secretInputs] } : {}),
+                ...(uploadIds.length ? { upload_ids: [...uploadIds] } : {}),
             } satisfies AiAgentAsk;
         pendingDelivery.current = { id: clientMessageId, question: trimmed,
             conversation: conversationId.current!, requestId, payload, sentAt: Date.now() };
@@ -2470,8 +2485,12 @@ export function useAiAgentChat({
                     requestId: receipt.requestId, state: receipt.state as 'queued' | 'activated' } satisfies AiAgentQueuedMessage })),
         ].sort((left, right) => left.order - right.order).map(entry => entry.message);
         return {
-            conversationMessages: idle.length ? [...messages, ...idle.map((item): AiAgentMessage =>
-                ({ id: item.id, role: 'user', text: item.question }))] : messages,
+            conversationMessages: idle.length ? [...messages, ...idle.map((item): AiAgentMessage => ({
+                id: item.id,
+                role: 'user',
+                text: item.question,
+                ...(item.uploads?.length ? { uploads: item.uploads } : {}),
+            }))] : messages,
             queuedMessages: queued,
         };
     }, [currentConversation, messages, queueOnly, requestQueue, sentInputView]);

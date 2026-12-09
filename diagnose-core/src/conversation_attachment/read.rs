@@ -150,10 +150,10 @@ pub(crate) fn read_verified_page(
     let (selected, hits) = select_lines(&lines, &request.selection).inspect_err(|error| {
         observation.input_error(error);
     })?;
-    // A model page of JSON is a reference view that is regenerated when its
-    // aliases change, so its cursor also binds the paged bytes. Text bytes
-    // never change for one attachment id.
-    let view = (metadata.kind == ContentKind::Json).then(|| digest(bytes));
+    // Both JSON projections (whose aliases may change) and redacted text views
+    // (whose custom redaction rules or owner secrets may change) bind their
+    // active view bytes into the cursor.
+    let view = Some(digest(bytes));
     let binding = digest(
         &serde_json::to_vec(&(
             &metadata.attachment_id,

@@ -52,6 +52,8 @@ pub struct AppendUserFollowupParams {
     /// the conversation; an enqueued input links them to its request, which
     /// binds them when it is activated.
     pub entered_secret_refs: Vec<String>,
+    /// Ordered owner upload IDs attached to this user message (0..=8).
+    pub upload_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -346,6 +348,11 @@ impl SignalAgentRunEventStore {
                     "workbench input requires its exact queued request",
                 ));
             }
+            if !params.upload_ids.is_empty()
+                && (workbench_id.is_some() || session.agent_role.workbench_id().is_some())
+            {
+                return Err(internal("workbench inputs cannot attach uploaded files"));
+            }
             if session.agent_role.workbench_id().is_some()
                 && targets
                     .iter()
@@ -377,43 +384,16 @@ impl SignalAgentRunEventStore {
                     limit,
                     reply_connection_id,
                 } => {
-                    let frozen = FrozenRequestInput::capture(
-                        ask,
-                        &params.device_id,
-                        &targets,
-                        params.read_context.as_ref(),
-                        &params.message,
-                    )
-                    .map_err(|error| error.into_agent_error())?;
-                    let queued = desk_diagnose_core::future::boxed(|| {
-                        main_request::enqueue(
-                            &txn,
-                            &params.actor_id,
-                            &params.run_id,
-                            &frozen,
-                            reply_connection_id,
-                            limit,
-                            now.timestamp_millis(),
-                        )
-                    })
-                    .await
-                    .map_err(|error| error.into_agent_error())?;
-                    // The request carries the input's secrets until it is
-                    // activated and binds them.
-                    desk_agent_data_store::secret_store::link_request(
-                        &txn,
-                        &params.actor_id,
-                        &params.entered_secret_refs,
-                        &queued.request_id,
-                    )
-                    .await
-                    .map_err(|_| internal("queued input secrets could not be linked"))?;
-                    let waiting = desk_diagnose_core::future::boxed(|| {
-                        main_requests::queued_waiting(
+                    let (queued, waiting) = desk_diagnose_core::future::send_phase(|| {
+                        enqueue_admitted_input_on(
                             &txn,
                             &session,
+                            params,
+                            ask,
+                            limit,
+                            reply_connection_id,
                             queue_id,
-                            &queued,
+                            &targets,
                             now.timestamp_millis(),
                         )
                     })
@@ -422,7 +402,7 @@ impl SignalAgentRunEventStore {
                         .await
                         .map_err(|_| internal("commit queued agent input"))?;
                     return Ok(OwnerAdmissionResult::Queued {
-                        row: Box::new(queued),
+                        row: queued,
                         waiting,
                     });
                 }
@@ -529,7 +509,21 @@ impl SignalAgentRunEventStore {
                 .map_err(|error| internal(format!("start focus epoch: {error}")))?;
             if owner_sourced {
                 session.clear_stop_mark();
+            } else if !params.upload_ids.is_empty() {
+                return Err(internal(
+                    "external subscription inputs cannot attach uploaded files",
+                ));
             }
+            let prepared_uploads = desk_diagnose_core::future::send_phase(|| {
+                admit_uploads_on(
+                    &txn,
+                    &mut session,
+                    params,
+                    activation.as_ref().map(|queued| queued.request_id.as_str()),
+                    now.timestamp_millis(),
+                )
+            })
+            .await?;
             session.last_event_seq = session
                 .last_event_seq
                 .checked_add(1)
@@ -656,18 +650,15 @@ impl SignalAgentRunEventStore {
             {
                 return Err(internal("queued agent input changed before activation"));
             }
-            desk_diagnose_core::future::boxed(|| {
-                crate::agent_data_store::history::capture_user_input_on(
+            desk_diagnose_core::future::send_phase(|| {
+                persist_upload_tails_on(
                     &txn,
+                    params,
                     &session,
-                    &params.message,
-                    now.timestamp_millis().max(0) as u64,
+                    activation.as_ref(),
+                    &prepared_uploads,
+                    now,
                 )
-            })
-            .await
-            .map_err(|_| internal("agent input history could not be committed"))?;
-            desk_diagnose_core::future::boxed(|| {
-                bind_input_secrets_on(&txn, params, &session, activation.as_ref(), now)
             })
             .await?;
             txn.commit()
@@ -726,6 +717,156 @@ impl SignalAgentRunEventStore {
             })
             .collect()
     }
+}
+
+#[expect(clippy::too_many_arguments)]
+async fn enqueue_admitted_input_on(
+    txn: &DatabaseTransaction,
+    session: &PersistedAgentSession,
+    params: &AppendUserFollowupParams,
+    ask: &desk_agent_protocol::ai_agent::AiAgentAsk,
+    limit: u64,
+    reply_connection_id: Option<&str>,
+    queue_id: &str,
+    targets: &[AgentInputTarget],
+    timestamp_millis: i64,
+) -> Result<
+    (
+        Box<desk_agent_data_store::entity::agent_main_request::Model>,
+        Option<bool>,
+    ),
+    AgentError,
+> {
+    let frozen = FrozenRequestInput::capture(
+        ask,
+        &params.device_id,
+        targets,
+        params.read_context.as_ref(),
+        &params.message,
+    )
+    .map_err(|error| error.into_agent_error())?;
+    let (queued, created) = desk_diagnose_core::future::boxed(|| {
+        main_request::enqueue_tracked(
+            txn,
+            &params.actor_id,
+            &params.run_id,
+            &frozen,
+            reply_connection_id,
+            limit,
+            timestamp_millis,
+        )
+    })
+    .await
+    .map_err(|error| error.into_agent_error())?;
+    if created {
+        // The request carries the input's secrets and uploads
+        // until it is activated and binds them.
+        desk_diagnose_core::future::boxed(|| {
+            desk_agent_data_store::secret_store::link_request(
+                txn,
+                &params.actor_id,
+                &params.entered_secret_refs,
+                &queued.request_id,
+            )
+        })
+        .await
+        .map_err(|_| internal("queued input secrets could not be linked"))?;
+        if !params.upload_ids.is_empty() {
+            desk_diagnose_core::future::boxed(|| {
+                desk_agent_data_store::upload_store::link_request(
+                    txn,
+                    &params.actor_id,
+                    &params.upload_ids,
+                    &queued.request_id,
+                )
+            })
+            .await
+            .map_err(|err| err.into_agent_error())?;
+        }
+    }
+    let waiting = desk_diagnose_core::future::boxed(|| {
+        main_requests::queued_waiting(txn, session, queue_id, &queued, timestamp_millis)
+    })
+    .await?;
+    Ok((Box::new(queued), waiting))
+}
+
+async fn admit_uploads_on(
+    txn: &DatabaseTransaction,
+    session: &mut PersistedAgentSession,
+    params: &AppendUserFollowupParams,
+    request_id: Option<&str>,
+    timestamp_millis: i64,
+) -> Result<
+    Box<Vec<desk_diagnose_core::conversation_attachment::batch::PreparedAttachment>>,
+    AgentError,
+> {
+    if params.upload_ids.is_empty() {
+        return Ok(Box::new(Vec::new()));
+    }
+    let now_ms = u64::try_from(timestamp_millis)
+        .map_err(|_| internal("invalid upload admission timestamp"))?;
+    let prepared = desk_diagnose_core::future::boxed(|| {
+        desk_agent_data_store::upload_store::admit_input_uploads(
+            txn,
+            session,
+            &params.actor_id,
+            request_id,
+            &params.message,
+            &params.upload_ids,
+            now_ms,
+        )
+    })
+    .await?;
+    Ok(Box::new(prepared))
+}
+
+async fn persist_upload_tails_on(
+    txn: &DatabaseTransaction,
+    params: &AppendUserFollowupParams,
+    session: &PersistedAgentSession,
+    activation: Option<&desk_agent_data_store::entity::agent_main_request::Model>,
+    prepared_uploads: &[desk_diagnose_core::conversation_attachment::batch::PreparedAttachment],
+    now: sea_orm::prelude::DateTimeUtc,
+) -> Result<(), AgentError> {
+    desk_diagnose_core::future::boxed(|| {
+        crate::agent_data_store::history::capture_user_input_on(
+            txn,
+            session,
+            &params.message,
+            now.timestamp_millis().max(0) as u64,
+        )
+    })
+    .await
+    .map_err(|_| internal("agent input history could not be committed"))?;
+    desk_diagnose_core::future::boxed(|| {
+        bind_input_secrets_on(txn, params, session, activation, now)
+    })
+    .await?;
+    if !prepared_uploads.is_empty() {
+        desk_diagnose_core::future::boxed(|| {
+            crate::agent_attachment_store::insert_in(txn, session, prepared_uploads)
+        })
+        .await
+        .map_err(|error| {
+            match error {
+            sea_orm::DbErr::Custom(message)
+                if message
+                    == desk_diagnose_core::conversation_attachment::batch::ATTACHMENT_QUOTA_ERROR =>
+            {
+                AgentError {
+                    kind: AgentErrorKind::AttachmentCapacity,
+                    message,
+                    retryable: false,
+                    safe_for_model: true,
+                    error_code: None,
+                }
+            }
+            other => internal(format!("uploaded attachment storage failed: {other}")),
+        }
+        })?;
+    }
+    Ok(())
 }
 
 fn new_input_session(
@@ -1226,6 +1367,7 @@ fn check_queue_intent(
     if ask.conversation_id.as_deref().map(str::trim) != params.client_conversation_id.as_deref()
         || ask.client_timezone != params.client_timezone
         || ask.temporary_conversation != params.temporary_conversation
+        || ask.upload_ids != params.upload_ids
     {
         return Err(internal("queued agent conversation intent changed"));
     }
@@ -1286,6 +1428,7 @@ fn validate_append_params(params: &AppendUserFollowupParams) -> Result<(), Agent
     if params.surface != AgentSessionSurface::AiAgent {
         return Err(internal("user follow-up ledger is AI Agent only"));
     }
+    desk_agent_data_store::upload_store::validate_upload_count(&params.upload_ids)?;
     if params.message.role != ChatRole::User
         || params.message.text.trim().is_empty()
         || !params.message.tool_calls.is_empty()
@@ -1466,6 +1609,7 @@ pub(super) async fn record_goal_reply_on(
 #[cfg(test)]
 pub(crate) mod tests {
     mod secrets;
+    mod uploads;
     use super::*;
     use desk_agent_protocol::data_lineage::DestinationIdentity;
     use desk_agent_protocol::data_lineage::{
@@ -1534,6 +1678,7 @@ pub(crate) mod tests {
             message,
             created_at: "2026-08-25T00:00:00Z".into(),
             entered_secret_refs: Vec::new(),
+            upload_ids: Vec::new(),
         }
     }
 

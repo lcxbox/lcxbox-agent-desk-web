@@ -587,6 +587,7 @@ pub async fn get_ai_agent_session(
                     desk_signal_facade::controller::ai_agent_session::SnapshotDeviceDisplay {
                         aliases: Some(&snapshot.device_aliases),
                         names: Some(&device_names),
+                        owner_uploads: Some(&snapshot.owner_uploads),
                     },
                 )
             .map_err(|message| {
@@ -1232,6 +1233,7 @@ pub(crate) async fn decide_permission_on(
             start_goal: false,
             previous_completed_goal_id: None,
             secret_inputs: Vec::new(),
+            upload_ids: Vec::new(),
         };
         let resume_connections = connection_map.clone();
         let resume_db = db.clone();
@@ -1826,3 +1828,6 @@ mod attachments;
 pub use attachments::{delete_agent_attachments, get_agent_attachment, list_agent_attachments};
 
 pub use attachments::read_agent_attachment;
+
+mod uploads;
+pub use uploads::{delete_agent_uploads, upload_agent_file};

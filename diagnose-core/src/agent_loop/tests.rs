@@ -9302,6 +9302,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         &session,
         Some(cp),
         &preview_refs,
+        &Default::default(),
         10_000,
         policy.history_context_bytes(),
     )
@@ -9398,6 +9399,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         &reloaded,
         Some(&active_cp),
         &reloaded.ui_references,
+        &Default::default(),
         10_000,
         policy.history_context_bytes(),
     )

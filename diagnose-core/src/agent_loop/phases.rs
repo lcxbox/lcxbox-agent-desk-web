@@ -1566,6 +1566,19 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             let context: ContextPhase<'a> = crate::future::phase(|| async move {
                 let permission_candidates = owned_permission_candidates.as_slice();
                 let base_preparation = deps.model.prepare_request(&request)?;
+                let unavailable_attachment_ids = if session.owner_uploads.is_empty() {
+                    std::collections::BTreeSet::new()
+                } else {
+                    let ids: Vec<String> = session
+                        .owner_uploads
+                        .iter()
+                        .map(|upload| upload.attachment_id.clone())
+                        .collect();
+                    crate::future::boxed(|| {
+                        deps.session_seam.unavailable_attachment_ids(session, &ids)
+                    })
+                    .await?
+                };
                 let context_view = match crate::future::boxed(|| {
                     prepare_model_context(
                         deps,
@@ -1575,6 +1588,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         &mut state.compression_attempted,
                         &mut state.pressure_release_step,
                         &request,
+                        &unavailable_attachment_ids,
                         sink,
                     )
                 })
@@ -1674,6 +1688,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         session,
                         active_cp.as_ref(),
                         &session.ui_references,
+                        &unavailable_attachment_ids,
                         now_ms,
                         history_policy.history_context_bytes(),
                     )?;
