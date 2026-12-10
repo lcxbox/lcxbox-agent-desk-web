@@ -613,13 +613,6 @@ async fn evidence_with_control_on<C: ConnectionTrait + crate::config::ConfigConn
     if !allows_model_use(&original_policy, destination, now) {
         return Err(AgentStoreError::Inaccessible);
     }
-    for source in decoded.forget {
-        if super::suppression::suppressed_known_on(db, actor, &source).await?
-            && control.is_none_or(|control| !control.owns_suppression(&source))
-        {
-            return Err(AgentStoreError::Inaccessible);
-        }
-    }
     let dependencies = decoded.dependencies;
     let expiry = earlier(
         row.expires_at_ms.map(unsigned).transpose()?,

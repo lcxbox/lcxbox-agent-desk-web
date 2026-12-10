@@ -324,17 +324,14 @@ async fn target_on<C: ConnectionTrait>(
     let evidence = source::Entity::find()
         .filter(source::Column::ActorId.eq(actor))
         .filter(source::Column::MemoryId.eq(&row.memory_id))
-        .filter(source::Column::MemoryRevision.eq(row.revision))
+        .filter(source::Column::MemoryRevision.lte(row.revision))
         .order_by_asc(source::Column::Id)
         .all(db)
         .await?;
     let mut known = Vec::new();
     for source in evidence {
-        // Revocation must remain available even if an evidence payload is corrupt.
-        // A fact tombstone also fences old learning by identity and input cutoff.
-        if let Ok(sources) = super::evidence::forgetting_sources(&source) {
-            known.extend(sources);
-        }
+        // Forgetting a memory suppresses only its own independent evidence
+        // identities, leaving original conversation history and sibling facts intact.
         let own = KnownMemorySource {
             source_id: source.source_id(),
             revision: unsigned(source.memory_revision)?,

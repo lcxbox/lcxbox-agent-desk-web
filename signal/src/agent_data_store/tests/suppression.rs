@@ -129,7 +129,7 @@ async fn owner_control_accounts_once_and_stale_or_replayed_controls_do_not_repea
         .unwrap();
     assert!(before.metadata_bytes > 8192);
     let count = suppression::Entity::find().count(&store.db).await.unwrap();
-    assert_eq!(count, 2); // Original fact fragment and its independent evidence identity.
+    assert_eq!(count, 1); // Only the forgotten memory's independent evidence identity.
     store
         .forget_memory(1, &request, &policy, 101)
         .await

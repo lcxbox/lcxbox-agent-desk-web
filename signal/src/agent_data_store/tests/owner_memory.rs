@@ -1190,3 +1190,141 @@ async fn memory_window_opens_its_exact_original_even_with_an_identical_sibling()
     .unwrap();
     assert_eq!(window.anchor_source_id, original_id);
 }
+
+#[tokio::test]
+async fn forgetting_one_memory_keeps_sibling_memories_from_same_turn_readable() {
+    use crate::entity::agent_source_suppression as suppression;
+    use desk_agent_protocol::ai_agent::memory::MemoryUsePurpose;
+    use desk_diagnose_core::ai_agent::data_control::CurrentMemoryUse;
+    let store = setup().await;
+    let (mem_a, source_a, origin_a) = seed(&store, 1, "sibling-a").await;
+    let (mem_b, source_b, _) = seed(&store, 1, "sibling-b").await;
+    let evidence_a = evidence::Entity::find()
+        .filter(evidence::Column::Id.eq(desk_agent_data_store::source_rows::memory(&source_a)))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let shared_known: Vec<KnownMemorySource> =
+        serde_json::from_str(&evidence_a.known_sources_json).unwrap();
+    let shared_history = shared_known[0].clone();
+    let shared_origin = origin::Entity::find_by_id(origin_a)
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    fact::Entity::update_many()
+        .col_expr(
+            fact::Column::AcceptedInputSeq,
+            sea_orm::sea_query::Expr::value(shared_origin.accepted_input_seq),
+        )
+        .filter(fact::Column::MemoryId.eq(&mem_b))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    fact_revision::Entity::update_many()
+        .col_expr(
+            fact_revision::Column::AcceptedInputSeq,
+            sea_orm::sea_query::Expr::value(shared_origin.accepted_input_seq),
+        )
+        .filter(fact_revision::Column::MemoryId.eq(&mem_b))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    evidence::Entity::update_many()
+        .col_expr(
+            evidence::Column::OriginId,
+            sea_orm::sea_query::Expr::value(origin_a),
+        )
+        .col_expr(
+            evidence::Column::KnownSourcesJson,
+            sea_orm::sea_query::Expr::value(evidence_a.known_sources_json.clone()),
+        )
+        .col_expr(
+            evidence::Column::ForgetSourcesJson,
+            sea_orm::sea_query::Expr::value(evidence_a.forget_sources_json.clone()),
+        )
+        .filter(evidence::Column::Id.eq(desk_agent_data_store::source_rows::memory(&source_b)))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    rebuild_evidence_proof(&store, &source_b).await;
+
+    let policy = AgentDataPolicy::default();
+    store
+        .forget_memory(
+            1,
+            &MemoryDeleteRequest {
+                memory_id: mem_a.clone(),
+                expected_revision: 1,
+                operation_id: "forget-sibling-a".into(),
+            },
+            &policy,
+            1000,
+        )
+        .await
+        .unwrap();
+
+    let suppressed = suppression::Entity::find().all(&store.db).await.unwrap();
+    assert_eq!(suppressed.len(), 1);
+    assert_eq!(suppressed[0].source_id, source_a);
+    assert_ne!(suppressed[0].source_id, shared_history.source_id);
+
+    let listed = store
+        .memories(1, &MemoryListRequest::default(), &policy, 1001)
+        .await
+        .unwrap();
+    assert_eq!(listed.memories.len(), 1);
+    assert_eq!(listed.memories[0].memory_id, mem_b);
+
+    let ref_a = CurrentMemoryUse {
+        memory_id: mem_a,
+        revision: 1,
+        purpose: MemoryUsePurpose::CurrentFact,
+    };
+    let ref_b = CurrentMemoryUse {
+        memory_id: mem_b,
+        revision: 1,
+        purpose: MemoryUsePurpose::CurrentFact,
+    };
+    assert!(
+        super::super::model_sources::memory_sources_on(&store.db, "1", "", &ref_a, 1001)
+            .await
+            .is_err()
+    );
+    let sources_b =
+        super::super::model_sources::memory_sources_on(&store.db, "1", "", &ref_b, 1001)
+            .await
+            .unwrap();
+    assert_eq!(sources_b.0.len(), 1);
+
+    // Pre-upgrade databases may still hold a legacy src_h* suppression row;
+    // active sibling memories referencing that history fragment must stay readable.
+    suppression::ActiveModel {
+        actor_id: Set("1".into()),
+        source_id: Set(shared_history.source_id),
+        source_revision: Set(shared_history.revision as i64),
+        origin_id: Set(shared_history.origin_id),
+        cutoff_input_seq: Set(10),
+        control_generation: Set(2),
+        created_at_ms: Set(1002),
+        ..Default::default()
+    }
+    .insert(&store.db)
+    .await
+    .unwrap();
+    let listed_after_legacy = store
+        .memories(1, &MemoryListRequest::default(), &policy, 1003)
+        .await
+        .unwrap();
+    assert_eq!(listed_after_legacy.memories.len(), 1);
+    assert_eq!(listed_after_legacy.memories[0].memory_id, ref_b.memory_id);
+    assert_eq!(
+        super::super::model_sources::memory_sources_on(&store.db, "1", "", &ref_b, 1003)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+}

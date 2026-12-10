@@ -362,7 +362,7 @@ async fn owner_view_and_no_export_retention_never_become_model_read_permission()
 }
 
 #[tokio::test]
-async fn a_fresh_generation_cannot_recover_a_forgotten_fragment_through_history() {
+async fn forgetting_a_memory_keeps_original_chat_history_readable_while_revoking_its_evidence() {
     let store = setup().await;
     let (memory, source, _) = super::owner_memory::seed(&store, 1, "forgotten").await;
     let original = super::owner_memory::seed_original_history(&store, &source).await;
@@ -400,7 +400,7 @@ async fn a_fresh_generation_cannot_recover_a_forgotten_fragment_through_history(
         .forget_memory(
             1,
             &MemoryDeleteRequest {
-                memory_id: memory,
+                memory_id: memory.clone(),
                 expected_revision: 1,
                 operation_id: "forget-source".into(),
             },
@@ -411,14 +411,30 @@ async fn a_fresh_generation_cannot_recover_a_forgotten_fragment_through_history(
         .unwrap();
     let (device, after) = history_usage(&store, &original).await;
     let latest = access(&store).await;
+    validate_on(
+        &store.db,
+        "1",
+        &device,
+        &after,
+        &latest,
+        Some(&scope),
+        &destination("model"),
+        &platform,
+        1002,
+    )
+    .await
+    .unwrap();
+    let mut forgotten = memory_usage(&store, &memory, &source).await;
+    forgotten.control_generation = latest.control_generation;
+    forgotten.memory_state_generation = latest.memory_state_generation;
     assert!(
         validate_on(
             &store.db,
             "1",
-            &device,
-            &after,
+            "current-device",
+            &forgotten,
             &latest,
-            Some(&scope),
+            None,
             &destination("model"),
             &platform,
             1002
