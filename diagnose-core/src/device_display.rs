@@ -593,6 +593,66 @@ mod tests {
             r#"{"name":"w","instructions":"i","device_refs":["dev1"]}"#,
             r#"{"name":"w","instructions":"i","device_refs":["pub-mac"]}"#,
         ));
+
+        // Real manage_memories schema from data_tools::memory_registry uses top-level oneOf
+        // without top-level properties; devN aliases in target_ref must resolve cleanly there too.
+        let real_memory_tool = crate::ai_agent::data_tools::memory_registry(&Default::default())
+            .into_iter()
+            .find(|tool| tool.name() == crate::ai_agent::data_tools::MANAGE_MEMORIES)
+            .expect("manage_memories tool")
+            .spec;
+        let mut real_mem_req =
+            ModelRequest::text_only(Vec::new(), crate::prompt::ResponseFormatSpec::None);
+        real_mem_req.tools = vec![real_memory_tool];
+        real_mem_req.ui_references = Some(refs.clone());
+        let make_real_mem_turn = || ModelTurn {
+            text: String::new(),
+            tool_calls: vec![
+                ToolCall {
+                    id: "m-rem".into(),
+                    name: crate::ai_agent::data_tools::MANAGE_MEMORIES.into(),
+                    arguments_json: json!({
+                        "operation": "remember",
+                        "kind": "fact",
+                        "scope": "current_device",
+                        "target_ref": "dev1",
+                        "content": "Real schema remembers dev1 in content"
+                    })
+                    .to_string(),
+                },
+                ToolCall {
+                    id: "m-upd".into(),
+                    name: crate::ai_agent::data_tools::MANAGE_MEMORIES.into(),
+                    arguments_json: json!({
+                        "operation": "update",
+                        "memory_id": "mem1",
+                        "expected_revision": 1,
+                        "scope": "current_device",
+                        "target_ref": "dev2",
+                        "content": "Updated for dev2"
+                    })
+                    .to_string(),
+                },
+            ],
+            stop_reason: crate::chat::StopReason::ToolUse,
+            usage: Default::default(),
+            provider_meta: Default::default(),
+        };
+        let mut real_mgr = make_real_mem_turn();
+        normalize_model_turn(&mut real_mgr, &real_mem_req);
+        let real_ingress = AgentTurnIngress::capture(&real_mem_req).expect("agent ingress");
+        let mut real_oss = make_real_mem_turn();
+        real_ingress.apply(&mut real_oss);
+        assert_eq!(real_mgr.tool_calls, real_oss.tool_calls);
+
+        let rem_args: Value = serde_json::from_str(&real_mgr.tool_calls[0].arguments_json).unwrap();
+        assert_eq!(rem_args["target_ref"], "pub-mac");
+        assert_eq!(rem_args["content"], "Real schema remembers dev1 in content");
+        assert_eq!(real_mgr.provider_meta.normalized_inputs["m-rem"].notice, "");
+
+        let upd_args: Value = serde_json::from_str(&real_mgr.tool_calls[1].arguments_json).unwrap();
+        assert_eq!(upd_args["target_ref"], "pub-linux");
+        assert_eq!(real_mgr.provider_meta.normalized_inputs["m-upd"].notice, "");
     }
 
     #[test]
