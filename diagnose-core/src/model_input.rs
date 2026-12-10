@@ -361,7 +361,12 @@ mod protocol_version_tests {
     }
 }
 
+#[cfg(test)]
 fn example(schema: &Value) -> Value {
+    example_for_input(schema, None)
+}
+
+fn example_for_input(schema: &Value, input: Option<&Value>) -> Value {
     if let Some(value) = schema["examples"]
         .as_array()
         .and_then(|values| values.first())
@@ -376,11 +381,36 @@ fn example(schema: &Value) -> Value {
     }
     for key in ["oneOf", "anyOf"] {
         if let Some(variants) = schema[key].as_array() {
-            for variant in variants {
+            let mut indices: Vec<usize> = (0..variants.len()).collect();
+            if let Some(obj) = input
+                .and_then(Value::as_object)
+                .filter(|obj| !obj.is_empty())
+            {
+                indices.sort_by(|&a, &b| {
+                    let score = |i: usize| {
+                        let props = variants[i]["properties"].as_object();
+                        let const_matches = obj
+                            .iter()
+                            .filter(|(k, v)| {
+                                props.and_then(|p| p.get(*k)).and_then(|s| s.get("const"))
+                                    == Some(*v)
+                            })
+                            .count();
+                        let prop_matches = obj
+                            .keys()
+                            .filter(|k| props.is_some_and(|p| p.contains_key(*k)))
+                            .count();
+                        (const_matches, prop_matches)
+                    };
+                    score(b).cmp(&score(a))
+                });
+            }
+            for index in indices {
+                let variant = &variants[index];
                 let mut merged = schema.clone();
                 merged.as_object_mut().unwrap().remove(key);
                 merge_schema(&mut merged, variant);
-                let sample = example(&merged);
+                let sample = example_for_input(&merged, input);
                 if check(schema, &sample, "$", 0).is_ok() {
                     return sample;
                 }
@@ -397,7 +427,13 @@ fn example(schema: &Value) -> Value {
             let mut object = serde_json::Map::new();
             if let Some(required) = schema["required"].as_array() {
                 for key in required.iter().filter_map(Value::as_str) {
-                    object.insert(key.into(), example(&schema["properties"][key]));
+                    object.insert(
+                        key.into(),
+                        example_for_input(
+                            &schema["properties"][key],
+                            input.and_then(|v| v.get(key)),
+                        ),
+                    );
                 }
             }
             Value::Object(object)
@@ -408,7 +444,7 @@ fn example(schema: &Value) -> Value {
                 .unwrap_or(0)
                 .min(schema["maxItems"].as_u64().unwrap_or(20))
                 .min(20))
-                .map(|_| example(&schema["items"]))
+                .map(|_| example_for_input(&schema["items"], None))
                 .collect(),
         ),
         Some("integer" | "number") => schema
@@ -516,9 +552,10 @@ pub fn validate_format(name: &str, input: &Value) -> Result<(), String> {
     check(&tool.parameters_schema, input, "$", 0).map_err(|reason| {
         let mut tool = tool.clone();
         crate::ui_model_ids::project_tool(&mut tool);
-        describe_error_with_schema(
+        describe_error_with_schema_for_input(
             name,
             &required_by_input(&tool.parameters_schema, input),
+            Some(input),
             &reason.message,
         )
     })
@@ -557,8 +594,12 @@ pub fn validate_format_reported(
     input: &Value,
 ) -> Result<(), FormatError> {
     check(schema, input, "$", 0).map_err(|mut error| {
-        error.message =
-            describe_error_with_schema(name, &required_by_input(schema, input), &error.message);
+        error.message = describe_error_with_schema_for_input(
+            name,
+            &required_by_input(schema, input),
+            Some(input),
+            &error.message,
+        );
         error
     })
 }
@@ -628,12 +669,52 @@ fn check_at(
             if matches == 0
                 && let Some(fields) = missing.filter(|fields| !fields.is_empty())
             {
+                let mut unique = Vec::new();
+                for field in fields {
+                    if !unique.contains(&field) {
+                        unique.push(field);
+                    }
+                }
+                if unique.len() == 1 {
+                    let field = unique[0];
+                    let mut expected = Vec::new();
+                    for variant in variants {
+                        let prop = &variant["properties"][field];
+                        if let Some(value) = prop.get("const") {
+                            let rendered = value.to_string();
+                            if !expected.contains(&rendered) {
+                                expected.push(rendered);
+                            }
+                        }
+                        if let Some(values) = prop["enum"].as_array() {
+                            for value in values {
+                                let rendered = value.to_string();
+                                if !expected.contains(&rendered) {
+                                    expected.push(rendered);
+                                }
+                            }
+                        }
+                    }
+                    let message = if expected.is_empty() {
+                        format!("Invalid input at {path}.{field}: missing required field")
+                    } else {
+                        format!(
+                            "Invalid input at {path}.{field}: missing required field (expected one of {})",
+                            expected.join(", ")
+                        )
+                    };
+                    return Err(FormatError::new(
+                        Issue::Combination,
+                        &format!("{schema_path}.{field}"),
+                        message,
+                    ));
+                }
                 return Err(FormatError::new(
                     Issue::Combination,
                     schema_path,
                     format!(
                         "Invalid input at {path}: provide at least one of the fields {}",
-                        fields.join(", ")
+                        unique.join(", ")
                     ),
                 ));
             }
@@ -912,6 +993,15 @@ const CORRECTION_ADVICE: &str =
     "Correct the arguments rather than repeating them or asking the user to supply the format.";
 
 pub fn describe_error_with_schema(name: &str, schema: &Value, reason: &str) -> String {
+    describe_error_with_schema_for_input(name, schema, None, reason)
+}
+
+fn describe_error_with_schema_for_input(
+    name: &str,
+    schema: &Value,
+    input: Option<&Value>,
+    reason: &str,
+) -> String {
     if reason.contains(CORRECTION_ADVICE) {
         return reason.into();
     }
@@ -943,7 +1033,7 @@ pub fn describe_error_with_schema(name: &str, schema: &Value, reason: &str) -> S
             Value::from(required.clone())
         ));
     }
-    let sample = example(&schema);
+    let sample = example_for_input(&schema, input);
     if sample.as_object().is_none_or(|fields| !fields.is_empty()) {
         text.push_str(&format!(
             " Structural example (replace placeholders with observed IDs and intended values): {sample}."
@@ -1462,5 +1552,69 @@ mod tests {
         assert!(text.contains("timeout_ms is required for a foreground command"));
         assert!(text.contains("\"command\":\"pwd\""));
         assert!(!text.contains("schema_version"));
+    }
+
+    #[test]
+    fn one_of_missing_discriminator_deduplicates_lists_consts_and_matches_input_variant() {
+        let schema = model_schema("update_text_file");
+        let with_edits = json!({
+            "file": "f1",
+            "change": {
+                "edits": [{"old_text": "a", "new_text": "b"}]
+            }
+        });
+        let error = validate_format_reported("update_text_file", &schema, &with_edits).unwrap_err();
+        assert!(
+            error.message.contains(
+                r#"$.change.kind: missing required field (expected one of "write", "edit")"#
+            ),
+            "{}",
+            error.message
+        );
+        assert!(!error.message.contains("kind, kind"), "{}", error.message);
+        assert!(
+            !error.message.contains("provide at least one of the fields"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains(r#""kind":"edit""#)
+                && error.message.contains(r#""edits":["#)
+                && !error.message.contains(r#""kind":"write""#),
+            "{}",
+            error.message
+        );
+
+        let empty_change = json!({
+            "file": "f1",
+            "change": {}
+        });
+        let error =
+            validate_format_reported("update_text_file", &schema, &empty_change).unwrap_err();
+        assert!(
+            error.message.contains(
+                r#"$.change.kind: missing required field (expected one of "write", "edit")"#
+            ),
+            "{}",
+            error.message
+        );
+
+        let mixed_schema = json!({
+            "type": "object",
+            "oneOf": [
+                {"required": ["kind"], "properties": {"kind": {"const": "a"}}},
+                {"required": ["kind"], "properties": {"kind": {"const": "b"}}},
+                {"required": ["other"], "properties": {"other": {"type": "string"}}}
+            ]
+        });
+        let error = validate_format_reported("sample", &mixed_schema, &json!({})).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("provide at least one of the fields kind, other"),
+            "{}",
+            error.message
+        );
+        assert!(!error.message.contains("kind, kind"), "{}", error.message);
     }
 }
