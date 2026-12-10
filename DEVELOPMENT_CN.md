@@ -12,6 +12,11 @@
 - [API 文档](#api-文档)
 - [开发指南](#开发实操指南)
 - [代码规范](#代码规范)
+- [调试技巧](#调试技巧)
+- [镜像构建与部署 (Docker)](#镜像构建与部署-docker)
+- [命令行参数](#命令行参数)
+- [常见问题](#常见问题)
+- [贡献指南](#贡献指南)
 
 ## 环境要求
 
@@ -23,27 +28,27 @@
 - **Web 框架**: Actix-Web 4.11
 - **WebRTC**: webrtc-rs 0.17
 - **会话管理**: Actix-Session with Cookie
-- **日志**: env_logger 0.11
+- **日志**: `tracing` / `tracing-subscriber` / `tracing-appender` / `opentelemetry`（`env_logger 0.11` 仅保留在 `utils`）
 - **配置管理**: config 0.15 (TOML)
 - **API 文档**: Utoipa 5（OpenAPI 规范经 `dump-openapi` 离线生成；运行时不提供文档 UI）
 - **TURN 服务**: turn 0.17
-- **Prometheus 监控**: Prometheus 0.13.4
+- **Prometheus 监控**: Prometheus 0.14
 
 #### 前端
 
 - **框架**: React 19
 - **UI 组件**: TailwindCSS + Shadcn UI (Radix UI)
-- **构建工具**: Vite 7
-- **代码生成**: Kubb (OpenAPI to React Query/TypeScript)
+- **构建工具**: Vite 8
+- **代码生成**: Kubb (OpenAPI to React Query/TypeScript，精确钉死 `4.37.12`)
 - **语言**: TypeScript 5.9
 - **终端模拟**: xterm.js 5.5
 - **状态管理**: TanStack Query (React Query) v5
 
 #### 多媒体处理
 
-- **视频捕获**: Windows (DXGI / WGC), Linux (X11 / Wayland portal + PipeWire)
-- **视频编码**: X264 / OpenH264 (H.264)、VP8 / VP9 (libvpx)、AV1 (rav1e)
-- **音频捕获**: Windows (WASAPI), Linux (ALSA / PipeWire)
+- **视频捕获**: Windows (DXGI / WGC), macOS (ScreenCaptureKit), Linux (X11 / Wayland portal + PipeWire)
+- **视频编码**: X264 / OpenH264 (H.264)、VP8 / VP9 (libvpx)、AV1 (SVT-AV1 via `shiguredo_svt_av1`)
+- **音频捕获**: Windows (WASAPI), macOS (ScreenCaptureKit), Linux (ALSA / PipeWire)
 - **音频编码**: Opus (libopus)
 
 ### 系统环境
@@ -55,29 +60,25 @@
 
 ### Node.js 前端开发
 
-- Node.js 20 或更高版本（Vite 7 要求）
-- 前端使用 npm
+- Node.js 22.16 或更高版本（`vite-project/package.json` 要求 `^22.16.0`）
+- 前端使用 npm（独立克隆 `web` 时在 `vite-project/` 安装；处于父仓工作空间内时统一在父仓根目录安装）
 
 ### Linux (包括WSL)系统依赖
 
 ```bash
-sudo apt install -y build-essential
-sudo apt install -y pkg-config
-sudo apt install -y libssl-dev
-sudo apt install -y libasound2-dev
-sudo apt install -y libpipewire-0.3-dev
-sudo apt install -y libx11-dev libxcb1-dev libxcb-randr0-dev libxext-dev
-sudo apt install -y clang libclang-dev
-sudo apt install -y cmake
-sudo apt install -y libvpx-dev
+sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev \
+  libpipewire-0.3-dev libx11-dev libxcb1-dev libxcb-randr0-dev libxext-dev \
+  libx264-dev nasm clang libclang-dev cmake libvpx-dev
+# 如需构建桌面外壳 tauri-app，另需 Tauri 2 GUI 依赖：
+# sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf libayatana-appindicator3-dev
 ```
 
 ### macOS 系统依赖
 
-通过 Homebrew 安装（`x264`、`libvpx` 经 `pkg-config` 解析；`cmake` 用于从源码编译内置的 Opus）：
+通过 Homebrew 安装（`x264`、`libvpx` 经 `pkg-config` 解析；`cmake` 和 `nasm` 用于本地媒体库构建）：
 
 ```bash
-brew install pkgconf libvpx x264 cmake
+brew install pkgconf libvpx x264 cmake nasm
 ```
 
 Apple Silicon 上需确保 `pkg-config` 能找到 Homebrew 的 `.pc` 文件：
@@ -86,7 +87,7 @@ Apple Silicon 上需确保 `pkg-config` 能找到 Homebrew 的 `.pc` 文件：
 export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig:$PKG_CONFIG_PATH"
 ```
 
-此外，`capture-engine` 的 macOS 采集后端使用 `screencapturekit` 8.x，它通过 swift-bridge 在 `build.rs` 中调用 `swift build` 编译一个 Swift 静态库，因此构建机需要可用的 `swift`（SwiftPM）+ `xcrun` + **macOS 13+ SDK**。`swift` 也随 Xcode Command Line Tools 分发（足够新且 SDK ≥ 13 即可），CI / 开发机推荐安装完整 Xcode。构建时显式设置 `MACOSX_DEPLOYMENT_TARGET=13.0`，运行底线为 **macOS 13.0**（屏幕录制还要求应用 `Info.plist` 含 `NSScreenCaptureUsageDescription`，否则触发录屏授权时系统会直接终止 app）。
+此外，`capture-engine` 的 macOS 采集后端使用 `screencapturekit` 8.x，它通过 swift-bridge 在 `build.rs` 中调用 `swift build` 编译一个 Swift 静态库，并通过 `apple-metal` 依赖较新的系统框架，因此编译机需要可用的 `swift`（SwiftPM）、`xcrun` 与 **Xcode 26 / macOS 26 SDK**。发布/CI 构建时继续设置 `MACOSX_DEPLOYMENT_TARGET=13.0` 作为运行底线（屏幕录制还要求应用 `Info.plist` 含 `NSScreenCaptureUsageDescription`，否则触发录屏授权时系统会直接终止 app）。
 
 Xcode 26 改变了 Swift 对 `IOSurface` 的导入形式，`apple-cf` 0.9.3 原版因此无法
 编译；仓库暂时通过 `vendor/apple-cf` 固定一行显式 `IOSurfaceRef` 兼容补丁。上游发布
@@ -144,8 +145,7 @@ login_user_name = "admin"     # 登录用户名
 
 [turn]
 realm = "localhost"           # TURN 域
-enable_stun = true            # 启用 STUN
-enable_turn = false           # 启用 TURN 中继
+enable_turn = true            # 启用内置 TURN/STUN 服务（默认 true，需配置 interfaces 才对外中继）
 relay_min_port = 50000        # 中继端口范围下限
 relay_max_port = 50050        # 中继端口范围上限
 
@@ -164,24 +164,21 @@ enabled = false               # 是否启用虚拟显示器
 #### 构建并运行服务器
 
 ```bash
-cargo build --release
-cargo run --release
+cargo build --release -p lcxbox-agent-desk-server
+cargo run --release -p lcxbox-agent-desk-server
 ```
 
-或使用 cargo 直接运行：
+或以 debug 模式直接运行（由于 workspace 包含多个二进制目标，需显式指定 `-p lcxbox-agent-desk-server`）：
 
 ```bash
-cargo run
+cargo run -p lcxbox-agent-desk-server
 ```
 
 #### 访问 Web 界面
 
-打开浏览器访问：`http://localhost:8081`
+打开浏览器访问：`http://localhost:8081`（或 Vite 开发前端 `http://localhost:5174`）
 
-默认登录凭据：
-
-- 用户名: `admin`
-- 密码: `admin` (首次启动时会自动生成随机密码)
+- 默认 `login_password_hash` 为空，没有预置默认密码；首次访问请在初始化向导页面创建管理员账号与密码。
 
 ### 3. 前端开发
 
@@ -239,7 +236,7 @@ npm run build
 - `realm`: TURN 服务器域，用于身份验证。
 - `interfaces`: 网络接口配置（`udp` / `tcp` 协议、监听与对外地址）。
 - `static_auth_secret`: 静态鉴权密钥。
-- `enable_stun` / `enable_turn`: 分别开关 STUN 与 TURN 中继。
+- `enable_turn`: 是否运行内置 TURN 服务（默认 `true`）；STUN 与 TURN 共用同一组件，由该开关统一控制。
 - `relay_min_port` / `relay_max_port`: 中继端口分配范围。
 - `[turn.static_credentials]`: 可选的静态用户名 / 密码凭据表。
 
@@ -283,16 +280,19 @@ cargo run -p lcxbox-agent-desk-server -- dump-openapi --out openapi.json
 
 ### API 端点
 
+> 以下列出常用核心端点，完整契约请以离线生成的 OpenAPI 规范（`dump-openapi`）或 [REST API 文档](docs/zh/reference/api.md) 为准。
+
 #### 认证相关
 
-- `POST /api/desk/login`: 用户登录
-- `POST /api/desk/logout`: 用户登出
-- `POST /api/desk/captcha`: 获取验证码
-- `POST /api/desk/password/change`: 修改密码
+- `POST /api/auth/login`: 用户登录
+- `POST /api/auth/logout`: 用户登出
+- `PATCH /api/auth/credentials`: 修改用户名 / 密码（挂载在 `/api` scope 下）
+- `POST /api/auth/tauri-login`: Tauri 桌面外壳自动登录认证
 
-#### 桌面控制
+#### 桌面控制与信息
 
-- `GET /api/desk/info`: 获取系统信息
+- `GET /api/server_info`: 获取服务端启动模式、平台与权限信息
+- `GET /api/desk/sysinfo`: 获取被控端系统信息
 - `GET /api/desk/settings`: 获取设置
 - `POST /api/desk/settings`: 更新设置
 
@@ -305,8 +305,8 @@ cargo run -p lcxbox-agent-desk-server -- dump-openapi --out openapi.json
 
 #### 终端控制
 
-- `GET /api/desk/terminal`: 列出终端会话
-- `POST /api/desk/terminal/open`: 打开终端会话
+- `GET /api/desk/terminals/{connection_id}`: 列出终端会话
+- `GET /api/desk/terminal/{connection_id}`: 建立终端交互 WebSocket 会话
 
 #### WebRTC 信令
 
@@ -315,9 +315,9 @@ cargo run -p lcxbox-agent-desk-server -- dump-openapi --out openapi.json
 #### TURN 服务器
 
 - `GET /api/turn/info`: 获取 TURN 服务器信息
-- `GET /api/turn/sessions`: 获取 TURN 会话列表
-- `DELETE /api/turn/sessions`: 删除 TURN 会话
+- `GET /api/turn/session/statistics`: 获取 TURN 会话统计
 - `GET /api/turn/metrics`: 获取 TURN 统计指标
+- `GET /api/turn/usage`: 获取 TURN 用量统计
 
 ## 开发实操指南
 
@@ -325,25 +325,27 @@ cargo run -p lcxbox-agent-desk-server -- dump-openapi --out openapi.json
 
 项目采用模块化设计，主要分为以下几个部分：
 
-- **server/**: 主服务器应用（支持 default / signaling / desk-server / service-daemon / session-worker 多种启动模式）
+- **server/**: 主服务器应用（支持 `default` / `signaling` / `desk-server` / `service-daemon` / `session-worker` / `mcp-stdio` 多种启动模式）
   - **controller/**: 处理 HTTP 请求和路由
   - **model/**: 数据模型定义
   - **service/**: 业务逻辑实现
   - **daemon/** 与 **worker/**: 系统服务守护进程与会话工作进程
-- **signal/**: WebRTC 信令服务 (及内置 TURN)
-- **signal-facade/**: 信令协议共享模型
+- **signal/** 与 **signal-facade/**: WebRTC 信令、中心 AI 编排与信令协议共享模型
+- **agent-protocol/** / **diagnose-core/** / **agent-data-store/**: 设备能力/执行协议、跨宿主纯逻辑 AI 核心与个人智能体 SeaORM 存储规则
+- **mcp-server/**: 只读 MCP stdio 服务（`desk-mcp-server`）
+- **file-recovery/** / **office-batch/** / **document-conversion/**: 文件备份恢复、内存内 Office 转换与文档沙箱转换
 - **turn/**: TURN/STUN 服务
-- **capture-engine/**: 屏幕 / 音频采集与编码
-- **input-injection/**: 鼠标 / 键盘输入注入与剪贴板
-- **ipc-protocol/**: 守护进程 ↔ 工作进程 IPC 消息定义
-- **virtual-display/**: 虚拟显示器（IddCx）用户态封装
+- **capture-engine/** / **input-injection/** / **ipc-protocol/** / **wayland-portal/**: 屏幕/音频采集编码、输入注入与剪贴板、守护进程 ↔ 工作进程 IPC 与 Linux Wayland Portal 授权持久化
+- **virtual-display/** / **virtual-display-driver-ops/**: 虚拟显示器（IddCx）用户态封装及驱动安装辅助
 - **vite-project/**: React + Vite 前端应用
-- **tauri-app/**: 带界面的桌面增强版（隐私屏 / 白板）
-- **utils/** / **server-version/**: 公共工具类库与 API 版本常量
+- **tauri-app/**: 带界面的桌面外壳（隐私屏 / 白板）
+- **browser-extension/** / **office-addin/**: Chrome Manifest V3 浏览器扩展与独立 Office 加载项桥接（非 Cargo 成员）
+- **docs/**: VitePress 双语文档站
+- **server-user/** / **utils/** / **server-version/**: 服务端用户模型、公共工具类库与 API 版本常量
 
 ### 添加新功能
 
-1. **控制器 (Controller)**: 在 `server/src/controller/` 中添加路由处理器
+1. **控制器 (Controller)**: 在 `server/src/controller/` 中添加带 `utoipa` 注解的路由处理器
 2. **模型 (Model)**: 在 `server/src/model/` 中定义数据结构
 3. **服务 (Service)**: 在 `server/src/service/` 中实现业务逻辑
 
@@ -351,44 +353,43 @@ cargo run -p lcxbox-agent-desk-server -- dump-openapi --out openapi.json
 
 1. 在 `server/src/model/` 中定义请求和响应模型
 2. 在 `server/src/service/` 中实现业务逻辑
-3. 在 `server/src/controller/` 中创建路由处理函数
-4. 在 `server/src/main.rs` 中注册新的路由
+3. 在 `server/src/controller/` 中创建带 `utoipa` 注解的路由处理函数
+4. 在 `server/src/lib.rs` 的 `configure_api_surface` 中注册新的路由
 
 ## 代码规范
 
 ### Rust 后端
 
-- Rust 代码遵循 `rustfmt` 格式化
+- Rust 代码遵循 `rustfmt` 格式化（工具链由 `rust-toolchain.toml` 钉死）
 - 使用 `cargo clippy` 进行代码检查
 
 运行格式化和检查：
 
 ```bash
 # 格式化代码
-cargo fmt
+cargo fmt --all
 
-# 代码检查
-cargo clippy
+# 代码检查（仅要求改动包自身零告警）
+cargo clippy -p <改动的包> --all-targets -- -D warnings
 
 # 运行测试
-cargo test
+cargo test --workspace
 ```
 
 ### 前端 (TypeScript/React)
 
-- 前端代码遵循 ESLint 和 Prettier 规范
-- 组件采用函数式组件 + Hooks 模式
+- 4 空格缩进、单引号；组件采用函数式组件 + Hooks 模式；`vite-project/src/services/` 由 Kubb 生成，禁止手改
 
-运行格式化和检查：
+运行检查、构建与测试：
 
 ```bash
 cd vite-project
 
-# ESLint 检查
-npm run lint
+# 类型检查 + 预构建校验（i18n / 错误码 / services / auth 契约 / agent 命名）+ Vite 构建
+npm run build
 
-# 如果配置了 prettier
-# npm run prettier
+# 单元测试
+npm test
 ```
 
 ## 调试技巧
@@ -396,7 +397,7 @@ npm run lint
 ### 后端调试
 
 1. **日志级别**：在 `config.toml` 中设置 `log_level = "debug"` 或 `"trace"`
-2. **环境变量**：使用 `RUST_LOG=debug cargo run` 覆盖日志级别
+2. **环境变量**：使用 `RUST_LOG=debug cargo run -p lcxbox-agent-desk-server` 覆盖日志级别
 3. **错误回溯**：在 `config.toml` 中设置 `traceback = true`
 
 ### 前端调试
@@ -472,17 +473,16 @@ docker compose up --build -d
 
 完整的应用包括：
 
-- 后端可执行文件
-- `conf/` 配置目录
-- `static/dist/` 前端静态文件
+- 后端可执行文件（`lcxbox-agent-desk-server` / `lcxbox-agent-desk-tauri`）
+- 同级 `static/` 前端静态文件目录（配置默认存于平台标准路径，见 `README_CN.md`）
 
 ## 命令行参数
 
 ```bash
-cargo run -- --help
+cargo run -p lcxbox-agent-desk-server -- --help
 ```
 
-可用参数：
+可用参数与子命令：
 
 - `-c, --config-file-path <PATH>`: 显式覆盖统一的平台配置 profile（未传时与启动模式无关）
 - `-s, --startup-mode <MODE>`: 启动模式
@@ -490,7 +490,11 @@ cargo run -- --help
   - `signaling`: 仅信令模式 (信令 + TURN)
   - `desk-server`: 仅桌面服务器
   - `service-daemon`: 系统服务守护进程（SYSTEM / root），管理会话工作进程
-  - `session-worker`: 由守护进程在用户桌面会话中启动的工作进程
+  - `session-worker --pipe <NAME>`: 由守护进程在用户桌面会话中启动的工作进程
+  - `mcp-stdio`: 只读 MCP stdio JSON-RPC 服务（禁止向 stdout 写日志）
+- `--prod-frontend` / `--dev-frontend` / `--hidden`: 前端资源来源切换及静默启动（用于开机自启）
+- 系统服务管理（Windows / Linux）：`--install-service`、`--uninstall-service`、`--update-service`（仅 Windows）、`--install-path <DIR>`、`--install-idd-driver`
+- 一次性子命令：`dump-openapi [--out <PATH>]`、`access`、`reset-password`、`browser-pairing-proof`、`ai-input-control`（Linux）
 
 ## 常见问题
 
@@ -522,8 +526,8 @@ cargo run -- --help
 
 提交前请确保：
 
-- [ ] 代码通过 `cargo fmt` 和 `cargo clippy` 检查
-- [ ] 前端代码通过 ESLint 检查
+- [ ] 代码通过 `cargo fmt --all` 和 `cargo clippy -p <改动的包> --all-targets -- -D warnings` 检查
+- [ ] 前端代码通过 `npm run build` 和 `npm test` 检查
 - [ ] 添加了必要的测试
 - [ ] 更新了相关文档
 

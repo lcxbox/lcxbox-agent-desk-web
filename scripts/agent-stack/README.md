@@ -54,7 +54,7 @@ LADM_TEST_REDIS_URL=redis://127.0.0.1:6379/15 cargo test -p lcxbox-agent-desk-ma
 - OSS 的调度、子任务、恢复和主请求 poll 在启动信令的 `lcxbox-agent-desk-server --lib` 生成；另保留 `desk-signal --lib` 的宿主检查。server 的平台依赖见[开发指南](../../DEVELOPMENT_CN.md)。
 - Manager 库包含上述业务 poll。debug 二进制测量驱动库的 `run` 和 `serve`，运行器的 Tokio 启动实例在库中测量。release 二进制还生成五个运行器的具体 poll 和两种并发流的轮询实例；子智能体邮箱与主会话唤醒两条流按候选行类型和扫描方法辨认，优化内联后取剩余的 `Fuse`、`BufferUnordered` 具体轮询，两者都内联时取扫描循环 `next()` future（`Next<BufferUnordered<…>>`）的具体 poll。优化内联时按具体 future 类型检查 `Instrumented<F>::poll`。
 
-文件工具新增的必检帧覆盖会话句柄查找、写入版本与来源冻结、回执登记、设备推断和参数纠错说明。直接调用与审批中的准确参数共用 `resolve_device_input`，release 将 `expand_handles` 内联时检查这个直接调用者。两宿主测量实际保存会话的 `SessionSeam::save` poll。Manager 库同时检查浏览器提问入口 `run_browser_ai_agent` 的实际 poll。设备端另测子目录解析和文本变更时的版本核对。
+文件工具新增的必检帧覆盖会话句柄查找、写入版本与来源冻结、回执登记、设备推断和参数纠错说明，同时覆盖 `owner_question::*`、压缩与召回（`work_state::build`、`conversation_history::load_history_page_bounded`、`agent_loop::compression::apply_checkpoint`、`is_checkpoint_covered`）及本人文本上传（`conversation_attachment::upload::prepare_upload`、`upload_store::*`、`agent_attachment_store::*`）。直接调用与审批中的准确参数共用 `resolve_device_input`，release 将 `expand_handles` 内联时检查这个直接调用者。两宿主测量实际保存会话的 `SessionSeam::save` poll。Manager 库同时检查浏览器提问入口 `run_browser_ai_agent` 的实际 poll。设备端另测子目录解析（`resolve_directory_target`）和文本变更时的版本核对。
 
 统一恢复检查冻结条目、审批投影、宿主合并撤权回执、备份注册、设备恢复和可撤销创建的实际执行帧。两宿主的 `approved_restore_roundtrip_fits_small_stacks` 分别在 1 MiB 和 2 MiB 线程上从创建、审批暂停和会话重载走到恢复及再次选择新记录。Manager 用隔离 Redis 验证跨节点派发，OSS 的用例包含在常规宿主库测试中。
 
@@ -68,7 +68,7 @@ Redis 必须为隔离测试实例。Manager 的并发事务证明测试另使用
 
 ## 报告与硬限制
 
-`check.py` 先编译一个已知超过 128 KiB 的局部数组，确认当前 rustc 支持栈报告。它只给指定 crate 注入 LLVM remark；未使用的唯一 cfg 强制该目标重新 codegen，不清空依赖缓存。解析流只保留紧凑报告。构建未成功、产物仍为 fresh、零记录、符号格式不支持、关键族缺失都会失败。编译备注不包含 prompt、会话或凭据。保护范围还包含共享 Facade 的会话分页、定位及引用装配，必须采到三个入口的实际函数帧，不能以 DTO 转换或析构帧替代；两个依赖上下文分别采集 debug/release。保护范围包含共享 `ai_agent` 纯逻辑、`ContextProtectionSet::validate_references`、两个宿主的全部 `agent_data_store` 与原输入台账 `agent_run_event_store`。报告必须实际包含保护引用校验、记忆提炼、worker、Goal 原收尾与当前会话快照接纳。新增记忆路径同样受单帧上限约束；旧范围的报告不能证明新路径通过。元数据 GC 必须包含原事务、收录清理及原生授权/发布查询的实际 poll 帧。只有 future 构造帧或析构帧不算覆盖，解析器包含两者的失败反证。GC 以调用方持有的执行阶段返回，保留原事务、Send 和取消所有权，不新增运行时任务；阶段擦除前仍检查 16 KiB 原始 future。
+`check.py` 先编译一个已知超过 128 KiB 的局部数组，确认当前 rustc 支持栈报告。它只给指定 crate 注入 LLVM remark；未使用的唯一 cfg 强制该目标重新 codegen，不清空依赖缓存。解析流只保留紧凑报告。构建未成功、产物仍为 fresh、零记录、符号格式不支持、关键族缺失都会失败。编译备注不包含 prompt、会话或凭据。保护范围还包含共享 Facade 的会话分页、定位及引用装配，必须采到三个入口的实际函数帧，不能以 DTO 转换或析构帧替代；两个依赖上下文分别采集 debug/release。保护范围包含共享 `ai_agent` 纯逻辑、`ContextProtectionSet::validate_references`、两个宿主的全部 `agent_data_store` 与原输入台账 `agent_run_event_store`。报告必须实际包含保护引用校验、同步记忆写入、Goal 原收尾与当前会话快照接纳。新增记忆路径同样受单帧上限约束；旧范围的报告不能证明新路径通过。元数据 GC 必须包含原事务、收录清理及原生授权/发布查询的实际 poll 帧。只有 future 构造帧或析构帧不算覆盖，解析器包含两者的失败反证。GC 以调用方持有的执行阶段返回，保留原事务、Send 和取消所有权，不新增运行时任务；阶段擦除前仍检查 16 KiB 原始 future。
 
 Rust 1.100.0 使用 LLVM 的 `prolog-epilog` 报告。单帧大小按完整函数名统计，包含宿主实际实例化的泛型和析构函数。检查执行覆盖时使用函数所有者、方法和闭包层级，区分类型参数中提及的函数。报告中的 `external_polls` 记录宿主链接到共享包的执行函数，栈大小由实际生成该函数的编译单元提供。采集共享核心时沿用宿主 workspace、目标和 profile；检查器比对两次 Cargo 产物的特性，并在宿主报告记录 `external_core_features`。
 
@@ -77,7 +77,7 @@ Rust 1.100.0 使用 LLVM 的 `prolog-epilog` 报告。单帧大小按完整函�
 
 报告继续记录工具链、目标、Cargo profile、特性、Rust flags、构建配置与 lockfile 指纹。debug/release 和 Web/Manager 依赖上下文分别采集，不能以另一份报告代替当前构建的验证。`stack-budgets/` 中既有记录仅作历史分析，不参与门禁，也无需为函数增长重新分配历史额度。
 
-`--report-only` 只采集证据，不表示门禁通过。常规入口默认执行固定硬上限和必检覆盖；构建失败、缓存产物、空报告或缺少实际执行帧继续失败。
+在 `check.py` 上传递 `--report-only` 时只采集证据，不表示门禁通过（`run.py` 不接受 `--report-only`）。常规入口默认执行固定硬上限和必检覆盖；构建失败、缓存产物、空报告或缺少实际执行帧继续失败。
 优化构建必须保留必检函数的真实执行证据。纯校验可保留独立的编译边界；异步入口沿原调用点返回有 16 KiB 检查的类型擦除 future，继续由原调用者驱动。仅给 `async fn` 构造器标注 `inline(never)` 不能证明其 poll 未被内联；不能删除必检模式或只登记构造/drop 帧来通过。
 
 历史写入终态收尾还必须包含实际原生 producer 加载、重验、job 终态核验及已发布回执读取的执行帧。元数据路径的必检正则从对应宿主命名空间起匹配，构造函数和 `core::ptr::drop_in_place` 均不能代替执行帧；解析器保留这两类反例。
@@ -172,5 +172,3 @@ Release 中 LLVM 可能将 `schedule::proposal::invalid_input` 与另一个错�
 租约续租还须覆盖两宿主实例化的共享 `desk_signal_facade::service::lease_heartbeat::renew_until_lost` 实际 poll。复用原心跳任务与 guard，擦除前检查 16 KiB 原始 future；确定性时钟测试覆盖暂时数据库故障、恢复、真实失去租约和卡住的存储，失败重试不得越过最后确认的租约。普通会话的子任务通知更新投影，显式等待恢复继续原任务并核验原授权。工作台报告可在原工作及原预算内驱动有界协调，审批恢复优先，重复或迟到通知仍按持久报告状态和原来源判断。保留已发布定时合同的报告收尾边界。
 
 Manager 的 release 构建可能把目标请求接纳、定时会话的需求留存以及续跑领取和检索截止查询内联到直接调用方。此时分别以 `ManagerRunEventStore::admit_user_input`、`ManagerScheduleHost` 两个留存方法、`ScheduleStore` 对应领取和截止查询的实际 poll 帧覆盖。debug 继续采集独立子 poll；两种构建均检查 128 KiB 单帧硬上限，原始 future 和小栈组合测试继续执行。
-
-文件句柄的检查覆盖列表回执登记、读取及修改的来源冻结、设备推断和审批参数展开。Debug 采集 `file_model_input::expand_handles`，Release 内联时采集直接调用者 `ui_model_ids::resolve_device_input`。两宿主分别检查实际调用会话存储编码器的保存 poll。设备侧检查从父目录打开直接子项的 `resolve_directory_target` 和执行文本修改版本核对的帧。1 MiB 和 2 MiB 组合回归包含会话重载、版本冻结和回执保存。

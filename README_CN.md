@@ -11,7 +11,7 @@
 LCXBOX Agent Desk Web 是一款 **AI 原生（AI-Native）**的开源高性能远程桌面。
 
 * 原生基于 WebRTC 技术，不需要下载单独的控制端，只需要有现代浏览器就能拥有原生的远程桌面的体验；
-* 被控端原生支持 Windows，MacOS 和 Linux，支持 4K @ 60 Hz 屏幕采集和输出；
+* 被控端原生支持 Windows、macOS 和 Linux，支持 4K @ 60 Hz 屏幕采集和输出；
 * 原生支持 AI 接入，可以通过 AI 快速帮你分析和解决问题；
 * 后端采用 Rust，前端基于 React、Vite 和 Tailwind CSS。
 
@@ -28,7 +28,8 @@ LCXBOX Agent Desk Web 是一款 **AI 原生（AI-Native）**的开源高性能�
 - **隐私屏模式**：远程操作期间锁定本地显示与输入（需配合 `tauri-app`）。
 - **Windows 虚拟屏（实验性）**：在 Windows `service-daemon` 模式下提供 IddCx 虚拟显示器、自适应分辨率和可选独占模式。
 - **跨平台采集**：Windows WASAPI、Linux PipeWire、macOS ScreenCaptureKit 系统音频链路，以及 Windows、Linux、macOS 的桌面采集与输入支持。
-- **AI 诊断**：用户可以直接用自然语言提问。AI 通过调用本项目所提供的接口自主的收集信息和分析问题，如果开启了执行权限，还可以在命令获批后运行命令，支持 OpenAI 兼容接口和 Anthropic API。
+- **Computer Use 与浏览器扩展**：由本机策略上限管控桌面/应用 UI 观察与操作（`computer_use`），并可通过配套的 Chrome Manifest V3 扩展（`browser-extension/`）安全操作网页。
+- **AI 诊断、记忆与文件恢复**：支持自然语言排障、个人智能体工作台、定时任务、长期记忆与历史检索。中心信令驱动有明确边界的工具调用循环，被控端按需收集证据，对文件变更提供基于内容寻址的备份与一键恢复（`file-recovery/`），并在发往模型前将可识别凭据替换为占位符；支持 OpenAI 兼容接口和 Anthropic API。
 - **模型调用指标**：设备所有者从用量统计进入独立页面，查看调用结果、工具参数校验、耗时和 Token 用量。统计在一些极端场景下可能并不完整，数据仅供参考；统计故障不会影响模型调用。采集和保留设置在设置页面中管理，数据自启用后开始记录。详见[模型调用指标](docs/zh/features/model-metrics.md)。
 - **经审批的命令执行**：特别提示一点，模型只能提出命令建议，不能自行执行。服务端会完成风险分级，直接拒绝命中黑名单的命令，并固化到 argv 级的执行计划。匹配内置只读命令模板的计划直接执行；其他计划按会话的审批模式获批：默认由 AI 审批，也可由设备所有者人工审批；设备所有者本人直接交办的工作在提示风险并经本人确认后可免审批。被控端再次核对授权、计划各字段和当前策略，确认无误后执行，并将结果返回诊断流程、写入审计记录。
 - **只读 MCP 服务（实验性）**：`--startup-mode mcp-stdio` 仅提供系统信息、进程、监听端口和受策略控制的近期日志四个静态白名单工具，不调用模型，也没有截图、执行、控制或写入能力。
@@ -51,7 +52,8 @@ LCXBOX Agent Desk Web 是一款 **AI 原生（AI-Native）**的开源高性能�
    | Windows x86_64 | `tauri-windows-x86_64.zip` |
    | Linux x86_64 | `tauri-linux-x86_64.zip` |
    | macOS Apple Silicon | `tauri-macos-aarch64.dmg` |
-   | macOS Intel | `tauri-macos-x86_64.dmg` |
+
+   > 当前版本暂不发布 macOS Intel (`x86_64`) 安装包。
 
    这些包都是 Tauri 桌面外壳：它在进程内内嵌被控端服务（即 `default` 模式：内置信令 + 被控端流水线），并额外提供本地渲染的防窥屏与白板。
 
@@ -128,7 +130,7 @@ LCXBOX Agent Desk Web 是一款 **AI 原生（AI-Native）**的开源高性能�
 
 - **系统与连接**：监听地址和端口、本地与远程信令、Manager 连接、日志和内置 TURN 接口。
 - **桌面与编码**：显示器、帧率、编码器、光标、音频及每会话媒体参数。
-- **主机安全策略**：各项能力的允许 / 拒绝 / 询问策略、采集策略（`allow_logs`、`allow_screen`），以及本机允许的 AI 执行风险上限。
+- **主机安全策略**：各项能力的允许 / 拒绝 / 询问策略、采集策略（`allow_logs`、`allow_screen`）、Computer Use 与 AI 智能体开关，以及本机命令执行策略（总开关、并发与运行时长上限、PTY / 交互提权、局域网明文密钥放行；单次执行风险上限由中心授权下发）。
 - **Windows 虚拟屏**：`service-daemon` 模式下的驱动状态、启用开关、独占模式与自适应分辨率参数。
 
 模型配置与主机配置分离：服务商、接口地址、模型名称和只写 API 密钥由中心信令服务的控制台管理。浏览器和被控端都不会拿到模型凭据。
@@ -185,12 +187,14 @@ AI 推理由中心服务统一编排，被控设备只负责证据采集和最�
 
 ## 项目结构
 
-- **`server`**：多模式 Rust 可执行程序，可作为便携一体版、信令与控制服务、被控端、Windows 系统服务、内部工作进程或只读 MCP stdio 服务运行。
-- **`signal`**：信令、访问授权、中心 AI 编排/模型网关、执行裁决与审计持久化。
-- **`diagnose-core` / `agent-protocol`**：与具体模型无关的共享智能体逻辑，以及强类型的证据和执行协议。
-- **`capture-engine` / `input-injection` / `ipc-protocol`**：采集编码、输入注入，以及守护进程与工作进程之间的通信。
+- **`server`**：多模式 Rust 可执行程序，可作为便携一体版、信令与控制服务、被控端、系统服务（Windows SCM / Linux systemd）、内部工作进程或只读 MCP stdio 服务运行。
+- **`signal` / `signal-facade`**：信令、访问授权、中心 AI 编排/模型网关、执行裁决、审计持久化与共享信令契约。
+- **`diagnose-core` / `agent-protocol` / `agent-data-store`**：与具体模型无关的共享智能体逻辑、强类型证据/执行协议，以及个人智能体 SeaORM 存储与检索规则。
+- **`capture-engine` / `input-injection` / `ipc-protocol` / `wayland-portal`**：采集编码、输入注入、守护进程与工作进程 IPC，以及 Linux Wayland Portal 授权持久化。
+- **`file-recovery` / `office-batch` / `document-conversion`**：AI 文件变更的按内容寻址备份恢复、有界内存内 Office 转换，以及文档沙箱转换原语。
+- **`mcp-server`**：独立的只读 MCP stdio 服务（`desk-mcp-server`）。
 - **`tauri-app`**：桌面 GUI 外壳，以及隐私屏、白板等本地集成。
-- **`vite-project`**：React Web 控制台与浏览器远程控制端。
+- **`vite-project` / `browser-extension` / `office-addin`**：React Web 控制台与浏览器控制端、Chrome Manifest V3 浏览器代理扩展，以及独立 Office 加载项桥接。
 
 > 各模块的职责边界与依赖关系请参考[模块地图](docs/zh/reference/modules.md)，REST 接口请参考 [REST API](docs/zh/reference/api.md)，构建与平台细节请查阅[开发指南](DEVELOPMENT_CN.md)。
 

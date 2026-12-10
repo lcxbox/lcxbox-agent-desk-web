@@ -28,7 +28,8 @@ LCXBOX Agent Desk Web is an **AI-native**, open-source high-performance remote d
 - **Privacy Screen**: Lock the local display and input during remote operation (requires `tauri-app`).
 - **Windows Virtual Display (experimental)**: An IddCx virtual monitor with adaptive resolution and optional exclusive mode, available in Windows `service-daemon` mode.
 - **Cross-Platform Capture**: Windows WASAPI, Linux PipeWire, and macOS ScreenCaptureKit system-audio paths, with desktop capture and input support across Windows, Linux, and macOS.
-- **AI Diagnostics**: Ask troubleshooting questions in plain language. The signaling service drives a bounded tool-calling loop, while the controlled device collects only requested evidence; recognizable credentials are replaced before any request reaches the model. OpenAI-compatible and Anthropic APIs are supported.
+- **Computer Use & Browser Extension**: Device-local policy ceilings govern desktop UI observation and actions (`computer_use`) as well as the paired Chrome Manifest V3 browser agent extension (`browser-extension/`).
+- **AI Diagnostics, Memory & File Recovery**: Ask troubleshooting questions in plain language or use the personal agent workbench, schedules, long-term memory, and session search. The signaling service drives a bounded tool-calling loop, while the controlled device collects only requested evidence, tracks file edits/deletes in a content-addressed recovery store (`file-recovery/`), and replaces recognizable credentials before any request reaches the model. OpenAI-compatible and Anthropic APIs are supported.
 - **Model Call Metrics**: Device owners can open a separate page from Usage to view call results, tool parameter checks, durations and Token usage. Statistics may be incomplete in exceptional situations and are for reference; a statistics outage does not affect model calls. Collection and retention are managed on the settings page, and records start when enabled. See [Model Call Metrics](docs/features/model-metrics.md).
 - **Approved Command Execution**: The model suggests commands but never executes them directly. The server risk-classifies and blocklist-checks each proposal and freezes an argv-level plan. A plan that matches a built-in read-only command template runs directly; every other plan is approved under the conversation's approval mode: AI review by default, the device owner's manual approval, or no review for work the owner assigns directly after an explicit risk confirmation. The edge re-validates the authorization, the plan fields, and its current policy before execution. Results are backfilled into the diagnosis and audited.
 - **Read-Only MCP Server (experimental)**: `--startup-mode mcp-stdio` exposes a static four-tool whitelist for system information, processes, listening ports, and policy-gated recent logs. It contains no model call, screenshot, execution, control, or write tool.
@@ -51,7 +52,8 @@ LCXBOX Agent Desk Web is an **AI-native**, open-source high-performance remote d
    | Windows x86_64 | `tauri-windows-x86_64.zip` |
    | Linux x86_64 | `tauri-linux-x86_64.zip` |
    | macOS Apple Silicon | `tauri-macos-aarch64.dmg` |
-   | macOS Intel | `tauri-macos-x86_64.dmg` |
+
+   > macOS Intel (`x86_64`) packages are not currently published in releases.
 
    Every package is the Tauri desktop shell: it embeds the host server in-process — `default` mode, i.e. embedded signaling plus the controlled-device pipeline — and adds the locally-rendered privacy screen and whiteboard.
 
@@ -128,7 +130,7 @@ The local console persists host settings such as:
 
 - **System & Connectivity**: Listen address, ports, local/remote signaling, manager links, logging, and bundled TURN interfaces.
 - **Desktop & Encoding**: Display, frame rate, encoder, cursor, audio, and per-session media settings.
-- **Host Security**: Per-capability allow / deny / prompt policy, collection policy (`allow_logs`, `allow_screen`), and the maximum locally permitted AI execution risk.
+- **Host Security**: Per-capability allow / deny / prompt policy, collection policy (`allow_logs`, `allow_screen`), Computer Use and AI Agent switches, and local command-execution policy (enablement, concurrency/runtime ceilings, PTY/interactive elevation, and LAN plaintext secret gating; per-command `max_risk` is enforced from central authorization).
 - **Windows Virtual Display**: Driver state, enablement, exclusive mode, and adaptive-resolution controls for `service-daemon` mode.
 
 Model provider settings are different: the central signaling service stores the provider, base URL, model, and write-only API key configured through its console. The browser and controlled edge never receive provider credentials.
@@ -185,12 +187,14 @@ AI inference is centrally orchestrated, while the controlled device is a thin ev
 
 ## Project Structure
 
-- **`server`**: The multi-mode Rust binary. It can run the portable all-in-one application, signaling/control plane, controlled-device edge, Windows service daemon, internal worker, or read-only MCP stdio server.
-- **`signal`**: Signaling, access grants, the central AI orchestrator/model gateway, authorization, and audit persistence.
-- **`diagnose-core` / `agent-protocol`**: Shared model-neutral agent logic and the typed evidence/exec wire contracts.
-- **`capture-engine` / `input-injection` / `ipc-protocol`**: Capture and encoding, input injection, and daemon-worker transports.
+- **`server`**: The multi-mode Rust binary. It can run the portable all-in-one application, signaling/control plane, controlled-device edge, system service daemon (Windows SCM / Linux systemd), internal worker, or read-only MCP stdio server.
+- **`signal` / `signal-facade`**: Signaling, access grants, the central AI orchestrator/model gateway, authorization, audit persistence, and shared signaling contracts.
+- **`diagnose-core` / `agent-protocol` / `agent-data-store`**: Shared model-neutral agent logic, typed evidence/exec wire contracts, and personal agent SeaORM storage/retrieval rules.
+- **`capture-engine` / `input-injection` / `ipc-protocol` / `wayland-portal`**: Capture and encoding, input injection, daemon-worker IPC, and Linux Wayland portal persistence.
+- **`file-recovery` / `office-batch` / `document-conversion`**: Content-addressed backup/restore for AI file mutations, bounded in-memory Office transforms, and sandboxed document conversion.
+- **`mcp-server`**: Standalone read-only MCP stdio server (`desk-mcp-server`).
 - **`tauri-app`**: Desktop GUI shell and local integrations such as Privacy Screen and Whiteboard.
-- **`vite-project`**: React web console and browser remote-control client.
+- **`vite-project` / `browser-extension` / `office-addin`**: React web console & remote-control client, Chrome Manifest V3 browser provider, and standalone Office add-in bridge.
 
 > For each module's responsibilities and dependency edges see [Module Map](docs/reference/modules.md), for the HTTP surface see [REST API](docs/reference/api.md), and for module-level build and platform details see the [Development Guide](DEVELOPMENT.md).
 
