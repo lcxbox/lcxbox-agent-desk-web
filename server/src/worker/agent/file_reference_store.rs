@@ -1210,31 +1210,34 @@ fn enumerate_directory_from(
         {
             continue;
         }
-        let child = match open_relative_unix(&opened.handle, name) {
-            Ok(child) => child,
+        let stat = match stat_relative_unix(&opened.handle, name) {
+            Ok(stat) => stat,
             Err(cause)
                 if matches!(
                     cause.raw_os_error(),
-                    Some(libc::ELOOP | libc::ENXIO | libc::EOPNOTSUPP)
+                    Some(
+                        libc::ENOENT
+                            | libc::ELOOP
+                            | libc::ENXIO
+                            | libc::EOPNOTSUPP
+                            | libc::EACCES
+                            | libc::EPERM
+                    )
                 ) =>
             {
                 continue;
             }
-            Err(cause) => return Err(io_error("open selected directory child", cause)),
+            Err(cause) => return Err(io_error("inspect selected directory child", cause)),
         };
-        let metadata = child
-            .metadata()
-            .map_err(|cause| io_error("read selected directory child metadata", cause))?;
-        if !metadata.is_file() && !metadata.is_dir() {
+        let file_type = stat.st_mode & libc::S_IFMT;
+        let is_file = file_type == libc::S_IFREG;
+        let is_directory = file_type == libc::S_IFDIR;
+        if !is_file && !is_directory {
             continue;
         }
         let display_name = String::from_utf8_lossy(name.to_bytes()).into_owned();
-        let is_directory = metadata.is_dir();
-        let byte_len = metadata.is_file().then_some(metadata.len());
-        let modified_at = metadata
-            .modified()
-            .ok()
-            .and_then(|time| jiff::Timestamp::try_from(time).ok());
+        let (stat_bytes, mut modified_at) = stat_entry_metadata(&stat);
+        let mut byte_len = is_file.then_some(stat_bytes);
         let matches = if is_directory {
             !filter.is_active()
         } else {
@@ -1250,29 +1253,53 @@ fn enumerate_directory_from(
         if rows.len() >= max_entries {
             return Ok((rows, true, false));
         }
-        matched += 1;
-        // Sign only the already-open immediate regular child. Future
-        // reads reopen and compare this identity; neither a path nor metadata
-        // alone grants content access. Do not follow links or mint directories.
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let object_ref = if metadata.is_file() && name.to_str().is_ok() {
-            let identity = unix_file_identity(&child)
-                .map_err(|cause| io_error("read child identity", cause))?;
-            Some(issue_opened_with_lifetime(
-                &stored.path.join(name.to_str().unwrap()),
-                OpenedFile {
-                    handle: child,
-                    identity,
-                    metadata,
-                },
-                DURABLE_ARTIFACT_REF_TTL_SECS,
-                true,
-            )?)
+        // Only regular files need an open fd to mint a child reference.
+        // Opening subdirectories (e.g. ~/Desktop or ~/Documents on macOS)
+        // would trigger privacy prompts or block the blocking pool.
+        let object_ref = if is_file && let Ok(file_name) = name.to_str() {
+            match open_relative_unix(&opened.handle, name) {
+                Ok(child) => {
+                    let metadata = child.metadata().map_err(|cause| {
+                        io_error("read selected directory child metadata", cause)
+                    })?;
+                    if !metadata.is_file() {
+                        continue;
+                    }
+                    byte_len = Some(metadata.len());
+                    modified_at = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| jiff::Timestamp::try_from(time).ok());
+                    let identity = unix_file_identity(&child)
+                        .map_err(|cause| io_error("read child identity", cause))?;
+                    Some(issue_opened_with_lifetime(
+                        &stored.path.join(file_name),
+                        OpenedFile {
+                            handle: child,
+                            identity,
+                            metadata,
+                        },
+                        DURABLE_ARTIFACT_REF_TTL_SECS,
+                        true,
+                    )?)
+                }
+                Err(cause)
+                    if matches!(
+                        cause.raw_os_error(),
+                        Some(libc::ENOENT | libc::ELOOP | libc::ENXIO | libc::EOPNOTSUPP)
+                    ) =>
+                {
+                    continue;
+                }
+                Err(cause) if matches!(cause.raw_os_error(), Some(libc::EACCES | libc::EPERM)) => {
+                    None
+                }
+                Err(cause) => return Err(io_error("open selected directory child", cause)),
+            }
         } else {
             None
         };
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let object_ref = None;
+        matched += 1;
         rows.push(DirectoryEntryProjection {
             exact_name: name.to_str().ok().map(str::to_owned),
             object_ref,
@@ -2633,6 +2660,39 @@ fn identity_from_metadata(metadata: &std::fs::Metadata) -> FileIdentity {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn stat_relative_unix(directory: &File, name: &std::ffi::CStr) -> std::io::Result<libc::stat> {
+    use std::os::fd::AsRawFd;
+
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    let rc = unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if rc != 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(unsafe { stat.assume_init() })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(
+    clippy::unnecessary_cast,
+    reason = "stat field widths differ by platform"
+)]
+fn stat_entry_metadata(stat: &libc::stat) -> (u64, Option<jiff::Timestamp>) {
+    let byte_len = stat.st_size.max(0) as u64;
+    let modified_at = i32::try_from(stat.st_mtime_nsec)
+        .ok()
+        .and_then(|nanos| jiff::Timestamp::new(stat.st_mtime as i64, nanos).ok());
+    (byte_len, modified_at)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn open_relative_unix(directory: &File, name: &std::ffi::CStr) -> std::io::Result<File> {
     open_relative_unix_with_flags(directory, name, 0)
 }
@@ -3921,5 +3981,74 @@ mod tests {
         .unwrap();
         assert_eq!(output.directory_entries.len(), 1);
         assert_eq!(output.directory_entries[0].display_name, "regular.txt");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn unix_directory_enumeration_lists_unreadable_subdir_and_file_without_opening_dir() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _guard = file_store_test_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let blocked_dir = temp.path().join("protected_dir");
+        let blocked_file = temp.path().join("unreadable.txt");
+        let ok_file = temp.path().join("ok.txt");
+        std::fs::create_dir(&blocked_dir).unwrap();
+        std::fs::write(&blocked_file, b"secret").unwrap();
+        std::fs::write(&ok_file, b"ok").unwrap();
+
+        struct ResetModes(Vec<std::path::PathBuf>);
+        impl Drop for ResetModes {
+            fn drop(&mut self) {
+                for path in &self.0 {
+                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+                }
+            }
+        }
+        let _reset = ResetModes(vec![blocked_dir.clone(), blocked_file.clone()]);
+        std::fs::set_permissions(&blocked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&blocked_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        reset_worker_incarnation();
+        let dir = issue(temp.path()).unwrap();
+        let output = inspect(&FileMetadataInspectParams {
+            roots: vec![dir],
+            max_entries: 16,
+            max_bytes: 64 * 1024,
+            enumerate_directories: true,
+            file_extensions: vec![],
+            file_name: None,
+            paginate: false,
+            cursor: None,
+            min_file_bytes: None,
+            max_file_bytes: None,
+            modified_after: None,
+            modified_before: None,
+        })
+        .unwrap();
+
+        let by_name: std::collections::HashMap<_, _> = output
+            .directory_entries
+            .iter()
+            .map(|entry| (entry.display_name.as_str(), entry))
+            .collect();
+        assert_eq!(by_name.len(), 3, "{output:?}");
+
+        let dir_entry = by_name["protected_dir"];
+        assert!(dir_entry.is_directory);
+        assert!(dir_entry.object_ref.is_none());
+
+        let ok_entry = by_name["ok.txt"];
+        assert!(!ok_entry.is_directory);
+        assert!(ok_entry.object_ref.is_some());
+
+        let unreadable_entry = by_name["unreadable.txt"];
+        assert!(!unreadable_entry.is_directory);
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(
+                unreadable_entry.object_ref.is_none(),
+                "unreadable file should still be listed without object_ref: {unreadable_entry:?}"
+            );
+        }
     }
 }

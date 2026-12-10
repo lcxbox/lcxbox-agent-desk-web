@@ -3327,20 +3327,18 @@ impl WorkerSession {
                                     // cancel racing the spawn still finds it.
                                     let (cancel, registration) =
                                         exec_registry.register(&payload.plan.execution_generation);
-                                    // A background command's output stays
-                                    // readable while it runs.
-                                    let output = payload.plan.run_mode.is_background().then(|| {
-                                        let output = Arc::new(
-                                            crate::worker::exec_output::ExecOutputBuffer::new(
-                                                payload.secrets.clone(),
-                                            ),
-                                        );
-                                        exec_registry.attach_output(
-                                            &payload.plan.execution_generation,
-                                            Arc::clone(&output),
-                                        );
-                                        output
-                                    });
+                                    // Both background commands and foreground commands promoted
+                                    // to background stay readable while they run.
+                                    let output = Arc::new(
+                                        crate::worker::exec_output::ExecOutputBuffer::new(
+                                            payload.secrets.clone(),
+                                        ),
+                                    );
+                                    exec_registry.attach_output(
+                                        &payload.plan.execution_generation,
+                                        Arc::clone(&output),
+                                    );
+                                    let output = Some(output);
                                     let snapshots = exec_snapshots.clone();
                                     let sandbox = Arc::clone(&exec_sandbox);
                                     tokio::spawn(async move {
