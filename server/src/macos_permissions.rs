@@ -373,16 +373,54 @@ unsafe extern "C" {
     fn CFRelease(value: *const std::ffi::c_void);
 }
 
+/// Return the macOS System Settings privacy deep link for the first ungranted
+/// desktop permission so repeat clicks still guide the user after TCC suppresses
+/// native one-shot consent prompts.
+fn settings_url_for_missing_permissions(
+    screen_recording: bool,
+    accessibility: bool,
+    input_monitoring: bool,
+) -> Option<&'static str> {
+    if !screen_recording {
+        Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+    } else if !accessibility {
+        Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+    } else if !input_monitoring {
+        Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+    } else {
+        None
+    }
+}
+
+fn open_privacy_settings(url: &'static str) {
+    let _ = thread::Builder::new()
+        .name("macos-open-privacy-settings".into())
+        .spawn(move || {
+            match std::process::Command::new("/usr/bin/open")
+                .arg(url)
+                .status()
+            {
+                Ok(status) if status.success() => {}
+                Ok(status) => {
+                    log::warn!("failed to open macOS privacy settings ({url}): {status}");
+                }
+                Err(error) => {
+                    log::warn!("failed to launch /usr/bin/open for {url}: {error}");
+                }
+            }
+        });
+}
+
 /// Ask macOS to present its Screen Recording, Accessibility, Input Monitoring,
 /// and currently reachable iWork Automation consent flows. The return values
-/// are deliberately ignored:
+/// only drive fallback System Settings navigation when TCC no longer prompts;
 /// `/api/server_info` re-runs the non-prompting preflight and remains the only
 /// readiness truth.
 pub fn request() {
-    // SAFETY: the CoreGraphics call has no arguments and only asks TCC to show
-    // its standard consent UI for this process.
-    let _ = unsafe { CGRequestScreenCaptureAccess() };
-    let _ = unsafe { CGRequestListenEventAccess() };
+    // SAFETY: the CoreGraphics calls have no arguments and ask TCC to show its
+    // standard consent UI (first ask) or query current process status.
+    let screen_recording = unsafe { CGRequestScreenCaptureAccess() };
+    let input_monitoring = unsafe { CGRequestListenEventAccess() };
 
     // The dictionary contains two immortal framework constants. Null callback
     // tables are intentional: the temporary dictionary neither owns nor
@@ -401,11 +439,21 @@ pub fn request() {
             std::ptr::null(),
         )
     };
-    if !options.is_null() {
+    let accessibility = if !options.is_null() {
         // SAFETY: `options` is a +1 object returned by CFDictionaryCreate and
         // remains valid until the matching release below.
-        let _ = unsafe { AXIsProcessTrustedWithOptions(options) };
+        let granted = unsafe { AXIsProcessTrustedWithOptions(options) };
         unsafe { CFRelease(options) };
+        granted
+    } else {
+        // SAFETY: takes no arguments and queries Accessibility trust only.
+        unsafe { AXIsProcessTrusted() }
+    };
+
+    if let Some(url) =
+        settings_url_for_missing_permissions(screen_recording, accessibility, input_monitoring)
+    {
+        open_privacy_settings(url);
     }
 
     // This function is reachable only through the loopback + same-origin local
@@ -425,8 +473,25 @@ mod tests {
 
     use super::{
         AutomationPermissionState, AutomationPermissionWorker,
-        classify_automation_permission_status,
+        classify_automation_permission_status, settings_url_for_missing_permissions,
     };
+
+    #[test]
+    fn settings_url_targets_first_missing_desktop_permission() {
+        assert_eq!(
+            settings_url_for_missing_permissions(false, false, false),
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        );
+        assert_eq!(
+            settings_url_for_missing_permissions(true, false, false),
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        );
+        assert_eq!(
+            settings_url_for_missing_permissions(true, true, false),
+            Some("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+        );
+        assert_eq!(settings_url_for_missing_permissions(true, true, true), None);
+    }
 
     #[test]
     fn automation_osstatus_mapping_is_closed_and_fail_safe() {
