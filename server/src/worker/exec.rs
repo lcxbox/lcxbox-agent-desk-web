@@ -173,15 +173,17 @@ pub(crate) async fn execute_plan_cancellable(
     execute_plan_with_output(plan, secrets, launch, on_spawn, cancel, None).await
 }
 
-/// As [`execute_plan_cancellable`]; a background plan's redacted output goes
-/// to `output`, so it can be read while the command runs (a background plan
-/// without one keeps its output to itself).
+/// As [`execute_plan_cancellable`]; redacted live output goes to `output`
+/// while the command runs (so `read_task_output` works for both explicit
+/// background plans and foreground plans promoted to background after their
+/// initial wait).
 ///
 /// A background plan has no wall clock: it runs until its main process exits
 /// or it is cancelled, and its output is read meanwhile rather than waited
 /// for, since a descendant may hold the pipes open for ever. Either way the
 /// rest of the process group is reclaimed and the remaining output drained
-/// within a bound. A foreground plan is unaffected.
+/// within a bound. A foreground plan still honors its deadline and returns
+/// head-truncated output when it finishes.
 pub(crate) async fn execute_plan_with_output(
     plan: &ExecPlan,
     secrets: &SecretValues,
@@ -434,6 +436,7 @@ pub(crate) async fn execute_plan_with_output(
         .await;
     }
 
+    let live_out = output.as_deref();
     let mut stdout_pipe = child.take_stdout();
     let mut stderr_pipe = child.take_stderr();
     let out_cap = plan.max_stdout_bytes as usize;
@@ -445,8 +448,18 @@ pub(crate) async fn execute_plan_with_output(
     // Buffers live outside the cancelled future, so timeout cannot erase bytes.
     let run = async {
         tokio::join!(
-            read_into(&mut stdout_pipe, out_cap, &mut out_capture),
-            read_into(&mut stderr_pipe, err_cap, &mut err_capture)
+            read_into(
+                &mut stdout_pipe,
+                out_cap,
+                &mut out_capture,
+                live_out.map(|buf| (buf, OutputStream::Stdout)),
+            ),
+            read_into(
+                &mut stderr_pipe,
+                err_cap,
+                &mut err_capture,
+                live_out.map(|buf| (buf, OutputStream::Stderr)),
+            )
         );
         child.wait().await
     };
@@ -545,8 +558,18 @@ pub(crate) async fn execute_plan_with_output(
         }
         let drain = async {
             tokio::join!(
-                read_into(&mut stdout_pipe, out_cap, &mut out_capture),
-                read_into(&mut stderr_pipe, err_cap, &mut err_capture)
+                read_into(
+                    &mut stdout_pipe,
+                    out_cap,
+                    &mut out_capture,
+                    live_out.map(|buf| (buf, OutputStream::Stdout)),
+                ),
+                read_into(
+                    &mut stderr_pipe,
+                    err_cap,
+                    &mut err_capture,
+                    live_out.map(|buf| (buf, OutputStream::Stderr)),
+                )
             );
         };
         let _ = tokio::time::timeout(Duration::from_millis(250), drain).await;
@@ -1004,12 +1027,16 @@ async fn read_into<R: AsyncRead + Unpin>(
     reader: &mut Option<R>,
     cap: usize,
     capture: &mut Capture,
+    live: Option<(&ExecOutputBuffer, OutputStream)>,
 ) {
     if capture.eof || capture.error.is_some() {
         return;
     }
     let Some(reader) = reader.as_mut() else {
         capture.eof = true;
+        if let Some((buffer, stream)) = live {
+            buffer.finish(stream, true);
+        }
         return;
     };
     let mut chunk = [0u8; 8192];
@@ -1017,9 +1044,15 @@ async fn read_into<R: AsyncRead + Unpin>(
         match reader.read(&mut chunk).await {
             Ok(0) => {
                 capture.eof = true;
+                if let Some((buffer, stream)) = live {
+                    buffer.finish(stream, true);
+                }
                 return;
             }
             Ok(n) => {
+                if let Some((buffer, stream)) = live {
+                    buffer.push(stream, &chunk[..n]);
+                }
                 capture.total = capture.total.saturating_add(n);
                 let take = cap
                     .saturating_add(REDACTION_MARGIN)
@@ -1824,7 +1857,7 @@ mod tests {
             }
         }
         let mut capture = Capture::default();
-        read_into(&mut Some(Broken(false)), 4096, &mut capture).await;
+        read_into(&mut Some(Broken(false)), 4096, &mut capture, None).await;
         assert_eq!(capture.bytes, b"retained");
         assert_eq!(capture.error.unwrap().raw_os_error(), Some(5));
         assert!(!capture.eof);
@@ -1960,5 +1993,69 @@ mod tests {
             DiagnosticStage::ProcessCreation
         );
         assert!(!output.diagnostics[0].message.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn foreground_execution_exposes_redacted_live_output_tail_while_running() {
+        let cancel = ExecCancel::new();
+        let output = Arc::new(ExecOutputBuffer::new(SecretValues::default()));
+        let reader = Arc::clone(&output);
+        let stopper = cancel.clone();
+        let poller = tokio::spawn(async move {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let tail = reader.tail(4096);
+                if tail.stdout.contains("live-fg-line") && !tail.stderr.is_empty()
+                    || Instant::now() > deadline
+                {
+                    stopper.cancel();
+                    return tail;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        let outcome = execute_plan_with_output(
+            &plan(
+                "echo live-fg-line AKIAIOSFODNN7EXAMPLE; echo live-fg-err >&2; sleep 10",
+                10_000,
+                4096,
+            ),
+            &SecretValues::default(),
+            ExecLaunch::Unrestricted,
+            |_| {},
+            Some(cancel.subscribe()),
+            Some(output),
+        )
+        .await;
+        let running = poller.await.unwrap();
+        assert!(
+            running.stdout.contains("live-fg-line"),
+            "running foreground tail missed stdout: {running:?}"
+        );
+        assert!(
+            !running.stdout.contains("AKIAIOSFODNN7EXAMPLE"),
+            "running foreground tail leaked secret: {running:?}"
+        );
+        assert!(
+            running.stdout.contains("<redacted"),
+            "running foreground tail did not redact secret: {running:?}"
+        );
+        assert!(
+            running.stderr.contains("live-fg-err"),
+            "running foreground tail missed stderr: {running:?}"
+        );
+        let final_out = exec_output(outcome);
+        assert_eq!(
+            final_out.failure.as_ref().map(|e| e.kind),
+            Some(AgentErrorKind::Cancelled)
+        );
+        let (final_stdout, final_stderr, _, _) = split_output(&final_out);
+        assert!(final_stdout.contains("live-fg-line"), "{final_out:?}");
+        assert!(
+            !final_stdout.contains("AKIAIOSFODNN7EXAMPLE"),
+            "{final_out:?}"
+        );
+        assert!(final_stderr.contains("live-fg-err"), "{final_out:?}");
     }
 }

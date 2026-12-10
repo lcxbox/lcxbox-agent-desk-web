@@ -201,8 +201,8 @@ impl ExecRegistry {
         )
     }
 
-    /// Make the output of the background execution registered under
-    /// `generation` readable; it is forgotten with the registration.
+    /// Make the output of the execution registered under `generation` readable
+    /// while it runs; it is forgotten with the registration.
     pub(crate) fn attach_output(&self, generation: &str, output: Arc<ExecOutputBuffer>) {
         self.outputs
             .lock()
@@ -210,8 +210,8 @@ impl ExecRegistry {
             .insert(generation.to_string(), output);
     }
 
-    /// The redacted recent output of the background execution running under
-    /// `generation`, or `None` when none is running here.
+    /// The redacted recent output of the execution running under `generation`,
+    /// or `None` when none is running here.
     pub fn read_output(&self, generation: &str, max_bytes: u32) -> Option<ExecOutputTail> {
         let output = self
             .outputs
