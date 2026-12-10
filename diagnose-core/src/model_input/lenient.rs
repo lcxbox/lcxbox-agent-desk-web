@@ -11,18 +11,20 @@ pub struct NormalizedInput {
     pub notice: String,
 }
 
-/// Fields the normalization removed, reported back to the model.
+/// Fields the normalization removed or inferred, reported back to the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Normalized {
     /// Undeclared fields removed from a non-side-effecting tool input.
     pub ignored: Vec<String>,
     /// Optional, non-nullable fields whose `null` was treated as omitted.
     pub nulls: Vec<String>,
+    /// Missing `oneOf` discriminator fields unambiguously inferred from variant-unique fields.
+    pub inferred: Vec<String>,
 }
 
 impl Normalized {
     pub fn is_empty(&self) -> bool {
-        self.ignored.is_empty() && self.nulls.is_empty()
+        self.ignored.is_empty() && self.nulls.is_empty() && self.inferred.is_empty()
     }
 
     /// One model-facing sentence, empty when nothing changed.
@@ -38,6 +40,12 @@ impl Normalized {
             parts.push(format!(
                 "Null optional fields were treated as omitted: {}.",
                 self.nulls.join(", ")
+            ));
+        }
+        if !self.inferred.is_empty() {
+            parts.push(format!(
+                "Inferred missing discriminator fields: {}.",
+                self.inferred.join(", ")
             ));
         }
         parts.join(" ")
@@ -74,6 +82,92 @@ pub fn normalize(schema: &Value, value: &mut Value, ignore_extra: bool) -> Norma
     report
 }
 
+fn infer_one_of_discriminator(
+    schema: &Value,
+    object: &mut serde_json::Map<String, Value>,
+    path: &str,
+    report: &mut Normalized,
+) {
+    if object.is_empty() {
+        return;
+    }
+    let Some(variants) = schema["oneOf"].as_array().filter(|v| v.len() >= 2) else {
+        return;
+    };
+    let Some(first_required) = variants[0]["required"].as_array() else {
+        return;
+    };
+
+    let mut candidate_discriminators = Vec::new();
+    for field in first_required.iter().filter_map(Value::as_str) {
+        if PROTECTED_FIELDS.contains(&field) || object.contains_key(field) {
+            continue;
+        }
+        let all_require_field = variants.iter().all(|variant| {
+            variant["required"]
+                .as_array()
+                .is_some_and(|req| req.iter().any(|item| item.as_str() == Some(field)))
+        });
+        if !all_require_field {
+            continue;
+        }
+        let mut const_values = Vec::with_capacity(variants.len());
+        let mut all_distinct_string_consts = true;
+        for variant in variants {
+            let Some(const_val) = variant["properties"][field]["const"].as_str() else {
+                all_distinct_string_consts = false;
+                break;
+            };
+            if const_values.contains(&const_val) {
+                all_distinct_string_consts = false;
+                break;
+            }
+            const_values.push(const_val);
+        }
+        if all_distinct_string_consts {
+            candidate_discriminators.push((field, const_values));
+        }
+    }
+
+    if candidate_discriminators.len() != 1 {
+        return;
+    }
+    let (disc, const_values) = candidate_discriminators.pop().unwrap();
+
+    let mut matching_variants = Vec::new();
+    for (index, variant) in variants.iter().enumerate() {
+        let Some(props) = variant["properties"].as_object() else {
+            continue;
+        };
+        let has_unique_present_key = object.keys().any(|key| {
+            props.contains_key(key)
+                && variants.iter().enumerate().all(|(other_index, other)| {
+                    other_index == index
+                        || !other["properties"]
+                            .as_object()
+                            .is_some_and(|other_props| other_props.contains_key(key))
+                })
+        });
+        if !has_unique_present_key {
+            continue;
+        }
+        let mut candidate = object.clone();
+        let inserted = Value::String(const_values[index].to_string());
+        candidate.insert(disc.to_string(), inserted.clone());
+        if super::check(schema, &Value::Object(candidate), "$", 0).is_ok() {
+            matching_variants.push(inserted);
+        }
+    }
+
+    if matching_variants.len() == 1 {
+        let inserted = matching_variants.pop().unwrap();
+        report
+            .inferred
+            .push(format!("{}={}", join(path, disc), inserted));
+        object.insert(disc.to_string(), inserted);
+    }
+}
+
 fn walk(
     schema: &Value,
     value: &mut Value,
@@ -83,6 +177,7 @@ fn walk(
 ) {
     match value {
         Value::Object(object) => {
+            infer_one_of_discriminator(schema, object, path, report);
             let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
                 return;
             };
@@ -679,5 +774,135 @@ mod turn_tests {
 
         let args3: Value = serde_json::from_str(&turn.tool_calls[2].arguments_json).unwrap();
         assert_eq!(args3["target_ref"], "pub-linux");
+    }
+
+    fn memory_request() -> crate::seam::ModelRequest {
+        let mut req = crate::seam::ModelRequest::text_only(
+            Vec::new(),
+            crate::prompt::ResponseFormatSpec::None,
+        );
+        req.tools = crate::ai_agent::data_tools::memory_registry(&Default::default())
+            .into_iter()
+            .filter(|tool| tool.name() == crate::ai_agent::data_tools::MANAGE_MEMORIES)
+            .map(|tool| tool.spec)
+            .collect();
+        assert_eq!(req.tools.len(), 1);
+        req
+    }
+
+    #[test]
+    fn infers_unambiguous_one_of_discriminator_for_update_text_file() {
+        let req = request(&["update_text_file"]);
+        let mut projected = req.tools[0].clone();
+        crate::ui_model_ids::project_tool(&mut projected);
+
+        // 1. Omitting `kind` with `edits` infers `"kind":"edit"`.
+        let original_edit = json!({
+            "file": "f4",
+            "change": {
+                "edits": [{"old_text": "before", "new_text": "after"}]
+            }
+        });
+        let mut turn_edit = turn(&[("update_text_file", original_edit.clone())]);
+        normalize_model_turn(&mut turn_edit, &req);
+        let normalized_edit: Value =
+            serde_json::from_str(&turn_edit.tool_calls[0].arguments_json).unwrap();
+        assert_eq!(normalized_edit["change"]["kind"], "edit");
+        assert_eq!(
+            serde_json::from_str::<Value>(
+                &turn_edit.provider_meta.normalized_inputs["call-0"].original
+            )
+            .unwrap(),
+            original_edit
+        );
+        assert!(
+            turn_edit.provider_meta.normalized_inputs["call-0"]
+                .notice
+                .contains(r#"Inferred missing discriminator fields: change.kind="edit"."#)
+        );
+        assert_eq!(
+            crate::model_input::validate_format_reported(
+                "update_text_file",
+                &projected.parameters_schema,
+                &normalized_edit
+            ),
+            Ok(())
+        );
+
+        // 2. Omitting `kind` with `content_utf8` infers `"kind":"write"`.
+        let original_write = json!({
+            "file": "f4",
+            "change": {
+                "content_utf8": "hello\n"
+            }
+        });
+        let mut turn_write = turn(&[("update_text_file", original_write.clone())]);
+        normalize_model_turn(&mut turn_write, &req);
+        let normalized_write: Value =
+            serde_json::from_str(&turn_write.tool_calls[0].arguments_json).unwrap();
+        assert_eq!(normalized_write["change"]["kind"], "write");
+        assert!(
+            crate::model_input::validate_format_reported(
+                "update_text_file",
+                &projected.parameters_schema,
+                &normalized_write
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn does_not_infer_ambiguous_invalid_or_any_of_discriminators() {
+        let req = request(&["update_text_file", "list_applications"]);
+        let both = json!({
+            "file": "f4",
+            "change": {
+                "edits": [{"old_text": "a", "new_text": "b"}],
+                "content_utf8": "hello"
+            }
+        });
+        let wrong_kind = json!({
+            "file": "f4",
+            "change": {
+                "kind": "write",
+                "edits": [{"old_text": "a", "new_text": "b"}]
+            }
+        });
+        let empty_change = json!({
+            "file": "f4",
+            "change": {}
+        });
+        let empty_edits = json!({
+            "file": "f4",
+            "change": {"edits": []}
+        });
+        let list_empty = json!({});
+
+        let mut t = turn(&[
+            ("update_text_file", both),
+            ("update_text_file", wrong_kind),
+            ("update_text_file", empty_change),
+            ("update_text_file", empty_edits),
+            ("list_applications", list_empty),
+        ]);
+        let originals: Vec<String> = t
+            .tool_calls
+            .iter()
+            .map(|c| c.arguments_json.clone())
+            .collect();
+        normalize_model_turn(&mut t, &req);
+        for (call, orig) in t.tool_calls.iter().zip(&originals) {
+            assert_eq!(&call.arguments_json, orig);
+        }
+        assert!(t.provider_meta.normalized_inputs.is_empty());
+
+        // `manage_memories` with shared fields only must NOT infer `operation="forget"`.
+        let mem_req = memory_request();
+        let incomplete_mem = json!({"memory_id": "mem1", "expected_revision": 1});
+        let mut mem_turn = turn(&[("manage_memories", incomplete_mem)]);
+        let mem_orig = mem_turn.tool_calls[0].arguments_json.clone();
+        normalize_model_turn(&mut mem_turn, &mem_req);
+        assert_eq!(mem_turn.tool_calls[0].arguments_json, mem_orig);
+        assert!(mem_turn.provider_meta.normalized_inputs.is_empty());
     }
 }
