@@ -238,6 +238,29 @@ fn normalize_turn_tools_with_devices(
     }
 }
 
+fn schema_declares_top_level_property(schema: &Value, field: &str) -> bool {
+    if schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .is_some_and(|props| props.contains_key(field))
+    {
+        return true;
+    }
+    ["oneOf", "anyOf", "allOf"].iter().any(|key| {
+        schema
+            .get(*key)
+            .and_then(Value::as_array)
+            .is_some_and(|variants| {
+                variants.iter().any(|variant| {
+                    variant
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .is_some_and(|props| props.contains_key(field))
+                })
+            })
+    })
+}
+
 /// Resolves per-session `devN` aliases to public device references in
 /// schema-declared device target fields only; free-text fields stay intact.
 fn resolve_device_aliases(
@@ -252,10 +275,9 @@ fn resolve_device_aliases(
     let Some(object) = value.as_object_mut() else {
         return false;
     };
-    let properties = schema.get("properties").and_then(Value::as_object);
     let mut changed = false;
 
-    if properties.is_some_and(|props| props.contains_key("target_ref"))
+    if schema_declares_top_level_property(schema, "target_ref")
         && let Some(target) = object.get_mut("target_ref")
         && let Some(native) = target.as_str().and_then(|alias| device_aliases.get(alias))
     {
@@ -263,7 +285,7 @@ fn resolve_device_aliases(
         changed = true;
     }
 
-    if properties.is_some_and(|props| props.contains_key("device_refs"))
+    if schema_declares_top_level_property(schema, "device_refs")
         && let Some(refs) = object.get_mut("device_refs").and_then(Value::as_array_mut)
     {
         for item in refs {
@@ -575,5 +597,87 @@ mod turn_tests {
             crate::model_egress::model_turn_content_bytes(&turn).unwrap(),
             bound
         );
+    }
+
+    #[test]
+    fn resolves_device_aliases_declared_inside_top_level_combinators() {
+        let mut refs = crate::ui_references::UiReferenceState::default();
+        refs.ensure_device_alias("pub-mac").unwrap();
+        refs.ensure_device_alias("pub-linux").unwrap();
+
+        let tools = vec![
+            crate::chat::ToolSpec {
+                name: "one_of_tool".into(),
+                description: "oneOf".into(),
+                parameters_schema: json!({
+                    "type": "object",
+                    "oneOf": [
+                        {"type": "object", "properties": {"target_ref": {"type": "string"}, "content": {"type": "string"}}},
+                        {"type": "object", "properties": {"other": {"type": "string"}}}
+                    ]
+                }),
+            },
+            crate::chat::ToolSpec {
+                name: "any_of_tool".into(),
+                description: "anyOf".into(),
+                parameters_schema: json!({
+                    "type": "object",
+                    "anyOf": [
+                        {"type": "object", "properties": {"device_refs": {"type": "array", "items": {"type": "string"}}}}
+                    ]
+                }),
+            },
+            crate::chat::ToolSpec {
+                name: "all_of_tool".into(),
+                description: "allOf".into(),
+                parameters_schema: json!({
+                    "type": "object",
+                    "allOf": [
+                        {"type": "object", "properties": {"target_ref": {"type": "string"}}}
+                    ]
+                }),
+            },
+        ];
+
+        let mut request = crate::seam::ModelRequest::text_only(
+            Vec::new(),
+            crate::prompt::ResponseFormatSpec::None,
+        );
+        request.tools = tools;
+        request.ui_references = Some(refs);
+
+        let mut turn = ModelTurn {
+            tool_calls: vec![
+                ToolCall {
+                    id: "c1".into(),
+                    name: "one_of_tool".into(),
+                    arguments_json: json!({"target_ref": "dev1", "content": "keep dev1 in text"})
+                        .to_string(),
+                },
+                ToolCall {
+                    id: "c2".into(),
+                    name: "any_of_tool".into(),
+                    arguments_json: json!({"device_refs": ["dev1", "dev2"]}).to_string(),
+                },
+                ToolCall {
+                    id: "c3".into(),
+                    name: "all_of_tool".into(),
+                    arguments_json: json!({"target_ref": "dev2"}).to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        normalize_model_turn(&mut turn, &request);
+
+        let args1: Value = serde_json::from_str(&turn.tool_calls[0].arguments_json).unwrap();
+        assert_eq!(args1["target_ref"], "pub-mac");
+        assert_eq!(args1["content"], "keep dev1 in text");
+
+        let args2: Value = serde_json::from_str(&turn.tool_calls[1].arguments_json).unwrap();
+        assert_eq!(args2["device_refs"], json!(["pub-mac", "pub-linux"]));
+
+        let args3: Value = serde_json::from_str(&turn.tool_calls[2].arguments_json).unwrap();
+        assert_eq!(args3["target_ref"], "pub-linux");
     }
 }
