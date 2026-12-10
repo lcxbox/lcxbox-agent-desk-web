@@ -1,3 +1,4 @@
+import { memo, useMemo } from "react"
 import { Link } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { agentSourceHref, agentSourceIdPattern, remarkAgentSources } from "./markdown-source-links"
@@ -5,6 +6,33 @@ import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { remarkSecretPlaceholders, SecretChip, withSecretChips } from "./secret-placeholder"
+
+type AgentSourceRef = { source_id: string; source_revision: number }
+type MarkdownContentProps = {
+    children: string
+    className?: string
+    disableLinks?: boolean
+    agentSources?: readonly AgentSourceRef[]
+}
+
+function sameAgentSources(
+    left?: readonly AgentSourceRef[],
+    right?: readonly AgentSourceRef[],
+): boolean {
+    if (left === right) return true
+    if (!left || !right || left.length !== right.length) return false
+    return left.every((item, index) =>
+        item.source_id === right[index].source_id
+        && item.source_revision === right[index].source_revision,
+    )
+}
+
+function areMarkdownPropsEqual(prev: MarkdownContentProps, next: MarkdownContentProps): boolean {
+    return prev.children === next.children
+        && prev.className === next.className
+        && prev.disableLinks === next.disableLinks
+        && sameAgentSources(prev.agentSources, next.agentSources)
+}
 
 const components: Components = {
     h1: ({ children }) => (
@@ -98,23 +126,25 @@ const componentsWithSources: Components = {
     },
 }
 
-export function MarkdownContent({
+export const MarkdownContent = memo(function MarkdownContent({
     children,
     className = "",
     disableLinks = false,
     agentSources,
-}: {
-    children: string
-    className?: string
-    disableLinks?: boolean
-    agentSources?: readonly { source_id: string; source_revision: number }[]
-}) {
+}: MarkdownContentProps) {
     const { t } = useTranslation()
+    const sourceLabel = t('pages.aiAgent.memory.citationLabel')
+    const unavailableLabel = t('pages.aiAgent.memory.citationUnavailable')
+    const remarkPlugins = useMemo(
+        () => agentSources
+            ? [remarkGfm, remarkSecretPlaceholders, [remarkAgentSources, { sources: agentSources, sourceLabel, unavailableLabel }]]
+            : [remarkGfm, remarkSecretPlaceholders],
+        [agentSources, sourceLabel, unavailableLabel],
+    )
     return (
         <div className={`min-w-0 break-words ${className}`}>
             <ReactMarkdown
-                remarkPlugins={agentSources ? [remarkGfm, remarkSecretPlaceholders, [remarkAgentSources, { sources: agentSources,
-                    sourceLabel: t('pages.aiAgent.memory.citationLabel'), unavailableLabel: t('pages.aiAgent.memory.citationUnavailable') }]] : [remarkGfm, remarkSecretPlaceholders]}
+                remarkPlugins={remarkPlugins as NonNullable<React.ComponentProps<typeof ReactMarkdown>['remarkPlugins']>}
                 components={agentSources ? componentsWithSources : disableLinks ? componentsWithoutLinks : components}
                 skipHtml
             >
@@ -122,4 +152,4 @@ export function MarkdownContent({
             </ReactMarkdown>
         </div>
     )
-}
+}, areMarkdownPropsEqual)

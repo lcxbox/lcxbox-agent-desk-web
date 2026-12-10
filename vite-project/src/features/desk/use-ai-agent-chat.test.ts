@@ -3266,4 +3266,257 @@ describe('sectioned snapshot reads', () => {
         expect(projected.messages[0].uploads?.[0].attachmentId).toBe('att-1');
         unmount();
     });
+
+    it('keeps answer text in partial until the post-answer snapshot arrives, then swaps atomically', async () => {
+        let subscriber: SignalingSubscriber | null = null;
+        let resolveSnapshot: ((value: unknown) => void) | null = null;
+        const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+        vi.stubGlobal('fetch', vi.fn((url: string) => {
+            if (url.includes('/requests?')) {
+                return Promise.resolve({ ok: true, json: async () => ({ data: { sessionId: 's1', items: [] } }) });
+            }
+            return new Promise(resolve => {
+                resolveSnapshot = resolve;
+            });
+        }));
+        const { result, unmount } = renderHook(() => useAiAgentChat({
+            deskId: 'desk-seam',
+            subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; },
+            sendMessage,
+        }));
+        try {
+            act(() => { expect(result.current.start('Explain the crash')).toBe(true); });
+            const requestId = sendMessage.mock.calls[0][3]!;
+            const emit = (seq: number, data: Record<string, unknown>) => act(() => subscriber?.({
+                request_id: requestId,
+                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_data: { request_id: requestId, seq, ...data },
+            }));
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, { kind: 'partial', partial_summary: 'Root cause: ' });
+            expect(result.current.partial).toBe('Root cause: ');
+
+            emit(2, { kind: 'answer', answer: 'Root cause: timeout in worker' });
+            expect(result.current.partial).toBe('Root cause: timeout in worker');
+            expect(result.current.messages.some(m => m.role === 'assistant')).toBe(false);
+
+            await act(async () => {
+                resolveSnapshot?.({
+                    ok: true,
+                    json: async () => ({
+                        data: {
+                            ...snapshotFields,
+                            sessionId: 's1',
+                            seq: 2,
+                            active: false,
+                            requestId,
+                            messages: [
+                                { id: (sendMessage.mock.calls[0][1] as { client_message_id: string }).client_message_id, role: 'user', text: 'Explain the crash' },
+                                { id: 'ans-1', role: 'assistant', text: 'Root cause: timeout in worker' },
+                            ],
+                        },
+                    }),
+                });
+            });
+
+            expect(result.current.partial).toBe('');
+            expect(result.current.messages.at(-1)).toMatchObject({
+                id: 'ans-1',
+                role: 'assistant',
+                text: 'Root cause: timeout in worker',
+            });
+        } finally {
+            unmount();
+        }
+    });
+
+    it('holds partial across tool_started, avoids prefix false-clear, and replaces on next round deltas', async () => {
+        let subscriber: SignalingSubscriber | null = null;
+        const snapshotResolvers: Array<(value: unknown) => void> = [];
+        const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+        vi.stubGlobal('fetch', vi.fn((url: string) => {
+            if (url.includes('/requests?')) {
+                return Promise.resolve({ ok: true, json: async () => ({ data: { sessionId: 's1', items: [] } }) });
+            }
+            return new Promise(resolve => {
+                snapshotResolvers.push(resolve);
+            });
+        }));
+        const { result, unmount } = renderHook(() => useAiAgentChat({
+            deskId: 'desk-tool-seam',
+            subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; },
+            sendMessage,
+        }));
+        try {
+            act(() => { expect(result.current.start('Check service status')).toBe(true); });
+            const requestId = sendMessage.mock.calls[0][3]!;
+            const userId = (sendMessage.mock.calls[0][1] as { client_message_id: string }).client_message_id;
+            const emit = (seq: number, data: Record<string, unknown>) => act(() => subscriber?.({
+                request_id: requestId,
+                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_data: { request_id: requestId, seq, ...data },
+            }));
+            emit(0, { kind: 'status', status: 'accepted' });
+            emit(1, { kind: 'partial', partial_summary: 'Checking logs now' });
+            emit(2, { kind: 'tool_started', tool_name: 'log_recent', tool_call_id: 'call-1', tool_arguments_json: '{}' });
+            expect(result.current.partial).toBe('Checking logs now');
+            expect(snapshotResolvers).toHaveLength(1);
+
+            // A stale pre-commit snapshot must not clear partial; only an advancing snapshot after tool_started clears it.
+            emit(3, { kind: 'tool_finished', tool_call_id: 'call-1', tool_ok: true, tool_output: 'ok' });
+            expect(result.current.partial).toBe('Checking logs now');
+
+            // Next round begins before snapshot returns: replace instead of concatenating,
+            // and a delayed snapshot from round 1 with same prefix must NOT clear round 2 partial.
+            emit(4, { kind: 'partial', partial_summary: 'Check' });
+            expect(result.current.partial).toBe('Check');
+
+            await act(async () => {
+                snapshotResolvers.shift()?.({
+                    ok: true,
+                    json: async () => ({
+                        data: {
+                            ...snapshotFields,
+                            sessionId: 's1',
+                            seq: 1,
+                            active: true,
+                            requestId,
+                            messages: [
+                                { id: userId, role: 'user', text: 'Check service status' },
+                                { id: 'a1', role: 'assistant', text: 'Checking logs now', toolCalls: [{ id: 'call-1', name: 'log_recent', argumentsJson: '{}' }] },
+                            ],
+                        },
+                    }),
+                });
+            });
+            // "Checking logs now" starts with "Check" but is NOT an exact match and partial is actively streaming round 2.
+            expect(result.current.partial).toBe('Check');
+
+            // Finish round 2 cleanly through snapshot advancement when partial is awaiting_snapshot.
+            emit(5, { kind: 'partial', partial_summary: ' complete.' });
+            expect(result.current.partial).toBe('Check complete.');
+            emit(6, { kind: 'partial_committed' });
+            expect(result.current.partial).toBe('Check complete.');
+
+            await act(async () => {
+                for (const resolve of snapshotResolvers.splice(0)) {
+                    resolve({
+                        ok: true,
+                        json: async () => ({
+                            data: {
+                                ...snapshotFields,
+                                sessionId: 's1',
+                                seq: 2,
+                                active: true,
+                                requestId,
+                                messages: [
+                                    { id: userId, role: 'user', text: 'Check service status' },
+                                    { id: 'a1', role: 'assistant', text: 'Checking logs now', toolCalls: [{ id: 'call-1', name: 'log_recent', argumentsJson: '{}' }] },
+                                    { id: 'r1', role: 'tool', toolCallId: 'call-1', toolOk: true, text: 'ok' },
+                                    { id: 'a2', role: 'assistant', text: 'Check complete.' },
+                                ],
+                            },
+                        }),
+                    });
+                }
+            });
+            // Flush the invalidated loop's follow-up fetch triggered after resolving the mocked in-flight request.
+            await act(async () => {
+                for (const resolve of snapshotResolvers.splice(0)) {
+                    resolve({
+                        ok: true,
+                        json: async () => ({
+                            data: {
+                                ...snapshotFields,
+                                sessionId: 's1',
+                                seq: 2,
+                                active: true,
+                                requestId,
+                                messages: [
+                                    { id: userId, role: 'user', text: 'Check service status' },
+                                    { id: 'a1', role: 'assistant', text: 'Checking logs now', toolCalls: [{ id: 'call-1', name: 'log_recent', argumentsJson: '{}' }] },
+                                    { id: 'r1', role: 'tool', toolCallId: 'call-1', toolOk: true, text: 'ok' },
+                                    { id: 'a2', role: 'assistant', text: 'Check complete.' },
+                                ],
+                            },
+                        }),
+                    });
+                }
+            });
+            expect(result.current.partial).toBe('');
+        } finally {
+            unmount();
+        }
+    });
+
+    it('aborts an in-flight background poll immediately when answer triggers an invalidated refresh', async () => {
+        vi.useFakeTimers();
+        let subscriber: SignalingSubscriber | null = null;
+        const signals: Array<AbortSignal | undefined> = [];
+        const resolvers: Array<(value: unknown) => void> = [];
+        const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+        vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => {
+            signals.push(init?.signal ?? undefined);
+            return new Promise(resolve => {
+                resolvers.push(resolve);
+            });
+        }));
+        const { result, unmount } = renderHook(() => useAiAgentChat({
+            deskId: 'desk-abort-poll',
+            subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; },
+            sendMessage,
+        }));
+        try {
+            act(() => { expect(result.current.start('Run diagnostics')).toBe(true); });
+            const requestId = sendMessage.mock.calls[0][3]!;
+            const userId = (sendMessage.mock.calls[0][1] as { client_message_id: string }).client_message_id;
+
+            // Start the 2s periodic poll and keep it pending in-flight.
+            act(() => { vi.advanceTimersByTime(2_000); });
+            expect(signals).toHaveLength(1);
+            expect(signals[0]?.aborted).toBe(false);
+
+            // Answer arrives while the poll is still in flight: abort old poll immediately and start fresh fetch.
+            await act(async () => {
+                subscriber?.({
+                    request_id: requestId,
+                    signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                    signaling_data: { request_id: requestId, seq: 0, kind: 'answer', answer: 'Diagnostics ready.' },
+                });
+                resolvers[0]?.({
+                    ok: true,
+                    json: async () => ({
+                        data: { ...snapshotFields, sessionId: 's1', seq: 1, active: true, messages: [] },
+                    }),
+                });
+            });
+
+            expect(signals[0]?.aborted).toBe(true);
+            expect(signals.length).toBeGreaterThanOrEqual(2);
+            expect(result.current.partial).toBe('Diagnostics ready.');
+
+            await act(async () => {
+                resolvers.at(-1)?.({
+                    ok: true,
+                    json: async () => ({
+                        data: {
+                            ...snapshotFields,
+                            sessionId: 's1',
+                            seq: 2,
+                            active: false,
+                            requestId,
+                            messages: [
+                                { id: userId, role: 'user', text: 'Run diagnostics' },
+                                { id: 'a1', role: 'assistant', text: 'Diagnostics ready.' },
+                            ],
+                        },
+                    }),
+                });
+            });
+            expect(result.current.partial).toBe('');
+            expect(result.current.messages.at(-1)?.text).toBe('Diagnostics ready.');
+        } finally {
+            unmount();
+        }
+    });
 });

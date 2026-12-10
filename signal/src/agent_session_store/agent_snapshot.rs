@@ -60,18 +60,19 @@ impl SignalAgentSessionStore {
             internal("begin Agent snapshot failed")
         })?;
         let loaded =
-            desk_diagnose_core::future::boxed(|| load_snapshot_on(&txn, run, actor, device)).await;
+            desk_diagnose_core::future::boxed(|| load_snapshot_on(&txn, run, actor, device, None))
+                .await;
         // Nothing was written, so ending the read transaction cannot lose data.
         txn.rollback().await.ok();
         let loaded = loaded.map_err(|error| {
             log::warn!("[agent-snapshot] storage failed: phase=read, error={error}");
             internal("read Agent snapshot failed")
         })?;
-        match loaded {
+        let reuse = match loaded {
             None => return Ok(None),
             Some(loaded) if loaded.is_current() => return Ok(Some(loaded.finish())),
-            Some(_) => {}
-        }
+            Some(loaded) => (loaded.row.version, loaded.row.state_json, loaded.session),
+        };
 
         let txn = crate::db::begin_write(&self.db, crate::entity::agent_session::Entity)
             .await
@@ -80,7 +81,15 @@ impl SignalAgentSessionStore {
                 internal("begin Agent snapshot failed")
             })?;
         let result = desk_diagnose_core::future::boxed(|| async {
-            let Some(loaded) = load_snapshot_on(&txn, run, actor, device).await? else {
+            let Some(loaded) = load_snapshot_on(
+                &txn,
+                run,
+                actor,
+                device,
+                Some((reuse.0, reuse.1.as_str(), reuse.2)),
+            )
+            .await?
+            else {
                 return Ok(None);
             };
             if !loaded.is_current() {
@@ -153,6 +162,7 @@ async fn load_snapshot_on(
     run: &str,
     actor: &str,
     device: &str,
+    reuse_session: Option<(i64, &str, PersistedAgentSession)>,
 ) -> Result<Option<LoadedSnapshot>, sea_orm::DbErr> {
     let Some(row) = agent_session::Entity::find()
         .filter(agent_session::Column::ConversationId.eq(run))
@@ -163,8 +173,15 @@ async fn load_snapshot_on(
     else {
         return Ok(None);
     };
-    let session = PersistedAgentSession::decode_json(&row.state_json)
-        .map_err(|_| sea_orm::DbErr::Custom("invalid Agent snapshot".into()))?;
+    let session = match reuse_session {
+        Some((version, state_json, session))
+            if row.version == version && row.state_json == state_json =>
+        {
+            session
+        }
+        _ => PersistedAgentSession::decode_json(&row.state_json)
+            .map_err(|_| sea_orm::DbErr::Custom("invalid Agent snapshot".into()))?,
+    };
     if session.surface != AgentSessionSurface::AiAgent
         || session.actor_id != actor
         || session.device_id != device

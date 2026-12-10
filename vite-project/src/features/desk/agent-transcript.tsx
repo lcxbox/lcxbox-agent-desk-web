@@ -1,5 +1,5 @@
 import { Bot, Paperclip } from 'lucide-react';
-import { Fragment, memo, useEffect, useRef, useState, type ComponentProps } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { matchesAgentMessage, type AgentMessageFocus } from './agent-message-history';
 import { useTranslation } from 'react-i18next';
 import { MarkdownContent } from '@/components/markdown-content';
@@ -16,6 +16,8 @@ import { AgentToolCall, isHistoricalPermissionSkip } from './agent-tool-call';
 import { AgentCommandResult } from './agent-command-result';
 import { AgentAttachments, AgentResultAttachments } from './agent-attachments';
 import { AgentContextNotices, noticeMessageId, type ContextSummarySourceNavigation } from './agent-context-notices';
+
+const EMPTY_NOTICES: ContextNoticeDto[] = [];
 
 /** Main and delegated sessions share presentation, never their input authority. */
 /** Memoized: typing in the composer re-renders the page, not the transcript. */
@@ -54,9 +56,31 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
         target.current?.scrollIntoView?.({ block: 'center' });
         target.current?.focus({ preventScroll: true });
     }, [focus?.messageId, focus?.scroll, focusedId]);
+    const toolByCallId = useMemo(
+        () => new Map(tools.map(tool => [tool.callId, tool])),
+        [tools],
+    );
+    const { noticesByMessageId, unmatchedNotices } = useMemo(() => {
+        const grouped = new Map<string, ContextNoticeDto[]>();
+        const unmatched: ContextNoticeDto[] = [];
+        for (const notice of notices) {
+            const id = noticeMessageId(notice, messages);
+            if (!id) {
+                unmatched.push(notice);
+                continue;
+            }
+            const bucket = grouped.get(id);
+            if (bucket) bucket.push(notice);
+            else grouped.set(id, [notice]);
+        }
+        return {
+            noticesByMessageId: grouped,
+            unmatchedNotices: unmatched.length ? unmatched : EMPTY_NOTICES,
+        };
+    }, [messages, notices]);
     const callElementId = (id: string) => `agent-call-${sessionId ?? 'local'}-${id}`;
     const displayNameForCall = (id?: string) => {
-        const name = tools.find(tool => tool.callId === id)?.name;
+        const name = id ? toolByCallId.get(id)?.name : undefined;
         return name && displayNameForTool ? displayNameForTool(name) : undefined;
     };
     const renderTranscriptMessage = (message: AiAgentMessage) => (
@@ -79,11 +103,11 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
                     {t(message.goalDecision.reviewer === 'system' ? 'pages.aiAgent.goalAiReviewFailed'
                         : message.goalDecision.status === 'approved' ? 'pages.aiAgent.goalAiReviewApproved' : 'pages.aiAgent.goalAiReviewDenied')}</p>
                 <p className="whitespace-pre-wrap text-muted-foreground"><SecretText text={message.text} /></p>
-            </div> : message.role === 'tool_call' ? <AgentToolCall tool={tools.find(tool => tool.callId === message.toolCallId)} running={running}
+            </div> : message.role === 'tool_call' ? <AgentToolCall tool={message.toolCallId ? toolByCallId.get(message.toolCallId) : undefined} running={running}
                 displayName={displayNameForCall(message.toolCallId)} initialOpen={message.id === focusedId} /> : message.role === 'tool_result' ? <>
                 {message.permissionReason && <p className="mb-2 text-sm">{t('pages.aiAgent.permissionReasonLabel', { reason: message.permissionReason })}</p>}
                 {isHistoricalPermissionSkip(message.text) && <p className="mb-2 text-sm text-amber-700 dark:text-amber-300">{t('pages.aiAgent.historicalPermissionSkip')}</p>}
-                <AgentCommandResult text={message.text} tool={tools.find(tool => tool.callId === message.toolCallId)} onLocateCall={message.toolCallId ? () => { const target = document.getElementById(callElementId(message.toolCallId!)); target?.scrollIntoView({ block: 'center', behavior: 'smooth' }); target?.focus({ preventScroll: true }); } : undefined} onExportBackup={exportBackup} onViewChanges={viewChanges} />
+                <AgentCommandResult text={message.text} tool={message.toolCallId ? toolByCallId.get(message.toolCallId) : undefined} onLocateCall={message.toolCallId ? () => { const target = document.getElementById(callElementId(message.toolCallId!)); target?.scrollIntoView({ block: 'center', behavior: 'smooth' }); target?.focus({ preventScroll: true }); } : undefined} onExportBackup={exportBackup} onViewChanges={viewChanges} />
                 <AgentResultAttachments sessionId={sessionId} text={message.text} />
             </> : message.role === 'assistant'
                 ? <><AgentReasoning text={message.reasoning} />{message.text && <MarkdownContent disableLinks agentSources={agentCitations(message)}>{message.text}</MarkdownContent>}
@@ -112,7 +136,7 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
                 </>}
         </div>}
         <AgentContextNotices sessionId={sessionId} sources={sources}
-            notices={notices.filter(notice => noticeMessageId(notice, messages) === message.id)} />
+            notices={noticesByMessageId.get(message.id) ?? EMPTY_NOTICES} />
         </Fragment>
                         );
 
@@ -124,7 +148,7 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
                 renderMessage={renderTranscriptMessage} displayNameForTool={displayNameForTool}
                 focused={group.some(message => message.id === focusedId)} />} />
         <AgentContextNotices historical sessionId={sessionId} sources={sources}
-            notices={notices.filter(notice => !noticeMessageId(notice, messages))} />
+            notices={unmatchedNotices} />
         <AgentAttachments
             sessionId={sessionId}
             attachmentIds={selectedUploadId ? [selectedUploadId] : undefined}
