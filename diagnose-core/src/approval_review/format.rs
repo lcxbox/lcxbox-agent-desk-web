@@ -1,7 +1,7 @@
 //! Bounded server-generated feedback; model text never becomes an instruction.
 use super::*;
 
-pub const DECISION_TEMPLATE: &str = r#"Return exactly four fields, with no extra keys, wrappers, Markdown or code fences. verdict must be either "approve" or "deny". Example shape: {"verdict":"deny","reason_code":"owner_not_requested","reason":"Concrete justification","evidence_event_ids":["an actual supplied evidence ID"]}. reason_code is within_scope for approve and one of owner_not_requested, exceeds_task, narrower_alternative, wrong_target, unsafe_content, missing_fact, needs_owner for deny. Use only actual evidence supplied in the candidate. A correction changes output format only, never the owner's instruction or the frozen action."#;
+pub const DECISION_TEMPLATE: &str = r#"Return exactly four fields, with no extra keys, wrappers, Markdown or code fences. verdict must be either "approve" or "deny". Example shape: {"verdict":"deny","reason_code":"owner_not_requested","reason":"Concrete justification","evidence_event_ids":["an actual supplied evidence ID"]}. reason_code is within_scope for approve and one of owner_not_requested, exceeds_task, narrower_alternative, wrong_target, unsafe_content, missing_fact, needs_owner for deny. Use only actual evidence supplied in the candidate. An approve decision must include at least one owner_instruction or main_agent_assignment evidence ID. A correction changes output format only, never the owner's instruction or the frozen action."#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

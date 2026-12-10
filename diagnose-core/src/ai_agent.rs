@@ -2228,7 +2228,8 @@ fn exec_command_tool() -> RegisteredTool {
                         "default": null,
                         "x-canonical-omit-default": true,
                         "minLength": 1,
-                        "maxLength": 4096
+                        "maxLength": 4096,
+                        "description": "Working directory (absolute path when sandboxed). Setting cwd to a target subdirectory establishes that directory as the sandbox write root and undo snapshot root; using cd inside command does not. The home directory itself is protected, while ordinary subdirectories under it can be used as cwd."
                     },
                     "timeout_ms": {
                         "type": "integer",

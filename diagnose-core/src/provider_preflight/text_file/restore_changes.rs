@@ -58,6 +58,7 @@ struct OverwriteSources {
 }
 
 pub struct RestoreChangesReview {
+    pub change: String,
     pub source_result_call_id: String,
     pub entries: Vec<RestoreChangeEntry>,
     root_paths: Vec<String>,
@@ -71,17 +72,20 @@ impl RestoreChangesReview {
     }
 
     pub fn projection(&self) -> Value {
-        json!({"files": self.files().map(|(entry, root)| {
-            json!({
-                "root":root, "authorization_source":entry.authorization_source, "path":entry.rel_path,
-                "restore": match entry.inverse_kind() {
-                    ExecFileChangeKind::Added => "recreate",
-                    ExecFileChangeKind::Modified => "rewrite_previous",
-                    ExecFileChangeKind::Deleted => "delete",
-                },
-                "overwrite":entry.overwrite.is_some(),
-            })
-        }).collect::<Vec<_>>()})
+        json!({
+            "change": self.change,
+            "files": self.files().map(|(entry, root)| {
+                json!({
+                    "root":root, "authorization_source":entry.authorization_source, "path":entry.rel_path,
+                    "restore": match entry.inverse_kind() {
+                        ExecFileChangeKind::Added => "recreate",
+                        ExecFileChangeKind::Modified => "rewrite_previous",
+                        ExecFileChangeKind::Deleted => "delete",
+                    },
+                    "overwrite":entry.overwrite.is_some(),
+                })
+            }).collect::<Vec<_>>()
+        })
     }
 }
 
@@ -579,9 +583,19 @@ fn frozen(canonical: &str) -> Result<FrozenRecord, AgentError> {
 }
 
 pub fn review_restore_input(canonical: Option<&str>) -> Option<RestoreChangesReview> {
+    #[derive(Deserialize)]
+    struct ReviewInput {
+        change: String,
+        record: FrozenRecord,
+    }
     let input =
         canonical.filter(|s| s.len() <= crate::dynamic_run::MAX_PERMISSION_EXACT_INPUT_BYTES)?;
-    let record = frozen(input).ok()?;
+    let ReviewInput { change, record } = serde_json::from_str(input).ok()?;
+    if !change.strip_prefix('c').is_some_and(|digits| {
+        !digits.is_empty() && !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit())
+    }) {
+        return None;
+    }
     desk_agent_protocol::exec::validate_restore_changes(&record.recovery_id, &record.entries)
         .ok()?;
     let root_paths = record
@@ -596,6 +610,7 @@ pub fn review_restore_input(canonical: Option<&str>) -> Option<RestoreChangesRev
         })
         .collect::<Option<Vec<_>>>()?;
     Some(RestoreChangesReview {
+        change,
         root_paths,
         source_result_call_id: record.source_result_call_id,
         entries: record.entries,

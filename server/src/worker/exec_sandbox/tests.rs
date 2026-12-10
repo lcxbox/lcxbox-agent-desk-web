@@ -896,3 +896,38 @@ fn c2_and_df_worker_preparing_text_and_protected_root_refusal() {
         "unexpected error for home dir: {err:?}"
     );
 }
+
+#[test]
+fn empty_write_roots_hint_fires_only_when_snapshot_roots_is_empty() {
+    let mut plan = ExecPlan {
+        exec_request_id: desk_agent_protocol::exec::ExecRequestId("exec_hint".into()),
+        execution_generation: "gen_hint".into(),
+        program: "sh".into(),
+        argv: vec!["-c".into(), "true".into()],
+        cwd: None,
+        io_mode: desk_agent_protocol::exec::ExecIoMode::NonInteractive,
+        shell: desk_agent_protocol::exec::ExecShellKind::Native,
+        risk: desk_agent_protocol::RiskLevel::Low,
+        execution_basis: desk_agent_protocol::exec::ExecExecutionBasis::Template,
+        template_id: "test".into(),
+        approval_id: desk_agent_protocol::exec::ApprovalId("appr_hint".into()),
+        authorization: Default::default(),
+        fingerprint: "fp".into(),
+        timeout_ms: 1_000,
+        max_stdout_bytes: 1_024,
+        max_stderr_bytes: 1_024,
+        containment: Default::default(),
+        snapshot_roots: Vec::new(),
+        sandbox_mode: desk_agent_protocol::exec::ExecSandboxMode::Sandboxed,
+        run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+    };
+    let hint = empty_write_roots_hint(&plan).expect("empty snapshot_roots should produce a hint");
+    assert_eq!(hint.domain, "exec_sandbox");
+    assert!(hint.message.contains("cwd"));
+
+    plan.snapshot_roots
+        .push(desk_agent_protocol::exec::ExecSnapshotRoot::Cwd {
+            path: "/tmp/project".into(),
+        });
+    assert!(empty_write_roots_hint(&plan).is_none());
+}

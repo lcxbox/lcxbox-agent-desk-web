@@ -221,6 +221,24 @@ pub(crate) fn unavailable_program_hint(
     })
 }
 
+/// The run-after hint of a failed sandboxed command that had no writable roots
+/// (for example because `cwd` was omitted and the session's approved directory
+/// is a protected root such as the home directory).
+pub(crate) fn empty_write_roots_hint(plan: &ExecPlan) -> Option<NativeDiagnostic> {
+    plan.snapshot_roots.is_empty().then(|| {
+        NativeDiagnostic::new(
+            DiagnosticStage::Environment,
+            "run sandboxed command",
+            "exec_sandbox",
+            None,
+            "This sandboxed command ran with no writable directory roots (writes are \
+             restricted to temporary locations). Set cwd to the target subdirectory (not \
+             the home directory itself) or request that subdirectory for the session to \
+             enable sandboxed writes and undo snapshots.",
+        )
+    })
+}
+
 /// Why a sandboxed command was not started.
 #[derive(Debug)]
 pub(crate) enum SandboxError {
