@@ -1,5 +1,7 @@
 //! Immutable permission receipts, independent of current grants and readiness.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::*;
 use desk_diagnose_core::dynamic_run::{
     AgentRunEvent, AgentRunEventKind, PermissionDecidedEvent, PermissionDecisionItem,
@@ -8,6 +10,7 @@ use desk_diagnose_core::dynamic_run::{
 use sea_orm::ConnectionTrait;
 
 /// Explicit session subject, independently checked against stored owner/device.
+#[derive(Clone, Copy)]
 pub struct PermissionDecisionSubject<'a> {
     pub conversation_id: &'a str,
     pub actor_id: &'a str,
@@ -67,10 +70,29 @@ async fn event_row(
     Ok(rows.pop())
 }
 
-pub(crate) fn validate_event(
+#[derive(Clone, Copy)]
+struct EventSessionFence<'a> {
+    conversation_id: &'a str,
+    actor_id: &'a str,
+    last_event_seq: u64,
+    input_revision: u64,
+}
+
+impl<'a> EventSessionFence<'a> {
+    fn from_session(session: &'a PersistedAgentSession) -> Self {
+        Self {
+            conversation_id: &session.conversation_id,
+            actor_id: &session.actor_id,
+            last_event_seq: session.last_event_seq,
+            input_revision: session.input_revision,
+        }
+    }
+}
+
+fn validate_event_with_fence(
     row: &agent_run_event::Model,
     event: &AgentRunEvent,
-    session: &PersistedAgentSession,
+    fence: EventSessionFence<'_>,
     request_id: &str,
 ) -> Result<(), AgentError> {
     event.validate().map_err(|_| invalid())?;
@@ -82,9 +104,9 @@ pub(crate) fn validate_event(
         .map(desk_agent_data_store::datetime::to_database)
         .map_err(|_| invalid())?;
     if row.event_id != event.event_id
-        || row.run_id != session.conversation_id
-        || event.run_id != session.conversation_id
-        || row.actor_id.as_deref() != Some(session.actor_id.as_str())
+        || row.run_id != fence.conversation_id
+        || event.run_id != fence.conversation_id
+        || row.actor_id.as_deref() != Some(fence.actor_id)
         || row.kind != event.kind.as_str()
         || row.correlation_id.as_deref() != Some(request_id)
         || event.correlation_id.as_deref() != Some(request_id)
@@ -95,12 +117,27 @@ pub(crate) fn validate_event(
         || sources != event.source_envelope_ids
         || results != event.result_envelope_ids
         || created_at != row.created_at
-        || event.event_seq > session.last_event_seq
-        || event.input_revision > session.input_revision
+        || event.event_seq > fence.last_event_seq
+        || event.input_revision > fence.input_revision
     {
         return Err(invalid());
     }
     Ok(())
+}
+
+fn validate_requested_row(
+    row: &agent_run_event::Model,
+    fence: EventSessionFence<'_>,
+    request_id: &str,
+) -> Result<PermissionRequestedEvent, AgentError> {
+    let requested: PermissionRequestedEvent =
+        serde_json::from_str(&row.payload_json).map_err(|_| invalid())?;
+    requested.validate().map_err(|_| invalid())?;
+    validate_event_with_fence(row, &requested.event, fence, request_id)?;
+    if requested.request.state != PermissionRequestState::Pending {
+        return Err(invalid());
+    }
+    Ok(requested)
 }
 
 pub(super) async fn requested_on(
@@ -116,14 +153,7 @@ pub(super) async fn requested_on(
     )
     .await?
     .ok_or_else(invalid)?;
-    let requested: PermissionRequestedEvent =
-        serde_json::from_str(&row.payload_json).map_err(|_| invalid())?;
-    requested.validate().map_err(|_| invalid())?;
-    validate_event(&row, &requested.event, session, request_id)?;
-    if requested.request.state != PermissionRequestState::Pending {
-        return Err(invalid());
-    }
-    Ok(requested)
+    validate_requested_row(&row, EventSessionFence::from_session(session), request_id)
 }
 
 pub(super) async fn decided_on(
@@ -141,18 +171,19 @@ pub(super) async fn decided_on(
     else {
         return Ok(None);
     };
+    let fence = EventSessionFence::from_session(session);
     let event: PermissionDecidedEvent =
         serde_json::from_str(&row.payload_json).map_err(|_| invalid())?;
     event.validate().map_err(|_| invalid())?;
-    validate_event(&row, &event.event, session, request_id)?;
+    validate_event_with_fence(&row, &event.event, fence, request_id)?;
     let requested = requested_on(db, session, request_id).await?;
-    validate_decision_record(&row, session, &requested, &event)?;
+    validate_decision_record_with_fence(&row, fence, &requested, &event)?;
     Ok(Some(event))
 }
 
-pub(crate) fn validate_decision_record(
+fn validate_decision_record_with_fence(
     row: &agent_run_event::Model,
-    session: &PersistedAgentSession,
+    fence: EventSessionFence<'_>,
     original: &PermissionRequestedEvent,
     event: &PermissionDecidedEvent,
 ) -> Result<(), AgentError> {
@@ -170,7 +201,7 @@ pub(crate) fn validate_decision_record(
                 "permission-decision",
                 &format!(
                     "{}:{}:{}",
-                    session.conversation_id, event.event.event_seq, request_id
+                    fence.conversation_id, event.event.event_seq, request_id
                 ),
             )
     {
@@ -222,6 +253,76 @@ impl SignalAgentSessionStore {
             subject.device_id,
         )?;
         decided_on(&self.db, &session, request_id).await
+    }
+
+    /// Batch-read validated permission decisions using the snapshot's already verified fences,
+    /// avoiding repeated session deserialization and N+1 event queries.
+    pub async fn permission_decision_events_for_snapshot(
+        &self,
+        subject: PermissionDecisionSubject<'_>,
+        last_event_seq: u64,
+        input_revision: u64,
+        request_ids: &[&str],
+    ) -> Result<BTreeMap<String, PermissionDecidedEvent>, AgentError> {
+        let unique_ids: Vec<&str> = request_ids
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if unique_ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let fence = EventSessionFence {
+            conversation_id: subject.conversation_id,
+            actor_id: subject.actor_id,
+            last_event_seq,
+            input_revision,
+        };
+        let requested_kind = AgentRunEventKind::PermissionRequested.as_str();
+        let decided_kind = AgentRunEventKind::PermissionDecided.as_str();
+        let rows = agent_run_event::Entity::find()
+            .filter(agent_run_event::Column::RunId.eq(subject.conversation_id))
+            .filter(
+                agent_run_event::Column::CorrelationId
+                    .is_in(unique_ids.iter().map(|id| (*id).to_owned())),
+            )
+            .filter(agent_run_event::Column::Kind.is_in([requested_kind, decided_kind]))
+            .all(&self.db)
+            .await
+            .map_err(|_| internal("permission receipt storage is unavailable"))?;
+
+        let mut requested_rows: BTreeMap<String, agent_run_event::Model> = BTreeMap::new();
+        let mut decided_rows: BTreeMap<String, agent_run_event::Model> = BTreeMap::new();
+        for row in rows {
+            let Some(request_id) = row.correlation_id.clone() else {
+                return Err(invalid());
+            };
+            if row.kind == requested_kind {
+                if requested_rows.insert(request_id, row).is_some() {
+                    return Err(invalid());
+                }
+            } else if row.kind == decided_kind {
+                if decided_rows.insert(request_id, row).is_some() {
+                    return Err(invalid());
+                }
+            } else {
+                return Err(invalid());
+            }
+        }
+
+        let mut decisions = BTreeMap::new();
+        for (request_id, row) in decided_rows {
+            let event: PermissionDecidedEvent =
+                serde_json::from_str(&row.payload_json).map_err(|_| invalid())?;
+            event.validate().map_err(|_| invalid())?;
+            validate_event_with_fence(&row, &event.event, fence, &request_id)?;
+            let req_row = requested_rows.get(&request_id).ok_or_else(invalid)?;
+            let requested = validate_requested_row(req_row, fence, &request_id)?;
+            validate_decision_record_with_fence(&row, fence, &requested, &event)?;
+            decisions.insert(request_id, event);
+        }
+        Ok(decisions)
     }
 
     #[cfg(test)]

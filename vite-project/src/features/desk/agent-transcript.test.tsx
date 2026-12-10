@@ -5,12 +5,21 @@ import { AgentTranscript } from './agent-transcript';
 import type { AiAgentMessage } from './use-ai-agent-chat';
 import { listAgentAttachments } from '@/services/clients';
 
-const { renders } = vi.hoisted(() => ({ renders: { count: 0 } }));
+const { renders, markdownRenders } = vi.hoisted(() => ({
+    renders: { count: 0 },
+    markdownRenders: new Map<string, number>(),
+}));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/services/clients', () => ({
     deleteAgentAttachments: vi.fn(), getAgentAttachment: vi.fn(),
     listAgentAttachments: vi.fn(), readAgentAttachment: vi.fn(),
+}));
+vi.mock('react-markdown', () => ({
+    default: ({ children }: { children: string }) => {
+        markdownRenders.set(children, (markdownRenders.get(children) ?? 0) + 1);
+        return <div>{children}</div>;
+    },
 }));
 vi.mock('./agent-images', () => ({
     AgentImages: ({ messages, renderMessage }: {
@@ -21,7 +30,7 @@ vi.mock('./agent-images', () => ({
         return messages.map(renderMessage);
     },
 }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); markdownRenders.clear(); });
 
 const first = [{ id: 'm1', role: 'assistant', text: 'hello' }] as unknown as AiAgentMessage[];
 const second = [...first, { id: 'm2', role: 'assistant', text: 'again' }] as unknown as AiAgentMessage[];
@@ -47,6 +56,32 @@ describe('agent transcript', () => {
         expect(renders.count).toBe(initial);
         fireEvent.click(screen.getByRole('button', { name: 'more' }));
         expect(renders.count).toBeGreaterThan(initial);
+    });
+
+    it('keeps existing assistant MarkdownContent memoized when a new message is appended', () => {
+        const msg1: AiAgentMessage = {
+            id: 'm1',
+            role: 'assistant',
+            text: 'First reply',
+            citations: [{
+                answer_message_id: 'm1',
+                answer_revision: 1,
+                source_id: 'src_h1a',
+                source_revision: 1,
+            }],
+        };
+        const { rerender } = render(
+            <AgentTranscript sessionId="session-1" messages={[msg1]} tools={tools} running={false} />,
+        );
+        expect(markdownRenders.get('First reply')).toBe(1);
+
+        const nextMessages: AiAgentMessage[] = [
+            msg1,
+            { id: 'm2', role: 'assistant', text: 'Second reply' },
+        ];
+        rerender(<AgentTranscript sessionId="session-1" messages={nextMessages} tools={tools} running={false} />);
+        expect(markdownRenders.get('First reply')).toBe(1);
+        expect(markdownRenders.get('Second reply')).toBe(1);
     });
 
     it('opens AgentAttachments filtered to a clicked uploaded file under a user message', async () => {

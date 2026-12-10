@@ -701,3 +701,213 @@ async fn conflicting_first_decisions_from_independent_pools_keep_only_the_winner
     assert!(decide(&first, loser, true).await.is_err());
     assert_eq!(state(&first).await, saved);
 }
+
+#[tokio::test]
+async fn batch_permission_decision_events_for_snapshot_match_single_reads_and_enforce_pairing() {
+    let (store, decisions) = seed(
+        crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap(),
+    )
+    .await;
+    decide(&store, &decisions, true).await.unwrap();
+    let row = agent_session::Entity::find()
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    let request_2 = PermissionRequest {
+        input_source: None,
+        schema_version: PERMISSION_REQUEST_SCHEMA_VERSION,
+        request_id: "permission-2".into(),
+        input_revision: session.input_revision,
+        state: PermissionRequestState::Pending,
+        items: vec![GrantRequestItem {
+            command_confirmation: None,
+            selected_device_target: Some(
+                desk_diagnose_core::request_devices::SelectedDeviceTarget {
+                    device_id: "device-1".to_owned(),
+                    target_ref: "device-1".to_owned(),
+                    connection_id: "host".into(),
+                    readiness_revision: 1,
+                },
+            ),
+            launch_confirmation: None,
+            item_id: "only".into(),
+            provider_id: "desktop.session".into(),
+            tool_name: "inspect_desktop_session".into(),
+            expected_effect: CapabilityEffect::ReadDevice,
+            resource_scope: vec!["target:device-1".into()],
+            operation_scope: vec!["observe".into()],
+            export_destinations: vec![],
+            canonical_input_json: None,
+            canonical_input_digest_sha256: None,
+            suggested_ttl_seconds: 300,
+            suggested_max_uses: 2,
+            reason: "Second request".into(),
+        }],
+        created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+        group: None,
+    };
+    session.add_permission_request(request_2.clone()).unwrap();
+    session.last_event_seq += 1;
+    let event_2 = PermissionRequestedEvent {
+        approval_mode_revision: None,
+        event: AgentRunEvent {
+            schema_version: AGENT_RUN_EVENT_SCHEMA_VERSION,
+            event_id: "requested-2".into(),
+            run_id: session.conversation_id.clone(),
+            event_seq: session.last_event_seq,
+            input_revision: session.input_revision,
+            kind: AgentRunEventKind::PermissionRequested,
+            correlation_id: Some("permission-2".into()),
+            source_envelope_ids: vec![],
+            result_envelope_ids: vec![],
+            created_at: request_2.created_at.clone(),
+        },
+        request: request_2,
+    };
+    store
+        .save_permission_request(&mut session, &event_2)
+        .await
+        .unwrap();
+    let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
+    let inventory = [CapabilityAvailability {
+        provider_id: "desktop.session".into(),
+        capability_id: "desktop.session.inspect".into(),
+        tool_name: "inspect_desktop_session".into(),
+        compiled: true,
+        enabled: true,
+        connected: true,
+        ready: true,
+        reason: None,
+    }];
+    store
+        .decide_permission_request_with_expected_request(
+            PermissionDecisionSubject {
+                conversation_id: &session.conversation_id,
+                actor_id: &session.actor_id,
+                device_id: &session.device_id,
+            },
+            "permission-2",
+            vec![PermissionDecisionItem {
+                item_id: "only".into(),
+                decision: PermissionItemDecision::Deny,
+            }],
+            PermissionGrantIssuanceContext {
+                surface: ProductSurface::OssPersonalOwner,
+                registry: &registry,
+                inventory: &inventory,
+                readiness_revision: 1,
+                now_unix_ms: 1_000,
+                implicit_fresh_object_refs: &[],
+            },
+            &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    let snapshot = store
+        .read_agent_snapshot_for_subject(
+            &session.conversation_id,
+            &session.actor_id,
+            &session.device_id,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let subject = PermissionDecisionSubject {
+        conversation_id: &session.conversation_id,
+        actor_id: &session.actor_id,
+        device_id: &session.device_id,
+    };
+
+    assert!(
+        store
+            .permission_decision_events_for_snapshot(
+                subject,
+                snapshot.session.last_event_seq,
+                snapshot.session.input_revision,
+                &[],
+            )
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let batch = store
+        .permission_decision_events_for_snapshot(
+            subject,
+            snapshot.session.last_event_seq,
+            snapshot.session.input_revision,
+            &["permission-1", "permission-2", "permission-1", "missing-id"],
+        )
+        .await
+        .unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(
+        batch.get("permission-1"),
+        store
+            .permission_decision_event(subject, "permission-1")
+            .await
+            .unwrap()
+            .as_ref()
+    );
+    assert_eq!(
+        batch.get("permission-2"),
+        store
+            .permission_decision_event(subject, "permission-2")
+            .await
+            .unwrap()
+            .as_ref()
+    );
+
+    // Duplicate correlation/kind rows must be rejected instead of silently overwritten.
+    let dup_row = agent_run_event::Entity::find()
+        .filter(agent_run_event::Column::RunId.eq(&session.conversation_id))
+        .filter(agent_run_event::Column::CorrelationId.eq("permission-1"))
+        .filter(agent_run_event::Column::Kind.eq(AgentRunEventKind::PermissionDecided.as_str()))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut dup_insert: agent_run_event::ActiveModel = dup_row.into();
+    dup_insert.id = sea_orm::ActiveValue::NotSet;
+    dup_insert.event_id = sea_orm::ActiveValue::Set("dup-permission-1-decision".into());
+    dup_insert.event_seq = sea_orm::ActiveValue::Set(99);
+    dup_insert.insert(&store.db).await.unwrap();
+    assert!(
+        store
+            .permission_decision_events_for_snapshot(
+                subject,
+                snapshot.session.last_event_seq,
+                snapshot.session.input_revision,
+                &["permission-1"],
+            )
+            .await
+            .is_err()
+    );
+
+    // Deleting the paired PermissionRequested event row must make the batch read fail cleanly.
+    agent_run_event::Entity::delete_many()
+        .filter(agent_run_event::Column::RunId.eq(&session.conversation_id))
+        .filter(agent_run_event::Column::CorrelationId.eq("permission-2"))
+        .filter(agent_run_event::Column::Kind.eq(AgentRunEventKind::PermissionRequested.as_str()))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .permission_decision_events_for_snapshot(
+                subject,
+                snapshot.session.last_event_seq,
+                snapshot.session.input_revision,
+                &["permission-1", "permission-2"],
+            )
+            .await
+            .is_err()
+    );
+}

@@ -511,6 +511,23 @@ export function useAiAgentChat({
     const [tools, setTools] = useState<AiAgentToolActivity[]>([]);
     const [draft, setDraft] = useState<ComputerActionDraftPreview | null>(null);
     const [partial, setPartial] = useState('');
+    const partialPhase = useRef<'idle' | 'streaming' | 'awaiting_snapshot'>('idle');
+    const partialCommitOrder = useRef<number | null>(null);
+    const clearPartial = useCallback(() => {
+        partialPhase.current = 'idle';
+        partialCommitOrder.current = null;
+        setPartial('');
+    }, []);
+    const holdPartialForSnapshot = useCallback((overrideText?: string | null) => {
+        const hasOverride = typeof overrideText === 'string' && overrideText.length > 0;
+        if (hasOverride) setPartial(overrideText);
+        if (partialPhase.current === 'streaming' || hasOverride) {
+            partialPhase.current = 'awaiting_snapshot';
+            if (partialCommitOrder.current === null || hasOverride) {
+                partialCommitOrder.current = snapshotRequestOrder.current;
+            }
+        }
+    }, []);
     const [status, setStatus] = useState('idle');
     const [error, setError] = useState<string | null>(null);
     const [directoryError, setDirectoryError] = useState<string | null>(null);
@@ -841,9 +858,11 @@ export function useAiAgentChat({
         showHydrating = false,
         reportFailure = false,
         requireApprovalState = false,
+        externalSignal?: AbortSignal,
     ): Promise<'ready' | 'missing' | 'ignored' | 'failed'> => {
         // A workbench root accepts durable requests but has no chat turn of its own.
         if (queueOnly) return 'missing';
+        if (externalSignal?.aborted) return 'ignored';
         const expectedEpoch = snapshotEpoch.current;
         const expectedRequestOrder = ++snapshotRequestOrder.current;
         const expectedQueueOrder = queueReadOrder.current;
@@ -861,7 +880,13 @@ export function useAiAgentChat({
             return 'failed' as const;
         };
         const controller = new AbortController();
-        const timeout = window.setTimeout(() => controller.abort(), SNAPSHOT_TIMEOUT_MS);
+        let timedOut = false;
+        const onExternalAbort = () => controller.abort();
+        externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+        const timeout = window.setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, SNAPSHOT_TIMEOUT_MS);
         try {
             const response = await fetch(
                 sessionQuery(deskId, expectedConversationId, sectionBase ? knownSectionsParam(sectionBase) : undefined),
@@ -869,7 +894,8 @@ export function useAiAgentChat({
             );
             const body = response.ok ? await response.json() : null;
             if (
-                snapshotEpoch.current !== expectedEpoch
+                externalSignal?.aborted
+                || snapshotEpoch.current !== expectedEpoch
                 || expectedRequestOrder < snapshotAcceptanceFloor.current
                 || conversationId.current !== expectedConversationId
             ) return 'ignored';
@@ -973,7 +999,7 @@ export function useAiAgentChat({
                 // it: the server's active request, if any, is the current one.
                 activeRequest.current = null;
                 activeRequestAck.current = null;
-                setPartial('');
+                clearPartial();
                 if (stoppingRequest.current === local) clearStopping();
             }
             if (!snapshot.active) {
@@ -1055,16 +1081,42 @@ export function useAiAgentChat({
             setTools(windowTools);
             setDraft(projected.draft);
             if (activeRequest.current) {
+                const snapshotAdvanced = !watermark
+                    || snapshot.sessionId !== watermark.sessionId
+                    || snapshot.seq > watermark.seq
+                    || !reusedProjection;
                 const previousIds = new Set(previous?.messages.map(message => message.id));
                 const committedText = projected.messages.filter(message => message.role === 'assistant'
                     && message.text && !previousIds.has(message.id));
-                if (committedText.length) {
-                    setPartial(current => committedText.some(message => message.text.startsWith(current)) ? '' : current);
+                if (partialPhase.current === 'awaiting_snapshot') {
+                    if (partialCommitOrder.current !== null && expectedRequestOrder > partialCommitOrder.current && snapshotAdvanced) {
+                        clearPartial();
+                    } else if (committedText.length > 0) {
+                        setPartial(current => {
+                            const trimmed = current.trim();
+                            if (trimmed && committedText.some(message => message.text.trim() === trimmed)) {
+                                partialPhase.current = 'idle';
+                                partialCommitOrder.current = null;
+                                return '';
+                            }
+                            return current;
+                        });
+                    }
+                } else if (partialPhase.current === 'streaming' && committedText.length > 0) {
+                    setPartial(current => {
+                        const trimmed = current.trim();
+                        if (trimmed && committedText.some(message => message.text.trim() === trimmed)) {
+                            partialPhase.current = 'idle';
+                            partialCommitOrder.current = null;
+                            return '';
+                        }
+                        return current;
+                    });
                 }
             }
             setRemoteActive(Boolean(snapshot.active || activeRequest.current));
             if (!activeRequest.current) {
-                setPartial('');
+                clearPartial();
                 const last = projected.messages.at(-1);
                 if (deliveryFailure.current) {
                     setStatus('error');
@@ -1120,10 +1172,12 @@ export function useAiAgentChat({
                 : null;
             return 'ready';
         } catch {
+            if (externalSignal?.aborted && !timedOut) return 'ignored';
             // A transient poll failure must not erase the last durable view.
             return failed();
         } finally {
             window.clearTimeout(timeout);
+            externalSignal?.removeEventListener('abort', onExternalAbort);
             if (
                 showHydrating
                 && snapshotEpoch.current === expectedEpoch
@@ -1132,9 +1186,9 @@ export function useAiAgentChat({
                 setHydrating(false);
             }
         }
-    }, [acknowledgeDelivery, deskId, observeQueue, queueOnly, removeSentInputs]);
+    }, [acknowledgeDelivery, clearPartial, deskId, observeQueue, queueOnly, removeSentInputs]);
 
-    const timelineRead = useRef<{ conversation: string; epoch: number; invalidated: boolean } | null>(null);
+    const timelineRead = useRef<{ conversation: string; epoch: number; invalidated: boolean; abortCurrent: (() => void) | null } | null>(null);
     const refreshTimeline = useCallback((invalidated = false) => {
         const conversation = conversationId.current;
         if (!conversation) return;
@@ -1142,21 +1196,31 @@ export function useAiAgentChat({
         const current = timelineRead.current;
         if (current?.conversation === conversation && current.epoch === epoch) {
             current.invalidated ||= invalidated;
+            if (invalidated) {
+                current.abortCurrent?.();
+                current.abortCurrent = null;
+            }
             return;
         }
-        const read = { conversation, epoch, invalidated: false };
+        const read = { conversation, epoch, invalidated: false, abortCurrent: null as (() => void) | null };
         timelineRead.current = read;
         void (async () => {
             try {
                 do {
                     read.invalidated = false;
-                    const outcome = await loadSnapshot(conversation);
+                    const controller = new AbortController();
+                    read.abortCurrent = () => controller.abort();
+                    const outcome = await loadSnapshot(conversation, false, false, false, controller.signal);
+                    read.abortCurrent = null;
                     if (timelineRead.current !== read || conversationId.current !== conversation
                         || snapshotEpoch.current !== epoch) return;
-                    if (outcome === 'missing' || !snapshotWatermark.current) await loadRequestQueue(conversation);
+                    if (!read.invalidated && (outcome === 'missing' || !snapshotWatermark.current)) {
+                        await loadRequestQueue(conversation);
+                    }
                 } while (read.invalidated && timelineRead.current === read
                     && conversationId.current === conversation && snapshotEpoch.current === epoch);
             } finally {
+                read.abortCurrent = null;
                 if (timelineRead.current === read) timelineRead.current = null;
             }
         })();
@@ -1253,7 +1317,7 @@ export function useAiAgentChat({
         setMessages([]);
         setTools([]);
         setDraft(null);
-        setPartial('');
+        clearPartial();
         setStatus('idle');
         setError(null);
         setHistoryRestoreFailed(false);
@@ -1302,12 +1366,13 @@ export function useAiAgentChat({
         void loadSnapshot(stored, true).then(outcome => {
             if (outcome === 'missing') return loadRequestQueue(stored);
         });
-    }, [conversationStorageScope, initialConversationId, loadRequestQueue, loadSnapshot, removeSentInputs]);
+    }, [clearPartial, conversationStorageScope, initialConversationId, loadRequestQueue, loadSnapshot, removeSentInputs]);
 
     useEffect(() => {
-        const interval = window.setInterval(refreshTimeline, 2_000);
+        const interval = window.setInterval(() => refreshTimeline(false), 2_000);
         return () => {
             window.clearInterval(interval);
+            timelineRead.current?.abortCurrent?.();
             timelineRead.current = null;
         };
     }, [refreshTimeline]);
@@ -1365,7 +1430,7 @@ export function useAiAgentChat({
             setMessages([]);
             setTools([]);
             setDraft(null);
-            setPartial('');
+            clearPartial();
             setError(null);
             setHistoryRestoreFailed(false);
             setAttachments([]);
@@ -1388,7 +1453,7 @@ export function useAiAgentChat({
         };
         window.addEventListener('storage', onStorage);
         return () => window.removeEventListener('storage', onStorage);
-    }, [conversationStorageScope, loadRequestQueue, loadSnapshot]);
+    }, [clearPartial, conversationStorageScope, loadRequestQueue, loadSnapshot]);
 
     useEffect(() => () => {
         if (contextTimer.current !== null) window.clearTimeout(contextTimer.current);
@@ -1585,7 +1650,7 @@ export function useAiAgentChat({
             || (resumesQueuedStream && activeRequest.current === event.main_request_id)) {
             activeRequest.current = event.request_id;
             lastSeq.current = -1;
-            setPartial('');
+            clearPartial();
             setRemoteActive(true);
         }
         if (message.request_id !== activeRequest.current) return;
@@ -1613,22 +1678,34 @@ export function useAiAgentChat({
             case 'status':
                 setStatus(event.status ?? 'running');
                 break;
-            case 'partial':
-                setPartial((current) => current + (event.partial_summary ?? ''));
+            case 'partial': {
+                const delta = event.partial_summary ?? '';
+                if (!delta) break;
+                if (partialPhase.current === 'awaiting_snapshot') {
+                    // A new model turn began before the previous snapshot arrived: replace instead of concatenating.
+                    partialPhase.current = 'streaming';
+                    partialCommitOrder.current = null;
+                    setPartial(delta);
+                } else {
+                    partialPhase.current = 'streaming';
+                    setPartial((current) => current + delta);
+                }
                 break;
+            }
             case 'partial_committed':
+                holdPartialForSnapshot();
                 refreshTimeline(true);
                 break;
             case 'turn_started':
                 if (resumesQueuedStream) setStatus('modeling');
                 break;
             case 'tool_started':
-                setPartial('');
+                holdPartialForSnapshot();
                 setStatus(event.awaiting_approval ? 'permission_required' : 'using_tool');
                 refreshTimeline(true);
                 break;
             case 'tool_finished':
-                setPartial('');
+                holdPartialForSnapshot();
                 refreshTimeline(true);
                 break;
             case 'visual_evidence':
@@ -1648,9 +1725,9 @@ export function useAiAgentChat({
             case 'answer':
             case 'permission_required':
                 if (event.kind === 'answer') queueStreamIds.current.delete(event.request_id);
+                holdPartialForSnapshot(event.kind === 'answer' ? event.answer : null);
                 snapshotAcceptanceFloor.current = snapshotRequestOrder.current + 1;
                 snapshotActiveRequest.current = null;
-                setPartial('');
                 setStatus(event.kind === 'answer' ? 'done' : 'permission_required');
                 activeRequest.current = null;
                 activeRequestAck.current = null;
@@ -1663,7 +1740,7 @@ export function useAiAgentChat({
                 queueStreamIds.current.delete(event.request_id);
                 setError(agentErrorMessage(translate.current, event.error?.error_code,
                     event.error?.message, 'The AI Agent turn could not complete.'));
-                setPartial('');
+                clearPartial();
                 setStatus('error');
                 activeRequest.current = null;
                 clearStopping();
@@ -1671,7 +1748,7 @@ export function useAiAgentChat({
                 if (conversationId.current) void loadSnapshot(conversationId.current);
                 break;
         }
-    }), [acknowledgeDelivery, clearDeliveryRetry, loadRequestQueue, loadSnapshot, patchSentInput, refreshTimeline, rememberQueueStream, removeSentInputs, subscribe]);
+    }), [acknowledgeDelivery, clearDeliveryRetry, clearPartial, holdPartialForSnapshot, loadRequestQueue, loadSnapshot, patchSentInput, refreshTimeline, rememberQueueStream, removeSentInputs, subscribe]);
 
     const ensureConversation = useCallback(() => {
         if (!conversationId.current) {
@@ -1903,7 +1980,7 @@ export function useAiAgentChat({
         }
         if (nativeTurn) {
             setDraft(null);
-            setPartial('');
+            clearPartial();
             setRemoteActive(true);
             documentPreviewPageRequests.current.clear();
         }
@@ -2293,7 +2370,7 @@ export function useAiAgentChat({
             activeRequestAck.current = null;
             setRemoteActive(false);
             setMainStopped(true);
-            setPartial('');
+            clearPartial();
             setStatus('cancelled');
             setStopConfirmation(null);
             await loadSnapshot(selection.conversation);
@@ -2359,7 +2436,7 @@ export function useAiAgentChat({
         setMessages([]);
         setTools([]);
         setDraft(null);
-        setPartial('');
+        clearPartial();
         setStatus('idle');
         setError(null);
         setHydrating(false);
@@ -2403,7 +2480,7 @@ export function useAiAgentChat({
         } catch {
             // Nothing else to clear.
         }
-    }, [conversationStorageScope, deskId, removeSentInputs, sendMessage]);
+    }, [clearPartial, conversationStorageScope, deskId, removeSentInputs, sendMessage]);
 
     const forgetConversation = useCallback((id: string | null) => {
         if (!id || conversationId.current !== id) return false;

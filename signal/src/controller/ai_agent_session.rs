@@ -498,42 +498,47 @@ pub async fn get_ai_agent_session(
             )
             .await?;
             let counts = evidence_counts(&snapshot.messages, &snapshot.context_attachments);
-            let mut permission_requests = Vec::with_capacity(snapshot.permission_requests.len());
-            for request in snapshot.permission_requests {
-                let decision = if matches!(
-                    request.state,
-                    desk_diagnose_core::dynamic_run::PermissionRequestState::Approved
-                        | desk_diagnose_core::dynamic_run::PermissionRequestState::PartiallyApproved
-                        | desk_diagnose_core::dynamic_run::PermissionRequestState::Denied
-                ) {
-                    store
-                        .permission_decision_event(
-                            crate::agent_session_store::PermissionDecisionSubject {
-                                conversation_id: &session_id,
-                                actor_id: &actor_id,
-                                device_id: &target_audience,
-                            },
-                            &request.request_id,
-                        )
-                        .await
-                        .map_err(|error| {
-                            DeskSignalError::new_custom_error(
-                                DeskErrorCode::SYSTEM_ERROR,
-                                &error.message,
-                            )
-                        })?
-                } else {
-                    None
-                };
-                permission_requests.push(
+            let decided_request_ids: Vec<&str> = snapshot
+                .permission_requests
+                .iter()
+                .filter(|request| {
+                    matches!(
+                        request.state,
+                        desk_diagnose_core::dynamic_run::PermissionRequestState::Approved
+                            | desk_diagnose_core::dynamic_run::PermissionRequestState::PartiallyApproved
+                            | desk_diagnose_core::dynamic_run::PermissionRequestState::Denied
+                    )
+                })
+                .map(|request| request.request_id.as_str())
+                .collect();
+            let decisions = store
+                .permission_decision_events_for_snapshot(
+                    crate::agent_session_store::PermissionDecisionSubject {
+                        conversation_id: &session_id,
+                        actor_id: &actor_id,
+                        device_id: &target_audience,
+                    },
+                    snapshot.last_event_seq,
+                    snapshot.input_revision,
+                    &decided_request_ids,
+                )
+                .await
+                .map_err(|error| {
+                    DeskSignalError::new_custom_error(DeskErrorCode::SYSTEM_ERROR, &error.message)
+                })?;
+            let permission_requests = snapshot
+                .permission_requests
+                .into_iter()
+                .map(|request| {
+                    let decision = decisions.get(&request.request_id);
                     PermissionRequestDto::with_file_evidence(
                         request,
                         &session_id,
                         &snapshot.messages,
                     )
-                    .with_decision(decision.as_ref()),
-                );
-            }
+                    .with_decision(decision)
+                })
+                .collect();
             let visual_evidence = desk_diagnose_core::visual_evidence::durable_projection(
                 &snapshot.visual_evidence,
                 u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0),

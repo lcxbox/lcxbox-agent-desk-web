@@ -52,7 +52,7 @@ import { AgentComposerMenu, type AgentMenuSection } from './agent-composer-menu'
 import { AgentComposerStatus } from './agent-composer-status';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { capabilityDescriptionKey } from './agent-capability-copy';
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Bot, Check, AlertTriangle, ArrowDown, ArrowLeft, CalendarClock, Eye, FolderKey, KeyRound, ListTodo, ListTree, LoaderCircle, Monitor, Paperclip, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
@@ -100,6 +100,17 @@ import {
 import { AgentFailedRequests } from './agent-failed-requests';
 
 const CURRENT_SCREEN_CAPABILITY_ID = 'screen.capture.current';
+
+function StreamingPartialPreview({ text }: { text: string }) {
+    const deferred = useDeferredValue(text);
+    const rendered = deferred || text;
+    if (!rendered) return null;
+    return (
+        <MarkdownContent disableLinks className="w-full max-w-full rounded-lg bg-muted px-3 py-2 text-sm sm:max-w-[90%]">
+            {rendered}
+        </MarkdownContent>
+    );
+}
 
 function GoalLimitsSummary({
     policy,
@@ -935,11 +946,7 @@ export function AiAgentWorkspace({
                             <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                             {t('pages.aiAgent.contextCompressing')}
                         </p>}
-                        {chat.partial && (
-                            <MarkdownContent disableLinks className="w-full max-w-full rounded-lg bg-muted px-3 py-2 text-sm sm:max-w-[90%]">
-                                {chat.partial}
-                            </MarkdownContent>
-                        )}
+                        {chat.partial && <StreamingPartialPreview text={chat.partial} />}
                     </AgentConversationMessages>
 
                     {externalSendReceipts.length > 0 && (
