@@ -1053,3 +1053,326 @@ async fn a_main_wake_waits_for_the_release_of_a_scheduled_binding() {
         Some("wake-turn")
     );
 }
+
+#[tokio::test]
+async fn wake_and_fresh_children_compacted_notifications_recall_and_clear_once() {
+    use desk_diagnose_core::{
+        chat::{ChatMessage, ToolCall},
+        conversation_history::{
+            HistoryLoadContext, HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME,
+            load_history_page_bounded,
+        },
+        model_context::{
+            CompressorProvenanceV1, ContextBuildPlan, PinnedContextPolicy,
+            apply_validated_checkpoint, parse_validated_context_summary, plan_model_context,
+        },
+        model_profile::WireProtocol,
+        replay::SourceContextKey,
+        session::{PendingModelEventKind, TurnState},
+    };
+    use sea_orm::{ActiveModelTrait, EntityTrait, QueryFilter};
+    use std::collections::HashSet;
+
+    // Part A: wake.rs appends SubagentNotification, compacts, recalls via work_state msgN, clears, and never double-wakes.
+    let db = database().await;
+    let mut session = PersistedAgentSession::new(
+        "wake-compact",
+        "1",
+        "DEVICE",
+        1,
+        scope(),
+        "2026-12-01T00:00:00Z",
+    );
+    session.surface = desk_diagnose_core::session::AgentSessionSurface::AiAgent;
+    session_row::ActiveModel {
+        conversation_id: Set("wake-compact".into()),
+        actor_id: Set("1".into()),
+        device_id: Set("DEVICE".into()),
+        state_json: Set(session.encode_json_for_storage().unwrap()),
+        version: Set(0),
+        lease_token: Set(0),
+        created_at: Set(desk_agent_data_store::datetime::utc_now()),
+        updated_at: Set(desk_agent_data_store::datetime::utc_now()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    subagent_row::ActiveModel {
+        subagent_id: Set("agent-compact".into()),
+        actor_id: Set("1".into()),
+        device_id: Set("DEVICE".into()),
+        root_conversation_id: Set("wake-compact".into()),
+        child_conversation_id: Set("wake-child-compact".into()),
+        origin_key: Set("origin".into()),
+        name: Set("disk".into()),
+        instructions: Set("Check the disks".into()),
+        creation_label_json: Set("{}".into()),
+        activation: Set(1),
+        activation_model_calls: Set(0),
+        activation_tool_calls: Set(0),
+        model_calls_used: Set(0),
+        tool_calls_used: Set(0),
+        ended_seq: Set(0),
+        owner_read_seq: Set(0),
+        version: Set(1),
+        created_at: Set(0),
+        updated_at: Set(0),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let payload = desk_diagnose_core::subagent::mailbox::MailboxPayload {
+        content: desk_diagnose_core::subagent::mailbox::MailboxContent::Message {
+            task_id: None,
+            text: "120 GB free".into(),
+        },
+        label: desk_diagnose_core::model_message_labels::model_bound_user_message(
+            "issuing".into(),
+            "Check the disks".into(),
+            destination(),
+        )
+        .unwrap()
+        .data_envelope
+        .unwrap(),
+        read_context: None,
+    };
+    mailbox_row::ActiveModel {
+        entry_key: Set("update-compact".into()),
+        subagent_id: Set("agent-compact".into()),
+        root_conversation_id: Set("wake-compact".into()),
+        direction: Set(MailboxDirection::ToMain.as_str().into()),
+        kind: Set(payload.content.kind().into()),
+        task_id: Set(None),
+        payload_json: Set(payload.encode().unwrap()),
+        created_at: Set(0),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+
+    let store = SubAgentStore::new(db.clone());
+    let params = desk_diagnose_core::seam::ClaimTurnParams {
+        conversation_id: "wake-compact".into(),
+        actor_id: "1".into(),
+        device_id: "DEVICE".into(),
+        policy_revision: 1,
+        current_pdp_scope: scope(),
+        turn_id: "wake-turn-1".into(),
+        request_id: None,
+        connection_id: None,
+        trigger_origin: desk_diagnose_core::session::TriggerOrigin::SubAgentCompletion,
+        now: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+    };
+    let WakeOutcome::Claimed(mut claimed) = store.claim_main_wake(&params, 20).await.unwrap()
+    else {
+        panic!("wake must claim session and deliver notification");
+    };
+    let notice_id = claimed
+        .session
+        .conversation
+        .last()
+        .unwrap()
+        .message_id
+        .clone();
+    assert!(claimed.session.pending_model_events.iter().any(|e| {
+        e.message_id == notice_id && e.kind == PendingModelEventKind::SubagentNotification
+    }));
+
+    // Compact history covering notice_id, persist, reload, surface msgN in work_state, and recall body.
+    for i in 1..=260 {
+        let mut filler = desk_diagnose_core::model_message_labels::model_bound_user_message(
+            format!("fill-u-{i}"),
+            "fill ".repeat(300),
+            destination(),
+        )
+        .unwrap();
+        filler.turn_id = Some("wake-turn-1".into());
+        claimed.session.conversation.push(filler);
+        claimed.session.conversation.push(ChatMessage::text(
+            format!("fill-a-{i}"),
+            desk_diagnose_core::chat::ChatRole::Assistant,
+            "ok",
+        ));
+    }
+    let source = SourceContextKey::derive(
+        WireProtocol::OpenAiChatCompletions,
+        "gateway",
+        "gpt-test",
+        "openai",
+    );
+    let policy = PinnedContextPolicy::checkpoint_summary(source, 1, 256_000, 1).unwrap();
+    let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(
+        &claimed.session.conversation,
+        &claimed.session.model_context_state,
+        &policy,
+        claimed.session.version,
+    )
+    .unwrap() else {
+        panic!("expected compaction plan over 260 turns");
+    };
+    let cited = plan
+        .input
+        .summarize_only_range
+        .allowed_source_message_ids
+        .last()
+        .unwrap()
+        .clone();
+    let validated = parse_validated_context_summary(
+        &serde_json::json!({
+            "goals": [{"text": "Compacted subagent notification", "source_message_ids": [cited]}],
+            "historical_constraints": [],
+            "reported_observations": [],
+            "completed_actions": [],
+            "unresolved_questions": [],
+            "next_steps": [],
+            "important_identifiers": [],
+            "omitted_evidence": []
+        })
+        .to_string(),
+        &plan,
+        CompressorProvenanceV1::for_call(
+            &policy,
+            1,
+            "d".repeat(64),
+            "2026-12-01T00:05:00Z",
+            "wake-turn-1",
+        ),
+    )
+    .unwrap();
+    let (next_state, view, _) = apply_validated_checkpoint(
+        &plan,
+        validated,
+        &claimed.session.conversation,
+        &claimed.session.model_context_state,
+        claimed.session.version,
+    )
+    .unwrap();
+    claimed.session.model_context_state = next_state;
+    session_row::Entity::update_many()
+        .col_expr(
+            session_row::Column::StateJson,
+            sea_orm::sea_query::Expr::value(claimed.session.encode_json_for_storage().unwrap()),
+        )
+        .filter(session_row::Column::ConversationId.eq("wake-compact"))
+        .exec(&db)
+        .await
+        .unwrap();
+    let persisted_row = session_row::Entity::find()
+        .filter(session_row::Column::ConversationId.eq("wake-compact"))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut reloaded = PersistedAgentSession::decode_json(&persisted_row.state_json).unwrap();
+    assert!(!view.messages.iter().any(|m| m.message_id == notice_id));
+    assert!(reloaded.pending_model_events.iter().any(|e| {
+        e.message_id == notice_id && e.kind == PendingModelEventKind::SubagentNotification
+    }));
+
+    let recall_call = ToolCall {
+        id: "hist-wake".into(),
+        name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+        arguments_json: serde_json::json!({ "around_message_id": &notice_id, "limit": 4 })
+            .to_string(),
+    };
+    let covered_through = reloaded
+        .model_context_state
+        .entries
+        .first()
+        .and_then(|e| e.checkpoint.as_ref())
+        .map(|cp| cp.v1().covered_through_message_id.clone())
+        .unwrap();
+    let hist = load_history_page_bounded(
+        &recall_call,
+        &reloaded.conversation,
+        None,
+        Some(&covered_through),
+        &HistoryLoadContext {
+            ui_references: Some(&reloaded.ui_references),
+            call_id: &recall_call.id,
+            ..Default::default()
+        },
+        10_000,
+    )
+    .unwrap();
+    let page: HistoryPage = serde_json::from_str(&hist.content).unwrap();
+    assert!(
+        page.messages
+            .iter()
+            .any(|m| m.message_id == notice_id && m.text.contains("120 GB free"))
+    );
+
+    let cleared = HashSet::from([notice_id]);
+    reloaded.clear_pending_model_events(&cleared);
+    assert!(reloaded.pending_model_events.is_empty());
+    reloaded.finish_turn(TurnState::Idle, "2026-12-01T00:06:00Z");
+    session_row::Entity::update_many()
+        .col_expr(
+            session_row::Column::StateJson,
+            sea_orm::sea_query::Expr::value(reloaded.encode_json_for_storage().unwrap()),
+        )
+        .filter(session_row::Column::ConversationId.eq("wake-compact"))
+        .exec(&db)
+        .await
+        .unwrap();
+    let params_second = desk_diagnose_core::seam::ClaimTurnParams {
+        turn_id: "wake-turn-2".into(),
+        ..params
+    };
+    assert!(matches!(
+        store.claim_main_wake(&params_second, 20).await.unwrap(),
+        WakeOutcome::Idle
+    ));
+    let [consumed]: [_; 1] = mailbox(&db, MailboxDirection::ToMain)
+        .await
+        .try_into()
+        .unwrap();
+    assert!(consumed.consumed_at_ms.is_some());
+
+    // Part B: fresh_children path records PendingModelEventKind::SubagentNotification and consumes mailbox once.
+    let AssignedRun {
+        db: fresh_db,
+        root,
+        subagent,
+        task,
+        ..
+    } = desk_diagnose_core::future::boxed(assigned_run).await;
+    finish_task(&fresh_db, &subagent, &task).await;
+    let claim_fresh = || {
+        let db = fresh_db.clone();
+        let root = root.clone();
+        async move {
+            let txn = crate::db::begin_write(&db, session_row::Entity)
+                .await
+                .unwrap();
+            let result = ScheduleStore::claim_fresh_children_on(
+                &txn,
+                crate::schedule_store::FreshTaskClaim {
+                    owner: 1,
+                    run_id: &root.conversation_id,
+                    node_id: "children-node",
+                    lease_seconds: 90,
+                    policy_revision: root.policy_revision,
+                    scope: root.scope_snapshot.clone(),
+                },
+            )
+            .await;
+            txn.commit().await.unwrap();
+            result
+        }
+    };
+    let round = claim_fresh().await.unwrap();
+    let fresh_notice_id = &round.conversation.last().unwrap().message_id;
+    assert!(round.pending_model_events.iter().any(|e| {
+        e.message_id == *fresh_notice_id && e.kind == PendingModelEventKind::SubagentNotification
+    }));
+    assert!(
+        mailbox(&fresh_db, MailboxDirection::ToMain).await[0]
+            .consumed_at_ms
+            .is_some()
+    );
+    assert!(claim_fresh().await.is_err());
+}

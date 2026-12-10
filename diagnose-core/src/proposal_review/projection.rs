@@ -64,29 +64,7 @@ fn project_orphan_receipt(messages: &mut [ChatMessage], index: usize) -> Result<
         return Ok(());
     };
     let earlier = &messages[..index];
-    let roots = &messages[index].stored_roots;
-    let verifiable = label.envelope_id.starts_with(COMPOSED_RESULT_PREFIX)
-        && !label.provenance.source_envelope_ids.is_empty()
-        && label.provenance.source_envelope_ids.iter().all(|id| {
-            earlier
-                .iter()
-                .find(|m| {
-                    m.data_envelope
-                        .as_ref()
-                        .is_some_and(|parent| parent.envelope_id == *id)
-                })
-                .and_then(|m| {
-                    crate::proposal_review::provenance::delivered_label(
-                        earlier,
-                        m,
-                        m.data_envelope.clone()?,
-                        &label.allowed_destinations,
-                    )
-                })
-                .is_some()
-                || roots.iter().any(|root| root.label.envelope_id == *id)
-        });
-    if verifiable {
+    if parents_verifiable(earlier, &messages[index], &label) {
         return Ok(());
     }
     without_reason(&mut value);
@@ -106,6 +84,126 @@ fn project_orphan_receipt(messages: &mut [ChatMessage], index: usize) -> Result<
             request_only: true,
         },
     )?;
+    Ok(())
+}
+
+fn parents_verifiable(
+    earlier: &[ChatMessage],
+    message: &ChatMessage,
+    label: &DataEnvelope,
+) -> bool {
+    let roots = &message.stored_roots;
+    label.envelope_id.starts_with(COMPOSED_RESULT_PREFIX)
+        && !label.provenance.source_envelope_ids.is_empty()
+        && label.provenance.source_envelope_ids.iter().all(|id| {
+            earlier
+                .iter()
+                .find(|m| {
+                    m.data_envelope
+                        .as_ref()
+                        .is_some_and(|parent| parent.envelope_id == *id)
+                })
+                .and_then(|m| {
+                    crate::proposal_review::provenance::delivered_label(
+                        earlier,
+                        m,
+                        m.data_envelope.clone()?,
+                        &label.allowed_destinations,
+                    )
+                })
+                .is_some()
+                || roots.iter().any(|root| root.label.envelope_id == *id)
+        })
+}
+
+/// Projects decisions across a bounded recalled history slice: in addition to
+/// [`project_decisions`], strips unverified AI reviewer reasons from
+/// [`ServerResultSource::ExecutionStatus`] and [`ServerResultSource::GoalProposalDecision`]
+/// when required parent evidence is absent from the same page slice.
+pub fn project_history_decisions(messages: &mut [ChatMessage]) -> Result<(), AgentError> {
+    project_decisions(messages)?;
+    for index in 0..messages.len() {
+        let Some(label) = messages[index].data_envelope.clone() else {
+            continue;
+        };
+        let Some(source) = ServerResultSource::parse(&label.provenance.source_tool_name) else {
+            continue;
+        };
+        match source {
+            ServerResultSource::ExecutionStatus => {
+                if !messages[index].text.contains("Reviewer reason: ") {
+                    continue;
+                }
+                let earlier = &messages[..index];
+                if parents_verifiable(earlier, &messages[index], &label) {
+                    continue;
+                }
+                let code = messages[index]
+                    .text
+                    .split("reason_code=")
+                    .nth(1)
+                    .and_then(|rest| rest.split('.').next())
+                    .and_then(ApprovalReasonCode::parse);
+                let fallback = crate::approval_review::action_denial_content(code);
+                let proposing = label
+                    .provenance
+                    .source_envelope_ids
+                    .first()
+                    .and_then(|id| label_in(earlier, id))
+                    .cloned();
+                let receipt_id = messages[index].message_id.clone();
+                messages[index] = messages[index].clone().with_content(
+                    &fallback,
+                    crate::model_content::Labelling {
+                        issuing: Some(proposing.as_ref().unwrap_or(&label)),
+                        call_id: &receipt_id,
+                        source,
+                        request_only: true,
+                    },
+                )?;
+            }
+            ServerResultSource::GoalProposalDecision => {
+                let Ok(mut value) = serde_json::from_str::<Value>(&messages[index].text) else {
+                    continue;
+                };
+                let has_top_reason = value.get("reason").is_some();
+                let has_nested_reason = value
+                    .get("goal_proposal_decision")
+                    .and_then(Value::as_object)
+                    .is_some_and(|obj| obj.contains_key("reason"));
+                if !has_top_reason && !has_nested_reason {
+                    continue;
+                }
+                let earlier = &messages[..index];
+                if parents_verifiable(earlier, &messages[index], &label) {
+                    continue;
+                }
+                if has_top_reason {
+                    without_reason(&mut value);
+                }
+                if let Some(nested) = value.get_mut("goal_proposal_decision") {
+                    without_reason(nested);
+                }
+                let proposing = label
+                    .provenance
+                    .source_envelope_ids
+                    .first()
+                    .and_then(|id| label_in(earlier, id))
+                    .cloned();
+                let receipt_id = messages[index].message_id.clone();
+                messages[index] = messages[index].clone().with_content(
+                    &crate::model_content::ModelContent::server_text(value.to_string()),
+                    crate::model_content::Labelling {
+                        issuing: Some(proposing.as_ref().unwrap_or(&label)),
+                        call_id: &receipt_id,
+                        source,
+                        request_only: true,
+                    },
+                )?;
+            }
+            _ => {}
+        }
+    }
     Ok(())
 }
 
@@ -446,5 +544,84 @@ mod tests {
             label.provenance.source_tool_name,
             ServerResultSource::SkillProposalDecision.as_str()
         );
+    }
+
+    #[test]
+    fn history_projection_strips_unverified_execution_status_and_goal_proposal_reasons() {
+        let session = paused_session();
+        let owner_env = proposing_output(&session).unwrap().clone();
+        let ai = AiDecisionReason {
+            reason: DENIED.into(),
+            reason_code: "owner_not_requested".into(),
+            provenance: crate::proposal_review::provenance::ReviewProvenance {
+                verifiable: true,
+                ..provenance(&session, &["owner"])
+            },
+        };
+        let denial = crate::proposal_review::provenance::action_denial_content(
+            &session,
+            Some(&owner_env),
+            &ai,
+        );
+        let mut status_msg =
+            ChatMessage::tool_result("status-1", "call-1", denial.text().to_owned());
+        status_msg.data_envelope = crate::model_message_labels::composed_envelope(
+            &denial,
+            Some(&owner_env),
+            "call-1",
+            ServerResultSource::ExecutionStatus,
+            false,
+        )
+        .unwrap();
+
+        let goal_json = serde_json::json!({
+            "goal_proposal_decision": {
+                "status": "rejected",
+                "goal_text": "cleanup temp",
+                "reviewer": "approval_ai",
+                "reason": DENIED,
+                "device_actions_authorized": false
+            }
+        })
+        .to_string();
+        let goal_msg = ChatMessage::from_content(
+            ChatRole::SystemEvent,
+            "goal-dec-1",
+            &crate::model_content::ModelContent::builder()
+                .unverified(&crate::model_content::Unverified::new(goal_json))
+                .build(),
+            crate::model_content::Labelling {
+                issuing: Some(&owner_env),
+                call_id: "goal-dec-1",
+                source: ServerResultSource::GoalProposalDecision,
+                request_only: false,
+            },
+        )
+        .unwrap();
+
+        // With required parents present, verified ExecutionStatus keeps reason; unverified GoalProposalDecision loses it.
+        let owner_msg = session.conversation[0].clone();
+        let proposing_msg = session.conversation[1].clone();
+        let mut with_parent = vec![
+            owner_msg,
+            proposing_msg,
+            status_msg.clone(),
+            goal_msg.clone(),
+        ];
+        project_history_decisions(&mut with_parent).unwrap();
+        assert!(reason_visible(&with_parent[2]));
+        assert!(!reason_visible(&with_parent[3]));
+        assert!(with_parent[3].text.contains(REASON_NOTE));
+
+        // Without the parent message on the page, ExecutionStatus also strips Reviewer reason.
+        let mut without_parent = vec![status_msg, goal_msg];
+        project_history_decisions(&mut without_parent).unwrap();
+        assert!(!reason_visible(&without_parent[0]));
+        assert!(
+            without_parent[0]
+                .text
+                .contains("reason_code=owner_not_requested")
+        );
+        assert!(!reason_visible(&without_parent[1]));
     }
 }

@@ -510,3 +510,169 @@ async fn seed_native_publication(
         .unwrap();
     (held, admitted)
 }
+
+#[actix_web::test]
+async fn host_model_egress_policy_history_recall_exports_current_and_filters_cross_gateway() {
+    use desk_agent_protocol::data_lineage::DestinationIdentity;
+    use desk_diagnose_core::{
+        chat::{ChatMessage, ModelTurn, StopReason, ToolCall, ToolCallRef},
+        conversation_history::{
+            HistoryLoadContext, HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME,
+            load_history_page_bounded,
+        },
+        model_message_labels::{
+            ReadResultLabel, conversation_history_result_envelope_from_envelopes,
+            model_bound_user_message, read_result_envelope,
+        },
+        seam::{ToolOutputFormat, ToolRunOutput},
+    };
+
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    crate::ai_agent_gate::enable_test_host();
+    crate::model_provider::save(
+        &db,
+        crate::model_provider::ModelProviderConfig {
+            wire_protocol: Some(
+                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+            ),
+            model: Some("fake-model".into()),
+            base_url: Some("http://127.0.0.1:9/v1".into()),
+            api_key: Some("fixture-key".into()),
+            max_context_bytes: Some(131_072),
+            runtime_max_output_tokens: 4096,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let config = crate::model_provider::load(&db).await.unwrap();
+    let model = MeteredModel {
+        fresh_task: None,
+        inner: SignalModelSeam::from_config(&config)
+            .unwrap()
+            .with_context_db(db.clone()),
+        db,
+        destination: config.destination_identity().unwrap(),
+        selected_source_tools: Default::default(),
+        export_authorization_id: "hist-host-export".into(),
+        permission_resume: false,
+        completed_compression_receipt: std::cell::RefCell::new(None),
+        model_call_ordinal: std::sync::atomic::AtomicU64::new(0),
+    };
+    let policy = model.model_egress_policy().unwrap().unwrap();
+    let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
+
+    let user = model_bound_user_message(
+        "u-1".into(),
+        "check host".into(),
+        policy.destination.clone(),
+    )
+    .unwrap();
+    let mut a1 = ChatMessage::agent_tool_calls(
+        "a-1",
+        "",
+        vec![ToolCallRef {
+            id: "c-ok".into(),
+            name: "exec_command".into(),
+            arguments_json: r#"{"command":"uptime"}"#.into(),
+        }],
+    );
+    a1.data_envelope = Some(
+        policy
+            .derive_model_output_envelope(
+                &ModelTurn {
+                    text: String::new(),
+                    tool_calls: vec![ToolCall {
+                        id: "c-ok".into(),
+                        name: "exec_command".into(),
+                        arguments_json: r#"{"command":"uptime"}"#.into(),
+                    }],
+                    stop_reason: StopReason::ToolUse,
+                    usage: Default::default(),
+                    provider_meta: Default::default(),
+                },
+                std::slice::from_ref(user.data_envelope.as_ref().unwrap()),
+            )
+            .unwrap(),
+    );
+    let mut t_ok = ChatMessage::tool_result("t-ok", "c-ok", "uptime 10 days");
+    t_ok.tool_ok = Some(true);
+    t_ok.data_envelope = Some(
+        read_result_envelope(
+            &registry,
+            &ToolCall {
+                id: "c-ok".into(),
+                name: "exec_command".into(),
+                arguments_json: r#"{"command":"uptime"}"#.into(),
+            },
+            &ToolRunOutput {
+                format: ToolOutputFormat::Text,
+                content: t_ok.text.clone(),
+                image_data_url: None,
+                document_preview: None,
+            },
+            ReadResultLabel {
+                envelope_id: "env-ok".into(),
+                observation_id: "obs-ok".into(),
+                source_object_id: None,
+                observed_at_unix_ms: policy.now_unix_ms,
+            },
+        )
+        .unwrap(),
+    );
+
+    let cross = DestinationIdentity::Model {
+        connection_id: "other-gateway".into(),
+        connection_revision: 1,
+        model_id: "other-model".into(),
+        profile_revision: 1,
+    };
+    let mut t_cross = ChatMessage::tool_result("t-cross", "c-cross", "CROSS_GW_SECRET");
+    t_cross.tool_ok = Some(true);
+    t_cross.data_envelope =
+        model_bound_user_message("t-cross".into(), "CROSS_GW_SECRET".into(), cross)
+            .unwrap()
+            .data_envelope;
+    let conv = vec![
+        user.clone(),
+        a1,
+        t_ok,
+        t_cross,
+        model_bound_user_message("u-now".into(), "current".into(), policy.destination.clone())
+            .unwrap(),
+    ];
+
+    let call = ToolCall {
+        id: "h-host".into(),
+        name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+        arguments_json: r#"{"limit":10,"include_tool_results":true}"#.into(),
+    };
+    let res = load_history_page_bounded(
+        &call,
+        &conv,
+        Some(&policy),
+        Some("t-cross"),
+        &HistoryLoadContext {
+            call_id: &call.id,
+            ..Default::default()
+        },
+        policy.now_unix_ms,
+    )
+    .unwrap();
+    let page: HistoryPage = serde_json::from_str(&res.content).unwrap();
+    assert_eq!(page.unavailable_count, 1);
+    assert!(!res.content.contains("CROSS_GW_SECRET"));
+    assert!(page.messages.iter().any(|m| m.message_id == "t-ok"));
+    let wrapped = conversation_history_result_envelope_from_envelopes(
+        user.data_envelope.as_ref(),
+        &res.source_envelopes,
+        &call.id,
+        &res.content,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(wrapped.allowed_destinations, vec![policy.destination]);
+}

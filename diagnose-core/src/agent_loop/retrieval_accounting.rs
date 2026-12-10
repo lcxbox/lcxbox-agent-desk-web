@@ -33,31 +33,42 @@ pub(super) async fn dispatch_legacy(
     attachment_read_budget: &mut usize,
     observation: &crate::model_observability::tool::ToolObservation,
 ) -> Result<LegacyToolResult, AgentError> {
-    let reservation = match reserve(deps, session, producer_message_id, call).await {
-        Ok(Admission::New(reservation)) => reservation,
-        Ok(Admission::Replay(message)) => {
-            let ok = message.tool_ok.unwrap_or(true);
-            return Ok(LegacyToolResult {
-                message,
-                ok,
-                replayed: true,
-            });
-        }
-        Err(error) if error.safe_for_model => {
-            return Ok(LegacyToolResult {
-                message: Box::new(legacy_error(
-                    session,
-                    call,
-                    &result_message_id,
-                    parent,
-                    &error.message,
-                )?),
-                ok: false,
-                replayed: false,
-            });
-        }
-        Err(error) => return Err(error),
-    };
+    let min_history_bytes =
+        if call.name == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
+            Some(crate::conversation_history::min_settleable_history_bytes(
+                &call.id,
+            )?)
+        } else {
+            None
+        };
+    let reservation =
+        match reserve_with_min_bytes(deps, session, producer_message_id, call, min_history_bytes)
+            .await
+        {
+            Ok(Admission::New(reservation)) => reservation,
+            Ok(Admission::Replay(message)) => {
+                let ok = message.tool_ok.unwrap_or(true);
+                return Ok(LegacyToolResult {
+                    message,
+                    ok,
+                    replayed: true,
+                });
+            }
+            Err(error) if error.safe_for_model => {
+                return Ok(LegacyToolResult {
+                    message: Box::new(legacy_error(
+                        session,
+                        call,
+                        &result_message_id,
+                        parent,
+                        &error.message,
+                    )?),
+                    ok: false,
+                    replayed: false,
+                });
+            }
+            Err(error) => return Err(error),
+        };
     let result = if call.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL {
         let maximum = reservation.id.as_ref().map(|_| reservation.upper_bytes);
         crate::future::boxed(|| {
@@ -91,13 +102,40 @@ pub(super) async fn dispatch_legacy(
             None => Err(invalid(
                 "This conversation has not been compacted; all messages are already in your context.",
             )),
-            Some(covered_through) => crate::conversation_history::load_history_page_bounded(
-                call,
-                &session.conversation,
-                deps.model.model_egress_policy()?.as_ref(),
-                Some(covered_through),
-                current_unix_ms(deps.clock)?,
-            ),
+            Some(covered_through) => {
+                let focus_remaining = crate::conversation_history::MAX_HISTORY_BYTES_PER_FOCUS
+                    .saturating_sub(session.focus_epoch.history_result_bytes);
+                let focus_cap = usize::try_from(focus_remaining).unwrap_or(usize::MAX);
+                let reservation_cap = if reservation.id.is_some() {
+                    reservation.upper_bytes as usize
+                } else {
+                    crate::conversation_history::MAX_HISTORY_RESULT_BYTES
+                };
+                let max_response_bytes = reservation_cap.min(focus_cap);
+                let result_locators =
+                    crate::result_model_ids::locators(&session.model_conversation());
+                let custom_redaction = crate::redaction::custom::installed();
+                let ctx = crate::conversation_history::HistoryLoadContext {
+                    ui_references: Some(&session.ui_references),
+                    result_locators: &result_locators,
+                    custom_redaction: Some(&custom_redaction),
+                    known_secrets: Some(&deps.known_secrets),
+                    call_id: if reservation.id.is_some() {
+                        &call.id
+                    } else {
+                        ""
+                    },
+                    max_response_bytes: Some(max_response_bytes),
+                };
+                crate::conversation_history::load_history_page_bounded(
+                    call,
+                    &session.conversation,
+                    deps.model.model_egress_policy()?.as_ref(),
+                    Some(covered_through),
+                    &ctx,
+                    current_unix_ms(deps.clock)?,
+                )
+            }
         }
         .and_then(|result| {
             session
@@ -107,9 +145,9 @@ pub(super) async fn dispatch_legacy(
             let mut message =
                 ChatMessage::tool_result(&result_message_id, &call.id, result.content);
             message.data_envelope =
-                crate::model_message_labels::conversation_history_result_envelope(
+                crate::model_message_labels::conversation_history_result_envelope_from_envelopes(
                     parent,
-                    &result.source_messages,
+                    &result.source_envelopes,
                     &call.id,
                     &message.text,
                 )?;
@@ -131,13 +169,23 @@ pub(super) async fn dispatch_legacy(
     };
     message.turn_id = session.current_turn_id.clone();
     if !fits(&reservation, &message) {
-        message = legacy_error(
+        let mut bounded = legacy_error(
             session,
             call,
             &result_message_id,
             parent,
             "Response exceeds the framed byte limit; narrow the source window. No source content was returned.",
         )?;
+        if !fits(&reservation, &bounded) {
+            bounded = legacy_error(
+                session,
+                call,
+                &result_message_id,
+                parent,
+                "budget exhausted",
+            )?;
+        }
+        message = bounded;
         ok = false;
     }
     settle(session, &reservation, &message)?;
@@ -190,6 +238,16 @@ pub(super) async fn reserve(
     producer_message_id: &str,
     call: &ToolCall,
 ) -> Result<Admission, AgentError> {
+    reserve_with_min_bytes(deps, session, producer_message_id, call, None).await
+}
+
+pub(super) async fn reserve_with_min_bytes(
+    deps: &LoopDeps<'_>,
+    session: &mut PersistedAgentSession,
+    producer_message_id: &str,
+    call: &ToolCall,
+    min_settleable_bytes: Option<u32>,
+) -> Result<Admission, AgentError> {
     let kind = kind(call).ok_or_else(|| invalid("tool has no retrieval accounting class"))?;
     let upper_bytes = session
         .agent_data
@@ -241,7 +299,9 @@ pub(super) async fn reserve(
             .limits
             .read_bytes
             .saturating_sub(data.retrieval_budget.read_bytes);
-        if remaining == 0 {
+        if remaining == 0
+            || min_settleable_bytes.is_some_and(|min_bytes| remaining < u64::from(min_bytes))
+        {
             return Err(invalid(
                 "history read byte budget exhausted; report the unexpanded scope as partial",
             ));

@@ -1637,6 +1637,12 @@ async fn project_command_completion(
     crate::command_completion::project_request(*request, session, event_id).map(Box::new)
 }
 
+pub(crate) struct AssembledContextRequest {
+    pub request: Box<ModelRequest>,
+    pub work_state_message_id: Option<String>,
+    pub shown_pending_event_ids: Vec<String>,
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn assemble_context_request(
@@ -1648,7 +1654,7 @@ fn assemble_context_request(
     unavailable_attachment_ids: &std::collections::BTreeSet<String>,
     now_unix_ms: u64,
     history_budget: usize,
-) -> Result<Box<ModelRequest>, AgentError> {
+) -> Result<AssembledContextRequest, AgentError> {
     let mut request = clone_context_request(template);
     request.preparation = None;
     let anchors = select_context_request_anchors(template, view, session, history_budget)?;
@@ -1704,26 +1710,41 @@ fn assemble_context_request(
         at += 1;
     }
     request.messages.splice(at..at, history);
+    let visible_ids: std::collections::BTreeSet<String> = request
+        .messages
+        .iter()
+        .map(|message| message.message_id.clone())
+        .collect();
     let adopted_checkpoint = view
         .messages
         .iter()
         .any(|message| message.role == ChatRole::ContextSummary);
     let checkpoint_for_state = adopted_checkpoint.then_some(active_checkpoint).flatten();
     let ws_id = format!("runtime-work-state-{}", session.input_revision);
-    if let Some(work_state_msg) = crate::work_state::build(
+    let built_ws = crate::work_state::build(
         session,
         ui_references,
         checkpoint_for_state,
         &anchors.omitted_ids,
         unavailable_attachment_ids,
+        &visible_ids,
         now_unix_ms,
         &ws_id,
-    )? {
+    )?;
+    let work_state_message_id = built_ws
+        .message
+        .as_ref()
+        .map(|message| message.message_id.clone());
+    if let Some(work_state_msg) = built_ws.message {
         request.messages.push(work_state_msg);
     }
     request.authorization_history =
         adopted_checkpoint.then(|| std::sync::Arc::from(session.conversation.as_slice()));
-    Ok(request)
+    Ok(AssembledContextRequest {
+        request,
+        work_state_message_id,
+        shown_pending_event_ids: built_ws.shown_pending_event_ids,
+    })
 }
 
 /// Releases consumed pages that the request still carries, i.e. those after
@@ -1980,7 +2001,8 @@ async fn prepare_model_context(
                     unavailable_attachment_ids,
                     now_ms,
                     planning_policy.history_context_bytes(),
-                )?;
+                )?
+                .request;
                 if let Some(prepared) = deps.model.prepare_request(&candidate)?
                     && prepared.context_bytes > prepared.maximum_context_bytes
                 {

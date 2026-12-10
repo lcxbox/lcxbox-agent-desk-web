@@ -343,3 +343,206 @@ fn positive_remaining_read_bytes_fit_explicit_small_stacks() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_minimum() {
+    let store = MemSession::default();
+    let model = model();
+    let tools = tools();
+    let clock = || "2026-10-20T00:00:00Z".into();
+    let deps = deps(&store, &model, &tools, &[], &clock);
+    let mut session = personal_session("actor", "root", "device");
+    session
+        .conversation
+        .push(ChatMessage::text("u1", ChatRole::User, "hello"));
+    let policy = crate::model_context::PinnedContextPolicy::checkpoint_summary(
+        crate::replay::SourceContextKey::derive(
+            crate::model_profile::WireProtocol::OpenAiChatCompletions,
+            "gateway",
+            "model",
+            "provider",
+        ),
+        1,
+        256_000,
+        1,
+    )
+    .unwrap();
+    session
+        .model_context_state
+        .entries
+        .push(crate::model_context::ModelContextEntry {
+            policy_key: policy.key(),
+            strategy: crate::model_context::ContextManagementStrategy::CheckpointSummary,
+            floor_group_head_message_id: None,
+            floor_after_group_head_message_id: None,
+            checkpoint: Some(crate::model_context::ContextCheckpoint::V1(
+                crate::model_context::ContextCheckpointV1 {
+                    generation: 1,
+                    policy_key: policy.key(),
+                    creation_policy: policy.clone(),
+                    covered_from_message_id: "u1".into(),
+                    covered_through_message_id: "u1".into(),
+                    summary_omitted_through_message_id: None,
+                    covered_projection_sha256: "0".repeat(64),
+                    summary: crate::model_context::ContextSummaryV1::default(),
+                    summary_model_context_cost: 0,
+                    compressor: crate::model_context::CompressorProvenanceV1::for_call(
+                        &policy,
+                        1,
+                        "c".repeat(64),
+                        "2026-10-20T00:00:00Z",
+                        "turn-init",
+                    ),
+                    lineage: None,
+                },
+            )),
+            last_used_session_version: 1,
+        });
+
+    let call = read(
+        "h-min",
+        crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
+    );
+    session.conversation.push(ChatMessage::agent_tool_calls(
+        "producer",
+        "",
+        vec![ToolCallRef {
+            id: call.id.clone(),
+            name: call.name.clone(),
+            arguments_json: call.arguments_json.clone(),
+        }],
+    ));
+
+    // With remaining == 1 byte, dispatch_legacy refuses before persisting any InFlight reservation.
+    let mut budget_one = session.clone();
+    budget_one
+        .agent_data
+        .as_mut()
+        .unwrap()
+        .retrieval_budget
+        .limits
+        .read_bytes = 1;
+    let obs = crate::model_observability::tool::ToolObservation::default();
+    let res_one = accounting::dispatch_legacy(
+        &deps,
+        &mut budget_one,
+        &call,
+        "producer",
+        "res-1".into(),
+        None,
+        &mut 64_000,
+        &obs,
+    )
+    .await
+    .unwrap();
+    assert!(!res_one.ok);
+    assert_eq!(*store.saves.borrow(), 0);
+    assert_eq!(
+        budget_one
+            .agent_data
+            .as_ref()
+            .unwrap()
+            .retrieval_budget
+            .read_calls,
+        0
+    );
+    assert!(
+        budget_one
+            .agent_data
+            .as_ref()
+            .unwrap()
+            .retrieval_budget
+            .reservations
+            .is_empty()
+    );
+
+    // Replace u1 with an ineligible System message so an empty HistoryPage settles at exact min_settleable_history_bytes.
+    let mut exact_ok = session.clone();
+    exact_ok.conversation[0].role = ChatRole::System;
+    let min_bytes = crate::conversation_history::min_settleable_history_bytes(&call.id).unwrap();
+    exact_ok
+        .agent_data
+        .as_mut()
+        .unwrap()
+        .retrieval_budget
+        .limits
+        .read_bytes = u64::from(min_bytes);
+    let res_min = accounting::dispatch_legacy(
+        &deps,
+        &mut exact_ok,
+        &call,
+        "producer",
+        "res-min".into(),
+        None,
+        &mut 64_000,
+        &obs,
+    )
+    .await
+    .unwrap();
+    assert!(res_min.ok);
+    assert_eq!(
+        exact_ok
+            .agent_data
+            .as_ref()
+            .unwrap()
+            .retrieval_budget
+            .read_calls,
+        1
+    );
+    assert!(
+        exact_ok
+            .agent_data
+            .as_ref()
+            .unwrap()
+            .retrieval_budget
+            .reservations[0]
+            .actual_bytes
+            .is_some_and(|b| b <= min_bytes)
+    );
+    exact_ok.conversation.push(*res_min.message.clone());
+    let replayed = accounting::dispatch_legacy(
+        &deps,
+        &mut exact_ok,
+        &call,
+        "producer",
+        "res-min-replay".into(),
+        None,
+        &mut 64_000,
+        &obs,
+    )
+    .await
+    .unwrap();
+    assert!(replayed.replayed);
+
+    // Even when the page itself has a message larger than min_bytes, settlement still succeeds via bounded error without failing settle().
+    session
+        .agent_data
+        .as_mut()
+        .unwrap()
+        .retrieval_budget
+        .limits
+        .read_bytes = u64::from(min_bytes);
+    let res_oversized = accounting::dispatch_legacy(
+        &deps,
+        &mut session,
+        &call,
+        "producer",
+        "res-oversized".into(),
+        None,
+        &mut 64_000,
+        &obs,
+    )
+    .await
+    .unwrap();
+    assert!(!res_oversized.ok);
+    assert!(
+        session
+            .agent_data
+            .as_ref()
+            .unwrap()
+            .retrieval_budget
+            .reservations[0]
+            .actual_bytes
+            .is_some_and(|b| b <= min_bytes)
+    );
+}

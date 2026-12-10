@@ -28,12 +28,44 @@ use crate::{
 pub(crate) const MAX_WORK_STATE_BYTES: usize = 6 * 1024;
 /// Hard UTF-8 byte cap for the owner-uploaded files section.
 pub(crate) const MAX_OWNER_UPLOAD_SECTION_BYTES: usize = 2 * 1024;
+/// Hard UTF-8 byte cap for the pending-events section (omitted off-context events).
+pub(crate) const MAX_PENDING_EVENTS_SECTION_BYTES: usize = 1024;
 /// Maximum owner-uploaded files surfaced in `work_state`.
 pub(crate) const MAX_OWNER_UPLOAD_ITEMS: usize = 16;
 /// Maximum `msgN` aliases listed in the compaction handoff section.
 pub(crate) const MAX_HANDOFF_MESSAGE_ALIASES: usize = 8;
 /// Maximum handles per kind (`dN`, `fN`, `cN`) surfaced per device.
 const WORK_STATE_HANDLES_PER_KIND: usize = 8;
+
+/// Built `work_state` runtime-tail message together with the native IDs of
+/// pending events whose `msgN` handles fit in the budgeted pending-events section.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BuiltWorkState {
+    pub message: Option<ChatMessage>,
+    pub shown_pending_event_ids: Vec<String>,
+}
+
+/// Registers `msgN` aliases for all undelivered/pending model events and
+/// pending auto-triggers so `work_state` and subsequent recall can cite them.
+pub(crate) fn observe_pending_event_aliases(
+    references: &mut UiReferenceState,
+    pending_model_events: &[crate::session::PendingModelEvent],
+    pending_auto_triggers: &[crate::session::PendingAutoTrigger],
+) -> Result<bool, AgentError> {
+    if pending_model_events.is_empty() && pending_auto_triggers.is_empty() {
+        return Ok(false);
+    }
+    references.register_message_ids(
+        pending_model_events
+            .iter()
+            .map(|event| event.message_id.as_str())
+            .chain(
+                pending_auto_triggers
+                    .iter()
+                    .map(|trigger| trigger.event_id.as_str()),
+            ),
+    )
+}
 
 /// Registers `msgN` aliases needed by the compaction handoff (omitted anchor
 /// inputs, `summary_omitted_through_message_id`, `covered_through_message_id`,
@@ -58,18 +90,20 @@ pub(crate) fn observe_handoff_aliases(
     references.register_message_ids(ids)
 }
 
-/// Build the per-step `work_state` runtime-tail message, or `Ok(None)` when
-/// every section is empty.
+/// Build the per-step `work_state` runtime-tail message and report the native
+/// IDs of pending events surfaced line by line inside its budgeted section.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     session: &PersistedAgentSession,
     references: &UiReferenceState,
     checkpoint: Option<&ContextCheckpointV1>,
     omitted_anchor_ids: &[String],
     unavailable_attachment_ids: &BTreeSet<String>,
+    visible_message_ids: &BTreeSet<String>,
     now_unix_ms: u64,
     message_id: &str,
-) -> Result<Option<ChatMessage>, AgentError> {
+) -> Result<BuiltWorkState, AgentError> {
     let latest_parent = crate::permission_resume::latest_user_requirement(&session.conversation)
         .and_then(|message| message.data_envelope.as_ref());
 
@@ -80,6 +114,7 @@ pub(crate) fn build(
     let refs_section = build_available_references(session, references, now_unix_ms);
     let handoff_section =
         checkpoint.map(|cp| build_compaction_handoff(references, cp, omitted_anchor_ids));
+    let has_hidden_pending = has_hidden_pending_events(session, visible_message_ids);
 
     if task_section.is_none()
         && bg_section.is_none()
@@ -88,15 +123,17 @@ pub(crate) fn build(
         && refs_section.is_none()
         && handoff_section.is_none()
         && session.owner_uploads.is_empty()
+        && !has_hidden_pending
     {
-        return Ok(None);
+        return Ok(BuiltWorkState::default());
     }
 
     // Priority order when enforcing the 6 KiB hard cap:
     // 1. Unknown outcomes, compaction handoff, background tasks, subagent wait.
     // 2. Owner-uploaded files (<= 2 KiB, current-input handles reserved first).
-    // 3. Available handles (references).
-    // 4. Model-authored task checklist items last.
+    // 3. Off-context pending events (<= 1 KiB, explicit line-by-line budget).
+    // 4. Available handles (references).
+    // 5. Model-authored task checklist items last.
     let mut fixed_sections: Vec<String> = Vec::new();
     if let Some(s) = unknown_section {
         fixed_sections.push(s);
@@ -130,12 +167,25 @@ pub(crate) fn build(
         fixed_bytes += 1 + section.byte_len;
     }
 
+    let pending_budget =
+        MAX_PENDING_EVENTS_SECTION_BYTES.min(MAX_WORK_STATE_BYTES.saturating_sub(fixed_bytes + 1));
+    let pending_section =
+        build_pending_events_section(session, references, visible_message_ids, pending_budget);
+    let shown_pending_event_ids = pending_section
+        .as_ref()
+        .map(|section| section.shown_ids.clone())
+        .unwrap_or_default();
+    if let Some(section) = &pending_section {
+        fixed_bytes += 1 + section.text.len();
+    }
+
     if task_section.is_none()
         && fixed_sections.is_empty()
         && refs_section.is_none()
         && uploads_section.is_none()
+        && pending_section.is_none()
     {
-        return Ok(None);
+        return Ok(BuiltWorkState::default());
     }
 
     // Include available references next if they fit; otherwise truncate line-by-line.
@@ -158,6 +208,11 @@ pub(crate) fn build(
     if let Some(section) = uploads_section {
         builder = append_owner_uploads_section(builder, section);
     }
+    if let Some(section) = pending_section {
+        builder = builder
+            .text("\n")
+            .server(&ServerText::generated(section.text));
+    }
     if let Some(task) = task_section {
         let remaining = MAX_WORK_STATE_BYTES.saturating_sub(fixed_bytes + 1);
         builder = append_task_section(builder, &task, remaining);
@@ -176,9 +231,11 @@ pub(crate) fn build(
         MAX_WORK_STATE_BYTES,
         content.text().len()
     );
+    let mut returned_shown = shown_pending_event_ids;
     let content = if content.text().len() > MAX_WORK_STATE_BYTES {
         // Hard safety net: never exceed MAX_WORK_STATE_BYTES even with extreme
         // combinations of concurrent executions.
+        returned_shown.clear();
         ModelContent::server_text(truncate_utf8(content.text(), MAX_WORK_STATE_BYTES))
     } else {
         content
@@ -195,7 +252,10 @@ pub(crate) fn build(
             request_only: true,
         },
     )?;
-    Ok(Some(message))
+    Ok(BuiltWorkState {
+        message: Some(message),
+        shown_pending_event_ids: returned_shown,
+    })
 }
 
 struct TaskChecklistSection {
@@ -882,6 +942,87 @@ fn append_owner_uploads_section(
     builder
 }
 
+struct PendingEventsSection {
+    text: String,
+    shown_ids: Vec<String>,
+}
+
+fn has_hidden_pending_events(
+    session: &PersistedAgentSession,
+    visible_message_ids: &BTreeSet<String>,
+) -> bool {
+    session
+        .pending_model_events
+        .iter()
+        .any(|event| !visible_message_ids.contains(&event.message_id))
+        || session
+            .pending_auto_triggers
+            .iter()
+            .any(|trigger| !visible_message_ids.contains(&trigger.event_id))
+}
+
+fn pending_events_header(total: usize, omitted: usize) -> String {
+    format!(
+        "Pending events outside current context (total={total}, omitted={omitted}; inspect with load_conversation_history {{around_message_id: \"msgN\"}}):"
+    )
+}
+
+fn build_pending_events_section(
+    session: &PersistedAgentSession,
+    references: &UiReferenceState,
+    visible_message_ids: &BTreeSet<String>,
+    budget: usize,
+) -> Option<PendingEventsSection> {
+    let mut seen = BTreeSet::new();
+    let mut entries: Vec<(&str, &str)> = Vec::new();
+    let has_message = |id: &str| session.conversation.iter().any(|m| m.message_id == id);
+    for event in &session.pending_model_events {
+        if !visible_message_ids.contains(&event.message_id)
+            && has_message(&event.message_id)
+            && seen.insert(event.message_id.as_str())
+        {
+            entries.push((event.message_id.as_str(), event.kind.as_str()));
+        }
+    }
+    for trigger in &session.pending_auto_triggers {
+        if !visible_message_ids.contains(&trigger.event_id)
+            && has_message(&trigger.event_id)
+            && seen.insert(trigger.event_id.as_str())
+        {
+            entries.push((trigger.event_id.as_str(), trigger.kind.as_str()));
+        }
+    }
+    let total = entries.len();
+    if total == 0 || budget == 0 {
+        return None;
+    }
+    let min_header = pending_events_header(total, total);
+    if min_header.len() > budget {
+        return None;
+    }
+    let max_header_len = pending_events_header(total, total).len();
+    let mut body = String::new();
+    let mut shown_ids: Vec<String> = Vec::new();
+    for (native_id, kind) in &entries {
+        let Some(alias) = references.message_alias(native_id) else {
+            continue;
+        };
+        let line = format!("\n- {kind}: {alias}");
+        if max_header_len + body.len() + line.len() > budget {
+            break;
+        }
+        body.push_str(&line);
+        shown_ids.push((*native_id).to_owned());
+    }
+    let header = pending_events_header(total, total.saturating_sub(shown_ids.len()));
+    let mut text = header;
+    text.push_str(&body);
+    if text.len() > budget {
+        return None;
+    }
+    Some(PendingEventsSection { text, shown_ids })
+}
+
 fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
@@ -958,11 +1099,13 @@ mod tests {
             None,
             &[],
             &BTreeSet::new(),
+            &BTreeSet::new(),
             1000,
             "ws-1",
         )
         .unwrap();
-        assert!(built.is_none());
+        assert!(built.message.is_none());
+        assert!(built.shown_pending_event_ids.is_empty());
     }
 
     #[test]
@@ -1080,10 +1223,12 @@ mod tests {
             Some(cp),
             &omitted,
             &BTreeSet::new(),
+            &BTreeSet::new(),
             1000,
             "ws-handoff",
         )
         .unwrap()
+        .message
         .expect("work_state must be emitted");
 
         assert!(msg.text.len() <= MAX_WORK_STATE_BYTES);
@@ -1140,10 +1285,12 @@ mod tests {
             None,
             &[],
             &BTreeSet::new(),
+            &BTreeSet::new(),
             1000,
             "ws-cap",
         )
         .unwrap()
+        .message
         .unwrap();
         assert!(msg.text.len() <= MAX_WORK_STATE_BYTES);
         assert!(msg.text.contains("Background tasks"));
@@ -1252,10 +1399,12 @@ mod tests {
             None,
             &[],
             &unavailable,
+            &BTreeSet::new(),
             1000,
             "ws-uploads",
         )
         .unwrap()
+        .message
         .unwrap();
 
         assert!(msg.text.len() <= MAX_WORK_STATE_BYTES);
@@ -1280,5 +1429,71 @@ mod tests {
         assert!(!upload_section.contains("hist-file-17.log"));
         assert!(msg.data_envelope.is_some());
         msg.data_envelope.as_ref().unwrap().validate().unwrap();
+    }
+
+    #[test]
+    fn pending_events_section_surfaces_off_context_handles_within_explicit_budget() {
+        let mut session = empty_session();
+        for i in 0..60 {
+            let id = format!("evt-pending-{i}");
+            session
+                .conversation
+                .push(ChatMessage::system_event(&id, format!("event body {i}")));
+            session.record_pending_model_event(
+                id,
+                if i % 2 == 0 {
+                    crate::session::PendingModelEventKind::SubagentNotification
+                } else {
+                    crate::session::PendingModelEventKind::GoalReadyEvent
+                },
+            );
+        }
+        // Visible event is already in request.messages and must not be duplicated in work_state.
+        let mut visible = BTreeSet::new();
+        visible.insert("evt-pending-0".into());
+        observe_pending_event_aliases(
+            &mut session.ui_references,
+            &session.pending_model_events,
+            &session.pending_auto_triggers,
+        )
+        .unwrap();
+
+        let built = build(
+            &session,
+            &session.ui_references,
+            None,
+            &[],
+            &BTreeSet::new(),
+            &visible,
+            1000,
+            "ws-pending",
+        )
+        .unwrap();
+        let msg = built.message.expect("pending events must emit work_state");
+        assert!(msg.text.len() <= MAX_WORK_STATE_BYTES);
+        assert!(
+            msg.text
+                .contains("Pending events outside current context (total=59")
+        );
+        let hidden_alias_0 = session
+            .ui_references
+            .message_alias("evt-pending-0")
+            .unwrap();
+        assert!(
+            !msg.text.contains(&format!(": {hidden_alias_0}\n")),
+            "visible event should not be emitted in pending section: {}",
+            msg.text
+        );
+        // Every reported shown id must actually appear in the emitted section and not be dropped by cap.
+        assert!(!built.shown_pending_event_ids.is_empty());
+        assert!(built.shown_pending_event_ids.len() < 59);
+        assert!(msg.text.contains(&format!(
+            "omitted={}",
+            59 - built.shown_pending_event_ids.len()
+        )));
+        for shown_id in &built.shown_pending_event_ids {
+            let alias = session.ui_references.message_alias(shown_id).unwrap();
+            assert!(msg.text.contains(alias), "missing {alias} for {shown_id}");
+        }
     }
 }

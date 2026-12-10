@@ -427,15 +427,35 @@ pub fn conversation_history_result_envelope(
     call_id: &str,
     content: &str,
 ) -> Result<Option<DataEnvelope>, AgentError> {
+    let sources: Vec<DataEnvelope> = source_messages
+        .iter()
+        .filter_map(|message| message.data_envelope.clone())
+        .collect();
+    conversation_history_result_envelope_from_envelopes(parent, &sources, call_id, content)
+}
+
+pub fn conversation_history_result_envelope_from_envelopes(
+    parent: Option<&DataEnvelope>,
+    sources: &[DataEnvelope],
+    call_id: &str,
+    content: &str,
+) -> Result<Option<DataEnvelope>, AgentError> {
     let mut inputs = Vec::new();
     if let Some(parent) = parent {
         inputs.push(parent);
     }
-    inputs.extend(
-        source_messages
-            .iter()
-            .filter_map(|message| message.data_envelope.as_ref()),
-    );
+    let mut seen_ids = std::collections::BTreeSet::new();
+    if let Some(parent) = parent {
+        seen_ids.insert(parent.envelope_id.as_str());
+    }
+    for source in sources {
+        if inputs.len() >= desk_agent_protocol::data_lineage::MAX_LINEAGE_ITEMS {
+            break;
+        }
+        if seen_ids.insert(source.envelope_id.as_str()) {
+            inputs.push(source);
+        }
+    }
     source_result_envelope(
         &inputs,
         call_id,

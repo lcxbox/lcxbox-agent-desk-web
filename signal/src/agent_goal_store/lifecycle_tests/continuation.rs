@@ -321,6 +321,118 @@ async fn native_wait_wakes_on_any_member_and_claims_with_other_work_running() {
 }
 
 #[tokio::test]
+async fn work_wake_records_goal_ready_event_and_clears_after_reaction() {
+    use desk_diagnose_core::session::PendingModelEventKind;
+    use std::collections::HashSet;
+
+    let db = db().await;
+    let now = desk_agent_data_store::datetime::utc_now();
+    let mut claimed = claimed_fixture(&db, "work-wake-p2b", now).await;
+    let a = add_work(&db, &claimed.session, "a").await;
+    let b = add_work(&db, &claimed.session, "b").await;
+    claimed.session.execution_state = ExecutionState::from_states(vec![
+        ExecutionState::Executing {
+            action: a.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        },
+        ExecutionState::Executing {
+            action: b.clone(),
+            run_mode: desk_agent_protocol::exec::ExecRunMode::Foreground,
+        },
+    ]);
+    let wait = crate::goal_work::prepare_on(&db, &claimed.goal, &claimed.session, "wait-p2b")
+        .await
+        .unwrap()
+        .unwrap();
+    claimed
+        .session
+        .finish_turn(TurnState::Idle, now.to_rfc3339());
+    let waiting = settle_slice(
+        &db,
+        &mut claimed.session,
+        &GoalSegmentEnd::Control(GoalControl::WaitForWork {
+            wait,
+            message: "Waiting".into(),
+        }),
+        &[],
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(waiting.state, GoalState::Waiting(GoalWaitReason::Work));
+
+    complete_work(&db, &b).await;
+    let event = deliver_fixture(&db, &b, "work-wake-p2b", now).await;
+    let queued = wake_for_work_completion(&db, &waiting, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(queued.state, GoalState::Queued);
+    assert!(queued.work_wait.as_ref().unwrap().ready);
+    assert_eq!(
+        queued.work_wait.as_ref().unwrap().ready_event_ids,
+        vec![event.clone()]
+    );
+
+    // WorkWake persisted GoalReadyEvent in pending_model_events alongside pending_auto_triggers.
+    let saved = read_session(&db, "work-wake-p2b").await;
+    assert!(
+        saved
+            .pending_model_events
+            .iter()
+            .any(|e| { e.message_id == event && e.kind == PendingModelEventKind::GoalReadyEvent })
+    );
+    assert_eq!(saved.pending_auto_triggers.len(), 1);
+
+    // Non-ending tool-call step seeing only handle/count clears pending_model_events while retaining trigger;
+    // turn-ending reaction clears both cleanly so claim_slice resumes with a valid GoalWorkWait.
+    let mut mid_step = saved.clone();
+    let seen = HashSet::from([event.clone()]);
+    mid_step.clear_pending_model_events(&seen);
+    assert!(mid_step.pending_model_events.is_empty());
+    assert_eq!(mid_step.pending_auto_triggers.len(), 1);
+
+    mid_step.clear_reacted_auto_triggers(&seen);
+    assert!(mid_step.pending_auto_triggers.is_empty());
+    store_fixture(&db, &mid_step).await;
+
+    let reloaded = read_session(&db, "work-wake-p2b").await;
+    assert!(reloaded.pending_model_events.is_empty());
+    assert!(reloaded.pending_auto_triggers.is_empty());
+
+    let next = claim_slice(
+        &db,
+        &params(&reloaded, "wake-turn-reacted", now),
+        &queued.goal_id,
+        Some(queued.state_version),
+        "coordinator-p2b",
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(next.goal.state, GoalState::Running);
+    assert!(next.goal.work_wait.as_ref().unwrap().ready);
+    assert_eq!(
+        next.goal.work_wait.as_ref().unwrap().ready_event_ids,
+        vec![event]
+    );
+    assert!(
+        claim_slice(
+            &db,
+            &params(&reloaded, "duplicate-turn", now),
+            &queued.goal_id,
+            Some(queued.state_version),
+            "coordinator-dup",
+            None,
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[tokio::test]
 async fn completion_between_wait_preparation_and_settlement_is_not_lost() {
     let db = db().await;
     let now = desk_agent_data_store::datetime::utc_now();

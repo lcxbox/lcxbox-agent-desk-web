@@ -172,7 +172,7 @@ pub fn gateway_identity(destination: &DestinationIdentity) -> Option<String> {
 impl ModelEgressPolicy {
     /// A persisted receipt remains readable by the model that requested the
     /// exact tool call. This does not authorize another device invocation.
-    fn history_export_ids(&self, messages: &[ChatMessage]) -> HashSet<String> {
+    pub(crate) fn history_export_ids(&self, messages: &[ChatMessage]) -> HashSet<String> {
         messages
             .iter()
             .enumerate()
@@ -243,7 +243,7 @@ impl ModelEgressPolicy {
         self.authorize_request_with_exports(request, &self.history_export_ids(history))
     }
 
-    fn authorize_request_with_exports(
+    pub(crate) fn authorize_request_with_exports(
         &self,
         mut request: ModelRequest,
         history_exports: &HashSet<String>,

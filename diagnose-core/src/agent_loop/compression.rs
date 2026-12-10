@@ -351,6 +351,11 @@ pub(super) async fn apply_checkpoint(
             candidate_cp,
             &anchors.omitted_ids,
         )?;
+        crate::work_state::observe_pending_event_aliases(
+            &mut preview_refs,
+            &session.pending_model_events,
+            &session.pending_auto_triggers,
+        )?;
         let mut preview_template = template.clone();
         preview_template.ui_references = Some(preview_refs.clone());
         // Include `load_conversation_history` in the pre-commit rehearsal tool
@@ -387,7 +392,8 @@ pub(super) async fn apply_checkpoint(
             unavailable_attachment_ids,
             now_ms,
             plan.policy.history_context_bytes(),
-        )?;
+        )?
+        .request;
         if let Some(prepared) = deps.model.prepare_request(&request)? {
             prepared.require_fit()?;
         }
@@ -439,6 +445,11 @@ pub(super) async fn apply_checkpoint(
             &mut session.ui_references,
             active_cp,
             &committed_omitted_anchors,
+        )?;
+        crate::work_state::observe_pending_event_aliases(
+            &mut session.ui_references,
+            &session.pending_model_events,
+            &session.pending_auto_triggers,
         )?;
         Ok(())
     })() {
