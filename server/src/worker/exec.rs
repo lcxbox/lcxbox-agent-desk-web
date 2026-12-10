@@ -654,12 +654,15 @@ pub(crate) async fn execute_plan_with_output(
     let (stdout_text, stdout_truncated) = finalize(stdout.text, out_cap, stdout_overflowed);
     let (stderr_text, stderr_truncated) = finalize(stderr.text, err_cap, stderr_overflowed);
     let exit_code = status.as_ref().and_then(|s| s.code());
-    if launch.is_sandboxed()
-        && failure.is_some()
-        && let Some(hint) =
+    if launch.is_sandboxed() && failure.is_some() {
+        if let Some(hint) =
             crate::worker::exec_sandbox::unavailable_program_hint(exit_code, &stderr_text)
-    {
-        diagnostics.push(hint);
+        {
+            diagnostics.push(hint);
+        }
+        if let Some(hint) = crate::worker::exec_sandbox::empty_write_roots_hint(plan) {
+            diagnostics.push(hint);
+        }
     }
 
     AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
@@ -896,12 +899,15 @@ async fn run_background(
     let stdout = output.tail(plan.max_stdout_bytes as usize);
     let stderr = output.tail(plan.max_stderr_bytes as usize);
     let exit_code = status.as_ref().and_then(|s| s.code());
-    if sandboxed
-        && failure.is_some()
-        && let Some(hint) =
+    if sandboxed && failure.is_some() {
+        if let Some(hint) =
             crate::worker::exec_sandbox::unavailable_program_hint(exit_code, &stderr.stderr)
-    {
-        diagnostics.push(hint);
+        {
+            diagnostics.push(hint);
+        }
+        if let Some(hint) = crate::worker::exec_sandbox::empty_write_roots_hint(plan) {
+            diagnostics.push(hint);
+        }
     }
     let mut redactions = crate::worker::exec_output::placeholder_kinds(&stdout.stdout);
     redactions.extend(crate::worker::exec_output::placeholder_kinds(
@@ -2057,5 +2063,44 @@ mod tests {
             "{final_out:?}"
         );
         assert!(final_stderr.contains("live-fg-err"), "{final_out:?}");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn failing_sandboxed_command_with_empty_roots_emits_diagnostic_hint() {
+        let support = crate::worker::exec_sandbox::sandbox_support();
+        if support != desk_agent_protocol::exec::ExecSandboxSupport::Supported {
+            return;
+        }
+        let private = tempfile::tempdir().unwrap();
+        let private_path = std::fs::canonicalize(private.path()).unwrap();
+        let sandbox = crate::worker::exec_sandbox::ExecSandbox::start(
+            Some(private_path.clone()),
+            crate::worker::exec_snapshot::ProtectedRoots::new(None, Vec::new(), [private_path]),
+            Vec::new(),
+        );
+        let prepared = sandbox.prepare_handles(&[], None).unwrap();
+        let mut p = plan("exit 1", 5_000, 4096);
+        p.sandbox_mode = desk_agent_protocol::exec::ExecSandboxMode::Sandboxed;
+        let out = exec_output(
+            execute_plan_with_output(
+                &p,
+                &SecretValues::default(),
+                crate::worker::exec_sandbox::ExecLaunch::Sandboxed(prepared),
+                |_| {},
+                None,
+                None,
+            )
+            .await,
+        );
+        assert_eq!(out.exit_code, Some(1));
+        assert!(
+            out.diagnostics
+                .iter()
+                .any(|d| d.domain == "exec_sandbox"
+                    && d.message.contains("no writable directory roots")),
+            "expected empty_write_roots_hint diagnostic, got: {:?}",
+            out.diagnostics
+        );
     }
 }

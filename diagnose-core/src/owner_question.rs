@@ -537,6 +537,28 @@ pub fn finished_goal_clarification(session: &PersistedAgentSession, id: &str) ->
             .is_some_and(|m| m.tool_calls.is_empty() && !m.text.trim().is_empty())
 }
 
+/// Whether `message` is a server-recorded owner answer to an `ask_user` card.
+/// Only `OwnerQuestionResult::Answered` carries the owner-stored root;
+/// declined, timed-out, and withdrawn cards are system outcomes, not owner
+/// instructions.
+pub fn is_owner_answer_message(message: &ChatMessage) -> bool {
+    message.role == ChatRole::Tool
+        && message.message_id.starts_with("question-result-")
+        && message.data_envelope.as_ref().is_some_and(|env| {
+            env.provenance.source_provider_id == crate::dynamic_run::RUN_CONTROL_PROVIDER_ID
+                && env.provenance.source_tool_name == TOOL
+        })
+        && message.stored_roots.iter().any(|root| {
+            root.label.provenance.source_provider_id
+                == crate::model_content::stored::STORED_TEXT_PROVIDER
+                && root.label.provenance.source_tool_name == "owner_question"
+        })
+        && matches!(
+            serde_json::from_str::<OwnerQuestionResult>(&message.text),
+            Ok(OwnerQuestionResult::Answered { .. })
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

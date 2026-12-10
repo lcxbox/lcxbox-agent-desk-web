@@ -153,24 +153,9 @@ pub fn authorize_permission_review_egress(
         if is_historical_permission_pause_result(message) {
             return Err(ApprovalReviewError::InvalidContext);
         }
-        let expected_trust = if message.role == ChatRole::User
-            && !crate::permission_resume::is_resume_control_message(message)
-        {
-            ApprovalEvidenceTrust::instruction_for(session)
-        } else {
-            ApprovalEvidenceTrust::UntrustedContent
-        };
-        if message.text != evidence.text
-            || evidence.trust != expected_trust
-            || (expected_trust == ApprovalEvidenceTrust::UntrustedContent
-                && !matches!(
-                    message.role,
-                    ChatRole::Tool
-                        | ChatRole::UntrustedOutput
-                        | ChatRole::Assistant
-                        | ChatRole::SystemEvent
-                ))
-        {
+        let expected_trust = ApprovalEvidenceTrust::for_message(session, message)
+            .ok_or(ApprovalReviewError::InvalidContext)?;
+        if message.text != evidence.text || evidence.trust != expected_trust {
             return Err(ApprovalReviewError::InvalidContext);
         }
         source_ids.insert(message.message_id.as_str());
@@ -344,24 +329,9 @@ pub fn authorize_source_review_egress(
         if is_historical_permission_pause_result(message) {
             return Err(ApprovalReviewError::InvalidContext);
         }
-        let expected_trust = if message.role == ChatRole::User
-            && !crate::permission_resume::is_resume_control_message(message)
-        {
-            ApprovalEvidenceTrust::instruction_for(session)
-        } else {
-            ApprovalEvidenceTrust::UntrustedContent
-        };
-        if message.text != evidence.text
-            || evidence.trust != expected_trust
-            || (expected_trust == ApprovalEvidenceTrust::UntrustedContent
-                && !matches!(
-                    message.role,
-                    ChatRole::Tool
-                        | ChatRole::UntrustedOutput
-                        | ChatRole::Assistant
-                        | ChatRole::SystemEvent
-                ))
-        {
+        let expected_trust = ApprovalEvidenceTrust::for_message(session, message)
+            .ok_or(ApprovalReviewError::InvalidContext)?;
+        if message.text != evidence.text || evidence.trust != expected_trust {
             return Err(ApprovalReviewError::InvalidContext);
         }
         source_ids.insert(message.message_id.as_str());
@@ -2164,5 +2134,140 @@ mod tests {
                 path,
             } if request_id == "dir-req-1" && path == "/Users/alice/project"
         )));
+    }
+
+    #[test]
+    fn egress_allows_answered_owner_question_as_owner_instruction_only() {
+        use desk_agent_protocol::ai_agent::owner_question::{OwnerAnswer, OwnerQuestionResult};
+        let mut session = source_review_session();
+        let call = crate::chat::ToolCall {
+            id: "ask-call".into(),
+            name: crate::owner_question::TOOL.into(),
+            arguments_json: r#"{"questions":[{"question":"Which dir?"}]}"#.into(),
+        };
+        let mut issuing = ChatMessage::agent_tool_calls("ask-issuer", "", vec![call.to_ref()])
+            .with_turn_id("turn");
+        issuing.data_envelope = Some(envelope_for(&issuing, Sensitivity::UserContent));
+        session.conversation.push(issuing);
+        let questions = crate::owner_question::parse(&call).unwrap();
+        session.decision_pause = Some(
+            crate::owner_question::publish(
+                &mut session,
+                &call,
+                "ask-issuer",
+                "wait-egress".into(),
+                1,
+                None,
+                questions,
+            )
+            .unwrap(),
+        );
+        let answer_label = crate::model_message_labels::model_bound_user_message(
+            "owner-response-wait-egress".into(),
+            "Run in subdirectory".into(),
+            DestinationIdentity::Model {
+                connection_id: "review-connection".into(),
+                connection_revision: 1,
+                model_id: "review-model".into(),
+                profile_revision: 1,
+            },
+        )
+        .unwrap()
+        .data_envelope;
+        crate::owner_question::insert_result(
+            &mut session,
+            &OwnerQuestionResult::Answered {
+                answers: vec![OwnerAnswer::Text {
+                    value: "Run in subdirectory".into(),
+                }],
+            },
+            answer_label.as_ref(),
+        )
+        .unwrap();
+        session.owner_question.as_mut().unwrap().open = false;
+
+        let source = ApprovalSource::OssCommand {
+            request_id: "command-request".into(),
+        };
+        let authorized = authorize_projected_source(&session, source.clone())
+            .expect("answered ask_user with OwnerInstruction must pass egress");
+        assert!(authorized.prompt.contains("Run in subdirectory"));
+
+        let delegation = ApprovalDelegation::new(
+            "delegation".into(),
+            "conversation".into(),
+            "owner".into(),
+            "device".into(),
+            "owner-open".into(),
+            1,
+        )
+        .unwrap();
+        let destination = DestinationIdentity::Model {
+            connection_id: "review-connection".into(),
+            connection_revision: 1,
+            model_id: "review-model".into(),
+            profile_revision: 1,
+        };
+        let action_json = r#"{"shell":"powershell","command":"Get-Date"}"#;
+        let descriptor_json = r#"{"tool_name":"exec_command","provider_id":"manager.exec"}"#;
+        let mut bad_candidate = crate::approval_review::source_review_candidate_for_device(
+            SourceReviewInput {
+                session: &session,
+                delegation: &delegation,
+                goal: None,
+                source: source.clone(),
+                tool_name: "exec_command",
+                descriptor_json,
+                risk: CapabilityRiskTier::R3,
+                input_kind: ApprovalInputKind::ExactCall,
+                action_json,
+                expires_at_unix_ms: 60_000,
+                current_authority: vec![ApprovalAuthorityFact {
+                    source,
+                    status: ApprovalAuthorityStatus::Pending,
+                    decision_event_id: None,
+                    active_grant_ids: vec![],
+                    dispatch_ids: vec![],
+                }],
+                now_unix_ms: 10,
+                skill_base: None,
+            },
+            "device",
+        )
+        .unwrap();
+        let answer_entry = bad_candidate
+            .context
+            .evidence
+            .iter_mut()
+            .find(|e| e.event_id == "question-result-wait-egress")
+            .unwrap();
+        assert_eq!(answer_entry.trust, ApprovalEvidenceTrust::OwnerInstruction);
+        answer_entry.trust = ApprovalEvidenceTrust::UntrustedContent;
+        assert!(
+            authorize_source_review_egress(
+                &bad_candidate,
+                &SourceReviewBinding {
+                    device_id: "device",
+                    source: &bad_candidate.source,
+                    tool_call_id: "command-call",
+                    turn_id: "turn",
+                    lease_token: session.lease_token,
+                    tool_name: &bad_candidate.tool_name,
+                    action_json: &bad_candidate.action_json,
+                    descriptor_json: &bad_candidate.descriptor_json,
+                    risk: bad_candidate.risk,
+                    input_kind: bad_candidate.input_kind,
+                    input_revision: bad_candidate.input_revision,
+                    expires_at_unix_ms: bad_candidate.expires_at_unix_ms,
+                },
+                &session,
+                None,
+                &delegation,
+                &destination,
+                10,
+                &[],
+            )
+            .is_err()
+        );
     }
 }

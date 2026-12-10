@@ -941,15 +941,18 @@ mod platform {
                 ));
             }
             output.diagnostics.extend(diagnostics);
-            if prepared.is_some()
-                && output.failure.is_some()
-                && let ExecOutputStreams::PtyCombined { terminal, .. } = &output.streams
-                && let Some(hint) = crate::worker::exec_sandbox::unavailable_program_hint(
-                    output.exit_code,
-                    terminal,
-                )
-            {
-                output.diagnostics.push(hint);
+            if prepared.is_some() && output.failure.is_some() {
+                if let ExecOutputStreams::PtyCombined { terminal, .. } = &output.streams
+                    && let Some(hint) = crate::worker::exec_sandbox::unavailable_program_hint(
+                        output.exit_code,
+                        terminal,
+                    )
+                {
+                    output.diagnostics.push(hint);
+                }
+                if let Some(hint) = crate::worker::exec_sandbox::empty_write_roots_hint(&plan) {
+                    output.diagnostics.push(hint);
+                }
             }
         }
         drop(prepared);

@@ -66,8 +66,14 @@ fn frozen_multi_root_approval_partitions_only_revoked_roots() {
     )
     .unwrap();
     let review = review_restore_input(Some(plan.canonical_input_json())).unwrap();
+    assert_eq!(review.change, "c1");
     assert_eq!(review.entries.len(), 2);
     let approval = review.projection();
+    assert_eq!(approval["change"], "c1");
+    assert!(review_restore_input(Some(&json!({"record": {}}).to_string())).is_none());
+    let mut bad_change: Value = serde_json::from_str(plan.canonical_input_json()).unwrap();
+    bad_change["change"] = json!("c0");
+    assert!(review_restore_input(Some(&bad_change.to_string())).is_none());
     assert_eq!(
         approval["files"][0]["root"],
         session.file_scope.records()[0].proposal.canonical_path
