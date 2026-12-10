@@ -14,7 +14,7 @@ mod checkpoint;
 
 pub use checkpoint::*;
 
-pub const MODEL_CONTEXT_STATE_SCHEMA_VERSION: u16 = 3;
+pub const MODEL_CONTEXT_STATE_SCHEMA_VERSION: u16 = 4;
 pub const CONTEXT_STRATEGY_SCHEMA_VERSION: u16 = 1;
 pub const PLATFORM_CONTEXT_POLICY_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;
@@ -301,12 +301,11 @@ impl ModelContextState {
         self.entries
             .iter()
             .filter_map(|entry| entry.checkpoint.as_ref())
-            .flat_map(|checkpoint| checkpoint.v1().summary.all_facts())
-            .flat_map(|fact| fact.source_message_ids.iter().map(String::as_str))
+            .flat_map(|checkpoint| checkpoint.v1().summary.all_source_message_ids())
     }
 
     /// Boundary message ids (`covered_from`, `covered_through`,
-    /// `summary_omitted_through`) across all stored checkpoints.
+    /// `summary_omitted_through`, `unconsumed_tool_result_ids`) across all stored checkpoints.
     pub(crate) fn checkpoint_boundary_message_ids(&self) -> Vec<&str> {
         let mut ids = Vec::new();
         for entry in &self.entries {
@@ -317,6 +316,9 @@ impl ModelContextState {
             ids.push(cp.covered_through_message_id.as_str());
             if let Some(omitted) = cp.summary_omitted_through_message_id.as_deref() {
                 ids.push(omitted);
+            }
+            for id in &cp.unconsumed_tool_result_ids {
+                ids.push(id.as_str());
             }
         }
         ids

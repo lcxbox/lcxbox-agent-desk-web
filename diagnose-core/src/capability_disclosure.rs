@@ -30,6 +30,23 @@ pub const MAX_ADVERTISED_PROVIDER_TOOL_BYTES: usize = 128 * 1024;
 pub const DETAIL_CONTEXT_RATIO_DENOMINATOR: usize = 4;
 pub const PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR: usize = 8;
 
+/// Lightweight read-only Provider tools kept proactively advertised in tier 5
+/// so heavy or mutating tools stay in the index and load via `describe_tools`.
+const CORE_PROACTIVE_READ_TOOLS: &[&str] = &[
+    "read_system_info",
+    "read_network_ports",
+    "read_container_list",
+    "read_recent_logs",
+    "read_process_list",
+    "read_service_status",
+    "inspect_files",
+    "read_text_file",
+];
+
+pub fn is_core_proactive_tool(name: &str) -> bool {
+    CORE_PROACTIVE_READ_TOOLS.contains(&name)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityDisclosureState {
     pub schema_version: u16,
@@ -128,8 +145,9 @@ impl CapabilityDisclosureState {
                 named(&pins, tool)
                     || named(&self.loaded_tool_names, tool)
                     || named(&self.advertised_tool_names, tool)
-                    || named(callable, tool)
                     || named(authorized, tool)
+                    || self.recent_events.contains_key(tool.name())
+                    || (named(callable, tool) && is_core_proactive_tool(tool.name()))
             })
             .collect::<Vec<_>>();
         candidates.sort_by_key(|tool| {
@@ -186,6 +204,26 @@ impl CapabilityDisclosureState {
         self.schema_version = CAPABILITY_DISCLOSURE_SCHEMA_VERSION;
         self.focus_input_revision = input_revision;
         self.updated_input_revision = input_revision;
+    }
+
+    /// Retains current-focus loaded tools and the most recent `keep_recent`
+    /// usage history entries while clearing stale cross-turn advertised names
+    /// when a context checkpoint is committed.
+    pub fn compact_working_set(&mut self, keep_recent: usize) {
+        if !self.advertised_tool_names.is_empty() {
+            self.advertised_tool_names.clear();
+            self.definition_revision = self.definition_revision.saturating_add(1);
+        }
+        if self.recent_events.len() > keep_recent {
+            let mut entries = self
+                .recent_events
+                .iter()
+                .map(|(name, seq)| (*seq, name.clone()))
+                .collect::<Vec<_>>();
+            entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            entries.truncate(keep_recent);
+            self.recent_events = entries.into_iter().map(|(seq, name)| (name, seq)).collect();
+        }
     }
 
     pub fn validate(&self, session_input_revision: u64) -> Result<(), &'static str> {
@@ -370,7 +408,7 @@ pub fn capability_name_index_prompt(
         "unavailable_now": unavailable_now,
     });
     let prompt = format!(
-        "This server-authored capability index contains names only. Advertised definitions are not execution authority; advertised_state describes current eligibility. unavailable_now and capability_not_ready describe temporary availability, not a device without those tools. Callable tools, authorized ones first, are provided automatically while the definition byte budget lasts. Use {LOAD_CAPABILITY_DETAILS_TOOL_NAME} with exact names only when you need missing parameter details or a callable tool whose definition was not provided. Calling a tool without a matching grant waits for the owner's approval and then runs. Loading grants no authority and cannot change readiness.\n<capability_index>{}</capability_index>",
+        "This server-authored capability index contains names only. Advertised definitions are not execution authority; advertised_state describes current eligibility. unavailable_now and capability_not_ready describe temporary availability, not a device without those tools. Core read-only, authorized, and recently used callable tools are provided automatically while the definition byte budget lasts. Use {LOAD_CAPABILITY_DETAILS_TOOL_NAME} with exact names only when you need missing parameter details or a callable tool whose definition was not provided. Calling a tool without a matching grant waits for the owner's approval and then runs. Loading grants no authority and cannot change readiness.\n<capability_index>{}</capability_index>",
         serde_json::to_string(&index).expect("name index is serializable")
     );
     if prompt.len() > MAX_CAPABILITY_INDEX_BYTES {
@@ -582,7 +620,7 @@ pub fn capability_discovery_tool_registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec {
             name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
-            description: "Get missing parameter details for exact Provider tool_names from the capability index, or focus a callable tool hidden by the byte budget. Callable tools, granted ones first, are provided automatically while the byte budget lasts. Specify the tools needed now; definitions are added to the current bounded working set. When its byte budget is exhausted, use replace=true to replace the set with only the names needed next; a failed load leaves it unchanged. Built-in conversation tools are used directly, never loaded. This reveals details on the next model step, grants no permission, creates no approval card and executes nothing.".into(),
+            description: "Get missing parameter details for exact Provider tool_names from the capability index, or focus a callable tool whose definition was omitted. Core read-only, granted, and recently used tools are provided automatically while the byte budget lasts. Specify the tools needed now; definitions are added to the current bounded working set. When its byte budget is exhausted, use replace=true to replace the set with only the names needed next; a failed load leaves it unchanged. Built-in conversation tools are used directly, never loaded. This reveals details on the next model step, grants no permission, creates no approval card and executes nothing.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1486,5 +1524,80 @@ mod tests {
             }))
             .unwrap()
         );
+    }
+
+    #[test]
+    fn tier5_exposes_only_core_proactive_read_tools_and_shrinks_initial_definitions() {
+        let (_, _, callable) = every_capability_ready();
+        let callable_names: Vec<String> = callable.iter().map(|t| t.name().to_string()).collect();
+
+        // Large budget forces tier 5: only strictly read-only core tools (excluding pinned) should be exposed.
+        let mut state = CapabilityDisclosureState::default();
+        let selected = state
+            .select_definitions(&callable, &[], &callable_names, &[], false, 256 * 1024)
+            .unwrap();
+        assert!(!selected.is_empty());
+        for name in &selected {
+            assert!(
+                CORE_PROACTIVE_READ_TOOLS.contains(&name.as_str()),
+                "non-core tool proactively offered in tier 5: {name}"
+            );
+            let tool = callable.iter().find(|t| t.name() == name).unwrap();
+            assert_eq!(tool.effect, ToolEffect::ReadOnly);
+        }
+        assert!(
+            selected.iter().any(|n| n == "read_system_info")
+                && selected.iter().any(|n| n == "read_text_file")
+        );
+        assert!(
+            !selected
+                .iter()
+                .any(|n| n == "update_text_file" || n == "exec_command" || n == "send_raw_input")
+        );
+
+        let selected_bytes: usize = selected
+            .iter()
+            .map(|name| {
+                let tool = callable.iter().find(|t| t.name() == name).unwrap();
+                serde_json::to_vec(&tool.spec).unwrap().len()
+            })
+            .sum();
+        let full_proactive_bytes: usize = callable
+            .iter()
+            .filter(|t| t.effect == ToolEffect::ReadOnly)
+            .map(|tool| serde_json::to_vec(&tool.spec).unwrap().len())
+            .sum();
+        assert!(
+            selected_bytes < full_proactive_bytes,
+            "tier-5 core definitions ({selected_bytes} B) should be smaller than all read-only defs ({full_proactive_bytes} B)"
+        );
+    }
+
+    #[test]
+    fn compact_working_set_preserves_loaded_tools_and_clears_advertised() {
+        let mut state = CapabilityDisclosureState {
+            focus_input_revision: 2,
+            definition_revision: 5,
+            advertised_tool_names: vec!["browser_open_page".into(), "read_recent_logs".into()],
+            loaded_tool_names: vec!["exec_command".into()],
+            event_sequence: 10,
+            recent_events: (1..=10u64).map(|i| (format!("tool_{i}"), i)).collect(),
+            ..Default::default()
+        };
+        state.compact_working_set(6);
+        assert_eq!(state.loaded_tool_names, vec!["exec_command"]);
+        assert!(state.advertised_tool_names.is_empty());
+        assert_eq!(state.definition_revision, 6);
+        assert_eq!(state.recent_events.len(), 6);
+        for i in 5..=10 {
+            assert!(state.recent_events.contains_key(&format!("tool_{i}")));
+        }
+        for i in 1..=4 {
+            assert!(!state.recent_events.contains_key(&format!("tool_{i}")));
+        }
+
+        // No revision bump when advertised_tool_names is already empty.
+        state.compact_working_set(6);
+        assert_eq!(state.definition_revision, 6);
     }
 }

@@ -30,7 +30,7 @@ pub const LOAD_CONVERSATION_HISTORY_TOOL_NAME: &str = "load_conversation_history
 pub const MAX_HISTORY_MESSAGES_PER_CALL: usize = 20;
 pub const MAX_HISTORY_RESULT_BYTES: usize = 32 * 1024;
 pub const MAX_HISTORY_TOOL_RESULT_BYTES: usize = 4 * 1024;
-pub const MAX_HISTORY_LOOKUPS_PER_FOCUS: u16 = 8;
+pub const MAX_HISTORY_LOOKUPS_PER_FOCUS: u16 = 12;
 pub const MAX_HISTORY_BYTES_PER_FOCUS: u64 = 128 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -47,7 +47,7 @@ struct HistoryInput {
 }
 
 fn default_limit() -> usize {
-    6
+    12
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +84,8 @@ pub struct HistoryPage {
     pub has_more: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_before_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_calls: Option<u16>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +102,7 @@ pub struct HistoryLoadContext<'a> {
     pub known_secrets: Option<&'a KnownSecrets>,
     pub call_id: &'a str,
     pub max_response_bytes: Option<usize>,
+    pub remaining_calls: Option<u16>,
 }
 
 pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
@@ -124,7 +127,7 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
     }, RegisteredTool {
         spec: ToolSpec {
             name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
-            description: "Load one bounded page of older compacted turns (and optionally tool calls, bounded results, and standalone events with include_tool_results=true) from this conversation. Pass around_message_id (e.g. msg4 from the summary or work_state) or before_message_id (mutually exclusive).".into(),
+            description: "Load one bounded page of older compacted turns (and optionally tool calls, bounded results, and standalone events with include_tool_results=true) from this conversation. Pass around_message_id (e.g. msg4 from the summary or work_state) or before_message_id (mutually exclusive). When verifying historical tool arguments or outputs, set include_tool_results=true with a sufficient limit (up to 20).".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -145,7 +148,7 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_HISTORY_MESSAGES_PER_CALL,
-                        "default": 6
+                        "default": 12
                     },
                     "include_tool_results": {
                         "description": "Include historical tool calls and bounded tool results alongside turns and standalone events.",
@@ -493,7 +496,7 @@ fn apply_projection_and_redaction(
         message.tool_calls.clear();
     }
     if data_read {
-        message.text = DATA_READ_PLACEHOLDER.into();
+        message.replace_identifiers(DATA_READ_PLACEHOLDER.into());
     } else if was_image || source_tool_name == crate::tool_names::READ_CURRENT_SCREEN {
         message.set_image(None);
     }
@@ -501,7 +504,8 @@ fn apply_projection_and_redaction(
     // any truncation so split secrets cannot slip past the redactor.
     redact_message_full(message, custom_redaction, known_secrets);
     if message.role == ChatRole::Tool {
-        message.text = truncate_utf8_text(&message.text, MAX_HISTORY_TOOL_RESULT_BYTES);
+        let truncated = truncate_utf8_text(&message.text, MAX_HISTORY_TOOL_RESULT_BYTES);
+        message.replace_identifiers(truncated);
     }
     for call in &mut message.tool_calls {
         call.arguments_json =
@@ -516,7 +520,7 @@ fn redact_message_full(
 ) {
     let redacted_text = redact_model_egress(&message.text, custom_redaction, known_secrets);
     if let std::borrow::Cow::Owned(s) = redacted_text {
-        message.text = s;
+        message.replace_identifiers(s);
     }
     for call in &mut message.tool_calls {
         let redacted_args =
@@ -611,6 +615,7 @@ fn pack_history_page(
             availability_notice: AVAILABILITY_NOTICE.into(),
             has_more: orig_has_more,
             next_before_message_id: selected.first().map(|m| m.message_id.clone()),
+            remaining_calls: ctx.remaining_calls,
         };
         let content = serialize_and_check_fit(&page, ctx.call_id, max_page_bytes)?
             .ok_or_else(|| invalid("history page exceeds the byte limit"))?;
@@ -761,6 +766,7 @@ fn try_build_packed_page(
         availability_notice: AVAILABILITY_NOTICE.into(),
         has_more,
         next_before_message_id,
+        remaining_calls: ctx.remaining_calls,
     };
     let Some(content) = serialize_and_check_fit(&page, ctx.call_id, max_page_bytes)? else {
         return Ok(None);
@@ -794,13 +800,17 @@ fn serialize_and_check_fit(
 
 /// Exact protocol minimum framed bytes needed to settle an empty `HistoryPage`
 /// (or short error response) for `call_id`.
-pub(crate) fn min_settleable_history_bytes(call_id: &str) -> Result<u32, AgentError> {
+pub(crate) fn min_settleable_history_bytes(
+    call_id: &str,
+    remaining_calls: Option<u16>,
+) -> Result<u32, AgentError> {
     let empty_page = HistoryPage {
         messages: Vec::new(),
         unavailable_count: 0,
         availability_notice: AVAILABILITY_NOTICE.into(),
         has_more: false,
         next_before_message_id: None,
+        remaining_calls,
     };
     let empty_json =
         serde_json::to_string(&empty_page).map_err(|_| invalid("history projection failed"))?;
@@ -831,10 +841,12 @@ fn is_eligible_history_message(
         return false;
     }
     match message.role {
-        ChatRole::User
-        | ChatRole::Assistant
-        | ChatRole::SystemEvent
-        | ChatRole::UntrustedOutput => true,
+        ChatRole::User | ChatRole::SystemEvent | ChatRole::UntrustedOutput => true,
+        ChatRole::Assistant => {
+            include_tool_results
+                || !message.text.trim().is_empty()
+                || message.image_data_url.is_some()
+        }
         ChatRole::Tool => include_tool_results,
         ChatRole::System | ChatRole::ContextSummary => false,
     }
@@ -1078,7 +1090,7 @@ mod tests {
 
     #[test]
     fn around_message_id_windows_covered_history_and_rejects_post_checkpoint_and_mutex() {
-        let mut conversation = (1..=10)
+        let mut conversation = (1..=16)
             .map(|i| {
                 let role = if i % 2 == 1 {
                     ChatRole::User
@@ -1088,10 +1100,10 @@ mod tests {
                 labeled(&format!("m{i}"), role, &format!("turn {i}"))
             })
             .collect::<Vec<_>>();
-        // Insert a post-checkpoint turn m11 after covered_through = m8.
-        conversation.push(labeled("m11", ChatRole::User, "after checkpoint"));
+        // Insert a post-checkpoint turn m17 after covered_through = m14.
+        conversation.push(labeled("m17", ChatRole::User, "after checkpoint"));
 
-        // Default limit = 6 when omitted, bounded by covered_through = m8.
+        // Default limit = 12 when omitted, bounded by covered_through = m14.
         let default_call = ToolCall {
             id: "h-default".into(),
             name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
@@ -1105,15 +1117,15 @@ mod tests {
             &default_call,
             &conversation,
             None,
-            Some("m8"),
+            Some("m14"),
             &default_ctx,
             0,
         )
         .unwrap();
         let default_page: HistoryPage = serde_json::from_str(&default_res.content).unwrap();
-        assert_eq!(default_page.messages.len(), 6);
+        assert_eq!(default_page.messages.len(), 12);
         assert_eq!(default_page.messages[0].message_id, "m3");
-        assert_eq!(default_page.messages[5].message_id, "m8");
+        assert_eq!(default_page.messages[11].message_id, "m14");
         assert!(default_page.has_more);
 
         // around_message_id centers a 4-message window around m4 within covered m1..=m8.
@@ -1690,5 +1702,91 @@ mod tests {
                 .arguments_json
                 .contains("evt-unregistered-subagent")
         );
+    }
+
+    #[test]
+    fn empty_imageless_assistant_excluded_without_tool_results_and_remaining_calls_emitted() {
+        let mut assistant_shell = ChatMessage::agent_tool_calls(
+            "a-shell",
+            "   ",
+            vec![crate::chat::ToolCallRef {
+                id: "tc-shell".into(),
+                name: "exec_command".into(),
+                arguments_json: "{}".into(),
+            }],
+        );
+        let u1 = labeled("u1", ChatRole::User, "hello");
+        assistant_shell.data_envelope = u1.data_envelope.clone();
+        let mut assistant_img = ChatMessage::text("a-img", ChatRole::Assistant, "")
+            .with_image("data:image/png;base64,AAAA");
+        let mut img_env = u1.data_envelope.clone().unwrap();
+        let img_len = crate::model_egress::message_content_bytes(&assistant_img)
+            .unwrap()
+            .len() as u64;
+        match &mut img_env.content {
+            desk_agent_protocol::data_lineage::ContentRef::Message { size_bytes, .. }
+            | desk_agent_protocol::data_lineage::ContentRef::ImmutableBlob { size_bytes, .. }
+            | desk_agent_protocol::data_lineage::ContentRef::EphemeralObservation {
+                size_bytes,
+                ..
+            } => {
+                *size_bytes = img_len;
+            }
+            _ => {}
+        }
+        assistant_img.set_label(Some(img_env));
+        let tool_msg = labeled("t1", ChatRole::Tool, "cmd out");
+        let conv = vec![
+            u1,
+            assistant_shell,
+            tool_msg,
+            assistant_img,
+            labeled("u-tail", ChatRole::User, "tail"),
+        ];
+
+        // 1) include_tool_results=false skips empty imageless assistant shell while keeping imaged one.
+        let call_no_tools = ToolCall {
+            id: "h-no-tools".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: "{}".into(),
+        };
+        let ctx_no_tools = HistoryLoadContext {
+            call_id: &call_no_tools.id,
+            remaining_calls: Some(11),
+            ..Default::default()
+        };
+        let res_no_tools =
+            load_history_page_bounded(&call_no_tools, &conv, None, None, &ctx_no_tools, 0).unwrap();
+        let page_no_tools: HistoryPage = serde_json::from_str(&res_no_tools.content).unwrap();
+        let ids: Vec<&str> = page_no_tools
+            .messages
+            .iter()
+            .map(|m| m.message_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["u1", "a-img"]);
+        assert_eq!(page_no_tools.remaining_calls, Some(11));
+
+        // 2) include_tool_results=true retains both the assistant tool call shell and tool result.
+        let call_with_tools = ToolCall {
+            id: "h-with-tools".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"include_tool_results":true}"#.into(),
+        };
+        let ctx_with_tools = HistoryLoadContext {
+            call_id: &call_with_tools.id,
+            remaining_calls: Some(10),
+            ..Default::default()
+        };
+        let res_with_tools =
+            load_history_page_bounded(&call_with_tools, &conv, None, None, &ctx_with_tools, 0)
+                .unwrap();
+        let page_with_tools: HistoryPage = serde_json::from_str(&res_with_tools.content).unwrap();
+        let ids_with: Vec<&str> = page_with_tools
+            .messages
+            .iter()
+            .map(|m| m.message_id.as_str())
+            .collect();
+        assert_eq!(ids_with, vec!["u1", "a-shell", "t1", "a-img"]);
+        assert_eq!(page_with_tools.remaining_calls, Some(10));
     }
 }

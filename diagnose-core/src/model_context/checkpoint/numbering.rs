@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use super::{CompressionInputV1, ContextSummaryV1, SummaryFactV1};
+use super::{CompressionInputV1, ContextSummaryV1};
 
 pub(super) struct MessageNumbers {
     native_to_number: HashMap<String, String>,
@@ -24,19 +24,22 @@ impl MessageNumbers {
         for id in range
             .allowed_source_message_ids
             .iter()
-            .chain([&range.from_message_id, &range.through_message_id])
+            .map(String::as_str)
+            .chain([
+                range.from_message_id.as_str(),
+                range.through_message_id.as_str(),
+            ])
             .chain(
                 input
                     .summarize_prefix
                     .iter()
-                    .map(|message| &message.message_id),
+                    .map(|message| message.message_id.as_str()),
             )
             .chain(
                 input
                     .prior_checkpoint
                     .iter()
-                    .flat_map(ContextSummaryV1::all_facts)
-                    .flat_map(|fact| fact.source_message_ids.iter()),
+                    .flat_map(ContextSummaryV1::all_source_message_ids),
             )
         {
             numbers.assign(id);
@@ -68,11 +71,9 @@ impl MessageNumbers {
             *id = self.number(id);
         }
         if let Some(prior) = &mut projected.prior_checkpoint {
-            for fact in prior.all_facts_mut() {
-                for id in &mut fact.source_message_ids {
-                    *id = self.number(id);
-                }
-            }
+            prior.visit_source_message_ids(&mut |id| {
+                *id = self.number(id);
+            });
         }
         projected
     }
@@ -85,29 +86,10 @@ impl MessageNumbers {
             .iter()
             .map(|(native, number)| (number.as_str(), native.as_str()))
             .collect::<HashMap<_, _>>();
-        for fact in summary.all_facts_mut() {
-            for id in &mut fact.source_message_ids {
-                if let Some(native) = number_to_native.get(id.as_str()) {
-                    *id = (*native).to_owned();
-                }
+        summary.visit_source_message_ids(&mut |id| {
+            if let Some(native) = number_to_native.get(id.as_str()) {
+                *id = (*native).to_owned();
             }
-        }
-    }
-}
-
-impl ContextSummaryV1 {
-    fn all_facts_mut(&mut self) -> impl Iterator<Item = &mut SummaryFactV1> {
-        [
-            &mut self.goals,
-            &mut self.historical_constraints,
-            &mut self.reported_observations,
-            &mut self.completed_actions,
-            &mut self.unresolved_questions,
-            &mut self.next_steps,
-            &mut self.important_identifiers,
-            &mut self.omitted_evidence,
-        ]
-        .into_iter()
-        .flatten()
+        });
     }
 }

@@ -621,20 +621,43 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
         // Grants only rank callable tools. A frozen task has no conversation
-        // grants; its tools are what it was created with.
-        let authorized = if session.trigger_origin == crate::session::TriggerOrigin::ScheduledTask {
-            callable.clone()
-        } else {
-            callable
+        // grants; its tools are what it was created with. Active owner-attached
+        // context objects also promote their matching callable tool so they need
+        // no extra `describe_tools` round-trip.
+        let mut authorized =
+            if session.trigger_origin == crate::session::TriggerOrigin::ScheduledTask {
+                callable.clone()
+            } else {
+                callable
+                    .iter()
+                    .filter(|name| {
+                        authority_names
+                            .as_ref()
+                            .is_some_and(|names| names.contains(*name))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+        if let Some(providers) = deps.provider_registry {
+            for attachment in session
+                .context_attachments
                 .iter()
-                .filter(|name| {
-                    authority_names
-                        .as_ref()
-                        .is_some_and(|names| names.contains(*name))
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+                .filter(|att| att.state == crate::context_attachment::AttachmentState::Active)
+            {
+                if let Some(cap) = providers
+                    .providers()
+                    .flat_map(|p| p.capabilities.iter())
+                    .find(|c| c.wire.capability_id == attachment.object_ref.source_capability_id)
+                {
+                    let tool_name = &cap.tool_spec.name;
+                    if callable.iter().any(|c| c == tool_name)
+                        && !authorized.iter().any(|a| a == tool_name)
+                    {
+                        authorized.push(tool_name.clone());
+                    }
+                }
+            }
+        }
         let selected = session.capability_disclosure.select_definitions(
                 &candidates,
                 &required,
@@ -703,6 +726,19 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         exposed.retain(|tool| {
             tool.name() != crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
         });
+    }
+    let has_session_attachments = !session.owner_uploads.is_empty()
+        || !session.visual_evidence.is_empty()
+        || session.conversation.iter().any(|message| {
+            message
+                .raw_result
+                .as_ref()
+                .is_some_and(|result| !result.slots.is_empty())
+                || message.attachment_read.is_some()
+        })
+        || session.ui_references.has_attachment_aliases();
+    if !has_session_attachments {
+        exposed.retain(|tool| tool.name() != crate::conversation_attachment::READ_ATTACHMENT_TOOL);
     }
     let require_tool_choice = goal_control_only;
     exposed.sort_by_key(|tool| tool.name());

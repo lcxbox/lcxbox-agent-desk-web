@@ -9799,6 +9799,7 @@ fn exercise_p2b_pending_events_compaction_recall_and_clear() {
         availability_notice: String::new(),
         has_more: true,
         next_before_message_id: Some("u-0".into()),
+        remaining_calls: None,
     };
     let mut recall_tool_msg = ChatMessage::tool_result(
         "hist-recall-1",
@@ -9887,4 +9888,462 @@ fn pending_events_compaction_recall_and_clear_fit_small_stacks() {
             .join()
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn read_conversation_attachment_exposed_only_with_real_attachment_sources() {
+    let run_with_session = |session: PersistedAgentSession| async move {
+        let sess = MemSession {
+            inner: RefCell::new(Some(session)),
+            ..Default::default()
+        };
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let model = ScriptModel {
+            turns: RefCell::new([answer("done")].into()),
+            requests: requests.clone(),
+        };
+        let tools = RecordingTools {
+            calls: Rc::new(RefCell::new(Vec::new())),
+            reply: "unused".into(),
+        };
+        let reg = vec![
+            read_tool("sysinfo", Capability::SystemInfo),
+            crate::registry::RegisteredTool {
+                spec: ToolSpec {
+                    name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+                    description: "read".into(),
+                    parameters_schema: serde_json::json!({"type":"object"}),
+                },
+                required_device_capability: None,
+                effect: ToolEffect::ConversationHistory,
+            },
+        ];
+        let clock = || "2026-12-10T00:00:01Z".to_string();
+        let outcome = run_agent_turn(
+            &deps(&sess, &model, &tools, &reg, &clock),
+            claim(),
+            ChatMessage::text("cur", ChatRole::User, "hello"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, LoopOutcome::Answered("done".into()));
+        let reqs = requests.borrow();
+        reqs[0]
+            .tools
+            .iter()
+            .any(|t| t.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL)
+    };
+
+    let base = || {
+        let mut s = PersistedAgentSession::new(
+            "conv",
+            "actor",
+            "device",
+            1,
+            scope(),
+            "2026-12-10T00:00:00Z",
+        );
+        s.adopt_client_metadata(None, AgentSessionSurface::Unknown);
+        s
+    };
+
+    // 0) Empty session: read_conversation_attachment must NOT be exposed.
+    assert!(!run_with_session(base()).await);
+
+    // 1) owner_uploads present.
+    let mut with_upload = base();
+    with_upload
+        .owner_uploads
+        .push(crate::session::OwnerUploadRef {
+            attachment_id: "att-upload".into(),
+            message_id: "u1".into(),
+            file_name: "app.log".into(),
+            media_type: "text/plain".into(),
+            size_bytes: 128,
+            line_count: 5,
+        });
+    assert!(run_with_session(with_upload).await);
+
+    // 2) visual_evidence present.
+    let mut with_visual = base();
+    with_visual
+        .visual_evidence
+        .push(desk_agent_protocol::visual_evidence::VisualEvidenceFrame {
+            frame_observation: None,
+            schema_version: desk_agent_protocol::visual_evidence::VISUAL_EVIDENCE_SCHEMA_VERSION,
+            evidence_id: "ev-1".into(),
+            conversation_id: "conv".into(),
+            focus_input_revision: 1,
+            turn_id: "t1".into(),
+            tool_call_id: "c1".into(),
+            frame_id: "f1".into(),
+            phase: desk_agent_protocol::visual_evidence::VisualEvidencePhase::Observation,
+            status: desk_agent_protocol::visual_evidence::VisualEvidenceStatus::Available,
+            captured_at_unix_ms: 100,
+            expires_at_unix_ms: Some(200),
+            device_id: "device".into(),
+            display_summary: None,
+            application_summary: None,
+            content: None,
+            digest_sha256: None,
+            size_bytes: 3,
+            media_type: Some("image/png".into()),
+            preview_data_url: None,
+        });
+    assert!(run_with_session(with_visual).await);
+
+    // 3) raw_result.slots / attachment_read present in conversation.
+    let mut with_slot = base();
+    with_slot.conversation.push(ChatMessage::agent_tool_calls(
+        "a-slot",
+        "",
+        vec![ToolCallRef {
+            id: "tc-slot".into(),
+            name: "exec_command".into(),
+            arguments_json: "{}".into(),
+        }],
+    ));
+    let mut slot_msg = ChatMessage::tool_result("m-slot", "tc-slot", "externalized");
+    slot_msg.raw_result = Some(Box::new(
+        crate::conversation_attachment::delivery::RawResult {
+            original_sha256: "a".repeat(64),
+            original_envelope: None,
+            restorable: false,
+            template: None,
+            slots: vec![crate::conversation_attachment::delivery::RawSlot {
+                path: "/".into(),
+                attachment_id: "att-raw-1".into(),
+            }],
+            envelope: None,
+        },
+    ));
+    with_slot.conversation.push(slot_msg);
+    assert!(run_with_session(with_slot).await);
+
+    let mut with_read = base();
+    with_read.conversation.push(ChatMessage::agent_tool_calls(
+        "a-read",
+        "",
+        vec![ToolCallRef {
+            id: "tc-read".into(),
+            name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+            arguments_json: "{}".into(),
+        }],
+    ));
+    let rr = crate::conversation_attachment::model_read::ReadReceipt {
+        input: serde_json::from_value(serde_json::json!({"attachment_id":"att-r1"})).unwrap(),
+        projection_version: 2,
+        body_bytes: 4,
+        original_envelope: None,
+        consumed: true,
+        released: true,
+    };
+    let released_text = serde_json::json!({"attachment_read": {
+        "attachment_id": rr.input.attachment_id,
+        "selection": rr.input,
+        "body_bytes": rr.body_bytes,
+        "notice": "This page was read earlier and its body was released. Read it again if needed. An evicted attachment or exhausted read budget prevents rereading."
+    }})
+    .to_string();
+    let mut read_msg = ChatMessage::tool_result("m-read", "tc-read", released_text);
+    read_msg.attachment_read = Some(Box::new(rr));
+    with_read.conversation.push(read_msg);
+    assert!(run_with_session(with_read).await);
+
+    // 4) ui_references.has_attachment_aliases() alone.
+    let mut with_alias = base();
+    let mut tmp = ChatMessage::tool_result("m-att-ref", "tc-att-ref", "externalized");
+    tmp.raw_result = Some(Box::new(
+        crate::conversation_attachment::delivery::RawResult {
+            original_sha256: "b".repeat(64),
+            original_envelope: None,
+            restorable: false,
+            template: None,
+            slots: vec![crate::conversation_attachment::delivery::RawSlot {
+                path: "/".into(),
+                attachment_id: "att-alias-1".into(),
+            }],
+            envelope: None,
+        },
+    ));
+    with_alias.ui_references.observe(&[tmp]).unwrap();
+    assert!(with_alias.ui_references.has_attachment_aliases());
+    assert!(run_with_session(with_alias).await);
+}
+
+#[tokio::test]
+async fn compaction_cas_failure_rolls_back_capability_disclosure_working_set() {
+    use desk_agent_protocol::capability_provider::CapabilityBlockedReason;
+
+    let providers = crate::ai_agent::ai_agent_provider_registry();
+    let target = providers
+        .capability_for_tool("browser_open_page")
+        .expect("browser descriptor")
+        .registered_tool();
+    let sys_cap = providers
+        .capability_for_tool("read_system_info")
+        .expect("read_system_info descriptor");
+    let inventory = providers
+        .providers()
+        .flat_map(|provider| {
+            provider.capabilities.iter().map(|capability| {
+                let ready = capability.tool_spec.name == target.name()
+                    || capability.tool_spec.name == sys_cap.tool_spec.name;
+                crate::capability_availability::CapabilityAvailability {
+                    provider_id: provider.wire.provider_id.clone(),
+                    capability_id: capability.wire.capability_id.clone(),
+                    tool_name: capability.tool_spec.name.clone(),
+                    compiled: true,
+                    enabled: true,
+                    connected: ready,
+                    ready,
+                    reason: (!ready).then_some(CapabilityBlockedReason::AdapterUnavailable),
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut existing = PersistedAgentSession::new(
+        "conv",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-09-03T00:00:00Z",
+    );
+    existing.surface = AgentSessionSurface::AiAgent;
+    existing.input_revision = 1;
+    existing.latest_input_seq = 1;
+    existing.focus_epoch.input_revision = 1;
+    existing.capability_disclosure.reset_for_input(1);
+    existing.capability_disclosure.loaded_tool_names = vec![target.name().into()];
+    existing.conversation = vec![
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(43_000)),
+    ];
+    // Fail on the 3rd save: 1 = initial input persist, 2 = phase capability disclosure save, 3 = compression commit save.
+    let sess = MemSession {
+        inner: RefCell::new(Some(existing)),
+        fail_save_at: Some(3),
+        ..Default::default()
+    };
+    let source =
+        SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test");
+    let compression_turn = ModelTurn {
+        text: serde_json::json!({
+            "goals": [{"text": "old goal", "source_message_ids": ["old-a"]}],
+        })
+        .to_string(),
+        stop_reason: StopReason::EndTurn,
+        provider_meta: ProviderResponseMeta::without_reasoning(StopReason::EndTurn),
+        ..Default::default()
+    };
+    let model = CompressionScriptModel {
+        turns: RefCell::new([Ok(compression_turn)].into()),
+        requests: Rc::new(RefCell::new(Vec::new())),
+        audits: Rc::new(RefCell::new(Vec::new())),
+        source,
+        max_context_bytes: TEST_MODEL_CONTEXT_BYTES,
+    };
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(Vec::new())),
+        reply: "unused".into(),
+    };
+    let mut registry = crate::capability_disclosure::capability_discovery_tool_registry();
+    registry.push(sys_cap.registered_tool());
+    let permission_candidates = vec![target];
+    let clock = || "2026-09-03T00:00:01Z".to_string();
+    let loop_deps = LoopDeps {
+        response_locale: None,
+        interactive_user_home: None,
+        interactive_user_home_incarnation: None,
+        session_seam: &sess,
+        model: &model,
+        tools: &tools,
+        content_safety: crate::content_safety::ContentSafetyMode::Disabled,
+        registry: &registry,
+        provider_registry: Some(&providers),
+        capability_inventory: Some(&inventory),
+        capability_permission_candidates: &permission_candidates,
+        capability_catalog_metrics: None,
+        response_format: ResponseFormatSpec::None,
+        system_prompt: crate::agentic_prompt::build_agentic_system_message(None),
+        max_steps_per_turn: crate::MAX_STEPS_PER_TURN,
+        max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
+        clock: &clock,
+        heartbeat: None,
+        known_secrets: Default::default(),
+    };
+
+    let err = run_agent_turn(
+        &loop_deps,
+        claim(),
+        ChatMessage::text("current", ChatRole::User, "continue"),
+        &mut NullTurnSink,
+    )
+    .await
+    .expect_err("CAS save failure during compaction must fail cleanly");
+    assert!(
+        err.message.contains("stale_context"),
+        "unexpected err: {err:?}"
+    );
+    let stored = sess.inner.borrow();
+    let stored = stored.as_ref().unwrap();
+    assert!(stored.model_context_state.entries.is_empty());
+    assert_eq!(
+        stored.capability_disclosure.advertised_tool_names,
+        vec!["read_system_info"]
+    );
+    assert_eq!(stored.capability_disclosure.definition_revision, 2);
+}
+
+#[tokio::test]
+async fn active_context_attachment_promotes_matching_callable_tool_in_tier5() {
+    use desk_agent_protocol::capability_provider::CapabilityBlockedReason;
+
+    let providers = crate::ai_agent::ai_agent_provider_registry();
+    let live_doc_cap = providers
+        .capability_for_tool("inspect_live_document")
+        .expect("inspect_live_document descriptor");
+    let inventory = providers
+        .providers()
+        .flat_map(|provider| {
+            provider.capabilities.iter().map(|capability| {
+                let ready = matches!(
+                    capability.tool_spec.name.as_str(),
+                    "inspect_live_document" | "read_system_info" | "browser_open_page"
+                );
+                crate::capability_availability::CapabilityAvailability {
+                    provider_id: provider.wire.provider_id.clone(),
+                    capability_id: capability.wire.capability_id.clone(),
+                    tool_name: capability.tool_spec.name.clone(),
+                    compiled: true,
+                    enabled: true,
+                    connected: ready,
+                    ready,
+                    reason: (!ready).then_some(CapabilityBlockedReason::AdapterUnavailable),
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let mut session = PersistedAgentSession::new(
+        "conv",
+        "actor",
+        "device",
+        1,
+        AgentScope {
+            granted: vec![
+                Capability::DocumentLiveInspect,
+                Capability::SystemInfo,
+                Capability::BrowserPageObserve,
+            ],
+            expires_at: None,
+            policy_name: None,
+        },
+        "2026-12-10T00:00:00Z",
+    );
+    session.surface = AgentSessionSurface::AiAgent;
+    let provider_id = providers
+        .provider_for_capability(&live_doc_cap.wire.capability_id)
+        .unwrap()
+        .wire
+        .provider_id
+        .clone();
+    session
+        .context_attachments
+        .push(crate::context_attachment::ContextAttachment {
+            schema_version: 1,
+            attachment_id: "att-live-1".into(),
+            client_request_id: "attach-live".into(),
+            actor_id: "actor".into(),
+            device_id: "device".into(),
+            surface: AgentSessionSurface::AiAgent,
+            kind: crate::context_attachment::ContextAttachmentKind::InteractiveSession,
+            object_ref: crate::context_attachment::AttachmentObjectRef {
+                opaque_token: "doc-token".into(),
+                object_incarnation: "inc-1".into(),
+                source_provider_id: provider_id,
+                source_capability_id: live_doc_cap.wire.capability_id.clone(),
+            },
+            bounds: crate::context_attachment::AttachmentBounds {
+                max_bytes: 262_144,
+                max_objects: 1,
+            },
+            display_summary: "live doc".into(),
+            created_at_unix_ms: 100,
+            expires_at_unix_ms: 200,
+            envelope: crate::model_message_labels::model_bound_user_message(
+                "att-env".into(),
+                "live doc".into(),
+                DestinationIdentity::Model {
+                    connection_id: "test".into(),
+                    connection_revision: 1,
+                    model_id: "test".into(),
+                    profile_revision: 1,
+                },
+            )
+            .unwrap()
+            .data_envelope
+            .unwrap(),
+            state: crate::context_attachment::AttachmentState::Active,
+        });
+
+    let mut turn_claim = claim();
+    turn_claim.current_pdp_scope = session.scope_snapshot.clone();
+    let sess = MemSession {
+        inner: RefCell::new(Some(session)),
+        ..Default::default()
+    };
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let model = ScriptModel {
+        turns: RefCell::new([answer("done")].into()),
+        requests: requests.clone(),
+    };
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(Vec::new())),
+        reply: "unused".into(),
+    };
+    let mut registry = crate::capability_disclosure::capability_discovery_tool_registry();
+    registry.push(live_doc_cap.registered_tool());
+    registry.push(
+        providers
+            .capability_for_tool("read_system_info")
+            .unwrap()
+            .registered_tool(),
+    );
+    registry.push(
+        providers
+            .capability_for_tool("browser_open_page")
+            .unwrap()
+            .registered_tool(),
+    );
+    let clock = || "2026-12-10T00:00:01Z".to_string();
+    let mut loop_deps = deps(&sess, &model, &tools, &registry, &clock);
+    loop_deps.provider_registry = Some(&providers);
+    loop_deps.capability_inventory = Some(&inventory);
+
+    let outcome = run_agent_turn(
+        &loop_deps,
+        turn_claim,
+        ChatMessage::text("cur", ChatRole::User, "read attached doc"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, LoopOutcome::Answered("done".into()));
+    let reqs = requests.borrow();
+    let tool_names: Vec<&str> = reqs[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(
+        tool_names.contains(&"inspect_live_document"),
+        "active context attachment tool should be promoted in tier 5: {tool_names:?}"
+    );
+    assert!(
+        tool_names.contains(&"read_system_info"),
+        "core read tool should remain advertised: {tool_names:?}"
+    );
+    assert!(
+        !tool_names.contains(&"browser_open_page"),
+        "unrelated non-core tool must NOT be proactively offered in tier 5: {tool_names:?}"
+    );
 }

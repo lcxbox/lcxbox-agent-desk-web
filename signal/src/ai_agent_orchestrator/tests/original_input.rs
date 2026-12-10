@@ -5,6 +5,58 @@ use crate::agent_run_event_store::{InputSubject, SignalAgentRunEventStore};
 use desk_agent_protocol::ai_agent::AiAgentObjectContextOperation;
 use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
 
+async fn capture_request_with_tool_or_describe<F>(
+    listener: &tokio::net::TcpListener,
+    tool_name: &str,
+    mut make_reply: F,
+) where
+    F: FnMut(&serde_json::Value) -> String,
+{
+    let mut loaded = false;
+    capture_one_openai_request_with_reply(listener, |body| {
+        let request: serde_json::Value = serde_json::from_slice(body).unwrap();
+        if request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == tool_name)
+        {
+            loaded = true;
+            make_reply(&request)
+        } else {
+            assert!(
+                request["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == "describe_tools"),
+                "{tool_name} not loaded and describe_tools missing: {request}"
+            );
+            super::permission_object::tool_reply_with_id(
+                &format!("call-describe-{tool_name}"),
+                "describe_tools",
+                serde_json::json!({"tool_names": [tool_name]}),
+            )
+        }
+    })
+    .await;
+    if !loaded {
+        capture_one_openai_request_with_reply(listener, |body| {
+            let request: serde_json::Value = serde_json::from_slice(body).unwrap();
+            assert!(
+                request["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["function"]["name"] == tool_name),
+                "{tool_name} still missing after describe_tools: {request}"
+            );
+            make_reply(&request)
+        })
+        .await;
+    }
+}
+
 #[actix_web::test]
 async fn targetless_owner_turn_uses_audited_provider_and_keeps_its_answer() {
     personal_input_roundtrip(Vec::new(), false).await;
@@ -2959,7 +3011,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 _ => json!({}),
             };
             if name == "inspect_spreadsheets" {
-                capture_one_openai_request_with_reply(&listener, |_| {
+                capture_request_with_tool_or_describe(&listener, name, |_| {
                     let mut wrong = exact.clone();
                     wrong["target_ref"] = json!("selected-file-peer");
                     tool_reply_with_id("wrong-file-device", name, wrong)
@@ -2986,8 +3038,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 })
                 .await;
             }
-            capture_one_openai_request_with_reply(&listener, |body| {
-                let request: Value = serde_json::from_slice(body).unwrap();
+            capture_request_with_tool_or_describe(&listener, name, |request| {
                 if name == "inspect_spreadsheets" {
                     assert!(
                         request["messages"].as_array().unwrap().iter().any(|m| {
@@ -3000,14 +3051,6 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                     directory_exact = Some(json!({"directory":directory}));
                     assert!(request["messages"].to_string().contains(directory));
                 }
-                assert!(
-                    request["tools"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|t| t["function"]["name"] == name),
-                    "{name} is callable before approval"
-                );
                 // A directory or file handle identifies the device for the direct read.
                 let mut direct = directory_exact.as_ref().unwrap_or(&exact).clone();
                 if !files {
@@ -5172,25 +5215,15 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
         exact["target_ref"] = json!(target);
     }
     let gateway = actix_web::rt::spawn(async move {
-        // The model calls the tool directly; the missing grant becomes the proposal.
-        capture_one_openai_request_with_reply(&listener, |body| {
-            let request: Value = serde_json::from_slice(body).unwrap();
-            assert!(
-                request["tools"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|tool| tool["function"]["name"] == name),
-                "{request}"
-            );
+        // The model loads/calls the tool directly; the missing grant becomes the proposal.
+        capture_request_with_tool_or_describe(&listener, name, |_| {
             tool_reply_with_id("call-proposal", name, exact.clone())
         })
         .await;
         // Once approved, the server runs the paused call; the model sees its
         // result next without calling it again.
         if !artifact {
-            capture_one_openai_request_with_reply(&listener, |body| {
-                let request: Value = serde_json::from_slice(body).unwrap();
+            capture_request_with_tool_or_describe(&listener, "browser_take_snapshot", |request| {
                 let result = request["messages"]
                     .as_array()
                     .unwrap()
@@ -5215,8 +5248,7 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
             .await;
         }
         if restore {
-            capture_one_openai_request_with_reply(&listener, |body| {
-                let request: Value = serde_json::from_slice(body).unwrap();
+            capture_request_with_tool_or_describe(&listener, "restore_changes", |request| {
                 let created = request["messages"]
                     .as_array()
                     .unwrap()
