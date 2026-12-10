@@ -1104,6 +1104,12 @@ impl UiReferenceState {
         })
     }
 
+    pub(crate) fn has_attachment_aliases(&self) -> bool {
+        self.entries
+            .values()
+            .any(|entry| entry.prefix == ATTACHMENT_PREFIX)
+    }
+
     fn project_cursors(&self, tool: &str, value: &mut Value) {
         for path in Self::cursor_paths(tool) {
             if let Some(id) = value.pointer_mut(path)

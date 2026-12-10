@@ -110,15 +110,20 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
             } else {
                 desk_diagnose_core::provider_preflight::TEXT_ARTIFACT_MEDIA_TYPE
             };
+            let digest = if family == "text" {
+                format!("{:x}", Sha256::digest(b"hello"))
+            } else {
+                "a".repeat(64)
+            };
             let artifact = CreatedFileArtifactOutput {
                 file: file.clone(),
                 file_name: name.into(),
                 media_type: media_type.into(),
                 size_bytes: 5,
-                digest_sha256: "a".repeat(64),
+                digest_sha256: digest.clone(),
                 content: ContentRef::Artifact {
                     artifact_id: file.token,
-                    sha256: "a".repeat(64),
+                    sha256: digest,
                     size_bytes: 5,
                     media_type: media_type.into(),
                 },

@@ -21,7 +21,7 @@ fn defaults_preserve_content_and_work_counts_and_use_three_second_searches() {
             search.episode.read_calls,
             search.episode.read_bytes
         ),
-        (4, 10, 8, 131072)
+        (4, 10, 12, 131072)
     );
     assert_eq!(
         (

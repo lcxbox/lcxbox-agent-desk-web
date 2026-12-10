@@ -133,7 +133,7 @@ async fn pending_read_is_durable_and_completed_response_replays_without_reopenin
 }
 
 #[tokio::test]
-async fn legacy_attachment_and_cross_conversation_reads_share_one_eight_call_episode() {
+async fn legacy_attachment_and_cross_conversation_reads_share_one_twelve_call_episode() {
     let store = MemSession::default();
     let model = model();
     let tools = tools();
@@ -146,7 +146,7 @@ async fn legacy_attachment_and_cross_conversation_reads_share_one_eight_call_epi
         crate::ai_agent::data_tools::READ_CONVERSATION,
         crate::ai_agent::data_tools::READ_MEMORY_SOURCE,
     ];
-    for index in 0..8 {
+    for index in 0..12 {
         let call = read(&format!("call-{index}"), names[index % names.len()]);
         let Admission::New(reserved) = accounting::reserve(&deps, &mut session, "producer", &call)
             .await
@@ -170,9 +170,14 @@ async fn legacy_attachment_and_cross_conversation_reads_share_one_eight_call_epi
     session.agent_data = Some(Box::new(decoded));
     for name in names {
         assert!(
-            accounting::reserve(&deps, &mut session, "next-segment", &read("ninth", name))
-                .await
-                .is_err()
+            accounting::reserve(
+                &deps,
+                &mut session,
+                "next-segment",
+                &read("thirteenth", name)
+            )
+            .await
+            .is_err()
         );
     }
     assert_eq!(
@@ -182,7 +187,7 @@ async fn legacy_attachment_and_cross_conversation_reads_share_one_eight_call_epi
             .unwrap()
             .retrieval_budget
             .read_calls,
-        8
+        12
     );
 }
 
@@ -394,6 +399,7 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
                         "turn-init",
                     ),
                     lineage: None,
+                    unconsumed_tool_result_ids: Vec::new(),
                 },
             )),
             last_used_session_version: 1,
@@ -459,7 +465,8 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
     // Replace u1 with an ineligible System message so an empty HistoryPage settles at exact min_settleable_history_bytes.
     let mut exact_ok = session.clone();
     exact_ok.conversation[0].role = ChatRole::System;
-    let min_bytes = crate::conversation_history::min_settleable_history_bytes(&call.id).unwrap();
+    let min_bytes =
+        crate::conversation_history::min_settleable_history_bytes(&call.id, Some(11)).unwrap();
     exact_ok
         .agent_data
         .as_mut()
@@ -545,4 +552,113 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
             .actual_bytes
             .is_some_and(|b| b <= min_bytes)
     );
+}
+
+#[tokio::test]
+async fn history_page_reports_accurate_remaining_calls_across_surfaces() {
+    use crate::conversation_history::{HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME};
+    let obs = crate::model_observability::tool::ToolObservation::default();
+
+    // 1) AiAgent session with unified retrieval_budget (12 default read_calls -> 11 after 1st, 10 after 2nd).
+    let store = MemSession::default();
+    let model = model();
+    let tools = tools();
+    let clock = || "2026-10-20T00:00:00Z".to_string();
+    let deps = deps(&store, &model, &tools, &[], &clock);
+    let mut ai_session = personal_session("actor", "root", "device");
+    ai_session.conversation = vec![
+        ChatMessage::text("u1", ChatRole::User, "old"),
+        ChatMessage::text("u2", ChatRole::User, "current"),
+    ];
+    let policy = crate::model_context::PinnedContextPolicy::checkpoint_summary(
+        SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test"),
+        1,
+        crate::MIN_MODEL_CONTEXT_BYTES,
+        0,
+    )
+    .unwrap();
+    ai_session.model_context_state = crate::model_context::ModelContextState {
+        schema_version: crate::model_context::MODEL_CONTEXT_STATE_SCHEMA_VERSION,
+        entries: vec![crate::model_context::ModelContextEntry {
+            policy_key: policy.key(),
+            strategy: crate::model_context::ContextManagementStrategy::CheckpointSummary,
+            floor_group_head_message_id: None,
+            floor_after_group_head_message_id: None,
+            last_used_session_version: 1,
+            checkpoint: Some(crate::model_context::ContextCheckpoint::V1(
+                crate::model_context::ContextCheckpointV1 {
+                    generation: 1,
+                    policy_key: policy.key(),
+                    creation_policy: policy.clone(),
+                    covered_from_message_id: "u1".into(),
+                    covered_through_message_id: "u1".into(),
+                    summary_omitted_through_message_id: None,
+                    covered_projection_sha256: "0".repeat(64),
+                    summary: crate::model_context::ContextSummaryV1::default(),
+                    summary_model_context_cost: 0,
+                    compressor: crate::model_context::CompressorProvenanceV1::for_call(
+                        &policy,
+                        1,
+                        "c".repeat(64),
+                        "2026-10-20T00:00:00Z",
+                        "turn-init",
+                    ),
+                    lineage: None,
+                    unconsumed_tool_result_ids: Vec::new(),
+                },
+            )),
+        }],
+    };
+    // Snapshot clean session before AiAgent tool-call messages accumulate.
+    let mut non_ai = ai_session.clone();
+    non_ai.surface = crate::session::AgentSessionSurface::Unknown;
+    non_ai.agent_data = None;
+
+    for (idx, expected_rem) in [(1, 11u16), (2, 10u16)] {
+        let call = read(&format!("call-{idx}"), LOAD_CONVERSATION_HISTORY_TOOL_NAME);
+        ai_session.conversation.push(ChatMessage::agent_tool_calls(
+            format!("prod-{idx}"),
+            "",
+            vec![ToolCallRef {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments_json: call.arguments_json.clone(),
+            }],
+        ));
+        let res = accounting::dispatch_legacy(
+            &deps,
+            &mut ai_session,
+            &call,
+            &format!("prod-{idx}"),
+            format!("res-{idx}"),
+            None,
+            &mut 64_000,
+            &obs,
+        )
+        .await
+        .unwrap();
+        assert!(res.ok);
+        let page: HistoryPage = serde_json::from_str(&res.message.text).unwrap();
+        assert_eq!(page.remaining_calls, Some(expected_rem));
+    }
+
+    // 2) Non-AiAgent session (agent_data = None) uses MAX_HISTORY_LOOKUPS_PER_FOCUS (12 -> 11 after 1st).
+    let store2 = MemSession::default();
+    let deps2 = super::deps(&store2, &model, &tools, &[], &clock);
+    let call_non = read("call-non-1", LOAD_CONVERSATION_HISTORY_TOOL_NAME);
+    let res_non = accounting::dispatch_legacy(
+        &deps2,
+        &mut non_ai,
+        &call_non,
+        "prod-non",
+        "res-non-1".into(),
+        None,
+        &mut 64_000,
+        &obs,
+    )
+    .await
+    .unwrap();
+    assert!(res_non.ok);
+    let page_non: HistoryPage = serde_json::from_str(&res_non.message.text).unwrap();
+    assert_eq!(page_non.remaining_calls, Some(11));
 }

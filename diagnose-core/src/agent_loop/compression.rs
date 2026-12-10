@@ -421,6 +421,7 @@ pub(super) async fn apply_checkpoint(
     let previous_observation = session.latest_model_context.clone();
     let previous_references = session.ui_references.clone();
     let previous_conversation = session.conversation.clone();
+    let previous_disclosure = session.capability_disclosure.clone();
     let covered_from = plan.covered_from_message_id.clone();
     let covered_through = plan.covered_through_message_id.clone();
     session.model_context_state = next_state;
@@ -451,11 +452,13 @@ pub(super) async fn apply_checkpoint(
             &session.pending_model_events,
             &session.pending_auto_triggers,
         )?;
+        session.capability_disclosure.compact_working_set(6);
         Ok(())
     })() {
         session.model_context_state = previous_state;
         session.ui_references = previous_references;
         session.conversation = previous_conversation;
+        session.capability_disclosure = previous_disclosure;
         return Err(error);
     }
     if let Some(observation) = &mut session.latest_model_context {
@@ -474,6 +477,7 @@ pub(super) async fn apply_checkpoint(
         session.context_notices = previous_notices;
         session.latest_model_context = previous_observation;
         session.conversation = previous_conversation;
+        session.capability_disclosure = previous_disclosure;
         return Err(report_context_compression_failure(
             deps.model,
             FailureKind::StaleContext,

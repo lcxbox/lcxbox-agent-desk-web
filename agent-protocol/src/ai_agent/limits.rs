@@ -64,7 +64,7 @@ impl Default for RetrievalEpisodeLimits {
         Self {
             relevance_calls: 4,
             time_pages: 10,
-            read_calls: 8,
+            read_calls: 12,
             read_bytes: 128 * 1024,
             response_bytes: 32 * 1024,
             query_devices: 10_000,

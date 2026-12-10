@@ -33,10 +33,26 @@ pub(super) async fn dispatch_legacy(
     attachment_read_budget: &mut usize,
     observation: &crate::model_observability::tool::ToolObservation,
 ) -> Result<LegacyToolResult, AgentError> {
+    let focus_rem = crate::conversation_history::MAX_HISTORY_LOOKUPS_PER_FOCUS
+        .saturating_sub(session.focus_epoch.history_lookup_calls.saturating_add(1));
     let min_history_bytes =
         if call.name == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
+            let expected_remaining = if session.surface == AgentSessionSurface::AiAgent
+                && session.uses_owner_agent_data()
+                && let Some(data) = session.agent_data.as_ref()
+            {
+                let budget_rem = data
+                    .retrieval_budget
+                    .limits
+                    .read_calls
+                    .saturating_sub(data.retrieval_budget.read_calls.saturating_add(1));
+                Some(budget_rem.min(focus_rem))
+            } else {
+                Some(focus_rem)
+            };
             Some(crate::conversation_history::min_settleable_history_bytes(
                 &call.id,
+                expected_remaining,
             )?)
         } else {
             None
@@ -115,6 +131,18 @@ pub(super) async fn dispatch_legacy(
                 let result_locators =
                     crate::result_model_ids::locators(&session.model_conversation());
                 let custom_redaction = crate::redaction::custom::installed();
+                let remaining_calls = if reservation.id.is_some()
+                    && let Some(data) = session.agent_data.as_ref()
+                {
+                    let budget_rem = data
+                        .retrieval_budget
+                        .limits
+                        .read_calls
+                        .saturating_sub(data.retrieval_budget.read_calls);
+                    Some(budget_rem.min(focus_rem))
+                } else {
+                    Some(focus_rem)
+                };
                 let ctx = crate::conversation_history::HistoryLoadContext {
                     ui_references: Some(&session.ui_references),
                     result_locators: &result_locators,
@@ -126,6 +154,7 @@ pub(super) async fn dispatch_legacy(
                         ""
                     },
                     max_response_bytes: Some(max_response_bytes),
+                    remaining_calls,
                 };
                 crate::conversation_history::load_history_page_bounded(
                     call,

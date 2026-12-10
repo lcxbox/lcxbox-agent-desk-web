@@ -393,7 +393,7 @@ export type RetrievalEpisodeLimits = {
     read_bytes?: number;
     /**
      * @minLength 0
-     * @default 8
+     * @default 12
      * @type integer | undefined, int32
     */
     read_calls?: number;

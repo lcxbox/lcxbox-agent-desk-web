@@ -1,7 +1,5 @@
 //! Owner view of the summary one context compaction produced.
-use desk_diagnose_core::model_context::{
-    ContextSummaryLookup, SummaryFactV1, context_summary_lookup,
-};
+use desk_diagnose_core::model_context::{ContextSummaryLookup, context_summary_lookup};
 use desk_diagnose_core::session::PersistedAgentSession;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -92,36 +90,71 @@ impl AiAgentContextSummaryDto {
             .collect();
         let summary = &checkpoint.summary;
         use ContextSummaryKindDto as Kind;
-        let sections = [
-            (Kind::Goals, &summary.goals),
-            (Kind::HistoricalConstraints, &summary.historical_constraints),
-            (Kind::ReportedObservations, &summary.reported_observations),
-            (Kind::CompletedActions, &summary.completed_actions),
-            (Kind::UnresolvedQuestions, &summary.unresolved_questions),
-            (Kind::NextSteps, &summary.next_steps),
-            (Kind::ImportantIdentifiers, &summary.important_identifiers),
-            (Kind::OmittedEvidence, &summary.omitted_evidence),
-        ]
-        .into_iter()
-        .filter(|(_, facts)| !facts.is_empty())
-        .map(
-            |(kind, facts): (_, &Vec<SummaryFactV1>)| ContextSummarySectionDto {
-                kind,
-                facts: facts
+        let filter_sources = |source_ids: &[String]| {
+            source_ids
+                .iter()
+                .filter(|id| visible.contains(id.as_str()))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let mut sections = Vec::new();
+        let push_text_section =
+            |sections: &mut Vec<ContextSummarySectionDto>,
+             kind: ContextSummaryKindDto,
+             facts: &[desk_diagnose_core::model_context::SummaryFactV1]| {
+                if !facts.is_empty() {
+                    sections.push(ContextSummarySectionDto {
+                        kind,
+                        facts: facts
+                            .iter()
+                            .map(|fact| ContextSummaryFactDto {
+                                text: fact.text.clone(),
+                                source_message_ids: filter_sources(&fact.source_message_ids),
+                            })
+                            .collect(),
+                    });
+                }
+            };
+        push_text_section(&mut sections, Kind::Goals, &summary.goals);
+        push_text_section(
+            &mut sections,
+            Kind::HistoricalConstraints,
+            &summary.historical_constraints,
+        );
+        push_text_section(
+            &mut sections,
+            Kind::ReportedObservations,
+            &summary.reported_observations,
+        );
+        if !summary.completed_actions.is_empty() {
+            sections.push(ContextSummarySectionDto {
+                kind: Kind::CompletedActions,
+                facts: summary
+                    .completed_actions
                     .iter()
                     .map(|fact| ContextSummaryFactDto {
-                        text: fact.text.clone(),
-                        source_message_ids: fact
-                            .source_message_ids
-                            .iter()
-                            .filter(|id| visible.contains(id.as_str()))
-                            .cloned()
-                            .collect(),
+                        text: format!("[{}] {}", fact.state.as_str(), fact.text),
+                        source_message_ids: filter_sources(&fact.source_message_ids),
                     })
                     .collect(),
-            },
-        )
-        .collect();
+            });
+        }
+        push_text_section(
+            &mut sections,
+            Kind::UnresolvedQuestions,
+            &summary.unresolved_questions,
+        );
+        push_text_section(&mut sections, Kind::NextSteps, &summary.next_steps);
+        push_text_section(
+            &mut sections,
+            Kind::ImportantIdentifiers,
+            &summary.important_identifiers,
+        );
+        push_text_section(
+            &mut sections,
+            Kind::OmittedEvidence,
+            &summary.omitted_evidence,
+        );
         Self {
             state: ContextSummaryStateDto::Available,
             summary: Some(ContextSummaryContentDto {
@@ -210,6 +243,58 @@ mod tests {
         assert_eq!(
             AiAgentContextSummaryDto::from_session(&session, "turn-7", 1).state,
             ContextSummaryStateDto::Superseded
+        );
+    }
+
+    #[test]
+    fn completed_actions_project_with_state_prefixes() {
+        let (conversation, state) = compacted_history_for_test(
+            "turn-9",
+            r#"{
+                "goals":[{"text":"Fix port","source_message_ids":["old-a"]}],
+                "completed_actions":[
+                    {"text":"Restarted worker","state":"requested","source_message_ids":["old-b"]},
+                    {"text":"Checked healthz","state":"verified","source_message_ids":["old-b"]},
+                    {"text":"Upload attempt","state":"failed","source_message_ids":["old-b"]}
+                ]
+            }"#,
+        );
+        let mut session = PersistedAgentSession::new(
+            "conv",
+            "actor",
+            "",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-08-23T00:00:00Z",
+        );
+        session.conversation = conversation;
+        session.model_context_state = state;
+        session
+            .context_notices
+            .push(ContextNotice::compacted("turn-9", 1, 2));
+        let view = AiAgentContextSummaryDto::from_session(&session, "turn-9", 1);
+        let summary = view.summary.unwrap();
+        assert_eq!(summary.sections[0].kind, ContextSummaryKindDto::Goals);
+        assert_eq!(
+            summary.sections[1].kind,
+            ContextSummaryKindDto::CompletedActions
+        );
+        let texts: Vec<&str> = summary.sections[1]
+            .facts
+            .iter()
+            .map(|f| f.text.as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "[requested] Restarted worker",
+                "[verified] Checked healthz",
+                "[failed] Upload attempt"
+            ]
         );
     }
 }

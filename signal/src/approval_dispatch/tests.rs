@@ -70,7 +70,13 @@ async fn a_review_refuses_a_command_approved_under_another_readiness() {
         kind: PendingRequestKind::Permission,
     };
     let ready = |incarnation: &str, support, identity| {
-        mark_ready_with(&connection_id, incarnation, &[], support, identity)
+        mark_ready_with(
+            &connection_id,
+            incarnation,
+            &[desk_agent_protocol::Capability::ShellExecConfirmed],
+            support,
+            identity,
+        )
     };
     let policy = || async {
         current_device_context(&db, &connections, &subject, jiff::Timestamp::now())
