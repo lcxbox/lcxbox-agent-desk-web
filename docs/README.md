@@ -25,17 +25,19 @@ npm run docs:preview    # locally preview the production build
 
 ```
 docs/
-├─ .vitepress/config.ts   # site config, nav & sidebar (en + zh)
-├─ index.md               # English home page
+├─ .vitepress/config.ts              # site config, nav & sidebar (en + zh)
+├─ index.md                          # English home page
+├─ ai-agent-output-contracts.md      # generated tool output contracts (en)
 ├─ guide/ features/ config/ security/ reference/   # English content
-├─ zh/                    # Chinese mirror (same structure)
-└─ public/                # static assets (favicon, images)
+├─ zh/                               # Chinese mirror (same structure + generated contracts)
+└─ public/                           # static assets (favicon, images)
 ```
 
 ## Deployment (GitHub Pages)
 
-Pushing to `main` triggers `.github/workflows/docs.yaml`, which builds the site and
-publishes it to GitHub Pages.
+Pushing to `main` (or `master`) when changes touch `docs/**` or `.github/workflows/docs.yaml`
+triggers `.github/workflows/docs.yaml` (also supports manual `workflow_dispatch`), which builds
+the site and publishes it to GitHub Pages.
 
 > **Base path**: for a GitHub Pages *project* site
 > (`https://<user>.github.io/<repo>/`), the workflow sets `DOCS_BASE=/<repo>/`.

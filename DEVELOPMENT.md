@@ -27,27 +27,27 @@ This document provides a comprehensive guide for the LCXBOX Agent Desk Web proje
 - **Web Framework**: Actix-Web 4.11
 - **WebRTC**: webrtc-rs 0.17
 - **Session Management**: Actix-Session with Cookie
-- **Logging**: env_logger 0.11
+- **Logging**: `tracing` / `tracing-subscriber` / `tracing-appender` / `opentelemetry` (`env_logger 0.11` retained in `utils`)
 - **Configuration**: config 0.15 (TOML)
 - **API Documentation**: Utoipa 5 (OpenAPI spec generated offline via `dump-openapi`; no runtime doc UI)
 - **TURN Service**: turn 0.17
-- **Monitoring**: Prometheus 0.13.4
+- **Monitoring**: Prometheus 0.14
 
 #### Frontend
 
 - **Framework**: React 19
 - **UI Components**: TailwindCSS + Shadcn UI (Radix UI)
-- **Build Tool**: Vite 7
-- **Code Generation**: Kubb (OpenAPI to React Query/TypeScript)
+- **Build Tool**: Vite 8
+- **Code Generation**: Kubb (OpenAPI to React Query/TypeScript, pinned `4.37.12`)
 - **Language**: TypeScript 5.9
 - **Terminal Emulator**: xterm.js 5.5
 - **State Management**: TanStack Query (React Query) v5
 
 #### Multimedia
 
-- **Video Capture**: Windows (DXGI / WGC), Linux (X11 / Wayland portal + PipeWire)
-- **Video Encoding**: X264 / OpenH264 (H.264), VP8 / VP9 (libvpx), AV1 (rav1e)
-- **Audio Capture**: Windows (WASAPI), Linux (ALSA / PipeWire)
+- **Video Capture**: Windows (DXGI / WGC), macOS (ScreenCaptureKit), Linux (X11 / Wayland portal + PipeWire)
+- **Video Encoding**: X264 / OpenH264 (H.264), VP8 / VP9 (libvpx), AV1 (SVT-AV1 via `shiguredo_svt_av1`)
+- **Audio Capture**: Windows (WASAPI), macOS (ScreenCaptureKit), Linux (ALSA / PipeWire)
 - **Audio Encoding**: Opus (libopus)
 
 ### System Requirements
@@ -59,21 +59,23 @@ This document provides a comprehensive guide for the LCXBOX Agent Desk Web proje
 
 ### Frontend Development
 
-- Node.js 20 or higher (required by Vite 7)
-- npm (the frontend uses npm)
+- Node.js 22.16 or higher (`vite-project/package.json` requires `^22.16.0`)
+- npm (standalone repo installs in `vite-project/`; inside the parent workspace, install from the workspace root)
 
 ### Linux System Dependencies
 
 ```bash
-sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev libpipewire-0.3-dev libx11-dev libxcb1-dev libxcb-randr0-dev libxext-dev clang libclang-dev cmake libvpx-dev
+sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev libpipewire-0.3-dev libx11-dev libxcb1-dev libxcb-randr0-dev libxext-dev libx264-dev nasm clang libclang-dev cmake libvpx-dev
+# Optional Tauri 2 GUI shell dependencies (for `lcxbox-agent-desk-tauri`):
+# sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf libayatana-appindicator3-dev
 ```
 
 ### macOS System Dependencies
 
-Install via Homebrew (`x264` and `libvpx` are resolved through `pkg-config`; `cmake` is required to build the bundled Opus from source):
+Install via Homebrew (`x264` and `libvpx` are resolved through `pkg-config`; `cmake` and `nasm` are required for native media builds):
 
 ```bash
-brew install pkgconf libvpx x264 cmake
+brew install pkgconf libvpx x264 cmake nasm
 ```
 
 On Apple Silicon, make sure `pkg-config` can locate the Homebrew `.pc` files:
@@ -83,10 +85,11 @@ export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig:$PKG_CONFIG_PATH"
 ```
 
 The ScreenCaptureKit backend builds a Swift bridge and therefore requires
-SwiftPM, `xcrun`, and a macOS 13+ SDK (full Xcode is recommended). Set
-`MACOSX_DEPLOYMENT_TARGET=13.0` for complete builds. `apple-cf` 0.9.3 is
-temporarily patched under `vendor/apple-cf` because Xcode 26 imports
-`IOSurface` differently; remove that Cargo patch once upstream ships the
+SwiftPM, `xcrun`, and **Xcode 26 / macOS 26 SDK** (because `screencapturekit` pulls
+in `apple-metal`, requiring a current Xcode SDK to compile). Keep
+`MACOSX_DEPLOYMENT_TARGET=13.0` as the runtime minimum for release/CI builds.
+`apple-cf` 0.9.3 is temporarily patched under `vendor/apple-cf` for Xcode 26
+`IOSurface` imports; remove that Cargo patch once upstream ships the
 equivalent compatibility fix.
 
 The Tauri build CLI is pinned in `tauri-app/package-lock.json`:
@@ -120,7 +123,7 @@ Run the backend once to generate the config file at its platform default path,
 adjust it, and restart:
 
 ```bash
-cargo run
+cargo run -p lcxbox-agent-desk-server
 ```
 
 ### 2. Frontend Development
@@ -200,17 +203,19 @@ video_fps = 30               # Reduce FPS during development to save resources
 
 ### Project Structure
 
-- `server/`: Main server application (supports default / signaling / desk-server / service-daemon / session-worker startup modes; `daemon/` and `worker/` hold the system daemon and session worker)
-- `signal/`: WebRTC signaling & TURN services
-- `signal-facade/`: Shared signaling protocol models
+- `server/`: Main server application (supports `default` / `signaling` / `desk-server` / `service-daemon` / `session-worker` / `mcp-stdio` startup modes; `daemon/` and `worker/` hold the system daemon and session worker)
+- `signal/` / `signal-facade/`: WebRTC signaling, central AI orchestrator, and shared signaling protocol models
+- `agent-protocol/` / `diagnose-core/` / `agent-data-store/`: Typed device capability/exec wire protocol, shared model-neutral AI agent core, and SeaORM personal agent storage rules
+- `mcp-server/`: Read-only MCP stdio server (`desk-mcp-server`)
+- `file-recovery/` / `office-batch/` / `document-conversion/`: Content-addressed file backup/restore, in-memory Office inspection/edits, and sandboxed document conversion
 - `turn/`: TURN/STUN service
-- `capture-engine/`: Screen / audio capture and encoding
-- `input-injection/`: Mouse / keyboard input injection and clipboard
-- `ipc-protocol/`: IPC message definitions for daemon ↔ worker
-- `virtual-display/`: Virtual display (IddCx) userspace wrapper
+- `capture-engine/` / `input-injection/` / `ipc-protocol/` / `wayland-portal/`: Screen/audio capture & encoding, input injection & clipboard, daemon ↔ worker IPC, and Linux Wayland portal persistence
+- `virtual-display/` / `virtual-display-driver-ops/`: Virtual display (IddCx) userspace wrapper and driver install/uninstall helpers
 - `vite-project/`: React frontend
-- `tauri-app/`: GUI desktop edition (Privacy Screen / Whiteboard)
-- `utils/` / `server-version/`: Common utilities and API version constants
+- `tauri-app/`: GUI desktop shell (Privacy Screen / Whiteboard)
+- `browser-extension/` / `office-addin/`: Chrome Manifest V3 browser provider and standalone Office add-in bridge (non-Cargo)
+- `docs/`: Bilingual VitePress documentation site
+- `server-user/` / `utils/` / `server-version/`: User model, common utilities, and API version constants
 
 ## API Documentation
 
@@ -229,37 +234,41 @@ temporary spec file, so generated `openapi.json` files are not tracked in Git.
 ## CLI Arguments
 
 ```bash
-cargo run -- --help
+cargo run -p lcxbox-agent-desk-server -- --help
 ```
 
-Available arguments:
+Available flags and startup modes:
 
-- `-c, --config-file-path <PATH>`: Path to configuration file (default: conf/config)
+- `-c, --config-file-path <PATH>`: Override the unified platform config profile (default follows the platform-standard path regardless of startup mode)
 - `-s, --startup-mode <MODE>`: Startup mode
-  - `default`: Full mode with signaling and desk server
+  - `default`: Full mode with embedded signaling and desk server
   - `signaling`: Signaling mode only (Signaling + TURN)
   - `desk-server`: Desk server mode only
   - `service-daemon`: System service daemon (SYSTEM / root) that manages session workers
-  - `session-worker`: Worker process launched by the daemon inside the user's desktop session
+  - `session-worker --pipe <NAME>`: Worker process launched by the daemon inside the user's desktop session
+  - `mcp-stdio`: Read-only MCP stdio JSON-RPC server (never logs to stdout)
+- `--prod-frontend` / `--dev-frontend` / `--hidden`: Frontend serving selection and hidden startup (for auto-start)
+- Service management flags (Windows / Linux): `--install-service`, `--uninstall-service`, `--update-service` (Windows), `--install-path <DIR>`, `--install-idd-driver`
+- One-shot subcommands: `dump-openapi [--out <PATH>]`, `access`, `reset-password`, `browser-pairing-proof`, `ai-input-control` (Linux)
 
 ### Adding Features
 
 1. Define models in `server/src/model/`.
 2. Implement logic in `server/src/service/`.
-3. Add route handlers in `server/src/controller/`.
-4. Register routes in `server/src/main.rs`.
+3. Add `utoipa`-annotated route handlers in `server/src/controller/`.
+4. Register routes in `server/src/lib.rs` (`configure_api_surface`).
 
 ## Coding Standards
 
-- **Rust**: Follow `rustfmt` and run `cargo clippy`.
-- **Frontend**: Follow ESLint and Prettier.
+- **Rust**: Follow `rustfmt` (`cargo fmt --all`) and run `cargo clippy -p <crate> --all-targets -- -D warnings` (or `--workspace` cleanly).
+- **Frontend**: 4-space indentation, single quotes; run `npm run build` (includes `tsc` + prebuild i18n/error-code/services/auth-contract/agent-names checks) and `npm test` (`vitest run`) inside `vite-project/`. Do not hand-edit `vite-project/src/services/` (Kubb-generated).
 
 ## Debugging Tips
 
 ### Backend Debugging
 
 1. **Log Level**: Set `log_level = "debug"` or `"trace"` in `config.toml`.
-2. **Environment Variables**: Use `RUST_LOG=debug cargo run` to override log level.
+2. **Environment Variables**: Use `RUST_LOG=debug cargo run -p lcxbox-agent-desk-server` to override log level.
 3. **Error Backtrace**: Set `traceback = true` in `config.toml`.
 
 ### Frontend Debugging

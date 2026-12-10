@@ -29,8 +29,10 @@ cargo test --workspace
 # 提交前直接 `cargo fmt --all`(不会有版本漂移)，裸 `rustfmt <file>` 也无需再带 --edition。
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
+# 注：从父仓工作空间 `lcxl-remote-desk-workspace` 内迭代时，因 web 整体存在既有 lint，按父仓规则仅对改动 crate 执行：
+# cargo clippy --manifest-path web/Cargo.toml -p <改动的包> --all-targets -- -D warnings
 
-# 前端
+# 前端（独立克隆 web 时在 vite-project/ 安装；若在父仓工作空间内，统一在父仓根目录执行 `npm install` / `npm ci`）
 cd vite-project && npm ci && npm run dev               # 开发服务器 (默认端口 :5174)
 cd vite-project && npm run build                       # 类型检查 + 构建
 
@@ -43,7 +45,7 @@ cd vite-project && npm run build                       # 类型检查 + 构建
 ### 前端客户端生成 (Kubb) 的硬性约定
 
 - **kubb 在 `vite-project/package.json` 里精确钉死（不是 caret）**：生成的 client 是 committed 的，换个 patch 版本就会重排 import、增删 per-tag 的 barrel `index.ts`，把上百个文件标成 modified。升级 kubb = 改版本 + 重新生成 + 目视确认 diff 只是格式化差异，作为独立提交。
-- 脚本用 `npx --no-install kubb generate`：依赖没装好时直接失败，而不是让 npx 下载一个没被钉死的生成器。所以 regen 前先 `cd vite-project && npm ci`。
+- 脚本用 `npx --no-install kubb generate`：依赖没装好时直接失败，而不是让 npx 下载一个没被钉死的生成器。所以 regen 前先确保依赖已安装（独立仓 `cd vite-project && npm ci`；父仓工作空间在根目录 `npm ci`）。
 - **`.gitea/workflows/openapi-client.yaml` 会重新生成并断言工作树干净**。改了 API 却忘记 regen 时，这是唯一会报错的地方 —— `npm run build` 只跑 tsc + vite，不会重新生成，而一个改掉的数值能一路静默地继续发出去。该 workflow 刻意不设 path filter，并覆盖 `tags: ['v*']`（release 由 tag 直接触发且只 build 不 regen）。
 - **错误码走 OpenAPI，不要手写数值镜像**：`DeskErrorCode`（`utils/src/error.rs`）由 `desk_error_codes!` 宏统一声明，宏同时产出 `ALL` 名值表，再导出成带 `x-enum-varnames` 的 int32 enum，并在 `server/src/openapi.rs` 的 `ExtraSchemas` 注册（该类型不被任何 body 引用，只靠这一处显式注册才会进 spec）。前端一律用生成的 `deskErrorCodeEnum` 常量。新增错误码 = 在宏清单里加一行 + regen。
   - `prebuild` 跑 `scripts/verify-error-codes.cjs`：按生成的枚举成员名判定，拒绝「把码值与数字字面量比较」与「声明一个同名数字常量」两种写法。名单从生成物读取而非硬编码，所以扫描器自身不会漂移；若某个字面量确实不是错误码，在上一行写 `verify-error-codes: allow`。
@@ -54,7 +56,9 @@ cd vite-project && npm run build                       # 类型检查 + 构建
 ```bash
 sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev \
   libpipewire-0.3-dev libx11-dev libxcb1-dev libxcb-randr0-dev libxext-dev \
-  clang libclang-dev cmake libvpx-dev
+  libx264-dev nasm clang libclang-dev cmake libvpx-dev
+# 如需构建桌面外壳 tauri-app，另需 Tauri 2 GUI 依赖：
+# sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf libayatana-appindicator3-dev
 ```
 
 ### API 文档 (离线生成)
@@ -143,7 +147,7 @@ sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev \
 - **主题样式：** 网页元素统一使用主题样式；下拉框等交互控件复用项目现有的主题组件，不直接呈现浏览器原生样式。
 - **国际化 i18n (强制):** 所有用户可见的文本必须使用 `useTranslation()` / `t()` — 禁止硬编码字符串。locale 按领域拆分为多个文件（`pages.ts`、`settings.ts`、`schedules.ts`、`menu.ts`、`model-metrics.ts` 等），每个新键必须同时添加到 `vite-project/src/locales/zh-CN/` **和** `vite-project/src/locales/en-US/` 下对应的同名文件；`prebuild` 的 `scripts/verify-i18n.cjs` 校验键在两种语言中都存在且插值变量一致。
 - **自动生成代码:** `vite-project/src/services/` 下的文件（Kubb 输出）是自动生成的 — 请勿手动修改。
-- **Tauri IPC:** 通过外部 HTTP URL 加载的 Windows 失去 `__TAURI_INTERNALS__`。绝不能从前端页面调用 `invoke()` 或 `listen()`。前端调用 Rust 请使用 REST API；Rust 触发前端事件请使用 `window.eval()` + `dispatchEvent`。使用原生的 `window.addEventListener` 进行监听。
+- **Tauri IPC:** 通过外部 HTTP URL 加载的窗口失去 `__TAURI_INTERNALS__`。绝不能从前端页面调用 `invoke()` 或 `listen()`。前端调用 Rust 请使用 REST API；Rust 触发前端事件请使用 `window.eval()` + `dispatchEvent`。使用原生的 `window.addEventListener` 进行监听。
 
 ## 代码规范与规则
 

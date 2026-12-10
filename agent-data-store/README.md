@@ -21,10 +21,11 @@ native account/device/session authority.
   authenticates deletion, and row keys of model-visible source ids.
 - `output_store`, `output_gc`: accepted-output proofs and output GC discovery,
   scan hints and final quota cursor writes.
-- `main_request`, `worker_request`, `worker_report`, `delegation_group`,
-  `workbench`, `device_roster`: main request intake, the Worker queue and its
-  immutable reports, delegation groups, workbench identity and session device
-  configuration.
+- `main_request`, `delegation_group`, `subagent_store`, `workbench`, `device_roster`:
+  main request intake, delegation groups, subagent state/mailbox/tasks, workbench
+  identity, and session device configuration.
+- `owner_question`, `secret_store`, `upload_store`: interactive owner questions,
+  deterministic session secret storage, and owner text upload intake.
 - `proposal_review`, `decision_resume`: proposals waiting for the AI reviewer or
   the owner, and resume records for turns paused on a decision.
 - `schedule`: scheduled-task storage rules.
@@ -32,6 +33,7 @@ native account/device/session authority.
   and personal skill storage.
 - `issue_authority`, `issue_events`, `issue_reply`: issue source policy and
   accepted facts, source polling, and durable reply publication facts.
+- `datetime`: shared timestamp conversion helpers.
 
 A snapshot establishes immutable content identity. It does not authorize model
 use, revive a deleted source, extend expiry, or replace the original host's
@@ -52,8 +54,9 @@ Signal uses its existing explicit SQLite schema initialization. The optional
 as a production dependency. Re-exported
 entities in both hosts refer to these same Rust types. Signal retains its quota
 entity extension for native cleanup cursors; common accounting accesses only the
-shared counter fields and preserves those host-only columns. No migration or backfill
-is provided for this unreleased feature.
+shared counter fields and preserves those host-only columns. Existing pre-schema
+installations require initializing against the current schema rather than legacy
+backfill.
 
 Run the crate's unit tests from the `web` workspace (`cargo test -p
 desk-agent-data-store --lib`). Manager is in the parent workspace and tests
