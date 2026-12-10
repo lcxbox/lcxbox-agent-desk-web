@@ -68,6 +68,7 @@ fn stop_current_work(next: &mut PersistedAgentSession, now: &str) -> Result<(), 
     }
     next.subagent_wait = None;
     next.pending_auto_triggers.clear();
+    next.pending_model_events.clear();
     next.finish_turn(TurnState::Cancelled, now);
     Ok(())
 }

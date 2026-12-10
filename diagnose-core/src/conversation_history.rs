@@ -1,24 +1,35 @@
-//! Bounded, explicit retrieval of older user-visible turns from the same session.
+//! Bounded, explicit retrieval of older compacted turns, tool calls, bounded
+//! tool results, and standalone server events from the same session.
 //!
 //! The complete transcript remains durable for the owner UI, but it is not sent
-//! wholesale to the model. This BaseTool pages backward through user/agent
-//! text only, omits tool inputs/results and internal control messages, and keeps
-//! the source envelopes needed for the ordinary model-egress authorizer.
+//! wholesale to the model. This BaseTool pages backward or around cited `msgN`
+//! handles, enforces ordinary model-egress authorization and per-message
+//! decision provenance, redacts all fields before truncation, packs pages within
+//! framed response budgets, and returns approved export lineage envelopes.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
-use desk_agent_protocol::{AgentError, AgentErrorKind};
+use desk_agent_protocol::{AgentError, AgentErrorKind, data_lineage::DataEnvelope};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
     chat::{ChatMessage, ChatRole, ToolCall, ToolSpec},
+    model_egress::ModelEgressPolicy,
+    model_message_labels::ServerResultSource,
+    model_profile::ModelUseCase,
+    prompt::ResponseFormatSpec,
+    redaction::{CustomRules, KnownSecrets, redact_model_egress},
     registry::{RegisteredTool, ToolEffect},
+    result_model_ids::ResultLocator,
+    seam::ModelRequest,
+    ui_references::UiReferenceState,
 };
 
 pub const LOAD_CONVERSATION_HISTORY_TOOL_NAME: &str = "load_conversation_history";
 pub const MAX_HISTORY_MESSAGES_PER_CALL: usize = 20;
 pub const MAX_HISTORY_RESULT_BYTES: usize = 32 * 1024;
+pub const MAX_HISTORY_TOOL_RESULT_BYTES: usize = 4 * 1024;
 pub const MAX_HISTORY_LOOKUPS_PER_FOCUS: u16 = 8;
 pub const MAX_HISTORY_BYTES_PER_FOCUS: u64 = 128 * 1024;
 
@@ -31,6 +42,8 @@ struct HistoryInput {
     around_message_id: Option<String>,
     #[serde(default = "default_limit")]
     limit: usize,
+    #[serde(default)]
+    include_tool_results: bool,
 }
 
 fn default_limit() -> usize {
@@ -38,10 +51,29 @@ fn default_limit() -> usize {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryToolCallProjection {
+    pub id: String,
+    pub name: String,
+    pub arguments_json: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryMessageProjection {
     pub message_id: String,
     pub role: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<HistoryToolCallProjection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +89,17 @@ pub struct HistoryPage {
 #[derive(Debug, Clone)]
 pub struct HistoryLoadResult {
     pub content: String,
-    pub source_messages: Vec<ChatMessage>,
+    pub source_envelopes: Vec<DataEnvelope>,
+}
+
+#[derive(Default)]
+pub struct HistoryLoadContext<'a> {
+    pub ui_references: Option<&'a UiReferenceState>,
+    pub result_locators: &'a [ResultLocator],
+    pub custom_redaction: Option<&'a CustomRules>,
+    pub known_secrets: Option<&'a KnownSecrets>,
+    pub call_id: &'a str,
+    pub max_response_bytes: Option<usize>,
 }
 
 pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
@@ -82,7 +124,7 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
     }, RegisteredTool {
         spec: ToolSpec {
             name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
-            description: "Load one bounded page of older compacted user/agent text from this same conversation. Pass around_message_id (e.g. msg4 from the summary or work_state) to inspect turns around a cited message, or before_message_id to page backward (mutually exclusive). Tool calls, permission authority, schemas, attachments, and raw evidence are never returned.".into(),
+            description: "Load one bounded page of older compacted turns (and optionally tool calls, bounded results, and standalone events with include_tool_results=true) from this conversation. Pass around_message_id (e.g. msg4 from the summary or work_state) or before_message_id (mutually exclusive).".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -99,10 +141,16 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
                         "maxLength": 512
                     },
                     "limit": {
+                        "description": "Maximum number of history items in this page.",
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_HISTORY_MESSAGES_PER_CALL,
                         "default": 6
+                    },
+                    "include_tool_results": {
+                        "description": "Include historical tool calls and bounded tool results alongside turns and standalone events.",
+                        "type": "boolean",
+                        "default": false
                     }
                 },
                 "additionalProperties": false
@@ -116,17 +164,23 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
 pub fn load_history_page(
     call: &ToolCall,
     conversation: &[ChatMessage],
-    policy: Option<&crate::model_egress::ModelEgressPolicy>,
+    policy: Option<&ModelEgressPolicy>,
     now_unix_ms: u64,
 ) -> Result<HistoryLoadResult, AgentError> {
-    load_history_page_bounded(call, conversation, policy, None, now_unix_ms)
+    let ctx = HistoryLoadContext {
+        call_id: &call.id,
+        ..Default::default()
+    };
+    load_history_page_bounded(call, conversation, policy, None, &ctx, now_unix_ms)
 }
 
+#[inline(never)]
 pub fn load_history_page_bounded(
     call: &ToolCall,
     conversation: &[ChatMessage],
-    policy: Option<&crate::model_egress::ModelEgressPolicy>,
+    policy: Option<&ModelEgressPolicy>,
     covered_through: Option<&str>,
+    ctx: &HistoryLoadContext<'_>,
     _now_unix_ms: u64,
 ) -> Result<HistoryLoadResult, AgentError> {
     if call.name != LOAD_CONVERSATION_HISTORY_TOOL_NAME {
@@ -143,6 +197,57 @@ pub fn load_history_page_bounded(
         ));
     }
 
+    let (selected, anchor_idx, orig_has_more) =
+        select_history_window(conversation, &input, covered_through)?;
+    let (authorized, unavailable_count) =
+        authorize_candidates(conversation, &selected, anchor_idx, policy)?;
+    let default_custom;
+    let custom_redaction = match ctx.custom_redaction {
+        Some(rules) => rules,
+        None => {
+            default_custom =
+                CustomRules::compile(0, &[]).map_err(|_| invalid("invalid redaction rules"))?;
+            &default_custom
+        }
+    };
+    let default_secrets;
+    let known_secrets = match ctx.known_secrets {
+        Some(secrets) => secrets,
+        None => {
+            default_secrets = KnownSecrets::default();
+            &default_secrets
+        }
+    };
+    let prepared = prepare_authorized_candidates(
+        authorized,
+        input.include_tool_results,
+        ctx,
+        custom_redaction,
+        known_secrets,
+    );
+    pack_history_page(
+        &selected,
+        prepared,
+        unavailable_count,
+        orig_has_more,
+        input.around_message_id.is_some(),
+        input.include_tool_results,
+        ctx,
+        custom_redaction,
+        known_secrets,
+    )
+}
+
+const AVAILABILITY_NOTICE: &str = "Unavailable history is omitted because its model authorization is missing or does not cover the current model. Do not infer omitted content; ask the user or obtain fresh authorized evidence if needed.";
+const DATA_READ_PLACEHOLDER: &str =
+    "[data read result omitted; re-read through the current data or attachment tool if needed]";
+
+fn select_history_window<'a>(
+    conversation: &'a [ChatMessage],
+    input: &HistoryInput,
+    covered_through: Option<&str>,
+) -> Result<(Vec<&'a ChatMessage>, Option<usize>, bool), AgentError> {
+    let display_ids = crate::goal_projection::display_summary_ids(conversation);
     let covered_end = match covered_through {
         Some(through_id) => {
             let pos = conversation
@@ -154,7 +259,7 @@ pub fn load_history_page_bounded(
         None => conversation.len(),
     };
 
-    let (selected, has_more): (Vec<&ChatMessage>, bool) = match (
+    match (
         input.before_message_id.as_deref(),
         input.around_message_id.as_deref(),
     ) {
@@ -170,10 +275,12 @@ pub fn load_history_page_bounded(
             }
             let eligible = conversation[..before]
                 .iter()
-                .filter(|message| is_visible_history_message(message))
+                .filter(|message| {
+                    is_eligible_history_message(message, input.include_tool_results, &display_ids)
+                })
                 .collect::<Vec<_>>();
             let start = eligible.len().saturating_sub(input.limit);
-            (eligible[start..].to_vec(), start > 0)
+            Ok((eligible[start..].to_vec(), None, start > 0))
         }
         (None, Some(id)) => {
             let anchor = conversation
@@ -188,10 +295,12 @@ pub fn load_history_page_bounded(
             let eligible = conversation[..covered_end]
                 .iter()
                 .enumerate()
-                .filter(|(_, message)| is_visible_history_message(message))
+                .filter(|(_, message)| {
+                    is_eligible_history_message(message, input.include_tool_results, &display_ids)
+                })
                 .collect::<Vec<_>>();
             if eligible.is_empty() {
-                (Vec::new(), false)
+                Ok((Vec::new(), None, false))
             } else {
                 let center = eligible
                     .iter()
@@ -201,10 +310,9 @@ pub fn load_history_page_bounded(
                 let mut start = center.saturating_sub(half_before);
                 let end = (start + input.limit).min(eligible.len());
                 start = end.saturating_sub(input.limit);
-                (
-                    eligible[start..end].iter().map(|(_, m)| *m).collect(),
-                    start > 0,
-                )
+                let window = eligible[start..end].iter().map(|(_, m)| *m).collect();
+                let anchor_pos = center.checked_sub(start).filter(|pos| *pos < end - start);
+                Ok((window, anchor_pos, start > 0))
             }
         }
         (None, None) => {
@@ -218,75 +326,523 @@ pub fn load_history_page_bounded(
             };
             let eligible = conversation[..bound]
                 .iter()
-                .filter(|message| is_visible_history_message(message))
+                .filter(|message| {
+                    is_eligible_history_message(message, input.include_tool_results, &display_ids)
+                })
                 .collect::<Vec<_>>();
             let start = eligible.len().saturating_sub(input.limit);
-            (eligible[start..].to_vec(), start > 0)
+            Ok((eligible[start..].to_vec(), None, start > 0))
         }
         (Some(_), Some(_)) => unreachable!("mutual exclusion checked above"),
-    };
-    // Page before filtering so an unavailable page still advances the cursor.
-    // Never renew source authority or include unavailable source text/lineage.
-    let available = selected
-        .iter()
-        .copied()
-        .filter(|message| {
-            message.data_envelope.as_ref().is_some_and(|envelope| {
-                envelope.validate().is_ok()
-                    && policy.is_none_or(|policy| {
-                        envelope.allowed_destinations.iter().any(|allowed| {
-                            crate::model_egress::same_recipient(allowed, &policy.destination)
-                        })
-                    })
-            })
-        })
-        .collect::<Vec<_>>();
-    let page = HistoryPage {
-        unavailable_count: selected.len() - available.len(),
-        availability_notice: "Unavailable history is omitted because its model authorization is missing or does not cover the current model. Do not infer omitted content; ask the user or obtain fresh authorized evidence if needed.".into(),
-        messages: available
-            .iter()
-            .map(|message| HistoryMessageProjection {
-                message_id: message.message_id.clone(),
-                role: message.role.as_str().into(),
-                text: {
-                    let mut projected = (**message).clone();
-                    crate::ui_model_ids::project_tool_message(&mut projected, None);
-                    projected.text
-                },
-            })
-            .collect(),
-        has_more,
-        next_before_message_id: selected.first().map(|message| message.message_id.clone()),
-    };
-    let content = serde_json::to_string(&page).map_err(|_| invalid("history projection failed"))?;
-    if content.len() > MAX_HISTORY_RESULT_BYTES {
-        return Err(invalid("history page exceeds the byte limit"));
     }
-    let mut envelope_ids = BTreeSet::new();
-    let source_messages = available
-        .iter()
-        .filter(|message| {
-            message
-                .data_envelope
-                .as_ref()
-                .is_some_and(|envelope| envelope_ids.insert(envelope.envelope_id.clone()))
-        })
-        .map(|message| (*message).clone())
-        .collect();
-    Ok(HistoryLoadResult {
-        content,
-        source_messages,
+}
+
+struct AuthorizedCandidate {
+    selected_idx: usize,
+    is_anchor: bool,
+    message: ChatMessage,
+    exported_envelope: Option<DataEnvelope>,
+    source_tool_name: String,
+    source_provider_id: String,
+    was_image: bool,
+    data_read: bool,
+}
+
+fn authorize_candidates(
+    conversation: &[ChatMessage],
+    selected: &[&ChatMessage],
+    anchor_idx: Option<usize>,
+    policy: Option<&ModelEgressPolicy>,
+) -> Result<(Vec<AuthorizedCandidate>, usize), AgentError> {
+    let history_exports = policy.map(|p| p.history_export_ids(conversation));
+    let mut authorized = Vec::with_capacity(selected.len());
+    let mut unavailable_count = 0usize;
+
+    for (idx, original) in selected.iter().enumerate() {
+        let mut normalized = (*original).clone();
+        let was_image = normalized.image_data_url.is_some();
+        if was_image {
+            crate::image_input::remove_image(&mut normalized);
+        }
+        let source_tool_name = normalized
+            .data_envelope
+            .as_ref()
+            .map(|e| e.provenance.source_tool_name.clone())
+            .or_else(|| resolve_tool_name(conversation, &normalized))
+            .unwrap_or_default();
+        let source_provider_id = normalized
+            .data_envelope
+            .as_ref()
+            .map(|e| e.provenance.source_provider_id.clone())
+            .unwrap_or_default();
+
+        let exported_envelope = match (policy, history_exports.as_ref()) {
+            (Some(policy), Some(exports)) => {
+                let single =
+                    ModelRequest::text_only(vec![normalized.clone()], ResponseFormatSpec::None);
+                match policy.authorize_request_with_exports(single, exports) {
+                    Ok(mut auth) => {
+                        if let Some(msg) = auth.request.messages.pop() {
+                            normalized = msg;
+                        }
+                        auth.input_envelopes.pop()
+                    }
+                    Err(_) => {
+                        unavailable_count += 1;
+                        continue;
+                    }
+                }
+            }
+            _ => match normalized.data_envelope.clone() {
+                Some(envelope) if envelope.validate().is_ok() => Some(envelope),
+                _ => {
+                    unavailable_count += 1;
+                    continue;
+                }
+            },
+        };
+
+        let data_read = is_protected_data_read(&normalized, &source_tool_name, &source_provider_id);
+        authorized.push(AuthorizedCandidate {
+            selected_idx: idx,
+            is_anchor: anchor_idx == Some(idx),
+            message: normalized,
+            exported_envelope,
+            source_tool_name,
+            source_provider_id,
+            was_image,
+            data_read,
+        });
+    }
+    Ok((authorized, unavailable_count))
+}
+
+fn resolve_tool_name(conversation: &[ChatMessage], message: &ChatMessage) -> Option<String> {
+    let call_id = message.tool_call_id.as_deref()?;
+    conversation.iter().rev().find_map(|cand| {
+        (cand.role == ChatRole::Assistant)
+            .then(|| {
+                cand.tool_calls
+                    .iter()
+                    .find(|call| call.id == call_id)
+                    .map(|call| call.name.clone())
+            })
+            .flatten()
     })
+}
+
+fn is_protected_data_read(message: &ChatMessage, tool_name: &str, provider_id: &str) -> bool {
+    if message.role != ChatRole::Tool && message.role != ChatRole::UntrustedOutput {
+        return false;
+    }
+    (crate::ai_agent::data_tools::is_data_tool(tool_name)
+        && tool_name != crate::ai_agent::data_tools::MANAGE_MEMORIES)
+        || tool_name == crate::conversation_attachment::READ_ATTACHMENT_TOOL
+        || tool_name == ServerResultSource::AttachmentReadReceipt.as_str()
+        || matches!(
+            provider_id,
+            "agent-data-source" | "agent-data-result" | "agent-conversation-snapshot"
+        )
+}
+
+fn prepare_authorized_candidates(
+    authorized: Vec<AuthorizedCandidate>,
+    include_tool_results: bool,
+    ctx: &HistoryLoadContext<'_>,
+    custom_redaction: &CustomRules,
+    known_secrets: &KnownSecrets,
+) -> Vec<AuthorizedCandidate> {
+    authorized
+        .into_iter()
+        .map(|mut item| {
+            apply_projection_and_redaction(
+                &mut item.message,
+                item.data_read,
+                item.was_image,
+                &item.source_tool_name,
+                include_tool_results,
+                ctx,
+                custom_redaction,
+                known_secrets,
+            );
+            item
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_projection_and_redaction(
+    message: &mut ChatMessage,
+    data_read: bool,
+    was_image: bool,
+    source_tool_name: &str,
+    include_tool_results: bool,
+    ctx: &HistoryLoadContext<'_>,
+    custom_redaction: &CustomRules,
+    known_secrets: &KnownSecrets,
+) {
+    message.reasoning = None;
+    message.normalized_inputs = Default::default();
+    crate::ui_model_ids::project_model_message(
+        message,
+        ctx.ui_references,
+        ctx.result_locators,
+        ModelUseCase::Agent,
+    );
+    if !include_tool_results && message.role == ChatRole::Assistant {
+        message.tool_calls.clear();
+    }
+    if data_read {
+        message.text = DATA_READ_PLACEHOLDER.into();
+    } else if was_image || source_tool_name == crate::tool_names::READ_CURRENT_SCREEN {
+        message.set_image(None);
+    }
+    // Redact every role (including Assistant text and tool call arguments) BEFORE
+    // any truncation so split secrets cannot slip past the redactor.
+    redact_message_full(message, custom_redaction, known_secrets);
+    if message.role == ChatRole::Tool {
+        message.text = truncate_utf8_text(&message.text, MAX_HISTORY_TOOL_RESULT_BYTES);
+    }
+    for call in &mut message.tool_calls {
+        call.arguments_json =
+            truncate_utf8_text(&call.arguments_json, MAX_HISTORY_TOOL_RESULT_BYTES);
+    }
+}
+
+fn redact_message_full(
+    message: &mut ChatMessage,
+    custom_redaction: &CustomRules,
+    known_secrets: &KnownSecrets,
+) {
+    let redacted_text = redact_model_egress(&message.text, custom_redaction, known_secrets);
+    if let std::borrow::Cow::Owned(s) = redacted_text {
+        message.text = s;
+    }
+    for call in &mut message.tool_calls {
+        let redacted_args =
+            redact_model_egress(&call.arguments_json, custom_redaction, known_secrets);
+        if let std::borrow::Cow::Owned(s) = redacted_args {
+            call.arguments_json = s;
+        }
+    }
+}
+
+fn truncate_utf8_text(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    const ELLIPSIS: &str = "...";
+    let cap = max_bytes.saturating_sub(ELLIPSIS.len());
+    let mut end = cap.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = String::with_capacity(end + ELLIPSIS.len());
+    out.push_str(&text[..end]);
+    out.push_str(ELLIPSIS);
+    out
+}
+
+fn to_projection(
+    item: &AuthorizedCandidate,
+    include_tool_results: bool,
+) -> HistoryMessageProjection {
+    let msg = &item.message;
+    let tool_calls = if include_tool_results && msg.role == ChatRole::Assistant {
+        msg.tool_calls
+            .iter()
+            .map(|call| HistoryToolCallProjection {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments_json: call.arguments_json.clone(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let (tool_call_id, tool_name, tool_ok) = if msg.role == ChatRole::Tool {
+        (
+            msg.tool_call_id.clone(),
+            (!item.source_tool_name.is_empty()).then(|| item.source_tool_name.clone()),
+            msg.tool_ok,
+        )
+    } else {
+        (None, None, None)
+    };
+    let (kind, source) = if matches!(msg.role, ChatRole::SystemEvent | ChatRole::UntrustedOutput) {
+        (
+            (!item.source_tool_name.is_empty()).then(|| item.source_tool_name.clone()),
+            (!item.source_provider_id.is_empty()).then(|| item.source_provider_id.clone()),
+        )
+    } else {
+        (None, None)
+    };
+    HistoryMessageProjection {
+        message_id: msg.message_id.clone(),
+        role: msg.role.as_str().into(),
+        text: msg.text.clone(),
+        tool_calls,
+        tool_call_id,
+        tool_name,
+        tool_ok,
+        kind,
+        source,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_history_page(
+    selected: &[&ChatMessage],
+    prepared: Vec<AuthorizedCandidate>,
+    unavailable_count: usize,
+    orig_has_more: bool,
+    anchor_first: bool,
+    include_tool_results: bool,
+    ctx: &HistoryLoadContext<'_>,
+    custom_redaction: &CustomRules,
+    known_secrets: &KnownSecrets,
+) -> Result<HistoryLoadResult, AgentError> {
+    let max_page_bytes =
+        MAX_HISTORY_RESULT_BYTES.min(ctx.max_response_bytes.unwrap_or(MAX_HISTORY_RESULT_BYTES));
+    if prepared.is_empty() {
+        let page = HistoryPage {
+            messages: Vec::new(),
+            unavailable_count,
+            availability_notice: AVAILABILITY_NOTICE.into(),
+            has_more: orig_has_more,
+            next_before_message_id: selected.first().map(|m| m.message_id.clone()),
+        };
+        let content = serialize_and_check_fit(&page, ctx.call_id, max_page_bytes)?
+            .ok_or_else(|| invalid("history page exceeds the byte limit"))?;
+        return Ok(HistoryLoadResult {
+            content,
+            source_envelopes: Vec::new(),
+        });
+    }
+
+    let order = packing_order(&prepared, anchor_first);
+    let mut active = vec![false; prepared.len()];
+    let mut best: Option<HistoryLoadResult> = None;
+
+    for pos in order {
+        active[pos] = true;
+        if let Some(built) = try_build_packed_page(
+            selected,
+            &prepared,
+            &active,
+            unavailable_count,
+            orig_has_more,
+            include_tool_results,
+            ctx,
+            custom_redaction,
+            known_secrets,
+            max_page_bytes,
+        )? {
+            best = Some(built);
+        } else {
+            active[pos] = false;
+            if best.is_none() {
+                return Err(invalid("history page exceeds the byte limit"));
+            }
+            break;
+        }
+    }
+
+    best.ok_or_else(|| invalid("history page exceeds the byte limit"))
+}
+
+fn packing_order(prepared: &[AuthorizedCandidate], anchor_first: bool) -> Vec<usize> {
+    if !anchor_first || prepared.is_empty() {
+        return (0..prepared.len()).rev().collect();
+    }
+    let center = prepared
+        .iter()
+        .position(|c| c.is_anchor)
+        .unwrap_or(prepared.len() / 2);
+    let mut order = Vec::with_capacity(prepared.len());
+    order.push(center);
+    let mut step = 1usize;
+    while order.len() < prepared.len() {
+        if let Some(left) = center.checked_sub(step) {
+            order.push(left);
+        }
+        if center + step < prepared.len() {
+            order.push(center + step);
+        }
+        step += 1;
+    }
+    order
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_build_packed_page(
+    selected: &[&ChatMessage],
+    prepared: &[AuthorizedCandidate],
+    active: &[bool],
+    unavailable_count: usize,
+    orig_has_more: bool,
+    include_tool_results: bool,
+    ctx: &HistoryLoadContext<'_>,
+    custom_redaction: &CustomRules,
+    known_secrets: &KnownSecrets,
+    max_page_bytes: usize,
+) -> Result<Option<HistoryLoadResult>, AgentError> {
+    let chosen_indices: Vec<usize> = active
+        .iter()
+        .enumerate()
+        .filter_map(|(i, on)| on.then_some(i))
+        .collect();
+    if chosen_indices.is_empty() {
+        return Ok(None);
+    }
+
+    // Build chronological subset and re-run decision projection on the exact
+    // messages that remain in this packed slice.
+    let mut slice_messages: Vec<ChatMessage> = chosen_indices
+        .iter()
+        .map(|&i| prepared[i].message.clone())
+        .collect();
+    crate::proposal_review::projection::project_history_decisions(&mut slice_messages)?;
+
+    let mut projections = Vec::with_capacity(chosen_indices.len());
+    let mut envelopes = Vec::new();
+    for (&orig_pos, msg) in chosen_indices.iter().zip(slice_messages.iter_mut()) {
+        let template = &prepared[orig_pos];
+        if msg.text != template.message.text {
+            apply_projection_and_redaction(
+                msg,
+                template.data_read,
+                template.was_image,
+                &template.source_tool_name,
+                include_tool_results,
+                ctx,
+                custom_redaction,
+                known_secrets,
+            );
+        }
+        let mut adjusted = AuthorizedCandidate {
+            selected_idx: template.selected_idx,
+            is_anchor: template.is_anchor,
+            message: msg.clone(),
+            exported_envelope: template.exported_envelope.clone(),
+            source_tool_name: template.source_tool_name.clone(),
+            source_provider_id: template.source_provider_id.clone(),
+            was_image: template.was_image,
+            data_read: template.data_read,
+        };
+        if msg.text != template.message.text
+            && let Some(env) = msg.data_envelope.clone()
+        {
+            adjusted.exported_envelope = Some(env);
+        }
+        projections.push(to_projection(&adjusted, include_tool_results));
+        if !adjusted.data_read
+            && let Some(env) = adjusted.exported_envelope
+        {
+            envelopes.push(env);
+        }
+    }
+
+    let first_selected_idx = prepared[chosen_indices[0]].selected_idx;
+    let first_authorized_selected_idx = prepared[0].selected_idx;
+    let dropped_older_available = first_selected_idx > first_authorized_selected_idx;
+    let (has_more, next_before_message_id) = if dropped_older_available {
+        (true, Some(selected[first_selected_idx].message_id.clone()))
+    } else {
+        (
+            orig_has_more,
+            selected.first().map(|m| m.message_id.clone()),
+        )
+    };
+
+    let page = HistoryPage {
+        messages: projections,
+        unavailable_count,
+        availability_notice: AVAILABILITY_NOTICE.into(),
+        has_more,
+        next_before_message_id,
+    };
+    let Some(content) = serialize_and_check_fit(&page, ctx.call_id, max_page_bytes)? else {
+        return Ok(None);
+    };
+    Ok(Some(HistoryLoadResult {
+        content,
+        source_envelopes: envelopes,
+    }))
+}
+
+fn serialize_and_check_fit(
+    page: &HistoryPage,
+    call_id: &str,
+    max_page_bytes: usize,
+) -> Result<Option<String>, AgentError> {
+    let content = serde_json::to_string(page).map_err(|_| invalid("history projection failed"))?;
+    let framed_bytes = if call_id.is_empty() {
+        content.len()
+    } else {
+        usize::try_from(
+            crate::ai_agent::history::serialized_tool_response_bytes(call_id, &content, None)
+                .map_err(|_| invalid("history projection failed"))?,
+        )
+        .unwrap_or(usize::MAX)
+    };
+    Ok(
+        (content.len() <= MAX_HISTORY_RESULT_BYTES && framed_bytes <= max_page_bytes)
+            .then_some(content),
+    )
+}
+
+/// Exact protocol minimum framed bytes needed to settle an empty `HistoryPage`
+/// (or short error response) for `call_id`.
+pub(crate) fn min_settleable_history_bytes(call_id: &str) -> Result<u32, AgentError> {
+    let empty_page = HistoryPage {
+        messages: Vec::new(),
+        unavailable_count: 0,
+        availability_notice: AVAILABILITY_NOTICE.into(),
+        has_more: false,
+        next_before_message_id: None,
+    };
+    let empty_json =
+        serde_json::to_string(&empty_page).map_err(|_| invalid("history projection failed"))?;
+    let empty_bytes =
+        crate::ai_agent::history::serialized_tool_response_bytes(call_id, &empty_json, None)
+            .map_err(|_| invalid("history projection failed"))?;
+    let err_json =
+        crate::model_input::describe_error(LOAD_CONVERSATION_HISTORY_TOOL_NAME, "budget exhausted");
+    let err_bytes =
+        crate::ai_agent::history::serialized_tool_response_bytes(call_id, &err_json, None)
+            .map_err(|_| invalid("history projection failed"))?;
+    Ok(empty_bytes.max(err_bytes))
 }
 
 fn is_visible_user_message(message: &ChatMessage) -> bool {
     message.role == ChatRole::User && !crate::permission_resume::is_resume_control_message(message)
 }
 
+fn is_eligible_history_message(
+    message: &ChatMessage,
+    include_tool_results: bool,
+    display_summary_ids: &HashSet<String>,
+) -> bool {
+    if crate::permission_resume::is_resume_control_message(message)
+        || display_summary_ids.contains(&message.message_id)
+        || crate::runtime_context::is_runtime(message)
+    {
+        return false;
+    }
+    match message.role {
+        ChatRole::User
+        | ChatRole::Assistant
+        | ChatRole::SystemEvent
+        | ChatRole::UntrustedOutput => true,
+        ChatRole::Tool => include_tool_results,
+        ChatRole::System | ChatRole::ContextSummary => false,
+    }
+}
+
+#[cfg(test)]
 fn is_visible_history_message(message: &ChatMessage) -> bool {
-    matches!(message.role, ChatRole::User | ChatRole::Assistant)
-        && !crate::permission_resume::is_resume_control_message(message)
+    is_eligible_history_message(message, false, &HashSet::new())
 }
 
 fn invalid(message: &str) -> AgentError {
@@ -302,6 +858,7 @@ fn invalid(message: &str) -> AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     #[test]
     fn attachment_query_field_discloses_json_restriction() {
         let tools = conversation_history_tool_registry();
@@ -354,7 +911,7 @@ mod tests {
         let page: HistoryPage = serde_json::from_str(&result.content).unwrap();
         // The actual current user requirement remains the paging boundary.
         assert!(page.messages.is_empty());
-        assert!(result.source_messages.is_empty());
+        assert!(result.source_envelopes.is_empty());
     }
 
     #[test]
@@ -425,7 +982,7 @@ mod tests {
         assert_eq!(page.unavailable_count, 2);
         assert!(page.has_more);
         assert_eq!(page.next_before_message_id.as_deref(), Some("expired"));
-        assert_eq!(result.source_messages.len(), 3);
+        assert_eq!(result.source_envelopes.len(), 3);
         assert!(!result.content.contains("other-model secret"));
         assert!(!result.content.contains("unlabeled secret"));
         call.arguments_json = r#"{"limit":4,"before_message_id":"expired"}"#.into();
@@ -433,14 +990,15 @@ mod tests {
         let page: HistoryPage = serde_json::from_str(&result.content).unwrap();
         assert_eq!(page.messages[0].message_id, "valid");
         assert!(!page.has_more);
-        let derived = crate::model_message_labels::conversation_history_result_envelope(
-            valid.data_envelope.as_ref(),
-            &result.source_messages,
-            "history",
-            &result.content,
-        )
-        .unwrap()
-        .unwrap();
+        let derived =
+            crate::model_message_labels::conversation_history_result_envelope_from_envelopes(
+                valid.data_envelope.as_ref(),
+                &result.source_envelopes,
+                "history",
+                &result.content,
+            )
+            .unwrap()
+            .unwrap();
         assert_eq!(derived.retention.expires_at_unix_ms, None);
         assert_eq!(derived.allowed_destinations, vec![policy.destination]);
         assert_eq!(serde_json::to_string(&conversation).unwrap(), original);
@@ -496,7 +1054,7 @@ mod tests {
                 .all(|message| message.text != "current")
         );
         assert!(!result.content.contains("must not appear"));
-        assert_eq!(result.source_messages.len(), 2);
+        assert_eq!(result.source_envelopes.len(), 2);
     }
 
     #[test]
@@ -539,8 +1097,19 @@ mod tests {
             name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
             arguments_json: "{}".into(),
         };
-        let default_res =
-            load_history_page_bounded(&default_call, &conversation, None, Some("m8"), 0).unwrap();
+        let default_ctx = HistoryLoadContext {
+            call_id: &default_call.id,
+            ..Default::default()
+        };
+        let default_res = load_history_page_bounded(
+            &default_call,
+            &conversation,
+            None,
+            Some("m8"),
+            &default_ctx,
+            0,
+        )
+        .unwrap();
         let default_page: HistoryPage = serde_json::from_str(&default_res.content).unwrap();
         assert_eq!(default_page.messages.len(), 6);
         assert_eq!(default_page.messages[0].message_id, "m3");
@@ -553,8 +1122,19 @@ mod tests {
             name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
             arguments_json: r#"{"around_message_id":"m4","limit":4}"#.into(),
         };
-        let around_res =
-            load_history_page_bounded(&around_call, &conversation, None, Some("m8"), 0).unwrap();
+        let around_ctx = HistoryLoadContext {
+            call_id: &around_call.id,
+            ..Default::default()
+        };
+        let around_res = load_history_page_bounded(
+            &around_call,
+            &conversation,
+            None,
+            Some("m8"),
+            &around_ctx,
+            0,
+        )
+        .unwrap();
         let around_page: HistoryPage = serde_json::from_str(&around_res.content).unwrap();
         let ids: Vec<&str> = around_page
             .messages
@@ -570,8 +1150,13 @@ mod tests {
             name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
             arguments_json: r#"{"before_message_id":"m4","around_message_id":"m4"}"#.into(),
         };
+        let mutex_ctx = HistoryLoadContext {
+            call_id: &mutex_call.id,
+            ..Default::default()
+        };
         assert!(
-            load_history_page_bounded(&mutex_call, &conversation, None, Some("m8"), 0).is_err()
+            load_history_page_bounded(&mutex_call, &conversation, None, Some("m8"), &mutex_ctx, 0)
+                .is_err()
         );
 
         // Reject message after covered_through with "already in your context".
@@ -579,15 +1164,21 @@ mod tests {
             r#"{"before_message_id":"m9"}"#,
             r#"{"around_message_id":"m11"}"#,
         ] {
+            let check_call = ToolCall {
+                id: "h-new".into(),
+                name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+                arguments_json: args.into(),
+            };
+            let check_ctx = HistoryLoadContext {
+                call_id: &check_call.id,
+                ..Default::default()
+            };
             let err = load_history_page_bounded(
-                &ToolCall {
-                    id: "h-new".into(),
-                    name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
-                    arguments_json: args.into(),
-                },
+                &check_call,
                 &conversation,
                 None,
                 Some("m8"),
+                &check_ctx,
                 0,
             )
             .unwrap_err();
@@ -597,5 +1188,507 @@ mod tests {
                 err.message
             );
         }
+    }
+
+    #[test]
+    fn include_tool_results_returns_authorized_calls_results_and_standalone_events() {
+        let dest = DestinationIdentity::Model {
+            connection_id: "gateway".into(),
+            connection_revision: 1,
+            model_id: "model".into(),
+            profile_revision: 1,
+        };
+        let mut user = labeled("u1", ChatRole::User, "run check");
+        user.data_envelope.as_mut().unwrap().allowed_destinations = vec![dest.clone()];
+
+        let registry = crate::ai_agent::ai_agent_provider_registry();
+        let policy = ModelEgressPolicy {
+            destination: dest.clone(),
+            selected_source_tools: std::collections::BTreeSet::new(),
+            export_authorization_id: "hist-export".into(),
+            now_unix_ms: 10_000,
+            byte_cap: 100_000,
+            permission_resume: false,
+        };
+        let mut assistant = ChatMessage::agent_tool_calls(
+            "a1",
+            "checking now",
+            vec![crate::chat::ToolCallRef {
+                id: "c1".into(),
+                name: "exec_command".into(),
+                arguments_json: r#"{"command":"uptime"}"#.into(),
+            }],
+        );
+        let turn_a1 = crate::chat::ModelTurn {
+            text: assistant.text.clone(),
+            tool_calls: assistant
+                .tool_calls
+                .iter()
+                .map(|c| ToolCall {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    arguments_json: c.arguments_json.clone(),
+                })
+                .collect(),
+            stop_reason: crate::chat::StopReason::ToolUse,
+            usage: Default::default(),
+            provider_meta: Default::default(),
+        };
+        assistant.data_envelope = Some(
+            policy
+                .derive_model_output_envelope(
+                    &turn_a1,
+                    std::slice::from_ref(user.data_envelope.as_ref().unwrap()),
+                )
+                .unwrap(),
+        );
+        assistant.reasoning = Some("secret internal reasoning".into());
+
+        // Tool result c1 issued by current-gateway assistant (empty allowed_destinations, exported via issuing_call_label).
+        let mut t1 = ChatMessage::tool_result("t1", "c1", "load average: 0.42");
+        t1.tool_ok = Some(true);
+        t1.data_envelope = Some(
+            crate::model_message_labels::read_result_envelope(
+                &registry,
+                &ToolCall {
+                    id: "c1".into(),
+                    name: "exec_command".into(),
+                    arguments_json: r#"{"command":"uptime"}"#.into(),
+                },
+                &crate::seam::ToolRunOutput {
+                    format: crate::seam::ToolOutputFormat::Text,
+                    content: t1.text.clone(),
+                    image_data_url: None,
+                    document_preview: None,
+                },
+                crate::model_message_labels::ReadResultLabel {
+                    envelope_id: "env-t1".into(),
+                    observation_id: "obs-t1".into(),
+                    source_object_id: None,
+                    observed_at_unix_ms: 10_000,
+                },
+            )
+            .unwrap(),
+        );
+
+        // Cross-gateway assistant + tool result c2 must be filtered as unavailable.
+        let other_dest = DestinationIdentity::Model {
+            connection_id: "other-gw".into(),
+            connection_revision: 1,
+            model_id: "other-model".into(),
+            profile_revision: 1,
+        };
+        let mut other_assistant = ChatMessage::agent_tool_calls(
+            "a-other",
+            "other",
+            vec![crate::chat::ToolCallRef {
+                id: "c2".into(),
+                name: "exec_command".into(),
+                arguments_json: r#"{"command":"whoami"}"#.into(),
+            }],
+        );
+        other_assistant.data_envelope = crate::model_message_labels::model_bound_user_message(
+            "a-other".into(),
+            "other".into(),
+            other_dest,
+        )
+        .unwrap()
+        .data_envelope;
+        let mut t2 = ChatMessage::tool_result("t2", "c2", "cross gateway tool secret");
+        t2.tool_ok = Some(true);
+        t2.data_envelope = Some(
+            crate::model_message_labels::read_result_envelope(
+                &registry,
+                &ToolCall {
+                    id: "c2".into(),
+                    name: "exec_command".into(),
+                    arguments_json: r#"{"command":"whoami"}"#.into(),
+                },
+                &crate::seam::ToolRunOutput {
+                    format: crate::seam::ToolOutputFormat::Text,
+                    content: t2.text.clone(),
+                    image_data_url: None,
+                    document_preview: None,
+                },
+                crate::model_message_labels::ReadResultLabel {
+                    envelope_id: "env-t2".into(),
+                    observation_id: "obs-t2".into(),
+                    source_object_id: None,
+                    observed_at_unix_ms: 10_000,
+                },
+            )
+            .unwrap(),
+        );
+
+        let sub_evt = labeled(
+            "evt-sub-1",
+            ChatRole::SystemEvent,
+            "subagent completed task X",
+        );
+
+        let conv = vec![
+            user.clone(),
+            assistant,
+            t1,
+            other_assistant,
+            t2,
+            sub_evt,
+            labeled("u-now", ChatRole::User, "current"),
+        ];
+
+        // include_tool_results=false omits Tool messages & tool_calls, while preserving standalone SystemEvent.
+        let call_plain = ToolCall {
+            id: "h-plain".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"limit":10}"#.into(),
+        };
+        let res_plain = load_history_page(&call_plain, &conv, Some(&policy), 10_000).unwrap();
+        let page_plain: HistoryPage = serde_json::from_str(&res_plain.content).unwrap();
+        assert!(page_plain.messages.iter().all(|m| m.role != "tool"));
+        assert!(page_plain.messages.iter().all(|m| m.tool_calls.is_empty()));
+        assert!(
+            page_plain
+                .messages
+                .iter()
+                .any(|m| m.message_id == "evt-sub-1")
+        );
+        assert!(!res_plain.content.contains("load average"));
+
+        // include_tool_results=true includes authorized tool_calls & t1 with non-empty exported envelope, omits t2.
+        let call_full = ToolCall {
+            id: "h-full".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"limit":10,"include_tool_results":true}"#.into(),
+        };
+        let res_full = load_history_page(&call_full, &conv, Some(&policy), 10_000).unwrap();
+        let page_full: HistoryPage = serde_json::from_str(&res_full.content).unwrap();
+        assert_eq!(page_full.unavailable_count, 2); // a-other and t2
+        assert!(!res_full.content.contains("cross gateway tool secret"));
+        assert!(!res_full.content.contains("secret internal reasoning"));
+        let a1_proj = page_full
+            .messages
+            .iter()
+            .find(|m| m.message_id == "a1")
+            .unwrap();
+        assert_eq!(a1_proj.tool_calls.len(), 1);
+        let t1_proj = page_full
+            .messages
+            .iter()
+            .find(|m| m.message_id == "t1")
+            .unwrap();
+        assert_eq!(t1_proj.tool_name.as_deref(), Some("exec_command"));
+        assert_eq!(t1_proj.tool_ok, Some(true));
+        let wrapped =
+            crate::model_message_labels::conversation_history_result_envelope_from_envelopes(
+                user.data_envelope.as_ref(),
+                &res_full.source_envelopes,
+                "h-full",
+                &res_full.content,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(wrapped.allowed_destinations, vec![dest]);
+    }
+
+    #[test]
+    fn screenshots_strip_image_and_data_reads_return_fixed_placeholder() {
+        let user = labeled("u1", ChatRole::User, "inspect");
+        let dest = user.data_envelope.as_ref().unwrap().allowed_destinations[0].clone();
+        let policy = ModelEgressPolicy {
+            destination: dest,
+            selected_source_tools: std::collections::BTreeSet::new(),
+            export_authorization_id: "img-data".into(),
+            now_unix_ms: 10_000,
+            byte_cap: 100_000,
+            permission_resume: false,
+        };
+        let mut assistant = ChatMessage::agent_tool_calls(
+            "a1",
+            "",
+            vec![
+                crate::chat::ToolCallRef {
+                    id: "c-screen".into(),
+                    name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+                    arguments_json: "{}".into(),
+                },
+                crate::chat::ToolCallRef {
+                    id: "c-data".into(),
+                    name: crate::ai_agent::data_tools::READ_CONVERSATION.into(),
+                    arguments_json: r#"{"conversation_id":"conv-1"}"#.into(),
+                },
+            ],
+        );
+        let turn_media = crate::chat::ModelTurn {
+            text: assistant.text.clone(),
+            tool_calls: assistant
+                .tool_calls
+                .iter()
+                .map(|c| ToolCall {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    arguments_json: c.arguments_json.clone(),
+                })
+                .collect(),
+            stop_reason: crate::chat::StopReason::ToolUse,
+            usage: Default::default(),
+            provider_meta: Default::default(),
+        };
+        assistant.data_envelope = Some(
+            policy
+                .derive_model_output_envelope(
+                    &turn_media,
+                    std::slice::from_ref(user.data_envelope.as_ref().unwrap()),
+                )
+                .unwrap(),
+        );
+
+        let registry = crate::ai_agent::ai_agent_provider_registry();
+        let mut screen =
+            ChatMessage::tool_result("t-screen", "c-screen", r#"{"width":1920,"height":1080}"#);
+        screen.tool_ok = Some(true);
+        screen.image_data_url = Some("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==".into());
+        screen.data_envelope = Some(
+            crate::model_message_labels::read_result_envelope(
+                &registry,
+                &ToolCall {
+                    id: "c-screen".into(),
+                    name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+                    arguments_json: "{}".into(),
+                },
+                &crate::seam::ToolRunOutput {
+                    format: crate::seam::ToolOutputFormat::Text,
+                    content: screen.text.clone(),
+                    image_data_url: screen.image_data_url.clone(),
+                    document_preview: None,
+                },
+                crate::model_message_labels::ReadResultLabel {
+                    envelope_id: "env-screen".into(),
+                    observation_id: "obs-screen".into(),
+                    source_object_id: None,
+                    observed_at_unix_ms: 10_000,
+                },
+            )
+            .unwrap(),
+        );
+        screen.data_envelope.as_mut().unwrap().sensitivity =
+            desk_agent_protocol::data_lineage::Sensitivity::Sensitive;
+
+        let mut data_res = ChatMessage::tool_result("t-data", "c-data", "secret memory body 999");
+        data_res.tool_ok = Some(true);
+        let mut data_env = labeled("t-data", ChatRole::Tool, "secret memory body 999")
+            .data_envelope
+            .unwrap();
+        data_env.provenance.source_provider_id = "agent-data-source".into();
+        data_env.provenance.source_tool_name =
+            crate::ai_agent::data_tools::READ_CONVERSATION.into();
+        data_res.data_envelope = Some(data_env);
+
+        let conv = vec![
+            user,
+            assistant,
+            screen,
+            data_res,
+            labeled("u-now", ChatRole::User, "next"),
+        ];
+        let call = ToolCall {
+            id: "h-media".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"limit":10,"include_tool_results":true}"#.into(),
+        };
+        let res = load_history_page(&call, &conv, Some(&policy), 10_000).unwrap();
+        let page: HistoryPage = serde_json::from_str(&res.content).unwrap();
+        assert_eq!(page.unavailable_count, 0);
+        let screen_proj = page
+            .messages
+            .iter()
+            .find(|m| m.message_id == "t-screen")
+            .unwrap();
+        assert!(!res.content.contains("data:image/png"));
+        assert!(screen_proj.text.contains("width"));
+        let data_proj = page
+            .messages
+            .iter()
+            .find(|m| m.message_id == "t-data")
+            .unwrap();
+        assert_eq!(data_proj.text, DATA_READ_PLACEHOLDER);
+        assert!(!res.content.contains("secret memory body 999"));
+        // Stale data-read envelope must not leak into exported source_envelopes.
+        assert!(!res.source_envelopes.iter().any(|e| {
+            e.provenance.source_tool_name == crate::ai_agent::data_tools::READ_CONVERSATION
+        }));
+    }
+
+    #[test]
+    fn history_redacts_assistant_tool_calls_results_and_events_before_truncation() {
+        let split_secret = "tok_secret_value_1234567890abcdef";
+        let prefix = "p".repeat(4090);
+        let mut assistant = labeled(
+            "a1",
+            ChatRole::Assistant,
+            &format!("{prefix}{split_secret}"),
+        );
+        assistant.tool_calls = vec![crate::chat::ToolCallRef {
+            id: "c1".into(),
+            name: "exec_command".into(),
+            arguments_json: format!("{{\"cmd\":\"echo {prefix}{split_secret}\"}}"),
+        }];
+        let mut t1 = labeled("t1", ChatRole::Tool, &format!("{prefix}{split_secret}"));
+        t1.tool_call_id = Some("c1".into());
+        let evt = labeled(
+            "e1",
+            ChatRole::SystemEvent,
+            &format!("notice {split_secret}"),
+        );
+        let untrusted = labeled(
+            "u-ext",
+            ChatRole::UntrustedOutput,
+            &format!("ext {split_secret}"),
+        );
+        let conv = vec![
+            assistant,
+            t1,
+            evt,
+            untrusted,
+            labeled("u2", ChatRole::User, "cur"),
+        ];
+
+        let known = crate::redaction::user_secrets::KnownSecrets::new([(
+            String::from("abcdefghijklmnop"),
+            split_secret.to_owned(),
+        )]);
+        let ctx = HistoryLoadContext {
+            known_secrets: Some(&known),
+            call_id: "h-redact",
+            ..Default::default()
+        };
+        let call = ToolCall {
+            id: "h-redact".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"limit":10,"include_tool_results":true}"#.into(),
+        };
+        let res = load_history_page_bounded(&call, &conv, None, None, &ctx, 0).unwrap();
+        assert!(
+            !res.content.contains(split_secret) && !res.content.contains("1234567890abcdef"),
+            "secret leaked across boundary: {}",
+            res.content
+        );
+    }
+
+    #[test]
+    fn byte_packing_around_anchor_first_and_page_boundary_recomputes_approval_reasons() {
+        // Construct owner evidence + assistant proposing + denied ExecutionStatus whose reason is valid ONLY when owner is on the same page.
+        let mut owner = labeled("m1", ChatRole::User, &"evidence ".repeat(45));
+        owner.data_envelope.as_mut().unwrap().envelope_id = "composed-owner-1".into();
+        let owner_env = owner.data_envelope.clone().unwrap();
+        let reason_text = "Exact secret owner instruction reason must stay only with owner.";
+        let ai_denial = format!(
+            "not executed: independent AI review denied this exact action. reason_code=owner_not_requested. The owner's current instruction does not clearly ask for this action or target. Reviewer reason: {reason_text}"
+        );
+        let mut denial_msg = ChatMessage::tool_result("m2", "call-1", ai_denial);
+        denial_msg.data_envelope = crate::model_message_labels::composed_envelope(
+            &crate::model_content::ModelContent::server_text(&denial_msg.text),
+            Some(&owner_env),
+            "call-1",
+            ServerResultSource::ExecutionStatus,
+            false,
+        )
+        .unwrap();
+        let tail = labeled("m3", ChatRole::Assistant, "closing note");
+        let conv = vec![
+            owner,
+            denial_msg,
+            tail,
+            labeled("m4", ChatRole::User, "current"),
+        ];
+
+        // 1) Tight byte budget drops m1 (owner), keeping [m2, m3] -> m2's Reviewer reason MUST be stripped!
+        let call_tight = ToolCall {
+            id: "h-tight".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"limit":10,"include_tool_results":true}"#.into(),
+        };
+        let ctx_tight = HistoryLoadContext {
+            call_id: &call_tight.id,
+            max_response_bytes: Some(1_150),
+            ..Default::default()
+        };
+        let res_tight =
+            load_history_page_bounded(&call_tight, &conv, None, None, &ctx_tight, 0).unwrap();
+        let page_tight: HistoryPage = serde_json::from_str(&res_tight.content).unwrap();
+        assert!(page_tight.messages.iter().all(|m| m.message_id != "m1"));
+        assert!(page_tight.messages.iter().any(|m| m.message_id == "m2"));
+        assert!(!res_tight.content.contains(reason_text));
+        assert!(page_tight.has_more);
+        assert_eq!(page_tight.next_before_message_id.as_deref(), Some("m2"));
+
+        // 2) around_message_id="m2" with tight budget prioritizes keeping the anchor m2 first.
+        let call_around = ToolCall {
+            id: "h-around-anchor".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"around_message_id":"m2","limit":10,"include_tool_results":true}"#
+                .into(),
+        };
+        let ctx_around = HistoryLoadContext {
+            call_id: &call_around.id,
+            max_response_bytes: Some(1_050),
+            ..Default::default()
+        };
+        let res_around =
+            load_history_page_bounded(&call_around, &conv, None, None, &ctx_around, 0).unwrap();
+        let page_around: HistoryPage = serde_json::from_str(&res_around.content).unwrap();
+        assert!(page_around.messages.iter().any(|m| m.message_id == "m2"));
+    }
+
+    #[test]
+    fn recalled_system_event_msg_alias_projects_and_expands_for_around() {
+        let mut refs = UiReferenceState::default();
+        let evt = labeled(
+            "evt-unregistered-subagent",
+            ChatRole::SystemEvent,
+            "child finished work",
+        );
+        let conv = vec![evt, labeled("u1", ChatRole::User, "later")];
+        let call = ToolCall {
+            id: "h-evt".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: r#"{"limit":5}"#.into(),
+        };
+        let res = load_history_page(&call, &conv, None, 0).unwrap();
+        let mut tool_msg = ChatMessage::tool_result("hist-page-1", &call.id, res.content);
+        tool_msg.tool_ok = Some(true);
+        tool_msg.data_envelope =
+            crate::model_message_labels::conversation_history_result_envelope_from_envelopes(
+                None,
+                &res.source_envelopes,
+                &call.id,
+                &tool_msg.text,
+            )
+            .unwrap();
+
+        refs.observe(&[tool_msg.clone()]).unwrap();
+        let alias = refs
+            .message_alias("evt-unregistered-subagent")
+            .expect("history page observe must register SystemEvent alias")
+            .to_owned();
+        let mut projected = tool_msg;
+        crate::ui_model_ids::project_model_message(
+            &mut projected,
+            Some(&refs),
+            &[],
+            ModelUseCase::Agent,
+        );
+        assert!(projected.text.contains(&alias));
+
+        let next_call = ToolCall {
+            id: "h-around-evt".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: serde_json::json!({ "around_message_id": alias }).to_string(),
+        };
+        let (expanded, _) = refs.expand_call(&next_call).unwrap();
+        assert!(
+            expanded
+                .arguments_json
+                .contains("evt-unregistered-subagent")
+        );
     }
 }

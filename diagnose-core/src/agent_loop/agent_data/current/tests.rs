@@ -499,7 +499,8 @@ async fn context_assembly_keeps_current_facts_after_personalization_and_before_t
         0,
         policy.history_context_bytes(),
     )
-    .unwrap();
+    .unwrap()
+    .request;
     prepare(
         &deps(&store, &model, &tools, &clock),
         &mut session,
@@ -616,7 +617,8 @@ fn anchors_select_mandatory_then_newest_within_half_budget_for_main_and_subagent
         0,
         2000,
     )
-    .unwrap();
+    .unwrap()
+    .request;
     assert!(
         !assembled
             .messages

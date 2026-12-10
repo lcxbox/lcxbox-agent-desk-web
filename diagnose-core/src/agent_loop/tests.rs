@@ -9306,7 +9306,8 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         10_000,
         policy.history_context_bytes(),
     )
-    .unwrap();
+    .unwrap()
+    .request;
     let total_cost: usize = rehearsed
         .messages
         .iter()
@@ -9403,7 +9404,8 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         10_000,
         policy.history_context_bytes(),
     )
-    .unwrap();
+    .unwrap()
+    .request;
     // Authorize the late UntrustedOutput against full authorization_history.
     let late_msg = after_req
         .messages
@@ -9433,11 +9435,16 @@ fn exercise_g1_compaction_and_recall_pipeline() {
             .to_string(),
     };
     let (expanded, _) = reloaded.ui_references.expand_call(&recall_call).unwrap();
+    let recall_ctx = crate::conversation_history::HistoryLoadContext {
+        call_id: &expanded.id,
+        ..Default::default()
+    };
     let recalled = load_history_page_bounded(
         &expanded,
         &reloaded.conversation,
         Some(&egress),
         Some(&active_cp.covered_through_message_id),
+        &recall_ctx,
         10_000,
     )
     .unwrap();
@@ -9468,11 +9475,16 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
         arguments_json: r#"{"around_message_id":"evt-bg-6"}"#.into(),
     };
+    let post_ctx = crate::conversation_history::HistoryLoadContext {
+        call_id: &post_call.id,
+        ..Default::default()
+    };
     let err = load_history_page_bounded(
         &post_call,
         &reloaded.conversation,
         Some(&egress),
         Some(&active_cp.covered_through_message_id),
+        &post_ctx,
         10_000,
     )
     .unwrap_err();
@@ -9490,6 +9502,387 @@ fn compaction_rehearsal_save_reload_and_recall_fit_small_stacks() {
         std::thread::Builder::new()
             .stack_size(bytes)
             .spawn(exercise_g1_compaction_and_recall_pipeline)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+}
+
+fn exercise_p2b_pending_events_compaction_recall_and_clear() {
+    use crate::conversation_history::{HistoryPage, LOAD_CONVERSATION_HISTORY_TOOL_NAME};
+    use crate::model_context::{
+        CompressorProvenanceV1, ContextBuildPlan, PinnedContextPolicy, apply_validated_checkpoint,
+        parse_validated_context_summary, plan_model_context,
+    };
+    use crate::model_egress::ModelEgressPolicy;
+    use crate::model_profile::WireProtocol;
+    use crate::replay::SourceContextKey;
+    use crate::session::{PendingAutoTrigger, PendingModelEventKind, TriggerBinding};
+    use desk_agent_protocol::data_lineage::DestinationIdentity;
+    use std::collections::BTreeSet;
+
+    let dest = DestinationIdentity::Model {
+        connection_id: "gw-p2b".into(),
+        connection_revision: 1,
+        model_id: "gpt-p2b".into(),
+        profile_revision: 1,
+    };
+    let source = SourceContextKey::derive(
+        WireProtocol::OpenAiChatCompletions,
+        "gw-p2b",
+        "gpt-p2b",
+        "openai",
+    );
+    let policy = PinnedContextPolicy::checkpoint_summary(source.clone(), 1, 256_000, 1)
+        .unwrap()
+        .with_request_overhead_bytes(2_000)
+        .unwrap();
+    let egress = ModelEgressPolicy {
+        destination: dest.clone(),
+        selected_source_tools: BTreeSet::new(),
+        export_authorization_id: "p2b-send".into(),
+        now_unix_ms: 10_000,
+        byte_cap: crate::sink_authorizer::MAX_SINK_BYTES,
+        permission_resume: false,
+    };
+
+    let mut session = PersistedAgentSession::new(
+        "conv-p2b",
+        "actor-1",
+        "dev-1",
+        1,
+        scope(),
+        "2026-12-09T00:00:00Z",
+    );
+    session.surface = crate::session::AgentSessionSurface::AiAgent;
+    let make_owner = |id: &str, text: String| {
+        crate::model_message_labels::model_bound_user_message(id.into(), text, dest.clone())
+            .unwrap()
+    };
+
+    // Populate > 260 messages so `recycle_records` pressure runs, while a subagent notification,
+    // a goal ready event, and an auto-trigger sit before the checkpoint boundary.
+    session
+        .conversation
+        .push(make_owner("u-0", "initial request".into()));
+    let mut sub_evt = make_owner("evt-sub-p2b", "subagent reported log lines".into());
+    sub_evt.role = ChatRole::SystemEvent;
+    session.append_subagent_notification(sub_evt);
+
+    let mut auto_evt = make_owner("evt-auto-p2b", "background exec exited 0".into());
+    auto_evt.role = ChatRole::UntrustedOutput;
+    session.conversation.push(auto_evt);
+    session.record_pending_model_event("evt-auto-p2b", PendingModelEventKind::GoalReadyEvent);
+    session.add_pending_auto_trigger(PendingAutoTrigger {
+        work_id: 1,
+        event_id: "evt-auto-p2b".into(),
+        kind: crate::session::WorkKind::AgentExec,
+        execution_id: "exec-p2b".into(),
+        tool_call_id: "call-p2b".into(),
+        chain_id: session.chain_id.clone(),
+        since: "2026-12-09T00:00:01Z".into(),
+        binding: TriggerBinding::for_session(&session, crate::session::WorkKind::AgentExec),
+    });
+    let wait = crate::subagent::wait::SubAgentWait {
+        wait_id: "wait-p2b".into(),
+        tool_call_id: "call-wait-p2b".into(),
+        result_message_id: "wait-res-p2b".into(),
+        target: crate::subagent::wait::WaitTarget::Updates {
+            task_ids: vec!["child-1".into()],
+        },
+    };
+    let issuing_env = make_owner("a-wait-p2b-lbl", "wait".into())
+        .data_envelope
+        .unwrap();
+    session.conversation.push(ChatMessage::agent_tool_calls(
+        "a-wait-p2b",
+        "",
+        vec![crate::chat::ToolCallRef {
+            id: "call-wait-p2b".into(),
+            name: crate::subagent::tools::WAIT_UPDATES.into(),
+            arguments_json: "{}".into(),
+        }],
+    ));
+    let wait_msg = crate::subagent::wait::pending_receipt(
+        &wait,
+        crate::subagent::tools::WAIT_UPDATES,
+        &issuing_env,
+    )
+    .unwrap();
+    session.conversation.push(wait_msg);
+    session.conversation.push(ChatMessage::text(
+        "a-wait-done-p2b",
+        ChatRole::Assistant,
+        "waiting",
+    ));
+    for i in 1..=265 {
+        session
+            .conversation
+            .push(make_owner(&format!("u-{i}"), "fill ".repeat(120)));
+        session.conversation.push(ChatMessage::text(
+            format!("a-{i}"),
+            ChatRole::Assistant,
+            "ok",
+        ));
+    }
+    session.subagent_wait = Some(wait);
+
+    let plan = match plan_model_context(
+        &session.conversation,
+        &session.model_context_state,
+        &policy,
+        session.version,
+    )
+    .unwrap()
+    {
+        ContextBuildPlan::NeedsCompression(plan) => plan,
+        ContextBuildPlan::Ready(_) | ContextBuildPlan::NeedsFloorReconciliation(_) => {
+            panic!("expected compaction over 265 messages")
+        }
+    };
+    let cited = plan
+        .input
+        .summarize_only_range
+        .allowed_source_message_ids
+        .last()
+        .unwrap()
+        .clone();
+    let summary_json = serde_json::json!({
+        "goals": [{"text": "Earlier user requests and events were compacted.", "source_message_ids": [cited]}],
+        "historical_constraints": [],
+        "reported_observations": [],
+        "completed_actions": [],
+        "unresolved_questions": [],
+        "next_steps": [],
+        "important_identifiers": [],
+        "omitted_evidence": []
+    })
+    .to_string();
+    let validated = parse_validated_context_summary(
+        &summary_json,
+        &plan,
+        CompressorProvenanceV1::for_call(
+            &policy,
+            1,
+            "b".repeat(64),
+            "2026-12-09T00:05:00Z",
+            "turn-p2b",
+        ),
+    )
+    .unwrap();
+    let (next_state, _, _) = apply_validated_checkpoint(
+        &plan,
+        validated,
+        &session.conversation,
+        &session.model_context_state,
+        session.version,
+    )
+    .unwrap();
+    session.model_context_state = next_state;
+    // Now that wait-res-p2b is covered by the checkpoint, resolving the wait records SubagentWaitResolved.
+    crate::subagent::wait::resolve(&mut session, crate::subagent::wait::WaitStatus::Ready).unwrap();
+    assert!(
+        session
+            .pending_model_events
+            .iter()
+            .any(|e| e.message_id == "wait-p2b-resolved"
+                && e.kind == PendingModelEventKind::SubagentWaitResolved)
+    );
+    session.observe_references().unwrap();
+    let active_cp = session
+        .model_context_state
+        .checkpoint_for_key(&policy.key())
+        .cloned()
+        .unwrap();
+    crate::work_state::observe_pending_event_aliases(
+        &mut session.ui_references,
+        &session.pending_model_events,
+        &session.pending_auto_triggers,
+    )
+    .unwrap();
+
+    // Persistence round-trip triggers `retain_sources` / `recycle_records`; protected_references must preserve event msgN aliases.
+    let encoded = session.encode_json_for_storage().unwrap();
+    let mut reloaded = PersistedAgentSession::decode_json(&encoded).unwrap();
+    let sub_alias = reloaded
+        .ui_references
+        .message_alias("evt-sub-p2b")
+        .expect("evt-sub-p2b msgN must survive recycle_records")
+        .to_owned();
+    let auto_alias = reloaded
+        .ui_references
+        .message_alias("evt-auto-p2b")
+        .expect("evt-auto-p2b msgN must survive recycle_records")
+        .to_owned();
+
+    let ContextBuildPlan::Ready(ready) = plan_model_context(
+        &reloaded.conversation,
+        &reloaded.model_context_state,
+        &policy,
+        reloaded.version,
+    )
+    .unwrap() else {
+        panic!("expected Ready after checkpoint");
+    };
+    let template = ModelRequest::text_only(Vec::new(), crate::prompt::ResponseFormatSpec::None);
+    let assembled = assemble_context_request(
+        &template,
+        &ready.view,
+        &reloaded,
+        Some(&active_cp),
+        &reloaded.ui_references,
+        &BTreeSet::new(),
+        10_000,
+        policy.history_context_bytes(),
+    )
+    .unwrap();
+    assert!(
+        assembled
+            .shown_pending_event_ids
+            .iter()
+            .any(|id| id == "evt-sub-p2b")
+    );
+    assert!(
+        assembled
+            .shown_pending_event_ids
+            .iter()
+            .any(|id| id == "evt-auto-p2b")
+    );
+    let ws_msg = assembled
+        .request
+        .messages
+        .iter()
+        .find(|m| m.message_id.starts_with("runtime-work-state-"))
+        .expect("work_state message");
+    assert!(ws_msg.text.contains(&sub_alias));
+    assert!(ws_msg.text.contains(&auto_alias));
+
+    // Simulate model invoking tools while only work_state listed evt-auto-p2b:
+    // pending_model_events clears shown events, while pending_auto_triggers keeps evt-auto-p2b until body/recalled or turn end.
+    let mut invoke_req_ids: HashSet<String> = assembled
+        .request
+        .messages
+        .iter()
+        .map(|m| m.message_id.clone())
+        .collect();
+    let mut invoke_session = reloaded.clone();
+    super::phases::reconcile_seen_events_on_save(
+        &mut invoke_session,
+        &invoke_req_ids,
+        &HashSet::new(),
+        &assembled.shown_pending_event_ids,
+        false,
+    );
+    assert!(
+        !invoke_session
+            .pending_model_events
+            .iter()
+            .any(|e| e.message_id == "evt-sub-p2b")
+    );
+    assert_eq!(invoke_session.pending_auto_triggers.len(), 1);
+
+    // Simulate history recall page returning evt-sub-p2b and evt-auto-p2b with an unrelated next_before_message_id u-0:
+    // collect_recalled_history_ids must include u-only-recalled, NOT next_before_message_id!
+    let fake_page = HistoryPage {
+        messages: vec![crate::conversation_history::HistoryMessageProjection {
+            message_id: "evt-sub-p2b".into(),
+            role: "system_event".into(),
+            text: "subagent reported log lines".into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_ok: None,
+            kind: None,
+            source: None,
+        }],
+        unavailable_count: 0,
+        availability_notice: String::new(),
+        has_more: true,
+        next_before_message_id: Some("u-0".into()),
+    };
+    let mut recall_tool_msg = ChatMessage::tool_result(
+        "hist-recall-1",
+        "call-recall-1",
+        serde_json::to_string(&fake_page).unwrap(),
+    );
+    recall_tool_msg.tool_ok = Some(true);
+    recall_tool_msg.data_envelope =
+        crate::model_message_labels::conversation_history_result_envelope_from_envelopes(
+            Some(&issuing_env),
+            &[],
+            "call-recall-1",
+            &recall_tool_msg.text,
+        )
+        .unwrap();
+    let mut failed_recall = ChatMessage::tool_result(
+        "hist-err-1",
+        "call-recall-err",
+        serde_json::to_string(&fake_page).unwrap(),
+    );
+    failed_recall.tool_ok = Some(false);
+    failed_recall.data_envelope = recall_tool_msg.data_envelope.clone();
+    let msgs_for_collect = vec![recall_tool_msg.clone(), failed_recall];
+    invoke_req_ids.insert("hist-recall-1".into());
+    invoke_req_ids.insert("hist-err-1".into());
+    let collected = super::phases::collect_recalled_history_ids(&msgs_for_collect, &invoke_req_ids);
+    assert!(collected.contains("evt-sub-p2b"));
+    assert!(
+        !collected.contains("u-0"),
+        "next_before_message_id must not be cleared"
+    );
+
+    // Also test real around_message_id lookup by expanded sub_alias through ModelEgressPolicy:
+    let (expanded, _) = reloaded
+        .ui_references
+        .expand_call(&ToolCall {
+            id: "h-sub".into(),
+            name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+            arguments_json: serde_json::json!({ "around_message_id": sub_alias, "limit": 3 })
+                .to_string(),
+        })
+        .unwrap();
+    let recall_res = crate::conversation_history::load_history_page_bounded(
+        &expanded,
+        &reloaded.conversation,
+        Some(&egress),
+        Some(&active_cp.covered_through_message_id),
+        &crate::conversation_history::HistoryLoadContext {
+            call_id: &expanded.id,
+            ..Default::default()
+        },
+        10_000,
+    )
+    .unwrap();
+    let real_page: HistoryPage = serde_json::from_str(&recall_res.content).unwrap();
+    assert!(
+        real_page
+            .messages
+            .iter()
+            .any(|m| m.message_id == "evt-sub-p2b")
+    );
+
+    // Turn-ending Answer / Refusal clears both pending_model_events and pending_auto_triggers using seen events.
+    super::phases::reconcile_seen_events_on_save(
+        &mut reloaded,
+        &invoke_req_ids,
+        &collected,
+        &assembled.shown_pending_event_ids,
+        true,
+    );
+    assert!(reloaded.pending_auto_triggers.is_empty());
+
+    // Stop clears remaining pending_model_events too.
+    reloaded.record_pending_model_event("evt-stop-p2b", PendingModelEventKind::GoalReadyEvent);
+    crate::session::stop::stop_main_session(&mut reloaded, "2026-12-09T00:06:00Z").unwrap();
+    assert!(reloaded.pending_model_events.is_empty());
+}
+
+#[test]
+fn pending_events_compaction_recall_and_clear_fit_small_stacks() {
+    for bytes in [1024 * 1024, 2 * 1024 * 1024] {
+        std::thread::Builder::new()
+            .stack_size(bytes)
+            .spawn(exercise_p2b_pending_events_compaction_recall_and_clear)
             .unwrap()
             .join()
             .unwrap();

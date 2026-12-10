@@ -241,7 +241,7 @@ async fn persist_children_claim<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         .map_err(|_| ScheduleStoreError::Conflict)?;
     session.adopt_trigger(TriggerOrigin::ScheduledTask, &turn_id);
     let first = entries.first().ok_or(ScheduleStoreError::Conflict)?;
-    session.conversation.push(
+    session.append_subagent_notification(
         mailbox::main_notification(&mailbox::claim_message_id(input.run_id, first.id), entries)
             .map_err(|_| ScheduleStoreError::Invalid)?
             .with_turn_id(&turn_id),

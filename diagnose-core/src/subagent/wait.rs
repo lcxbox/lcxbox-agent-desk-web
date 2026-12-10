@@ -115,6 +115,10 @@ pub fn resolve(
     let resolved =
         super::projection::envelope(&resolved_id, &text, tool, std::slice::from_ref(&label))?;
     if covered {
+        session.record_pending_model_event(
+            resolved_id.clone(),
+            crate::session::PendingModelEventKind::SubagentWaitResolved,
+        );
         let mut event = ChatMessage::system_event(&resolved_id, text);
         event.set_label(Some(resolved));
         session.conversation.push(event);

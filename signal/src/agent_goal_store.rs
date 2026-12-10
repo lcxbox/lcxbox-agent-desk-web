@@ -1511,6 +1511,12 @@ async fn scheduler_transition(
             if !native_event_ids.is_empty()
                 && let Some(wait) = &mut goal.work_wait
             {
+                for event_id in &native_event_ids {
+                    session.record_pending_model_event(
+                        event_id.clone(),
+                        desk_diagnose_core::session::PendingModelEventKind::GoalReadyEvent,
+                    );
+                }
                 wait.ready = true;
                 wait.ready_event_ids = native_event_ids;
             }

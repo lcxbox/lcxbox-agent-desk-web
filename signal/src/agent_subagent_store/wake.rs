@@ -112,7 +112,7 @@ async fn deliver_on<C: ConnectionTrait>(
         desk_diagnose_core::subagent::wait::resolve(session, status).map_err(|_| invalid())?;
     }
     if let Some(first) = entries.first() {
-        session.conversation.push(
+        session.append_subagent_notification(
             mailbox::main_notification(
                 &mailbox::claim_message_id(&session.conversation_id, first.id),
                 &entries,

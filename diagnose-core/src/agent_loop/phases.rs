@@ -1651,6 +1651,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             .cloned()
                     })
                     .flatten();
+                let mut alias_changed = crate::work_state::observe_pending_event_aliases(
+                    &mut session.ui_references,
+                    &session.pending_model_events,
+                    &session.pending_auto_triggers,
+                )?;
                 if active_cp.is_some() {
                     let anchor_sel = select_context_request_anchors(
                         &request,
@@ -1658,18 +1663,20 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         session,
                         history_policy.history_context_bytes(),
                     )?;
-                    let alias_changed = crate::work_state::observe_handoff_aliases(
+                    alias_changed |= crate::work_state::observe_handoff_aliases(
                         &mut session.ui_references,
                         active_cp.as_ref(),
                         &anchor_sel.omitted_ids,
                     )?;
-                    if alias_changed {
-                        deps.session_seam.save(session).await?;
-                    }
+                }
+                if alias_changed {
+                    deps.session_seam.save(session).await?;
                 }
                 request.ui_references = Some(session.ui_references.clone());
                 let mut removed_latest_input_bytes = 0usize;
                 let mut added_work_state_bytes = 0usize;
+                let mut work_state_message_id: Option<String> = None;
+                let mut shown_pending_event_ids: Vec<String> = Vec::new();
                 if deps.model.command_completion_event_id().is_none() {
                     let pre_latest_inputs: Vec<ChatMessage> = request
                         .messages
@@ -1682,7 +1689,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     } else {
                         0
                     };
-                    request = assemble_context_request(
+                    let assembled = assemble_context_request(
                         &request,
                         &context_view,
                         session,
@@ -1692,6 +1699,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         now_ms,
                         history_policy.history_context_bytes(),
                     )?;
+                    request = assembled.request;
+                    work_state_message_id = assembled.work_state_message_id;
+                    shown_pending_event_ids = assembled.shown_pending_event_ids;
                     for pre in &pre_latest_inputs {
                         if !request
                             .messages
@@ -1775,6 +1785,16 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     },
                     |prepared| prepared.source_message_ids.iter().cloned().collect(),
                 );
+                let recalled_history_ids =
+                    collect_recalled_history_ids(&request.messages, &request_message_ids);
+                let authorized_shown_pending_ids = if work_state_message_id
+                    .as_deref()
+                    .is_some_and(|id| request_message_ids.contains(id))
+                {
+                    shown_pending_event_ids
+                } else {
+                    Vec::new()
+                };
                 if deps.model.command_completion_event_id().is_none() {
                     session
                         .delivered_handles
@@ -2342,7 +2362,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         }
                         append_refusal_placeholder(session, &mut (state.mint), safety_decision);
 
-                        session.clear_reacted_auto_triggers(&request_message_ids);
+                        reconcile_seen_events_on_save(
+                            session,
+                            &request_message_ids,
+                            &recalled_history_ids,
+                            &authorized_shown_pending_ids,
+                            true,
+                        );
 
                         deps.session_seam.save(session).await?;
                         sink.on_turn_retracted(
@@ -2429,9 +2455,16 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                     message.model_controls = Some(Box::new(model_controls.clone()));
                                 }
                                 session.conversation.push(message);
-                                // The model reacted to this request; drop any pending auto-trigger
-                                // whose completion it saw here so it does not also fire a turn.
-                                session.clear_reacted_auto_triggers(&request_message_ids);
+                                // The model reacted to this request; drop seen events and pending
+                                // auto-triggers (including compacted items listed in work_state
+                                // since the turn is now finishing).
+                                reconcile_seen_events_on_save(
+                                    session,
+                                    &request_message_ids,
+                                    &recalled_history_ids,
+                                    &authorized_shown_pending_ids,
+                                    true,
+                                );
                                 if adjustment {
                                     let timeout = if session.trigger_origin
                                         == TriggerOrigin::GoalContinuation
@@ -2520,11 +2553,17 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 let response_message_id = message.message_id.clone();
                                 session.conversation.push(message);
 
-                                // The model reacted to this request (with tool calls); drop any
-                                // pending auto-trigger whose completion it saw here. Persisted with
-                                // the tool results at the save below.
-
-                                session.clear_reacted_auto_triggers(&request_message_ids);
+                                // The model reacted to this request (with tool calls); drop seen
+                                // events, while keeping auto-triggers whose bodies were only cited
+                                // via work_state until the recalled body is delivered or the turn
+                                // finishes.
+                                reconcile_seen_events_on_save(
+                                    session,
+                                    &request_message_ids,
+                                    &recalled_history_ids,
+                                    &authorized_shown_pending_ids,
+                                    false,
+                                );
 
                                 // Persist every agent tool-call and its replay disposition
                                 // before any tool lifecycle event or external action.
@@ -2741,4 +2780,83 @@ fn runtime_notice(
             request_only: true,
         },
     )
+}
+
+pub(super) fn collect_recalled_history_ids(
+    messages: &[ChatMessage],
+    request_message_ids: &HashSet<String>,
+) -> HashSet<String> {
+    let mut recalled = HashSet::new();
+    for message in messages {
+        if !request_message_ids.contains(&message.message_id)
+            || message.role != ChatRole::Tool
+            || message.tool_ok != Some(true)
+        {
+            continue;
+        }
+        let is_history_page = match message.data_envelope.as_ref() {
+            Some(env) => {
+                env.provenance.source_provider_id == crate::dynamic_run::RUN_CONTROL_PROVIDER_ID
+                    && env.provenance.source_tool_name
+                        == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
+            }
+            None => message.tool_call_id.as_deref().is_some_and(|call_id| {
+                messages.iter().any(|caller| {
+                    request_message_ids.contains(&caller.message_id)
+                        && caller.role == ChatRole::Assistant
+                        && caller.tool_calls.iter().any(|call| {
+                            call.id == call_id
+                                && call.name
+                                    == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
+                        })
+                })
+            }),
+        };
+        if !is_history_page {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&message.text) else {
+            continue;
+        };
+        let Some(entries) = value.get("messages").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for entry in entries {
+            if let Some(id) = entry.get("message_id").and_then(serde_json::Value::as_str) {
+                recalled.insert(id.to_owned());
+            }
+        }
+    }
+    recalled
+}
+
+pub(super) fn reconcile_seen_events_on_save(
+    session: &mut crate::session::PersistedAgentSession,
+    request_message_ids: &HashSet<String>,
+    recalled_history_ids: &HashSet<String>,
+    authorized_shown_pending_ids: &[String],
+    turn_ending: bool,
+) {
+    if session.pending_model_events.is_empty() && session.pending_auto_triggers.is_empty() {
+        return;
+    }
+    let mut delivered_body = if recalled_history_ids.is_empty() {
+        None
+    } else {
+        let mut union = request_message_ids.clone();
+        union.extend(recalled_history_ids.iter().cloned());
+        Some(union)
+    };
+    let body_ref = delivered_body.as_ref().unwrap_or(request_message_ids);
+    let mut seen_all = if authorized_shown_pending_ids.is_empty() {
+        None
+    } else {
+        let mut union = body_ref.clone();
+        union.extend(authorized_shown_pending_ids.iter().cloned());
+        Some(union)
+    };
+    let seen_ref = seen_all.as_ref().unwrap_or(body_ref);
+    session.clear_pending_model_events(seen_ref);
+    session.clear_reacted_auto_triggers(if turn_ending { seen_ref } else { body_ref });
+    let _ = (&mut delivered_body, &mut seen_all);
 }

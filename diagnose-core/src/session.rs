@@ -45,6 +45,7 @@ pub const CONVERSATION_SCHEMA_VERSION: u16 = 53;
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_PENDING_AUTO_TRIGGERS: usize = 64;
+pub const MAX_PENDING_MODEL_EVENTS: usize = 64;
 
 /// Durable mutation families sharing the same approval, dispatch-generation and
 /// completion semantics. This discriminator is persisted with every action
@@ -622,6 +623,35 @@ pub struct OwnerUploadRef {
     pub line_count: u64,
 }
 
+/// Kind of server-delivered event recorded in [`PersistedAgentSession::pending_model_events`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingModelEventKind {
+    SubagentNotification,
+    GoalReadyEvent,
+    SubagentWaitResolved,
+}
+
+impl PendingModelEventKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SubagentNotification => "subagent_notification",
+            Self::GoalReadyEvent => "goal_ready_event",
+            Self::SubagentWaitResolved => "subagent_wait_resolved",
+        }
+    }
+}
+
+/// Bounded record of an event the model must still be alerted to (even after
+/// whole-replacement compaction) until it is delivered directly, surfaced line
+/// by line in `work_state`, or recalled via `load_conversation_history`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingModelEvent {
+    pub message_id: String,
+    pub kind: PendingModelEventKind,
+}
+
 /// One agent conversation + session, in the shape the manager persists (and the
 /// Direct runtime keeps in memory).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -828,6 +858,10 @@ pub struct PersistedAgentSession {
     /// automation off never accumulates any. See [`PendingAutoTrigger`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_auto_triggers: Vec<PendingAutoTrigger>,
+    /// Delivered subagent notifications, goal wake events, and wait resolutions
+    /// that have not yet been delivered to or acknowledged by the model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_model_events: Vec<PendingModelEvent>,
 
     // ---- Dynamic run input ledger projection (Stage 2) ----
     /// Latest durably accepted input sequence for this run, including the initial
@@ -1075,7 +1109,17 @@ impl PersistedAgentSession {
         let boundaries = self
             .ui_references
             .register_message_ids(self.model_context_state.checkpoint_boundary_message_ids())?;
-        Ok(files || history || checkpoints || boundaries)
+        let pending_events = self.ui_references.register_message_ids(
+            self.pending_model_events
+                .iter()
+                .map(|event| event.message_id.as_str())
+                .chain(
+                    self.pending_auto_triggers
+                        .iter()
+                        .map(|trigger| trigger.event_id.as_str()),
+                ),
+        )?;
+        Ok(files || history || checkpoints || boundaries || pending_events)
     }
 
     pub fn admit_owner_uploads(
@@ -1131,6 +1175,20 @@ impl PersistedAgentSession {
                     self.owner_uploads
                         .iter()
                         .map(|upload| upload.attachment_id.as_str()),
+                ),
+            );
+        }
+        if !self.pending_model_events.is_empty() || !self.pending_auto_triggers.is_empty() {
+            protected.extend(
+                self.ui_references.message_aliases(
+                    self.pending_model_events
+                        .iter()
+                        .map(|event| event.message_id.as_str())
+                        .chain(
+                            self.pending_auto_triggers
+                                .iter()
+                                .map(|trigger| trigger.event_id.as_str()),
+                        ),
                 ),
             );
         }
@@ -1570,6 +1628,11 @@ impl PersistedAgentSession {
                 "too many pending auto triggers".into(),
             ));
         }
+        if session.pending_model_events.len() > MAX_PENDING_MODEL_EVENTS {
+            return Err(SessionDecodeError::InvalidDynamicRun(
+                "too many pending model events".into(),
+            ));
+        }
         if !session.command_exemptions.is_empty() {
             let open = unclosed_tool_call_ids(&session.conversation);
             let mut keys = std::collections::BTreeSet::new();
@@ -1747,6 +1810,7 @@ impl PersistedAgentSession {
             execution_state: ExecutionState::None,
             manual_outcome_disposition: None,
             pending_auto_triggers: Vec::new(),
+            pending_model_events: Vec::new(),
             latest_input_seq: 0,
             input_revision: 0,
             handled_input_seq: 0,
@@ -2979,6 +3043,47 @@ impl PersistedAgentSession {
         self.pending_auto_triggers
             .retain(|p| !request_message_ids.contains(&p.event_id));
         before - self.pending_auto_triggers.len()
+    }
+
+    /// Record a server event the model still needs to see, deduped by
+    /// `message_id` and bounded by [`MAX_PENDING_MODEL_EVENTS`].
+    pub fn record_pending_model_event(
+        &mut self,
+        message_id: impl Into<String>,
+        kind: PendingModelEventKind,
+    ) -> bool {
+        let message_id = message_id.into();
+        if self
+            .pending_model_events
+            .iter()
+            .any(|event| event.message_id == message_id)
+        {
+            return false;
+        }
+        if self.pending_model_events.len() >= MAX_PENDING_MODEL_EVENTS {
+            return false;
+        }
+        self.pending_model_events
+            .push(PendingModelEvent { message_id, kind });
+        true
+    }
+
+    /// Append a subagent main-conversation notification and record its message
+    /// id as pending until the model sees or recalls it.
+    pub fn append_subagent_notification(&mut self, message: ChatMessage) {
+        self.record_pending_model_event(
+            message.message_id.clone(),
+            PendingModelEventKind::SubagentNotification,
+        );
+        self.conversation.push(message);
+    }
+
+    /// Drop pending model events whose native ids are among `seen_ids`.
+    pub fn clear_pending_model_events(&mut self, seen_ids: &HashSet<String>) -> usize {
+        let before = self.pending_model_events.len();
+        self.pending_model_events
+            .retain(|event| !seen_ids.contains(&event.message_id));
+        before - self.pending_model_events.len()
     }
 
     /// Remove one pending auto-trigger by `event_id` (the executor settled or
