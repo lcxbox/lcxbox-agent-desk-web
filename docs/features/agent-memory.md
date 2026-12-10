@@ -30,7 +30,7 @@ On Web, open **Long-term memories** from the AI Agent overview. On Android, use 
 - **Clear all:** confirm separately to remove all your personal and device memories, including entries outside the current filter.
 - **Correct a fact:** explain the correction in chat so the agent can update it from the available evidence.
 
-Deletion stops using the fact as current memory and prevents learning it again from its known old evidence. Original chats and personalization remain available; delete the relevant conversation to remove its text. If several facts share an indivisible source excerpt, deleting one may also affect access to that excerpt for the others.
+Deletion stops using the fact as current memory and withdraws that memory's retained evidence, leaving sibling memories from the same conversation, original chats and personalization intact. Delete the relevant conversation to remove its original text.
 
 Use the server-confirmed result and the management page to check deletion. An uncertain network result can be retried. The agent continues after receiving the tool result; a failed follow-up answer leaves a committed deletion in effect.
 

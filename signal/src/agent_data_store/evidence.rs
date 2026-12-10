@@ -71,7 +71,6 @@ pub(crate) struct DecodedEvidence {
     pub policy: SourceUsePolicy,
     pub primary: origin::Model,
     pub primary_policy: SourceUsePolicy,
-    pub forget: Vec<KnownMemorySource>,
     pub known: Vec<KnownMemorySource>,
     pub dependencies: Vec<HistoryDependency>,
 }
@@ -245,16 +244,6 @@ async fn validate_on<C: ConnectionTrait + crate::config::ConfigConnection>(
     {
         return Ok(None);
     }
-    // Known origins include original evidence carried through updates. Their
-    // manual removal cannot be bypassed by retaining only a newer primary body.
-    for source in &forget {
-        if mode != EvidenceReadMode::OwnerHistoryIdentity
-            && super::suppression::suppressed_known_on(db, actor, source).await?
-            && control.is_none_or(|control| !control.owns_suppression(source))
-        {
-            return Ok(None);
-        }
-    }
     let mut checked_origins = std::collections::BTreeSet::new();
     for source in &known {
         if !checked_origins.insert(source.origin_id) {
@@ -378,7 +367,6 @@ async fn validate_on<C: ConnectionTrait + crate::config::ConfigConnection>(
         primary,
         primary_policy,
         known,
-        forget,
         dependencies,
     }))
 }
