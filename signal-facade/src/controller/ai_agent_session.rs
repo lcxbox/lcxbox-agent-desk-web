@@ -666,8 +666,7 @@ pub fn project_snapshot_message_page_with_devices(
 }
 
 fn visible_snapshot_message(message: &ChatMessage) -> bool {
-    !desk_diagnose_core::permission_resume::is_permission_resume_message(message)
-        && !desk_diagnose_core::permission_resume::is_decision_resume_message(message)
+    !desk_diagnose_core::permission_resume::is_internal_resume_message(message)
 }
 
 fn snapshot_message_groups(visible: &[ChatMessage]) -> Vec<(usize, usize)> {

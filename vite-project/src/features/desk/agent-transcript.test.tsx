@@ -129,4 +129,39 @@ describe('agent transcript', () => {
         await screen.findByText(/pages\.aiAgent\.attachments\.evicted/);
         expect(listAgentAttachments).toHaveBeenCalledWith({ session: 'session-1', before: undefined }, expect.anything());
     });
+
+    it('renders unmatched earlier notices before messages and matched notices inline after their anchor message', () => {
+        const msgs = [
+            { id: 'm1', role: 'assistant', text: 'first visible reply' },
+            { id: 'm2', role: 'assistant', text: 'second visible reply' },
+        ] as unknown as AiAgentMessage[];
+        const notices = [
+            {
+                id: 'n-earlier',
+                turnId: 't-old',
+                kind: 'compacted' as const,
+                afterMessageId: 'unloaded-older-msg',
+                createdAt: '2026-12-11T06:40:00Z',
+            },
+            {
+                id: 'n-inline',
+                turnId: 't-mid',
+                kind: 'compacted' as const,
+                afterMessageId: 'm1',
+                createdAt: '2026-12-11T06:44:00Z',
+            },
+        ];
+        render(<AgentTranscript sessionId="session-1" messages={msgs} tools={tools} running={false} notices={notices} />);
+
+        const earlierButton = screen.getByRole('button', { name: 'pages.aiAgent.contextNotice.earlier' });
+        const contextNotices = screen.getAllByTestId('agent-context-notice');
+        expect(contextNotices).toHaveLength(2);
+        const inlineNotice = contextNotices[1];
+        const firstMsg = screen.getByText('first visible reply');
+        const secondMsg = screen.getByText('second visible reply');
+
+        expect(earlierButton.compareDocumentPosition(firstMsg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(firstMsg.compareDocumentPosition(inlineNotice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(inlineNotice.compareDocumentPosition(secondMsg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
 });

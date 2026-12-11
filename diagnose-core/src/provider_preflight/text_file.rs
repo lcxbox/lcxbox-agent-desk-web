@@ -534,6 +534,11 @@ pub fn read_result_id(call: &ToolCall) -> Result<Option<String>, AgentError> {
     {
         return Err(unavailable());
     }
+    if args.file_result_call_id.is_some()
+        && (args.directory_request_id.is_some() || args.relative_path.is_some())
+    {
+        return Err(unavailable());
+    }
     if args.entry_name.as_ref().is_some_and(|name| {
         args.file_result_call_id.is_none()
             || name.is_empty()
@@ -544,6 +549,20 @@ pub fn read_result_id(call: &ToolCall) -> Result<Option<String>, AgentError> {
             || matches!(name.as_str(), "." | "..")
     }) {
         return Err(unavailable());
+    }
+    if args
+        .directory_request_id
+        .as_ref()
+        .is_some_and(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+    {
+        return Err(unavailable());
+    }
+    if args.directory_request_id.is_some() && args.relative_path.is_none() {
+        return Err(unavailable());
+    }
+    if let Some(rel) = args.relative_path.as_deref() {
+        desk_agent_protocol::computer_use::validate_relative_path(rel)
+            .map_err(|_| unavailable())?;
     }
     Ok(args.file_result_call_id)
 }
@@ -559,12 +578,30 @@ pub fn uses_session_file_read(call: &ToolCall) -> Result<bool, AgentError> {
     if read_result_id(call)?.is_some() {
         return Ok(true);
     }
+    if call.name == crate::tool_names::READ_TEXT_FILE {
+        let args = read_window::ReadArgs::parse(call)?;
+        return Ok(args.relative_path.is_some());
+    }
+    if call.name == crate::tool_names::SEARCH_TEXT_FILES {
+        let value: serde_json::Value =
+            serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
+        return Ok(value
+            .get("directory_request_id")
+            .is_some_and(|v| !v.is_null())
+            || value
+                .get("query")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|q| !q.is_empty()));
+    }
     if call.name != crate::tool_names::INSPECT_FILES {
         return Ok(false);
     }
     let value: serde_json::Value =
         serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-    Ok(value.get("directory_request_id").is_some())
+    Ok(value
+        .get("directory_request_id")
+        .is_some_and(|v| !v.is_null())
+        || value.get("relative_path").is_some_and(|v| !v.is_null()))
 }
 
 /// Reject an unusable `restore_changes` input before presenting an
@@ -652,7 +689,9 @@ pub fn validate_read_permission_on_device(
 ) -> Result<(), AgentError> {
     if !matches!(
         tool_name,
-        crate::tool_names::INSPECT_FILES | crate::tool_names::READ_TEXT_FILE
+        crate::tool_names::INSPECT_FILES
+            | crate::tool_names::SEARCH_TEXT_FILES
+            | crate::tool_names::READ_TEXT_FILE
     ) && !selection::supports(tool_name)
     {
         return Ok(());
@@ -863,6 +902,8 @@ pub struct ResultFileRead {
     tool_name: String,
     file_name: Option<String>,
     paginated: bool,
+    relative_path: Option<String>,
+    recursive: bool,
     /// Window of a text read; `None` for every other read.
     text_window: Option<desk_agent_protocol::computer_use::TextReadSelection>,
     pub source_envelope_id: String,
@@ -1113,6 +1154,38 @@ impl ResultFileRead {
             if arguments.get("cursor").is_some() && !paginated {
                 return Err(unavailable());
             }
+            let relative_path = arguments
+                .get("relative_path")
+                .filter(|value| !value.is_null())
+                .map(|value| {
+                    let path = value.as_str().ok_or_else(unavailable)?;
+                    desk_agent_protocol::computer_use::validate_relative_path(path)
+                        .map_err(|_| unavailable())?;
+                    Ok::<_, AgentError>(path.to_owned())
+                })
+                .transpose()?;
+            let max_depth = arguments
+                .get("max_depth")
+                .filter(|value| !value.is_null())
+                .map(|value| {
+                    let depth = value
+                        .as_u64()
+                        .and_then(|v| u8::try_from(v).ok())
+                        .ok_or_else(unavailable)?;
+                    if !(1..=desk_agent_protocol::computer_use::MAX_INSPECT_FILES_DEPTH)
+                        .contains(&depth)
+                    {
+                        return Err(unavailable());
+                    }
+                    Ok::<_, AgentError>(depth)
+                })
+                .transpose()?
+                .unwrap_or(1);
+            if (max_depth > 1 && (paginated || file_name.is_some()))
+                || (file_name.is_some() && paginated)
+            {
+                return Err(unavailable());
+            }
             let owner = session
                 .authorization_requirement()
                 .and_then(|m| m.data_envelope.as_ref())
@@ -1132,10 +1205,80 @@ impl ResultFileRead {
                 tool_name: call.name.clone(),
                 file_name,
                 paginated,
+                relative_path,
+                recursive: max_depth > 1,
                 text_window: None,
                 source_envelope_id: owner.envelope_id.clone(),
                 valid_until_unix_ms: now.saturating_add(120_000),
             });
+        }
+        if call.name == crate::tool_names::SEARCH_TEXT_FILES {
+            let (_, operation) =
+                crate::read_tools::build_read_operation(call).map_err(|_| unavailable())?;
+            let OperationInput::ReadContext(ReadContextInput {
+                kind: ContextKind::FileContentSearch(params),
+            }) = operation
+            else {
+                return Err(unavailable());
+            };
+            let owner = session
+                .authorization_requirement()
+                .and_then(|m| m.data_envelope.as_ref())
+                .ok_or_else(unavailable)?;
+            if !matches!(
+                destination,
+                desk_agent_protocol::data_lineage::DestinationIdentity::Model { .. }
+            ) || !crate::model_egress::bound_to(&owner.allowed_destinations, destination)
+            {
+                return Err(unavailable());
+            }
+            let file = crate::file_scope::select_device_directory(session, device_id, call, now)
+                .map_err(|_| unavailable())?;
+            return Ok(Self {
+                file,
+                additional: vec![],
+                tool_name: call.name.clone(),
+                file_name: None,
+                paginated: false,
+                relative_path: params.relative_path,
+                recursive: false,
+                text_window: None,
+                source_envelope_id: owner.envelope_id.clone(),
+                valid_until_unix_ms: now.saturating_add(120_000),
+            });
+        }
+        if call.name == crate::tool_names::READ_TEXT_FILE {
+            let args = read_window::ReadArgs::parse(call)?;
+            if let Some(relative_path) = args.relative_path.clone() {
+                read_result_id(call)?;
+                let text_window = Some(read_window::selection(call)?);
+                let owner = session
+                    .authorization_requirement()
+                    .and_then(|m| m.data_envelope.as_ref())
+                    .ok_or_else(unavailable)?;
+                if !matches!(
+                    destination,
+                    desk_agent_protocol::data_lineage::DestinationIdentity::Model { .. }
+                ) || !crate::model_egress::bound_to(&owner.allowed_destinations, destination)
+                {
+                    return Err(unavailable());
+                }
+                let file =
+                    crate::file_scope::select_device_directory(session, device_id, call, now)
+                        .map_err(|_| unavailable())?;
+                return Ok(Self {
+                    file,
+                    additional: vec![],
+                    tool_name: call.name.clone(),
+                    file_name: None,
+                    paginated: false,
+                    relative_path: Some(relative_path),
+                    recursive: false,
+                    text_window,
+                    source_envelope_id: owner.envelope_id.clone(),
+                    valid_until_unix_ms: now.saturating_add(120_000),
+                });
+            }
         }
         let evidence = read_evidence_on_device(session, device_id, call, now)?;
         Self::from_evidence(session, call, evidence, destination, now)
@@ -1192,6 +1335,8 @@ impl ResultFileRead {
             tool_name: call.name.clone(),
             file_name: None,
             paginated: false,
+            relative_path: None,
+            recursive: false,
             text_window: (call.name == crate::tool_names::READ_TEXT_FILE)
                 .then(|| read_window::selection(call))
                 .transpose()?,
@@ -1247,7 +1392,9 @@ impl ResultFileRead {
             kind: ContextKind::FileMetadataInspect(params),
         }) = input
         {
-            if self.file.object_kind != ObjectKind::Directory {
+            if self.tool_name != crate::tool_names::INSPECT_FILES
+                || self.file.object_kind != ObjectKind::Directory
+            {
                 return Err(unavailable());
             }
             params.roots = vec![self.file.clone()];
@@ -1256,13 +1403,47 @@ impl ResultFileRead {
             params.max_entries = params.max_entries.min(256);
             return Ok(());
         }
+        if let OperationInput::ReadContext(ReadContextInput {
+            kind: ContextKind::FileContentSearch(params),
+        }) = input
+        {
+            if self.tool_name != crate::tool_names::SEARCH_TEXT_FILES
+                || self.file.object_kind != ObjectKind::Directory
+            {
+                return Err(unavailable());
+            }
+            params.directory = self.file.clone();
+            params.max_bytes = params
+                .max_bytes
+                .min(desk_agent_protocol::computer_use::MAX_TEXT_READ_OUTPUT_BYTES);
+            params.max_matches = params
+                .max_matches
+                .min(desk_agent_protocol::computer_use::MAX_FILE_SEARCH_MATCHES);
+            return Ok(());
+        }
         let OperationInput::ReadContext(ReadContextInput {
             kind: ContextKind::FileContentRead(params),
         }) = input
         else {
             return Err(unavailable());
         };
-        params.file = self.file.clone();
+        if let Some(relative_path) = &self.relative_path {
+            if self.tool_name != crate::tool_names::READ_TEXT_FILE
+                || self.file.object_kind != ObjectKind::Directory
+            {
+                return Err(unavailable());
+            }
+            params.file = None;
+            params.directory = Some(self.file.clone());
+            params.relative_path = Some(relative_path.clone());
+        } else {
+            if self.file.object_kind != ObjectKind::File {
+                return Err(unavailable());
+            }
+            params.file = Some(self.file.clone());
+            params.directory = None;
+            params.relative_path = None;
+        }
         params.max_bytes = params
             .max_bytes
             .min(desk_agent_protocol::computer_use::MAX_TEXT_READ_OUTPUT_BYTES);
@@ -1315,60 +1496,110 @@ impl ResultFileRead {
         if output.image_data_url.is_some() {
             return Err(unavailable());
         }
-        if self.file.object_kind == ObjectKind::Directory {
-            let desk_agent_protocol::OperationOutput::ReadContext(
-                desk_agent_protocol::ReadContextOutput::FileMetadataInspect(metadata),
-            ) = serde_json::from_str(&output.content).map_err(|_| unavailable())?
-            else {
-                return Err(unavailable());
-            };
-            if metadata.entries.len() != 1
-                || metadata.entries[0].object_ref != self.file
-                || metadata.directory_entries.len() > 256
-                || (self.paginated
-                    && metadata
-                        .pagination_id
-                        .as_deref()
-                        .is_none_or(|id| id.is_empty() || id.len() > 128 || !id.is_ascii()))
-                || (self.paginated
-                    && metadata.pagination_consistency.as_deref() != Some("best_effort"))
-                || (self.paginated && metadata.truncated != metadata.next_cursor.is_some())
-                || (!self.paginated
-                    && (metadata.pagination_id.is_some()
-                        || metadata.pagination_consistency.is_some()
-                        || metadata.next_cursor.is_some()))
-                || metadata.next_cursor.as_ref().is_some_and(|cursor| {
-                    cursor.is_empty() || cursor.len() > 128 || !cursor.is_ascii()
-                })
-                || self.file_name.as_ref().is_some_and(|name| {
-                    metadata.directory_entries.len() > 1
-                        || metadata
-                            .directory_entries
-                            .iter()
-                            .any(|entry| entry.is_directory || entry.display_name != *name)
-                })
-                || metadata.directory_entries.iter().any(|entry| {
-                    entry.parent_snapshot_id != self.file.snapshot_id
-                        || entry.object_ref.as_ref().is_some_and(|r| {
-                            r.object_kind != ObjectKind::File || entry.is_directory
-                        })
-                })
-            {
-                return Err(unavailable());
+        match self.tool_name.as_str() {
+            crate::tool_names::INSPECT_FILES => {
+                if self.file.object_kind != ObjectKind::Directory {
+                    return Err(unavailable());
+                }
+                let desk_agent_protocol::OperationOutput::ReadContext(
+                    desk_agent_protocol::ReadContextOutput::FileMetadataInspect(metadata),
+                ) = serde_json::from_str(&output.content).map_err(|_| unavailable())?
+                else {
+                    return Err(unavailable());
+                };
+                let browse_mode = self.recursive || self.relative_path.is_some();
+                if metadata.entries.len() != 1
+                    || metadata.entries[0].object_ref != self.file
+                    || metadata.directory_entries.len() > 256
+                    || (self.paginated
+                        && metadata
+                            .pagination_id
+                            .as_deref()
+                            .is_none_or(|id| id.is_empty() || id.len() > 128 || !id.is_ascii()))
+                    || (self.paginated
+                        && metadata.pagination_consistency.as_deref() != Some("best_effort"))
+                    || (self.paginated && metadata.truncated != metadata.next_cursor.is_some())
+                    || (!self.paginated
+                        && (metadata.pagination_id.is_some()
+                            || metadata.pagination_consistency.is_some()
+                            || metadata.next_cursor.is_some()))
+                    || metadata.next_cursor.as_ref().is_some_and(|cursor| {
+                        cursor.is_empty() || cursor.len() > 128 || !cursor.is_ascii()
+                    })
+                    || self.file_name.as_ref().is_some_and(|name| {
+                        metadata.directory_entries.len() > 1
+                            || metadata
+                                .directory_entries
+                                .iter()
+                                .any(|entry| entry.is_directory || entry.display_name != *name)
+                    })
+                    || metadata.directory_entries.iter().any(|entry| {
+                        entry.parent_snapshot_id != self.file.snapshot_id
+                            || entry.object_ref.as_ref().is_some_and(|r| {
+                                r.object_kind != ObjectKind::File || entry.is_directory
+                            })
+                            || (browse_mode
+                                && (entry.object_ref.is_some()
+                                    || entry.exact_name.is_some()
+                                    || entry.relative_path.as_deref().is_none_or(|path| {
+                                        desk_agent_protocol::computer_use::validate_relative_path(
+                                            path,
+                                        )
+                                        .is_err()
+                                    })))
+                    })
+                {
+                    return Err(unavailable());
+                }
+                Ok(())
             }
-            return Ok(());
+            crate::tool_names::SEARCH_TEXT_FILES => {
+                if self.file.object_kind != ObjectKind::Directory {
+                    return Err(unavailable());
+                }
+                let desk_agent_protocol::OperationOutput::ReadContext(
+                    desk_agent_protocol::ReadContextOutput::FileContentSearch(search),
+                ) = serde_json::from_str(&output.content).map_err(|_| unavailable())?
+                else {
+                    return Err(unavailable());
+                };
+                if search.directory_snapshot_id != self.file.snapshot_id
+                    || search.matches.len()
+                        > desk_agent_protocol::computer_use::MAX_FILE_SEARCH_MATCHES as usize
+                    || search.matches.iter().any(|matched| {
+                        desk_agent_protocol::computer_use::validate_relative_path(
+                            &matched.relative_path,
+                        )
+                        .is_err()
+                            || matched.line == 0
+                    })
+                {
+                    return Err(unavailable());
+                }
+                Ok(())
+            }
+            _ => {
+                let desk_agent_protocol::OperationOutput::ReadContext(
+                    desk_agent_protocol::ReadContextOutput::FileContentRead(read),
+                ) = serde_json::from_str(&output.content).map_err(|_| unavailable())?
+                else {
+                    return Err(unavailable());
+                };
+                let window = self.text_window.as_ref().ok_or_else(unavailable)?;
+                let target_ok = if let Some(expected_rel) = &self.relative_path {
+                    self.file.object_kind == ObjectKind::Directory
+                        && read.file.object_kind == ObjectKind::File
+                        && !read.file.token.is_empty()
+                        && read.relative_path.as_deref() == Some(expected_rel.as_str())
+                } else {
+                    read.file == self.file && read.relative_path.is_none()
+                };
+                if !target_ok || read_window::validate_output(window, &read).is_err() {
+                    return Err(unavailable());
+                }
+                Ok(())
+            }
         }
-        let desk_agent_protocol::OperationOutput::ReadContext(
-            desk_agent_protocol::ReadContextOutput::FileContentRead(read),
-        ) = serde_json::from_str(&output.content).map_err(|_| unavailable())?
-        else {
-            return Err(unavailable());
-        };
-        let window = self.text_window.as_ref().ok_or_else(unavailable)?;
-        if read.file != self.file || read_window::validate_output(window, &read).is_err() {
-            return Err(unavailable());
-        }
-        Ok(())
     }
 }
 
@@ -1805,6 +2036,7 @@ mod tests {
                     object_kind: ObjectKind::File,
                     expires_at: "2099-01-01T00:00:00Z".into(),
                 },
+                relative_path: None,
                 display_name: "notes.txt".into(),
                 content_utf8: "old".into(),
                 byte_len: 3,
@@ -1990,6 +2222,7 @@ mod tests {
                 expires_at: "2099-01-01T00:00:00Z".into(),
                 object_kind: ObjectKind::File,
             },
+            relative_path: None,
             display_name: "notes.txt".into(),
             content_utf8: "完整".into(),
             byte_len: 6,
@@ -2098,6 +2331,7 @@ mod tests {
         session.bind_agent_input_targets(&[]).unwrap();
         let output = FileContentReadOutput {
             file: evidence.reference,
+            relative_path: None,
             display_name: "notes.txt".into(),
             content_utf8: "old".into(),
             byte_len: 3,
@@ -2181,9 +2415,11 @@ mod tests {
         };
         assert_eq!(
             params.file,
-            resolve_file_result(&session, "read-call", 1)
-                .unwrap()
-                .reference
+            Some(
+                resolve_file_result(&session, "read-call", 1)
+                    .unwrap()
+                    .reference
+            )
         );
         assert!(session.scope_snapshot.granted.is_empty());
         assert_eq!(read.resource_scope().len(), 1);
@@ -2246,6 +2482,7 @@ mod tests {
             }],
             directory_entries: vec![DirectoryEntryProjection {
                 exact_name: Some("notes.txt".into()),
+                relative_path: None,
                 object_ref: Some(evidence.reference.clone()),
                 parent_snapshot_id: root.snapshot_id.clone(),
                 display_name: "notes.txt".into(),
@@ -2411,11 +2648,11 @@ mod tests {
         else {
             panic!("metadata")
         };
-        for index in 0..80 {
+        for index in 0..70 {
             let mut entry = large_metadata.directory_entries[0].clone();
-            entry.display_name = format!("other-{index}.txt");
-            entry.exact_name = Some(entry.display_name.clone());
-            entry.object_ref.as_mut().unwrap().token = format!("other-file-{index}");
+            entry.display_name = format!("other-{index:03}-{}.txt", "a".repeat(220));
+            entry.exact_name = None;
+            entry.object_ref = None;
             large_metadata.directory_entries.push(entry);
         }
         let large_text = serde_json::to_string(&desk_agent_protocol::OperationOutput::ReadContext(

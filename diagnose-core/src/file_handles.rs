@@ -74,6 +74,11 @@ pub(crate) struct FileHandles {
     /// The exact handles shown by each receipt still in history. This also
     /// prevents prior reads from re-enabling a version on observation replay.
     receipts: BTreeMap<String, Vec<String>>,
+    /// Message IDs of `inspect_files` results invoked with an explicit
+    /// `modified_after` / `modified_before` time filter so their `modified_at`
+    /// timestamp is retained in the model view.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) time_filtered_receipts: BTreeSet<String>,
 }
 
 fn invalid(message: &str) -> AgentError {
@@ -125,6 +130,13 @@ impl FileHandles {
             b.version.take_if(|v| !present.contains(&v.message_id));
         }
         true
+    }
+
+    pub(crate) fn directory_for_call(&self, call_id: &str, device_id: &str) -> Option<&str> {
+        self.calls
+            .get(call_id)
+            .filter(|binding| binding.device == device_id)
+            .map(|binding| binding.directory.as_str())
     }
 }
 
@@ -243,6 +255,7 @@ pub(crate) fn file_tool(tool: &str) -> bool {
     matches!(
         tool,
         crate::tool_names::INSPECT_FILES
+            | crate::tool_names::SEARCH_TEXT_FILES
             | crate::tool_names::READ_TEXT_FILE
             | UPDATE_TEXT_TOOL
             | DELETE_TEXT_TOOL
@@ -410,6 +423,22 @@ impl UiReferenceState {
 
     pub(crate) fn directory_alias_for_request(&self, request: &str) -> Option<&str> {
         self.files.directory_grants.get(request).map(String::as_str)
+    }
+
+    pub(crate) fn directory_for_file_alias(&self, alias: &str, device: &str) -> Option<&str> {
+        self.files
+            .handles
+            .get(alias)
+            .filter(|b| alias.starts_with('f') && b.device_id == device)
+            .map(|b| b.directory_request_id.as_str())
+    }
+
+    pub(crate) fn directory_for_directory_alias(&self, alias: &str, device: &str) -> Option<&str> {
+        self.files
+            .handles
+            .get(alias)
+            .filter(|b| alias.starts_with('d') && b.device_id == device)
+            .and_then(|b| b.grant.as_deref())
     }
 
     pub(crate) fn change_for_receipt(
@@ -646,24 +675,80 @@ impl UiReferenceState {
                 self.files.handles.get_mut(&id).unwrap().listing = Some(message.into());
                 ids.push(id);
             }
+            if let Ok(args) = serde_json::from_str::<Value>(&issuer.arguments_json)
+                && (args.get("modified_after").is_some_and(|v| !v.is_null())
+                    || args.get("modified_before").is_some_and(|v| !v.is_null()))
+            {
+                self.files.time_filtered_receipts.insert(message.into());
+            }
             return Ok(ids);
         }
-        if tool == crate::tool_names::READ_TEXT_FILE {
-            let Some(id) = &call.file else {
+        if tool == crate::tool_names::SEARCH_TEXT_FILES {
+            let Some(search) = value
+                .pointer("/ReadContext/FileContentSearch")
+                .and_then(|v| {
+                    serde_json::from_value::<
+                        desk_agent_protocol::computer_use::FileContentSearchOutput,
+                    >(v.clone())
+                    .ok()
+                })
+            else {
                 return Ok(Vec::new());
             };
+            if !scope.records().iter().any(|r| {
+                r.device_id == call.device
+                    && r.proposal.request_id == call.directory
+                    && r.proposal.directory.snapshot_id == search.directory_snapshot_id
+            }) {
+                return Ok(Vec::new());
+            }
+            return Ok(self
+                .directory_alias_for_request(&call.directory)
+                .map(str::to_owned)
+                .into_iter()
+                .collect());
+        }
+        if tool == crate::tool_names::READ_TEXT_FILE {
             let Some(read) = value
                 .pointer("/ReadContext/FileContentRead")
                 .and_then(|v| serde_json::from_value::<FileContentReadOutput>(v.clone()).ok())
             else {
                 return Ok(Vec::new());
             };
-            let b = self.files.handles.get_mut(id).expect("registered file");
-            if b.name.as_deref() != Some(&read.display_name)
-                || VerifiedTextFile::from_read(call_id, &read).is_err()
-            {
+            if VerifiedTextFile::from_read(call_id, &read).is_err() {
                 return Ok(Vec::new());
             }
+            let id = if let Some(id) = &call.file {
+                let Some(b) = self.files.handles.get(id) else {
+                    return Ok(Vec::new());
+                };
+                let name_matches = b.name.as_deref().is_some_and(|stored_name| {
+                    stored_name == read.display_name
+                        || stored_name.rsplit('/').next() == Some(read.display_name.as_str())
+                });
+                let rel_matches = read
+                    .relative_path
+                    .as_ref()
+                    .is_none_or(|rel| b.name.as_deref() == Some(rel.as_str()));
+                if !name_matches || !rel_matches {
+                    return Ok(Vec::new());
+                }
+                id.clone()
+            } else {
+                if !scope
+                    .records()
+                    .iter()
+                    .any(|r| r.device_id == call.device && r.proposal.request_id == call.directory)
+                {
+                    return Ok(Vec::new());
+                }
+                let rel_path = read.relative_path.as_deref().unwrap_or(&read.display_name);
+                if desk_agent_protocol::computer_use::validate_relative_path(rel_path).is_err() {
+                    return Ok(Vec::new());
+                }
+                self.ensure_handle(false, &call.device, &call.directory, Some(rel_path))?
+            };
+            let b = self.files.handles.get_mut(&id).expect("registered file");
             if let Some(created) = &b.created {
                 let same_content = match &b.version {
                     Some(previous) => previous.sha256 == read.sha256,
@@ -683,7 +768,7 @@ impl UiReferenceState {
                 message_id: message.into(),
                 sha256: read.sha256,
             });
-            return Ok(vec![id.clone()]);
+            return Ok(vec![id]);
         }
         let Ok(completion) = serde_json::from_value::<ComputerActionCompleted>(value.clone())
         else {

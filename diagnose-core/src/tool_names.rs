@@ -12,3 +12,4 @@ pub const PREVIEW_DOCUMENT: &str = "preview_document";
 pub const PREVIEW_SPREADSHEET_MERGE: &str = "preview_spreadsheet_merge";
 pub const READ_CURRENT_SCREEN: &str = "read_current_screen";
 pub const READ_TEXT_FILE: &str = "read_text_file";
+pub const SEARCH_TEXT_FILES: &str = "search_text_files";

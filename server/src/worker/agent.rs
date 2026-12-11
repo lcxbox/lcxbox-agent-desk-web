@@ -766,6 +766,12 @@ async fn dispatch_read_context(
                 ReadContextOutput::FileContentRead(output),
             ))
         }
+        ContextKind::FileContentSearch(params) => {
+            let output = run_blocking(move || file_reference_store::search_text(&params)).await??;
+            Ok(OperationOutput::ReadContext(
+                ReadContextOutput::FileContentSearch(output),
+            ))
+        }
         ContextKind::DocumentPreview(params) => {
             let permit = document_conversion::acquire_slot().await?;
             let output = run_blocking(move || {

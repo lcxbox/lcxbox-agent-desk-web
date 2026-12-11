@@ -122,7 +122,7 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
     )
     .unwrap();
     session.conversation.push(input);
-    let roots = vec!["inspect_files", "read_text_file"]
+    let roots = vec!["inspect_files", "search_text_files", "read_text_file"]
         .into_iter()
         .map(|name| {
             registry
@@ -182,11 +182,11 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
         .is_err()
     );
     let reads = read_tools(&devices, &session, registry, true, None);
-    assert_eq!(reads.len(), 2);
+    assert_eq!(reads.len(), 3);
     assert!(
         reads
             .iter()
-            .all(|(tool, callable)| has_target_selector(&tool.spec) && !callable)
+            .all(|(tool, callable)| has_target_selector(&tool.spec) && *callable)
     );
     assert!(read_tools(&devices[1..], &session, registry, true, None).is_empty());
     for (target_ref, allowed) in [("a", true), ("b", false)] {
@@ -386,7 +386,7 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
         approved.state = PermissionRequestState::Approved;
         session.permission_requests.push(approved);
         assert!(
-            require_current_read_target(&session, &native, target)
+            require_current_read_target(&session, &native, target, 1)
                 .unwrap_or_else(|e| panic!("{name}: {e:?}"))
         );
         let mut later = session.clone();
@@ -397,7 +397,7 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
             .unwrap();
         later.bind_agent_input_targets(&targets).unwrap();
         assert!(
-            require_current_read_target(&later, &native, target).unwrap_or_else(|error| {
+            require_current_read_target(&later, &native, target, 1).unwrap_or_else(|error| {
                 panic!("{name}: original approval lost on follow-up: {error:?}")
             })
         );
@@ -436,7 +436,7 @@ fn covered(
     call: &ToolCall,
     target: &SelectedDeviceTarget,
 ) -> bool {
-    require_current_read_target(session, call, target).unwrap_or(false)
+    require_current_read_target(session, call, target, 1).unwrap_or(false)
 }
 
 #[test]

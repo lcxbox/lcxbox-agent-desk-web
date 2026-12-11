@@ -601,6 +601,46 @@ pub struct FileDirectoryResolveOutput {
     pub directory: ObjectRef,
 }
 
+pub const MAX_RELATIVE_PATH_BYTES: usize = 1024;
+pub const MAX_RELATIVE_PATH_SEGMENTS: usize = 32;
+pub const MAX_INSPECT_FILES_DEPTH: u8 = 8;
+pub const MAX_FILE_SEARCH_DEPTH: u8 = 16;
+pub const MAX_FILE_SEARCH_MATCHES: u32 = 200;
+pub const MAX_FILE_SEARCH_OUTPUT_BYTES: u32 = 64 * 1024;
+pub const MAX_FILE_SEARCH_QUERY_BYTES: usize = 512;
+
+/// Validates a model- or caller-supplied POSIX relative path inside an
+/// approved conversation directory. Rejects empty paths, leading/trailing `/`,
+/// empty `//` segments, `\`, `:`, NUL/control chars, `.`/`..` segments, and
+/// segments ending with `.` or space (Windows normalization / 8.3 bypass guards).
+pub fn validate_relative_path(path: &str) -> Result<Vec<&str>, &'static str> {
+    if path.is_empty() || path.len() > MAX_RELATIVE_PATH_BYTES {
+        return Err("relative_path must be 1..=1024 UTF-8 bytes");
+    }
+    if path.starts_with('/') || path.ends_with('/') {
+        return Err("relative_path must not start or end with '/'");
+    }
+    if path
+        .chars()
+        .any(|c| c == '\0' || c.is_control() || c == '\\' || c == ':')
+    {
+        return Err("relative_path contains forbidden characters");
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.len() > MAX_RELATIVE_PATH_SEGMENTS {
+        return Err("relative_path exceeds 32 segments");
+    }
+    for seg in &segments {
+        if seg.is_empty() || *seg == "." || *seg == ".." {
+            return Err("relative_path contains invalid path segment");
+        }
+        if seg.ends_with('.') || seg.ends_with(' ') {
+            return Err("relative_path segment must not end with '.' or space");
+        }
+    }
+    Ok(segments)
+}
+
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
@@ -637,6 +677,16 @@ pub struct FileMetadataInspectParams {
     /// Device-issued opaque continuation, never a path or directory selector.
     #[serde(default)]
     pub cursor: Option<String>,
+    /// Optional relative subdirectory inside the approved root (`/`-separated).
+    #[serde(default)]
+    pub relative_path: Option<String>,
+    /// Optional BFS depth (`1..=8`, defaults to `1`). When `> 1`, returns
+    /// metadata-only subtree entries without minting per-file handles.
+    #[serde(default)]
+    pub max_depth: Option<u8>,
+    /// Include built-in noisy build/dependency directories when traversing `max_depth > 1`.
+    #[serde(default)]
+    pub include_ignored_dirs: bool,
 }
 
 #[derive(
@@ -654,9 +704,13 @@ pub struct FileMetadataProjection {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct DirectoryEntryProjection {
-    /// Lossless direct-child name; absent when the native name cannot be represented.
+    /// Lossless direct-child name; absent when the native name cannot be represented
+    /// or when browsing a nested/recursive subtree (`object_ref` omitted).
     #[serde(default)]
     pub exact_name: Option<String>,
+    /// POSIX relative path from the approved root directory (`dN`), when applicable.
+    #[serde(default)]
+    pub relative_path: Option<String>,
     /// Device-issued regular-file identity; never authorizes reading or writing.
     pub object_ref: Option<ObjectRef>,
     pub parent_snapshot_id: String,
@@ -725,9 +779,56 @@ pub struct TerminalOutputInspectOutput {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct FileContentReadParams {
-    pub file: ObjectRef,
+    #[serde(default)]
+    pub file: Option<ObjectRef>,
+    #[serde(default)]
+    pub directory: Option<ObjectRef>,
+    #[serde(default)]
+    pub relative_path: Option<String>,
     pub max_bytes: u32,
     pub selection: TextReadSelection,
+}
+
+impl FileContentReadParams {
+    pub fn for_file(file: ObjectRef, max_bytes: u32, selection: TextReadSelection) -> Self {
+        Self {
+            file: Some(file),
+            directory: None,
+            relative_path: None,
+            max_bytes,
+            selection,
+        }
+    }
+
+    pub fn for_directory_relative(
+        directory: ObjectRef,
+        relative_path: String,
+        max_bytes: u32,
+        selection: TextReadSelection,
+    ) -> Self {
+        Self {
+            file: None,
+            directory: Some(directory),
+            relative_path: Some(relative_path),
+            max_bytes,
+            selection,
+        }
+    }
+
+    pub fn target_valid(&self) -> bool {
+        let by_file =
+            self.file.is_some() && self.directory.is_none() && self.relative_path.is_none();
+        let by_dir = self.file.is_none()
+            && self
+                .directory
+                .as_ref()
+                .is_some_and(|d| d.object_kind == ObjectKind::Directory)
+            && self
+                .relative_path
+                .as_deref()
+                .is_some_and(|path| validate_relative_path(path).is_ok());
+        by_file ^ by_dir
+    }
 }
 
 /// Which part of a text file one read returns. Every read reports the whole
@@ -784,6 +885,9 @@ pub struct TextReadMatch {
 pub struct FileContentReadOutput {
     pub file: ObjectRef,
     pub display_name: String,
+    /// Relative POSIX path inside the approved root directory when read via `directory + relative_path`.
+    #[serde(default)]
+    pub relative_path: Option<String>,
     /// The selected window; empty for a search.
     pub content_utf8: String,
     /// Size and SHA-256 of the whole file.
@@ -799,6 +903,53 @@ pub struct FileContentReadOutput {
     /// Where to continue a line cut by the output budget.
     pub next_start_byte: Option<u64>,
     pub matches: Vec<TextReadMatch>,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct FileContentSearchParams {
+    pub directory: ObjectRef,
+    #[serde(default)]
+    pub relative_path: Option<String>,
+    pub query: String,
+    #[serde(default)]
+    pub regex: bool,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub file_extensions: Vec<String>,
+    pub max_depth: u8,
+    pub context_lines: u32,
+    pub max_matches: u32,
+    pub max_bytes: u32,
+    #[serde(default)]
+    pub include_ignored_dirs: bool,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct FileSearchMatch {
+    pub relative_path: String,
+    pub line: u64,
+    pub byte_offset: u64,
+    pub text: String,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct FileContentSearchOutput {
+    pub directory_snapshot_id: String,
+    pub matches: Vec<FileSearchMatch>,
+    pub files_scanned: u32,
+    pub files_matched: u32,
+    pub skipped_credential_files: u32,
+    pub skipped_binary_or_large_files: u32,
+    pub truncated: bool,
+    #[serde(default)]
+    pub truncation_reason: Option<String>,
 }
 
 #[derive(
@@ -3727,5 +3878,93 @@ mod application_state_tests {
                 state
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod relative_path_and_search_tests {
+    use super::*;
+
+    #[test]
+    fn validate_relative_path_accepts_clean_posix_paths_and_blocks_escapes() {
+        assert_eq!(
+            validate_relative_path("src/worker/agent.rs").unwrap(),
+            vec!["src", "worker", "agent.rs"]
+        );
+        assert_eq!(
+            validate_relative_path("README.md").unwrap(),
+            vec!["README.md"]
+        );
+        for bad in [
+            "",
+            "/",
+            "/etc/passwd",
+            "src/",
+            "src//lib.rs",
+            "src\\lib.rs",
+            "C:secret.txt",
+            "notes.txt:stream",
+            ".",
+            "..",
+            "src/../secret",
+            "src/./lib.rs",
+            "src/file.",
+            "src/file ",
+            "src\0/lib.rs",
+            "src\n/lib.rs",
+        ] {
+            assert!(validate_relative_path(bad).is_err(), "{bad:?}");
+        }
+        let deep = vec!["a"; MAX_RELATIVE_PATH_SEGMENTS + 1].join("/");
+        assert!(validate_relative_path(&deep).is_err());
+        let long = "a".repeat(MAX_RELATIVE_PATH_BYTES + 1);
+        assert!(validate_relative_path(&long).is_err());
+    }
+
+    #[test]
+    fn search_and_relative_read_params_round_trip_serde_and_wincode() {
+        let dir = ObjectRef {
+            token: "dir-tok".into(),
+            snapshot_id: "snap-1".into(),
+            object_kind: ObjectKind::Directory,
+            expires_at: String::new(),
+        };
+        let search = FileContentSearchParams {
+            directory: dir.clone(),
+            relative_path: Some("src".into()),
+            query: "fn main".into(),
+            regex: false,
+            case_sensitive: true,
+            file_extensions: vec![".rs".into()],
+            max_depth: 8,
+            context_lines: 2,
+            max_matches: 50,
+            max_bytes: 32 * 1024,
+            include_ignored_dirs: false,
+        };
+        let cfg = wincode::config::Configuration::default();
+        let bytes = wincode::config::serialize(&search, cfg).unwrap();
+        let decoded: FileContentSearchParams = wincode::config::deserialize(&bytes, cfg).unwrap();
+        assert_eq!(decoded, search);
+
+        let read_dir = FileContentReadParams::for_directory_relative(
+            dir,
+            "src/lib.rs".into(),
+            4096,
+            TextReadSelection::Whole,
+        );
+        assert!(read_dir.target_valid());
+        let r_bytes = wincode::config::serialize(&read_dir, cfg).unwrap();
+        let r_decoded: FileContentReadParams = wincode::config::deserialize(&r_bytes, cfg).unwrap();
+        assert_eq!(r_decoded, read_dir);
+
+        let mut bad = read_dir;
+        bad.file = Some(ObjectRef {
+            token: "file-tok".into(),
+            snapshot_id: "snap-2".into(),
+            object_kind: ObjectKind::File,
+            expires_at: "2026-12-12T00:00:00Z".into(),
+        });
+        assert!(!bad.target_valid());
     }
 }

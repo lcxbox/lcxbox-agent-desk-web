@@ -486,12 +486,44 @@ pub(super) async fn run<M: FnMut() -> String>(
             let ready = capability.wire.execution_locality
                 == desk_agent_protocol::capability_provider::ExecutionLocality::Central
                 || tool.has_device_capability(&snapshot.ready_capabilities);
+            let now_ms = current_unix_ms(deps.clock)?;
+            let directory_authorized = if tool.effect == ToolEffect::ReadOnly {
+                match crate::file_model_input::directory_read_authority(
+                    session,
+                    &session.device_id,
+                    call,
+                    now_ms,
+                ) {
+                    Ok(authority) => authority.is_some(),
+                    Err(error) => {
+                        tool_batch.reject(
+                            call_index,
+                            crate::model_observability::Stage::Preflight,
+                            crate::model_observability::InputIssue::Semantic,
+                            None,
+                        );
+                        append_internal_tool_result(
+                            session,
+                            parent_envelope,
+                            (state.mint)(),
+                            &call.id,
+                            &crate::model_content::ToolError::validation(&error)
+                                .describe(call, parent_envelope),
+                            ServerResultSource::InactiveGrantToolCall,
+                        )?;
+                        continue;
+                    }
+                }
+            } else {
+                false
+            };
             let policy_read = tool.effect == ToolEffect::ReadOnly
                 && (crate::capability_risk::classify_provider_descriptor_floor(
                     capability.wire.effect,
                     &capability.wire.data_policy,
                 ) == desk_agent_protocol::capability_grant::CapabilityRiskTier::R0
-                    || tool.has_device_capability(&snapshot.policy_read_capabilities));
+                    || tool.has_device_capability(&snapshot.policy_read_capabilities)
+                    || directory_authorized);
             let ungranted = ready
                 && session.trigger_origin.uses_call_time_approval()
                 && !active.contains(&call.name)
@@ -910,6 +942,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             call,
                             remaining,
                             &mut (state.mint),
+                            &mut state.deferred_acks,
                             sink,
                             &tool_observation,
                         )

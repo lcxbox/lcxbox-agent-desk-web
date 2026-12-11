@@ -84,6 +84,7 @@ pub const DOCUMENT_LIVE_PROVIDER_ID: &str = "document.live";
 pub const PRESENTATION_LIVE_PROVIDER_ID: &str = "presentation.live";
 pub const FILE_WORKSPACE_PROVIDER_ID: &str = "file.workspace";
 pub const FILE_CONTENT_PROVIDER_ID: &str = "file.content";
+pub const FILE_SEARCH_PROVIDER_ID: &str = "file.search";
 pub const SPREADSHEET_FILE_PROVIDER_ID: &str = "spreadsheet.file";
 pub const SPREADSHEET_MERGE_PROVIDER_ID: &str = "spreadsheet.merge";
 pub const SPREADSHEET_ARTIFACT_PROVIDER_ID: &str = "spreadsheet.artifact";
@@ -135,6 +136,7 @@ pub const PRESENTATION_BATCH_INSPECT_CAPABILITY_ID: &str = "presentation.batch.i
 pub const PRESENTATION_BATCH_PATCH_CAPABILITY_ID: &str = "presentation.batch.patch";
 pub const FILE_METADATA_CAPABILITY_ID: &str = "file.metadata.read";
 pub const FILE_CONTENT_CAPABILITY_ID: &str = "file.content.read";
+pub const FILE_SEARCH_CAPABILITY_ID: &str = "file.content.search";
 pub const SPREADSHEET_FILE_CAPABILITY_ID: &str = "spreadsheet.file.inspect";
 pub const SPREADSHEET_MERGE_CAPABILITY_ID: &str = "spreadsheet.merge.preview";
 pub const SPREADSHEET_WORKBOOK_CREATE_CAPABILITY_ID: &str = "spreadsheet.workbook.create";
@@ -879,6 +881,15 @@ pub fn provider_readiness_reports(
             adapter_id,
             &entry.adapter.version,
         )?);
+        if entry.capability == Capability::FileContentRead {
+            reports.push(make_report(
+                entry,
+                FILE_SEARCH_PROVIDER_ID,
+                FILE_SEARCH_CAPABILITY_ID,
+                adapter_id,
+                &entry.adapter.version,
+            )?);
+        }
         if entry.capability == Capability::FilePatchConfirmed {
             reports.push(make_report(
                 entry,
@@ -3029,7 +3040,7 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         vec![FILE_WORKSPACE_ADAPTER_ID.into()],
         ExecutionLocality::Edge,
         CapabilityEffect::ReadFile,
-        32,
+        256,
         Vec::new(),
         vec![CapabilityDataCategory::FileMetadata],
         vec![AuthorizationResourceKind::FreshObjectReference],
@@ -3053,6 +3064,23 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         reads
             .remove(crate::tool_names::READ_TEXT_FILE)
             .expect("static selected text file tool exists"),
+    );
+    let file_search = provider_for_tool(
+        TargetBinding::RequestDevice,
+        crate::tool_exposure::ExposureRequirement::NoAttachment,
+        FILE_SEARCH_PROVIDER_ID,
+        FILE_SEARCH_CAPABILITY_ID,
+        "agent.capability.fileContentSearch",
+        vec![FILE_WORKSPACE_ADAPTER_ID.into()],
+        ExecutionLocality::Edge,
+        CapabilityEffect::ReadFile,
+        200,
+        Vec::new(),
+        vec![CapabilityDataCategory::FileContent],
+        vec![AuthorizationResourceKind::FreshObjectReference],
+        reads
+            .remove(crate::tool_names::SEARCH_TEXT_FILES)
+            .expect("static selected text search tool exists"),
     );
     let spreadsheet_file = provider_for_tool(
         TargetBinding::RequestDevice,
@@ -3590,6 +3618,7 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         windows_excel::provider(),
         files,
         file_content,
+        file_search,
         spreadsheet_file,
         spreadsheet_merge,
         spreadsheet_artifact,
@@ -3782,6 +3811,7 @@ pub fn ai_agent_edge_adapter_registry() -> EdgeAdapterRegistry {
             capability_ids: vec![
                 FILE_METADATA_CAPABILITY_ID.into(),
                 FILE_CONTENT_CAPABILITY_ID.into(),
+                FILE_SEARCH_CAPABILITY_ID.into(),
             ],
             limits: providers
                 .capability(FILE_METADATA_CAPABILITY_ID)
@@ -4023,6 +4053,7 @@ const PREVIEW: &[&str] = &[PREVIEW_COMPUTER_ACTION_TOOL];
 const SEND: &[&str] = &["send_gmail_message", "send_slack_message"];
 const FILE_OPS: &[&str] = &[
     crate::tool_names::INSPECT_FILES,
+    crate::tool_names::SEARCH_TEXT_FILES,
     crate::tool_names::READ_TEXT_FILE,
     crate::provider_preflight::text_file::UPDATE_TEXT_TOOL,
     crate::provider_preflight::text_file::DELETE_TEXT_TOOL,
@@ -4137,7 +4168,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(FILE_OPS),
-        "\n\nFile operations require a currently approved conversation directory; they do not depend on the device Computer Use switch. Use request_directory to propose a missing directory; the owner can also add one in this conversation. inspect_files and read_text_file are offered only while a directory is approved, so their absence means none is approved yet: to list or read existing files, first request the directory that contains them. Directory consent is not file read, write, delete, or export permission: each operation is approved when called. Use only current server directory metadata, never infer approval from old messages. File creation allows empty UTF-8 content, is limited to 64 KiB, and never overwrites existing files. Existing text files up to 16 MiB are read in 64 KiB windows (line range, byte continuation or search) and changed with up to 32 exact edits per update_text_file call. Verified creations, updates, deletions and restores with protected changes return a change handle. Use restore_changes with that handle when the owner asks to undo. Read only for missing content or a reported version conflict; metadata grants do not authorize content reading. Device verification already checks a successful update, so do not offer another read solely to confirm that success.",
+        "\n\nFile operations require a currently approved conversation directory; they do not depend on the device Computer Use switch. Use request_directory to propose a missing directory; the owner can also add one in this conversation. inspect_files, search_text_files, and read_text_file are offered only while a directory is approved, so their absence means none is approved yet: to browse, search, or read existing files, first request the directory that contains them. Approving a directory grants read-only browsing (inspect_files), UTF-8 text search (search_text_files), and non-credential UTF-8 text reading (read_text_file) inside that directory tree without separate per-file approval; prefer those read-only file tools over exec_command. Directory consent does not approve write, delete, restore, Office, or export permissions, which still require approval when called, and text mutations still require an approved direct parent directory. Use only current server directory metadata, never infer approval from old messages. File creation allows empty UTF-8 content, is limited to 64 KiB, and never overwrites existing files. Existing text files up to 16 MiB are read in 64 KiB windows (line range, byte continuation or search) and changed with up to 32 exact edits per update_text_file call. Verified creations, updates, deletions and restores with protected changes return a change handle. Use restore_changes with that handle when the owner asks to undo. Read only for missing content or a reported version conflict; device verification already checks a successful update, so do not offer another read solely to confirm that success.",
     ),
     (Some(DESKTOP), linux::PROMPT_GUIDANCE),
     (None, crate::wait_tools::BACKGROUND_TASK_GUIDANCE),
@@ -4294,7 +4325,7 @@ mod tests {
         let mut scoped = super::build_ai_agent_system_message(None);
         super::scope_disclosed_instructions(&mut scoped, &[crate::tool_names::CREATE_TEXT_FILE]);
         assert!(scoped.text.contains(
-            "inspect_files and read_text_file are offered only while a directory is approved"
+            "inspect_files, search_text_files, and read_text_file are offered only while a directory is approved"
         ));
         assert!(
             scoped
@@ -4302,11 +4333,9 @@ mod tests {
                 .contains("first request the directory that contains them")
         );
         let request = crate::directory_tools::registry();
-        assert!(
-            request[0].spec.description.contains(
-                "to list or read existing files, request the directory that contains them"
-            )
-        );
+        assert!(request[0].spec.description.contains(
+            "to list, search, or read existing files, request the directory that contains them"
+        ));
     }
 
     #[test]
@@ -4733,7 +4762,7 @@ mod tests {
     #[test]
     fn registry_contains_reads_preview_and_bounded_artifact_create() {
         let tools = ai_agent_provider_registry().registered_tools();
-        assert_eq!(tools.len(), 64);
+        assert_eq!(tools.len(), 65);
         assert_eq!(
             tools
                 .iter()
@@ -4898,7 +4927,7 @@ mod tests {
             ),
             (
                 "inspect_files",
-                "Directory consent is not file read, write, delete, or export permission",
+                "Directory consent does not approve write, delete, restore, Office, or export permissions",
             ),
             ("create_workbook", "Call them after the preview exists"),
             (
@@ -5054,7 +5083,7 @@ mod tests {
     #[test]
     fn provider_inventory_is_static_complete_and_secret_free() {
         let registry = ai_agent_provider_registry();
-        assert_eq!(registry.providers().len(), 50);
+        assert_eq!(registry.providers().len(), 51);
         for provider in registry.providers() {
             provider.validate().unwrap();
         }
@@ -5079,6 +5108,7 @@ mod tests {
             PRESENTATION_BATCH_PATCH_CAPABILITY_ID,
             FILE_METADATA_CAPABILITY_ID,
             FILE_CONTENT_CAPABILITY_ID,
+            FILE_SEARCH_CAPABILITY_ID,
             SPREADSHEET_FILE_CAPABILITY_ID,
             SPREADSHEET_MERGE_CAPABILITY_ID,
             SPREADSHEET_WORKBOOK_CREATE_CAPABILITY_ID,
@@ -5420,6 +5450,7 @@ mod tests {
                 "inspect_desktop_session",
                 "inspect_desktop_ui",
                 "inspect_files",
+                "search_text_files",
                 "launch_application",
                 "list_applications",
                 PREVIEW_COMPUTER_ACTION_TOOL,
@@ -5475,6 +5506,7 @@ mod tests {
                 "inspect_desktop_session",
                 "inspect_desktop_ui",
                 "inspect_files",
+                "search_text_files",
                 "launch_application",
                 "list_applications",
                 PREVIEW_COMPUTER_ACTION_TOOL,

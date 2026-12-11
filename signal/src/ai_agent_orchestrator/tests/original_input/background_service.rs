@@ -384,14 +384,40 @@ async fn read_task_output_reads_the_running_tail_and_then_the_stored_result() {
             );
         }
     );
-    let content: serde_json::Value = serde_json::from_str(&read.unwrap().output.content).unwrap();
+    let read = read.unwrap();
+    assert!(
+        read.settled_event_id.is_none(),
+        "truncated read must not settle"
+    );
+    let content: serde_json::Value = serde_json::from_str(&read.output.content).unwrap();
     assert_eq!(content["status"], "exited");
+    assert_eq!(content["exit_code"], 0);
     // The stored tail is cut at a line start.
     assert_eq!(content["stdout"], "stopped");
     assert_eq!(content["stdout_truncated"], true);
+    let settled = task_of(&host).await;
+    assert_eq!(settled.status, crate::agent_exec_store::STATUS_DONE);
+    // Reading the full stored output returns settled_event_id and acks delivery cleanly.
+    let full = tools
+        .read_task_output(&host.session, &task.exec_request_id, 1024)
+        .await
+        .unwrap();
+    let full_json: serde_json::Value = serde_json::from_str(&full.output.content).unwrap();
+    assert_eq!(full_json["status"], "exited");
+    assert_eq!(full_json["exit_code"], 0);
+    assert_eq!(full_json["stdout"], "server\nstopped");
+    assert_eq!(full_json["stdout_truncated"], false);
     assert_eq!(
-        task_of(&host).await.status,
-        crate::agent_exec_store::STATUS_DONE
+        full.settled_event_id.as_deref(),
+        Some(settled.event_id.as_str())
+    );
+    tools
+        .ack_delivery(full.settled_event_id.as_deref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        task_of(&host).await.delivery_state,
+        crate::agent_exec_store::DELIVERY_CONSUMED
     );
     assert!(services(&host).await.is_empty());
 

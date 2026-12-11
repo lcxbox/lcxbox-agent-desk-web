@@ -49,6 +49,11 @@ impl UiReferenceState {
             .pointer_mut("/ReadContext/FileMetadataInspect")
             .and_then(Value::as_object_mut)
         {
+            list.remove("snapshot_id");
+            if list.get("truncated").and_then(Value::as_bool) == Some(false) {
+                list.remove("truncated");
+            }
+            let keep_modified = self.files.time_filtered_receipts.contains(id);
             let mut entries = list
                 .remove("directory_entries")
                 .and_then(|v| v.as_array().cloned())
@@ -73,7 +78,14 @@ impl UiReferenceState {
                 });
                 o.remove("object_ref");
                 o.remove("parent_snapshot_id");
-                if let Some(name) = o.remove("display_name") {
+                let has_relative = o
+                    .get("relative_path")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty());
+                if has_relative {
+                    o.remove("display_name");
+                    o.remove("name");
+                } else if let Some(name) = o.remove("display_name") {
                     o.insert("name".into(), name);
                 }
                 if let Some(alias) = alias {
@@ -81,10 +93,19 @@ impl UiReferenceState {
                         if is_dir { "directory" } else { "file" }.into(),
                         alias.as_str().into(),
                     );
-                } else {
+                } else if !has_relative {
                     o.insert("notice".into(), "No usable handle for this entry.".into());
                 }
+                crate::result_model_ids::omit_null_fields(o, &["relative_path"]);
                 crate::result_model_ids::project_file_entry_fields(item);
+                if let Some(o) = item.as_object_mut() {
+                    if !is_dir {
+                        o.remove("is_directory");
+                    }
+                    if !keep_modified {
+                        o.remove("modified_at");
+                    }
+                }
             }
             list.insert("entries".into(), Value::Array(entries));
             crate::result_model_ids::omit_null_fields(
@@ -98,12 +119,54 @@ impl UiReferenceState {
                 list.insert("directory".into(), root.as_str().into());
             }
             value = Value::Object(std::mem::take(list));
+        } else if let Some(search) = value
+            .pointer_mut("/ReadContext/FileContentSearch")
+            .and_then(Value::as_object_mut)
+        {
+            search.remove("directory_snapshot_id");
+            crate::result_model_ids::omit_null_fields(search, &["truncation_reason"]);
+            if search.get("truncated").and_then(Value::as_bool) == Some(false) {
+                search.remove("truncated");
+            }
+            for zero_key in ["skipped_credential_files", "skipped_binary_or_large_files"] {
+                if search.get(zero_key).and_then(Value::as_u64) == Some(0) {
+                    search.remove(zero_key);
+                }
+            }
+            if let Some(root) = self
+                .files
+                .receipts
+                .get(id)
+                .and_then(|ids| ids.first())
+                .filter(|id| id.starts_with('d'))
+            {
+                search.insert("directory".into(), root.as_str().into());
+            }
+            value = Value::Object(std::mem::take(search));
         } else if let Some(read) = value
             .pointer_mut("/ReadContext/FileContentRead")
             .and_then(Value::as_object_mut)
         {
             read.remove("file");
-            crate::result_model_ids::omit_null_fields(read, &["next_start_byte"]);
+            read.remove("sha256");
+            if read
+                .get("relative_path")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+            {
+                read.remove("display_name");
+            }
+            if read
+                .get("matches")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            {
+                read.remove("matches");
+            }
+            if read.get("truncated").and_then(Value::as_bool) == Some(false) {
+                read.remove("truncated");
+            }
+            crate::result_model_ids::omit_null_fields(read, &["next_start_byte", "relative_path"]);
             if let Some(alias) = self.file_alias_for_message(id, None) {
                 read.insert("file".into(), alias.into());
             }

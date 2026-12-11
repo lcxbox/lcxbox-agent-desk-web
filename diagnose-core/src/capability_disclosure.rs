@@ -32,7 +32,8 @@ pub const PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR: usize = 8;
 
 /// Lightweight read-only Provider tools kept proactively advertised in tier 5
 /// so heavy or diagnostic tools stay in the index and load via `describe_tools`.
-const CORE_PROACTIVE_READ_TOOLS: &[&str] = &["inspect_files", "read_text_file"];
+const CORE_PROACTIVE_READ_TOOLS: &[&str] =
+    &["inspect_files", "search_text_files", "read_text_file"];
 
 pub fn is_core_proactive_tool(name: &str) -> bool {
     CORE_PROACTIVE_READ_TOOLS.contains(&name)
@@ -488,8 +489,14 @@ fn detail_entries(
                 let selected = crate::request_devices::has_target_selector(&model_spec);
                 if selected {
                     let schema = &mut model_spec.parameters_schema;
-                    schema["properties"].as_object_mut()?.remove("target_ref");
-                    if let Some(required) = schema["required"].as_array_mut() {
+                    schema
+                        .get_mut("properties")
+                        .and_then(serde_json::Value::as_object_mut)?
+                        .remove("target_ref");
+                    if let Some(required) = schema
+                        .get_mut("required")
+                        .and_then(serde_json::Value::as_array_mut)
+                    {
                         required.retain(|field| field != "target_ref");
                     }
                 }
@@ -1676,7 +1683,11 @@ mod tests {
         }
         assert_eq!(
             selected,
-            vec!["inspect_files".to_string(), "read_text_file".to_string()]
+            vec![
+                "inspect_files".to_string(),
+                "read_text_file".to_string(),
+                "search_text_files".to_string(),
+            ]
         );
         assert!(!selected.iter().any(|n| n == "read_system_info"));
         assert!(

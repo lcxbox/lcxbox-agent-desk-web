@@ -876,12 +876,15 @@ pub enum WaitOutcome {
 
 /// What `read_task_output` returns: the task's status and output tail,
 /// rendered with [`crate::wait_tools::task_output_content`] by the host, and
-/// the host's label for it as device-produced data. The loop records it as the
-/// read call's own result.
+/// the host's label for it as device-produced data. When `settled_event_id` is
+/// present, the read returned the task's complete terminal output without
+/// file-change metadata, so the loop retires the pending execution and
+/// acknowledges that completion delivery after saving the tool group.
 #[derive(Debug, Clone)]
 pub struct TaskOutputRead {
     pub output: ToolRunOutput,
     pub data_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
+    pub settled_event_id: Option<String>,
 }
 
 /// The result of [`ToolSeam::stop_task`].

@@ -684,10 +684,18 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
             tool.description = tool.description.replace("one prior search_public_web call id from this same run plus 1-8 title/URL pairs copied exactly from that result", "web_search_result_id from one verified prior search_public_web result and web_source_ids from that result");
         }
         crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL => {
-            if let Some(props) = tool.parameters_schema["properties"].as_object_mut() {
+            if let Some(props) = tool
+                .parameters_schema
+                .get_mut("properties")
+                .and_then(Value::as_object_mut)
+            {
                 props.remove("record");
             }
-            if let Some(required) = tool.parameters_schema["required"].as_array_mut() {
+            if let Some(required) = tool
+                .parameters_schema
+                .get_mut("required")
+                .and_then(Value::as_array_mut)
+            {
                 required.retain(|key| key != "record");
             }
         }

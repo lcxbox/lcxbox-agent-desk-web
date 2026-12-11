@@ -2535,12 +2535,15 @@ impl PersistedAgentSession {
             )
     }
 
-    /// Bind an event to the persisted history boundary, never to UI refresh time.
+    /// Bind an event to the persisted visible history boundary, never to UI refresh
+    /// time or internal resume control events hidden from transcript snapshots.
     pub fn record_context_notice(&mut self, mut notice: ContextNotice, created_at: String) -> bool {
         notice.created_at = Some(created_at);
         notice.after_message_id = self
             .conversation
-            .last()
+            .iter()
+            .rev()
+            .find(|message| !crate::permission_resume::is_internal_resume_message(message))
             .map(|message| message.message_id.clone());
         self.add_context_notice(notice)
     }
@@ -4643,6 +4646,35 @@ mod tests {
         assert_eq!(
             restored.context_notices[0].created_at.as_deref(),
             Some("2026-09-05T15:00:00Z")
+        );
+    }
+    #[test]
+    fn context_notice_skips_internal_resume_messages_when_binding_boundary() {
+        let mut state = session();
+        state.conversation.push(ChatMessage::text(
+            "visible-anchor",
+            ChatRole::Assistant,
+            "answer",
+        ));
+        let resume = crate::permission_resume::model_bound_permission_resume_message(
+            "decision-resume:24-decision".into(),
+            desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+                connection_id: "original-model".into(),
+                connection_revision: 1,
+                model_id: "model".into(),
+                profile_revision: 1,
+            },
+            "original question",
+        )
+        .unwrap();
+        state.conversation.push(resume);
+        assert!(state.record_context_notice(
+            ContextNotice::compacted("turn-compacted", 1, 2),
+            "2026-12-11T06:44:04Z".into()
+        ));
+        assert_eq!(
+            state.context_notices[0].after_message_id.as_deref(),
+            Some("visible-anchor")
         );
     }
     use crate::context_attachment::{

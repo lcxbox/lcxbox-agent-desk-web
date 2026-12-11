@@ -882,9 +882,13 @@ fn detect_schema_field<'a>(
     }
 
     if tool == crate::tool_names::INSPECT_FILES
+        || tool == crate::tool_names::SEARCH_TEXT_FILES
         || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
     {
-        let required = tool == crate::tool_names::INSPECT_FILES;
+        let required = matches!(
+            tool,
+            crate::tool_names::INSPECT_FILES | crate::tool_names::SEARCH_TEXT_FILES
+        );
         match obj.get("directory") {
             None if required => return Some(("directory".into(), CandidateScope::Directory)),
             Some(v) if !v.as_str().is_some_and(|s| is_handle_shape(s, 'd')) => {
@@ -894,8 +898,28 @@ fn detect_schema_field<'a>(
         }
     }
 
-    if (tool == crate::tool_names::READ_TEXT_FILE
-        || crate::provider_preflight::text_file::TextMutationPreflight::selects_directory(tool))
+    if tool == crate::tool_names::READ_TEXT_FILE {
+        if obj.get("directory").is_some() || obj.get("relative_path").is_some() {
+            if !obj
+                .get("directory")
+                .and_then(Value::as_str)
+                .is_some_and(|s| is_handle_shape(s, 'd'))
+            {
+                return Some(("directory".into(), CandidateScope::Directory));
+            }
+            return None;
+        }
+        if !obj
+            .get("file")
+            .and_then(Value::as_str)
+            .is_some_and(|s| is_handle_shape(s, 'f'))
+        {
+            return Some(("file".into(), CandidateScope::File));
+        }
+        return None;
+    }
+
+    if crate::provider_preflight::text_file::TextMutationPreflight::selects_directory(tool)
         && !obj
             .get("file")
             .and_then(Value::as_str)
@@ -962,6 +986,7 @@ mod tests {
         let root = crate::file_model_input::tests::approve_directory(&mut s, "root-grant");
         let entry = |name: &str, token: &str| DirectoryEntryProjection {
             exact_name: Some(name.into()),
+            relative_path: None,
             display_name: name.into(),
             is_directory: false,
             parent_snapshot_id: root.snapshot_id.clone(),
@@ -1123,11 +1148,14 @@ mod tests {
             .iter()
             .find(|t| t.name() == crate::tool_names::INSPECT_FILES)
             .unwrap();
-        let file_name_desc =
-            inspect.spec.parameters_schema["properties"]["file_name"]["description"]
+        let relative_path_desc =
+            inspect.spec.parameters_schema["properties"]["relative_path"]["description"]
                 .as_str()
                 .unwrap();
-        assert!(file_name_desc.contains("To list a subdirectory, request_directory for it first."));
+        assert!(
+            relative_path_desc.contains("POSIX relative subdirectory path")
+                && inspect.spec.description.contains("relative_path")
+        );
 
         let read_text = tools
             .iter()
@@ -1137,13 +1165,13 @@ mod tests {
             read_text
                 .spec
                 .description
-                .contains(r#"read_text_file {"file": "f1"}"#)
+                .contains(r#"Pass EITHER {file: "fN"}"#)
         );
         assert!(
             read_text
                 .spec
                 .description
-                .contains("determined by the file binding")
+                .contains(r#"OR {directory: "dN", relative_path: "path/to/file"}"#)
         );
     }
 }

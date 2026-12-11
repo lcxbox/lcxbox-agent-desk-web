@@ -68,6 +68,7 @@
 | `browser_fill_form` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `browser_activate_element` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `inspect_files` | `ReadContext.FileMetadataInspect` | 1 | inline | externalized_attachment |
+| `search_text_files` | `ReadContext.FileContentSearch` | 1 | inline | externalized_attachment |
 | `read_text_file` | `ReadContext.FileContentRead` | 1 | inline | externalized_attachment |
 | `create_text_file` | `ComputerActionCompleted<TextCreateOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `update_text_file` | `ComputerActionCompleted<TextFileMutationOutput>` | 1 | inline | background_completion | externalized_attachment |

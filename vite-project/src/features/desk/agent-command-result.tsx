@@ -56,6 +56,7 @@ export function parseCommandReceipt(text: string): CommandReceipt | null {
 }
 
 type ReadWindow = { fileName: string; totalLines: number; startLine: number; endLine: number; truncated: boolean; matches: number | null };
+type FileSearchSummary = { filesScanned: number; filesMatched: number; matches: number; truncated: boolean };
 
 /** Window facts of a `read_text_file` result: the selected lines or the search matches. */
 export function parseReadWindow(text: string): ReadWindow | null {
@@ -69,6 +70,24 @@ export function parseReadWindow(text: string): ReadWindow | null {
         const search = value.start_line === 0 && value.content_utf8 === '' && (value.matches.length > 0 || (value.total_lines as number) > 0);
         return { fileName: value.display_name, totalLines: value.total_lines as number, startLine: value.start_line as number,
             endLine: value.end_line as number, truncated: value.truncated, matches: search ? value.matches.length : null };
+    } catch {
+        return null;
+    }
+}
+
+/** Summary facts of a `search_text_files` directory search result. */
+export function parseFileSearchSummary(text: string): FileSearchSummary | null {
+    try {
+        const envelope: unknown = JSON.parse(text);
+        const value = isRecord(envelope) && isRecord(envelope.ReadContext) ? envelope.ReadContext.FileContentSearch : null;
+        if (!isRecord(value) || !Array.isArray(value.matches) || typeof value.truncated !== 'boolean'
+            || ![value.files_scanned, value.files_matched].every(n => Number.isSafeInteger(n) && (n as number) >= 0)) return null;
+        return {
+            filesScanned: value.files_scanned as number,
+            filesMatched: value.files_matched as number,
+            matches: value.matches.length,
+            truncated: value.truncated,
+        };
     } catch {
         return null;
     }
@@ -97,6 +116,7 @@ export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup, o
     const launchReceipt = useMemo(() => parseLaunchReceipt(text), [text]);
     const outcomeUnknown = useMemo(() => hasUnknownOutcome(text), [text]);
     const readWindow = useMemo(() => parseReadWindow(text), [text]);
+    const fileSearch = useMemo(() => parseFileSearchSummary(text), [text]);
     const restoreReceipt = useMemo(() => parseCommandRestoreReceipt(text), [text]);
     if (launchReceipt) return <AgentLaunchResult receipt={launchReceipt} text={text} />;
     if (restoreReceipt) return <Disclosure className="min-w-0" title={<>{t('pages.aiAgent.commandRestore.receiptTitle')} · {t(`pages.aiAgent.fileReceipt.${restoreReceipt.verified ? 'verified' : 'unknown'}`)}</>} summaryClassName="cursor-pointer font-medium">
@@ -131,6 +151,9 @@ export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup, o
                         ? t('pages.aiAgent.readWindow.matches', { count: readWindow.matches })
                         : t('pages.aiAgent.readWindow.lines', { start: readWindow.startLine, end: readWindow.endLine, total: readWindow.totalLines })}
                         {readWindow.truncated && <> · {t('pages.aiAgent.readWindow.truncated')}</>}</span>}
+                    {fileSearch && <span data-testid="file-search-summary" className="font-normal text-muted-foreground"> · {t('pages.aiAgent.readWindow.searchSummary', {
+                        files: fileSearch.filesScanned, matches: fileSearch.matches, matchedFiles: fileSearch.filesMatched,
+                    })}{fileSearch.truncated && <> · {t('pages.aiAgent.readWindow.truncated')}</>}</span>}
                     {outcomeUnknown && <> · {t('pages.aiAgent.toolCall.inspectBeforeRetry')}</>}
                 </>} summaryClassName="cursor-pointer rounded font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
 

@@ -4,6 +4,7 @@ use crate::config::connection::DatabaseConnection;
 #[cfg(test)]
 use desk_agent_data_store::entity_table::EntityTableExt;
 mod concrete_review;
+pub(crate) mod directory_scope_grant;
 pub(crate) mod exemption_grant;
 mod task_authority;
 pub(crate) mod task_grant;
@@ -208,6 +209,10 @@ pub struct PrepareCapabilityCall<'a> {
     /// Set for a command call that needs no approval: the preparation issues
     /// the call's own one-shot grant (`grant_id`) before reserving it.
     pub exemption: Option<desk_agent_protocol::exec::ApprovalExemption>,
+    /// Set for a directory-scoped read call: preparation re-verifies the
+    /// live `file_scope` approval under the transaction and issues a per-call grant.
+    pub directory_scope:
+        Option<desk_agent_protocol::capability_grant::DirectoryScopeGrantProvenance>,
 }
 
 pub enum CapabilityPreparation {
@@ -571,6 +576,7 @@ impl SignalCapabilityGrantStore {
                 .ok();
             return Ok(CapabilityPreparation::Ready(prepared));
         }
+        let mut directory_scope_ready = request.directory_scope.is_none();
         if let Some(row) = desk_diagnose_core::future::boxed(|| async {
             crate::schedule_store::lock_action_session(&txn, request.call.run_id).await
         })
@@ -583,6 +589,19 @@ impl SignalCapabilityGrantStore {
                     exemption_grant::issue_on(&txn, &session, &request, exemption).await
                 })
                 .await?;
+            } else if let Some(directory_scope) = &request.directory_scope {
+                desk_diagnose_core::future::boxed(|| async {
+                    directory_scope_grant::issue_on(
+                        &txn,
+                        &session,
+                        &request,
+                        directory_scope,
+                        registry,
+                    )
+                    .await
+                })
+                .await?;
+                directory_scope_ready = true;
             } else if session.trigger_origin
                 == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
                 && let Some(candidate) = desk_diagnose_core::future::boxed(|| async {
@@ -593,6 +612,12 @@ impl SignalCapabilityGrantStore {
                 desk_diagnose_core::future::boxed(|| async { txn.rollback().await }).await?;
                 return Ok(CapabilityPreparation::PermissionRequired(candidate));
             }
+        }
+        if !directory_scope_ready {
+            desk_diagnose_core::future::boxed(|| async { txn.rollback().await })
+                .await
+                .ok();
+            return Err(DbErr::Custom("directory scope session missing".into()));
         }
         let grant_row = desk_diagnose_core::future::boxed(|| async {
             agent_capability_grant::Entity::find()
@@ -1155,7 +1180,9 @@ impl SignalCapabilityGrantStore {
         })
         .await?
         .ok_or_else(|| DbErr::Custom("capability dispatch session missing".into()))?;
-        if desk_diagnose_core::file_scope::requires_directory_scope(&payload.tool_name) {
+        if desk_diagnose_core::file_scope::requires_directory_scope(&payload.tool_name)
+            || desk_diagnose_core::file_model_input::is_directory_tree_read(&payload.tool_name)
+        {
             let grant_row = desk_diagnose_core::future::boxed(|| async {
                 agent_capability_grant::Entity::find()
                     .filter(agent_capability_grant::Column::GrantId.eq(&payload.grant_id))
@@ -1192,14 +1219,23 @@ impl SignalCapabilityGrantStore {
             {
                 return Err(DbErr::Custom("file dispatch authority changed".into()));
             }
-            desk_diagnose_core::file_scope::validate_device_artifact_scope(
-                &session,
-                &grant.target_device_id,
-                &grant.tool_name,
-                &grant.resource_scope,
-                now_unix_ms,
-            )
-            .map_err(|_| DbErr::Custom("conversation directory is no longer approved".into()))?;
+            if matches!(
+                grant.issued_by,
+                desk_agent_protocol::capability_grant::CapabilityGrantIssuer::DirectoryScope(_)
+            ) {
+                directory_scope_grant::verify_session_on(&session, &grant, now_unix_ms)?;
+            } else if desk_diagnose_core::file_scope::requires_directory_scope(&payload.tool_name) {
+                desk_diagnose_core::file_scope::validate_device_artifact_scope(
+                    &session,
+                    &grant.target_device_id,
+                    &grant.tool_name,
+                    &grant.resource_scope,
+                    now_unix_ms,
+                )
+                .map_err(|_| {
+                    DbErr::Custom("conversation directory is no longer approved".into())
+                })?;
+            }
         }
         let now = timestamp(now_unix_ms)?;
         let claimed = desk_diagnose_core::future::boxed(|| async {
@@ -2194,6 +2230,11 @@ fn validate_prepare(request: &PrepareCapabilityCall<'_>) -> Result<(), DbErr> {
             "invalid prepare revision or generation".into(),
         ));
     }
+    if request.exemption.is_some() && request.directory_scope.is_some() {
+        return Err(DbErr::Custom(
+            "capability prepare cannot carry both exemption and directory scope".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -2524,6 +2565,7 @@ mod tests {
                 now_unix_ms: 500,
             },
             exemption: None,
+            directory_scope: None,
         }
     }
 
@@ -4560,5 +4602,173 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn directory_scope_grant_prepares_claims_and_blocks_revocation_at_every_stage() {
+        use desk_agent_protocol::capability_grant::{
+            DirectoryConsentAuthority, DirectoryScopeGrantProvenance,
+        };
+        use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
+        use desk_diagnose_core::file_scope::{DirectoryConsentSource, DirectoryProposal};
+        use desk_diagnose_core::session::AgentSessionSurface;
+
+        for stage in ["approved", "revoke-before-prepare", "revoke-before-claim"] {
+            let temp = tempfile::tempdir().unwrap();
+            let db = file_db(&temp.path().join("dir-scope.db")).await;
+            insert_session(&db, 1, 1).await;
+
+            async fn set_dir(db: &DatabaseConnection, revoke: bool) {
+                let row = agent_session::Entity::find()
+                    .one(db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+                session.adopt_client_metadata(Some("client"), AgentSessionSurface::AiAgent);
+                if !revoke {
+                    session
+                        .begin_focus_epoch(session.input_revision, std::iter::empty::<String>())
+                        .unwrap();
+                    let subject = session
+                        .file_scope_subject("actor-1", "device-1", "run-1")
+                        .unwrap();
+                    session
+                        .file_scope
+                        .propose(
+                            &subject,
+                            0,
+                            DirectoryProposal {
+                                source_directory_handle: None,
+                                request_id: "dir-root".into(),
+                                requested_path: "/tmp/workspace".into(),
+                                canonical_path: "/tmp/workspace".into(),
+                                purpose: "inspect source files".into(),
+                                source: DirectoryConsentSource::OwnerSelection,
+                                directory: ObjectRef {
+                                    token: "dir-token".into(),
+                                    snapshot_id: "worker:1".into(),
+                                    object_kind: ObjectKind::Directory,
+                                    expires_at: "2030-01-01T00:00:00Z".into(),
+                                },
+                            },
+                            100,
+                        )
+                        .unwrap();
+                    session
+                        .file_scope
+                        .decide(&subject, 1, "dir-root", true, 100)
+                        .unwrap();
+                } else {
+                    let subject = session
+                        .file_scope_subject("actor-1", "device-1", "run-1")
+                        .unwrap();
+                    session.file_scope.revoke(&subject, 2, "dir-root").unwrap();
+                }
+                let mut active: agent_session::ActiveModel = row.into();
+                active.state_json = Set(session.encode_json_for_storage().unwrap());
+                active.update(db).await.unwrap();
+            }
+
+            set_dir(&db, false).await;
+            if stage == "revoke-before-prepare" {
+                set_dir(&db, true).await;
+            }
+
+            let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
+            let canonical =
+                desk_diagnose_core::permission_tools::canonical_tool_permission_input_json(
+                    "search_text_files",
+                    serde_json::json!({
+                        "directory_request_id": "dir-root",
+                        "relative_path": "src",
+                        "query": "needle"
+                    }),
+                )
+                .unwrap();
+            let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+            let resources = vec!["root:selected".to_string()];
+            let operations = vec!["read_file".to_string()];
+            let call_id = "dir-search-call";
+            let grant_id = directory_scope_grant::identity("run-1", call_id);
+            let make_req = || {
+                let mut req = request(call_id, &canonical, &digest, &resources, &operations, 1);
+                req.grant_id = &grant_id;
+                req.call.provider_id = "file.text";
+                req.call.capability_id = "file.content.search";
+                req.call.tool_name = "search_text_files";
+                req.call.effect = CapabilityEffect::ReadFile;
+                req.call.risk_tier = CapabilityRiskTier::R1;
+                req.call.target_session_id = None;
+                req.call.byte_count = canonical.len() as u64;
+                req.directory_scope = Some(DirectoryScopeGrantProvenance {
+                    directory_request_id: "dir-root".into(),
+                    file_scope_revision: 1,
+                    consent_source: DirectoryConsentAuthority::OwnerSelection,
+                });
+                req
+            };
+
+            let store = SignalCapabilityGrantStore::new(db.clone());
+            if stage == "revoke-before-prepare" {
+                assert!(store.prepare_outcome(make_req(), &registry).await.is_err());
+                assert_eq!(
+                    agent_capability_grant::Entity::find()
+                        .count(&db)
+                        .await
+                        .unwrap(),
+                    0
+                );
+                assert_eq!(
+                    agent_capability_dispatch_outbox::Entity::find()
+                        .count(&db)
+                        .await
+                        .unwrap(),
+                    0
+                );
+                db.close().await.unwrap();
+                continue;
+            }
+
+            let CapabilityPreparation::Ready(prepared) =
+                store.prepare_outcome(make_req(), &registry).await.unwrap()
+            else {
+                panic!("approved directory scope read should be ready");
+            };
+            assert_eq!(
+                store.prepared_grant_id(call_id).await.unwrap().as_deref(),
+                Some(grant_id.as_str())
+            );
+            assert!(!prepared.idempotent_replay);
+
+            let DispatchIntentResult::Recorded { dispatch_id, .. } =
+                store.record_dispatch_intent(make_req()).await.unwrap()
+            else {
+                panic!("directory scope dispatch intent should record");
+            };
+
+            if stage == "revoke-before-claim" {
+                set_dir(&db, true).await;
+                assert!(store.claim_dispatch(&dispatch_id, 600).await.is_err());
+                db.close().await.unwrap();
+                continue;
+            }
+
+            assert!(matches!(
+                store.claim_dispatch(&dispatch_id, 600).await.unwrap(),
+                DispatchClaimResult::Claimed(_)
+            ));
+            let grants = store
+                .list_for_subject("run-1", "actor-1", "device-1")
+                .await
+                .unwrap();
+            assert_eq!(grants.len(), 1);
+            assert!(matches!(
+                grants[0].issued_by,
+                CapabilityGrantIssuer::DirectoryScope(_)
+            ));
+            assert_eq!(grants[0].remaining_uses, 0);
+            db.close().await.unwrap();
+        }
     }
 }

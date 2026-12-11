@@ -1096,9 +1096,9 @@ mod tests {
 
     #[test]
     fn file_handle_feedback_names_the_required_field_and_shows_a_valid_example() {
-        let schema = model_schema("read_text_file");
+        let schema = model_schema("delete_text_file");
         let error =
-            validate_format_reported("read_text_file", &schema, &json!({"entry_name":"app.js"}))
+            validate_format_reported("delete_text_file", &schema, &json!({"entry_name":"app.js"}))
                 .unwrap_err();
         let message = error.message;
         assert!(
@@ -1121,7 +1121,7 @@ mod tests {
         assert_eq!(fields["file"], "f1");
         assert!(!message.contains("Required fields: none"));
         assert!(!message.contains(": {}."));
-        // read_text_file is a Provider tool, so loading its details applies.
+        // delete_text_file is a Provider tool, so loading its details applies.
         assert!(message.contains("describe_tools"));
         // Described feedback is not described twice.
         assert_eq!(describe_error("read_text_file", &message), message);
@@ -1389,11 +1389,20 @@ mod tests {
                 "{name}: {input}"
             );
         }
-        assert!(check(&model_schema("read_text_file"), &json!({}), "$", 0).is_err());
+        assert!(check(&model_schema("delete_text_file"), &json!({}), "$", 0).is_err());
         assert!(
             check(
                 &model_schema("read_text_file"),
                 &json!({"file":"f1"}),
+                "$",
+                0
+            )
+            .is_ok()
+        );
+        assert!(
+            check(
+                &model_schema("read_text_file"),
+                &json!({"directory":"d1","relative_path":"src/lib.rs"}),
                 "$",
                 0
             )

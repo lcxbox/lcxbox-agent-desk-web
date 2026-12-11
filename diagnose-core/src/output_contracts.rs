@@ -209,6 +209,11 @@ catalog!(
         InlineOrAttachment
     ),
     (
+        "search_text_files",
+        "ReadContext.FileContentSearch",
+        InlineOrAttachment
+    ),
+    (
         "read_text_file",
         "ReadContext.FileContentRead",
         InlineOrAttachment
@@ -481,7 +486,7 @@ mod tests {
         ] {
             assert!(for_tool(builtin).is_some());
         }
-        assert_eq!(ALL.len(), 95);
+        assert_eq!(ALL.len(), 96);
     }
 
     #[test]

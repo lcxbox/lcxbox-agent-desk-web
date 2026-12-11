@@ -788,6 +788,12 @@ pub fn summarize_output(output: &OperationOutput) -> String {
                 o.page_count,
                 o.png.len()
             ),
+            R::FileContentSearch(o) => format!(
+                "file.content.search: {} matches in {} files{}",
+                o.matches.len(),
+                o.files_matched,
+                if o.truncated { " (truncated)" } else { "" }
+            ),
         },
         OperationOutput::Exec(o) => format!("exec: {}", o.audit_summary()),
     }

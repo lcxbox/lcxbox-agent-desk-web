@@ -122,6 +122,16 @@ pub(crate) fn read_tools(
             );
             use desk_agent_protocol::capability_grant::CapabilityRiskTier;
             let callable = floor == CapabilityRiskTier::R0
+                || (crate::file_model_input::is_directory_tree_read(&descriptor.wire.tool_name)
+                    && ready.iter().any(|device| {
+                        device.read_target.as_ref().is_some_and(|target| {
+                            session.file_scope.records().iter().any(|record| {
+                                record.device_id == target.device_id
+                                    && record.state
+                                        == crate::file_scope::DirectoryConsentState::Approved
+                            })
+                        })
+                    }))
                 || (selected_action_descriptor(descriptor)
                     && !descriptor.wire.effect.is_side_effecting()
                     && floor == CapabilityRiskTier::R1)
@@ -1052,6 +1062,7 @@ pub fn require_current_read_target(
     session: &PersistedAgentSession,
     call: &ToolCall,
     target: &SelectedDeviceTarget,
+    now_unix_ms: u64,
 ) -> Result<bool, AgentError> {
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
     let invalid = || {
@@ -1068,6 +1079,14 @@ pub fn require_current_read_target(
     if crate::provider_preflight::classify_provider_call(descriptor, call)?
         == desk_agent_protocol::capability_grant::CapabilityRiskTier::R0
     {
+        return Ok(true);
+    }
+    if let Some(_authority) = crate::file_model_input::directory_read_authority(
+        session,
+        &target.device_id,
+        call,
+        now_unix_ms,
+    )? {
         return Ok(true);
     }
     let canonical = canonical_selected_read_input(&call.name, input).map_err(|_| invalid())?;

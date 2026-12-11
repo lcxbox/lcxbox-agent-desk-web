@@ -9,7 +9,7 @@ use crate::entity::agent_exec_task;
 use desk_agent_protocol::edge_exec::EdgeExecDisposition;
 use desk_agent_protocol::exec_lifecycle::{ExecOutputTail, ExecState};
 use desk_diagnose_core::seam::{StopTaskOutcome, TaskOutputRead};
-use desk_diagnose_core::wait_tools::TaskOutputStatus;
+use desk_diagnose_core::wait_tools::{StoredTaskOutput, TaskOutputStatus, TaskTerminalMeta};
 
 /// How long `stop_task` waits for the stopped command's terminal result.
 const STOP_WAIT: Duration = Duration::from_secs(10);
@@ -42,6 +42,39 @@ fn now_ms() -> Result<u64, AgentError> {
             false,
         )
     })
+}
+
+struct CurrentTaskOutput {
+    status: TaskOutputStatus,
+    tail: ExecOutputTail,
+    terminal: Option<TaskTerminalMeta>,
+    settled_task: Option<(agent_exec_task::Model, bool)>,
+}
+
+fn stored_task_output(task: &agent_exec_task::Model, max_bytes: u32) -> StoredTaskOutput {
+    let outcome = task
+        .disposition_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<EdgeExecDisposition>(json).ok())
+        .and_then(|disposition| match disposition {
+            EdgeExecDisposition::Executed { outcome } => Some(outcome),
+            _ => None,
+        });
+    desk_diagnose_core::wait_tools::stored_task_output(
+        outcome.as_ref(),
+        task.result_text.as_deref().unwrap_or_default(),
+        max_bytes,
+    )
+}
+
+fn exited_from_stored(task: agent_exec_task::Model, max_bytes: u32) -> CurrentTaskOutput {
+    let stored = stored_task_output(&task, max_bytes);
+    CurrentTaskOutput {
+        status: TaskOutputStatus::Exited,
+        tail: stored.tail,
+        terminal: stored.terminal,
+        settled_task: Some((task, stored.complete_without_file_changes)),
+    }
 }
 
 impl SignalAiAgentTools {
@@ -140,24 +173,9 @@ impl SignalAiAgentTools {
         &self,
         task: agent_exec_task::Model,
         max_bytes: u32,
-    ) -> Result<(TaskOutputStatus, ExecOutputTail), AgentError> {
-        let stored = |task: &agent_exec_task::Model| {
-            let outcome = task
-                .disposition_json
-                .as_deref()
-                .and_then(|json| serde_json::from_str::<EdgeExecDisposition>(json).ok())
-                .and_then(|disposition| match disposition {
-                    EdgeExecDisposition::Executed { outcome } => Some(outcome),
-                    _ => None,
-                });
-            desk_diagnose_core::wait_tools::stored_output_tail(
-                outcome.as_ref(),
-                task.result_text.as_deref().unwrap_or_default(),
-                max_bytes,
-            )
-        };
+    ) -> Result<CurrentTaskOutput, AgentError> {
         match task.status.as_str() {
-            STATUS_DONE => return Ok((TaskOutputStatus::Exited, stored(&task))),
+            STATUS_DONE => return Ok(exited_from_stored(task, max_bytes)),
             STATUS_UNKNOWN => {
                 return Err(error(
                     AgentErrorKind::InvalidInput,
@@ -203,13 +221,15 @@ impl SignalAiAgentTools {
         })?;
         match reply.state {
             ExecState::Reserved | ExecState::Running => {
-                return Ok((
-                    TaskOutputStatus::Running,
-                    desk_diagnose_core::wait_tools::answered_tail(
+                return Ok(CurrentTaskOutput {
+                    status: TaskOutputStatus::Running,
+                    tail: desk_diagnose_core::wait_tools::answered_tail(
                         reply.output_tail,
                         TaskOutputStatus::Running,
                     )?,
-                ));
+                    terminal: None,
+                    settled_task: None,
+                });
             }
             ExecState::Unknown => {
                 return Err(error(
@@ -248,15 +268,17 @@ impl SignalAiAgentTools {
                 .ok_or_else(not_own_task)?;
         }
         if current.status == STATUS_DONE {
-            return Ok((TaskOutputStatus::Exited, stored(&current)));
+            return Ok(exited_from_stored(current, max_bytes));
         }
-        Ok((
-            TaskOutputStatus::Exited,
-            desk_diagnose_core::wait_tools::answered_tail(
+        Ok(CurrentTaskOutput {
+            status: TaskOutputStatus::Exited,
+            tail: desk_diagnose_core::wait_tools::answered_tail(
                 reply.output_tail,
                 TaskOutputStatus::Exited,
             )?,
-        ))
+            terminal: None,
+            settled_task: None,
+        })
     }
 
     /// Read the status and output tail of one command task of this
@@ -305,17 +327,46 @@ impl SignalAiAgentTools {
             &policy.destination,
             now_ms()?,
         )?;
-        let (status, tail) =
+        let current =
             desk_diagnose_core::future::boxed(|| self.current_output(task, max_bytes)).await?;
-        desk_diagnose_core::wait_tools::task_output_read(
+        let (mut read, trimmed) = desk_diagnose_core::wait_tools::task_output_read_with_meta(
             &origin,
             task_id,
-            status,
-            &tail,
+            current.status,
+            &current.tail,
+            current.terminal.as_ref(),
             &policy.destination,
             &format!("task-output-{}", uuid::Uuid::new_v4()),
             now_ms()?,
-        )
+        )?;
+        if session.scheduled_request.is_none()
+            && !trimmed
+            && let Some((settled_task, true)) = current.settled_task
+            && let Some((_, receipt)) = self.exec_store().command_result(&settled_task).await?
+        {
+            SignalCapabilityGrantStore::new(self.db.clone())
+                .record_dispatch_completion(
+                    &CapabilityDispatchCompletion {
+                        dispatch_id: settled_task.execution_generation.clone(),
+                        call_id: settled_task.exec_request_id.clone(),
+                        generation: 1,
+                        outcome: CapabilityDispatchOutcome::Succeeded,
+                        result_digest_sha256: receipt.result_sha256.clone(),
+                    },
+                    now_ms()?,
+                )
+                .await
+                .map_err(|db_error| {
+                    error(
+                        AgentErrorKind::Internal,
+                        format!("failed to persist read command completion: {db_error}"),
+                        false,
+                        false,
+                    )
+                })?;
+            read.settled_event_id = Some(settled_task.event_id);
+        }
+        Ok(read)
     }
 
     /// Durably request that one command task of this conversation stops and

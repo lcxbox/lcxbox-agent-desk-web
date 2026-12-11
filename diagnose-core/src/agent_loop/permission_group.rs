@@ -256,7 +256,34 @@ async fn needs_request(
             .request_devices
             .iter()
             .find(|device| device.target_ref == reference)?;
-        return Some(!floor_r0 && !device.approved_read_tools.contains(&call.name));
+        if floor_r0 || device.approved_read_tools.contains(&call.name) {
+            return Some(false);
+        }
+        if crate::file_model_input::is_directory_tree_read(&call.name)
+            && let Some(target_device_id) = device
+                .read_target
+                .as_ref()
+                .map(|target| target.device_id.as_str())
+            && let Some(now) = current_unix_ms(deps.clock).ok()
+            && let Ok(resolved) = crate::ui_model_ids::resolve_session_call_with_context(
+                call,
+                session,
+                now,
+                deps.tools.original_read_context(),
+            )
+            && matches!(
+                crate::file_model_input::directory_read_authority(
+                    session,
+                    target_device_id,
+                    &resolved,
+                    now,
+                ),
+                Ok(Some(_)) | Err(_)
+            )
+        {
+            return Some(false);
+        }
+        return Some(true);
     }
     if call.name == crate::command_confirmation::COMMAND_TOOL
         && crate::request_devices::selected_command_turn(session)
@@ -291,8 +318,30 @@ async fn needs_request(
     let ready = capability.wire.execution_locality
         == desk_agent_protocol::capability_provider::ExecutionLocality::Central
         || tool.has_device_capability(&snapshot.ready_capabilities);
+    let directory_authorized = tool.effect == ToolEffect::ReadOnly
+        && crate::file_model_input::is_directory_tree_read(&call.name)
+        && crate::ui_model_ids::resolve_session_call_with_context(
+            call,
+            session,
+            now,
+            deps.tools.original_read_context(),
+        )
+        .ok()
+        .is_some_and(|resolved| {
+            matches!(
+                crate::file_model_input::directory_read_authority(
+                    session,
+                    &session.device_id,
+                    &resolved,
+                    now,
+                ),
+                Ok(Some(_)) | Err(_)
+            )
+        });
     let policy_read = tool.effect == ToolEffect::ReadOnly
-        && (floor_r0 || tool.has_device_capability(&snapshot.policy_read_capabilities));
+        && (floor_r0
+            || tool.has_device_capability(&snapshot.policy_read_capabilities)
+            || directory_authorized);
     let ungranted = ready
         && session.trigger_origin.uses_call_time_approval()
         && !active.contains(&call.name)

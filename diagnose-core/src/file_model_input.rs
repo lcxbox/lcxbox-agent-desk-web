@@ -12,12 +12,36 @@ use desk_agent_protocol::{
 };
 use serde_json::{Value, json};
 
-pub fn is_read(tool: &str) -> bool {
+pub fn is_directory_tree_read(tool: &str) -> bool {
     matches!(
         tool,
-        crate::tool_names::INSPECT_FILES | crate::tool_names::READ_TEXT_FILE
-    ) || (crate::provider_preflight::text_file::selection::supports(tool)
-        && tool != crate::tool_names::CONVERT_DOCUMENT)
+        crate::tool_names::INSPECT_FILES
+            | crate::tool_names::SEARCH_TEXT_FILES
+            | crate::tool_names::READ_TEXT_FILE
+    )
+}
+
+pub fn is_read(tool: &str) -> bool {
+    is_directory_tree_read(tool)
+        || (crate::provider_preflight::text_file::selection::supports(tool)
+            && tool != crate::tool_names::CONVERT_DOCUMENT)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryReadAuthority {
+    pub directory_request_id: String,
+    pub file_scope_revision: u64,
+    pub consent_source: desk_agent_protocol::capability_grant::DirectoryConsentAuthority,
+}
+
+fn directory_revoked_error() -> AgentError {
+    AgentError {
+        kind: AgentErrorKind::PermissionDenied,
+        message: "The conversation directory for this read was revoked or expired. Request directory consent again before reading.".to_string(),
+        retryable: false,
+        safe_for_model: true,
+        error_code: None,
+    }
 }
 
 fn invalid(message: impl Into<String>) -> AgentError {
@@ -156,7 +180,26 @@ pub(crate) fn project_handles(
         crate::provider_preflight::text_file::project_restore_input(value);
         return;
     }
-    if tool == crate::tool_names::READ_TEXT_FILE || TextMutationPreflight::selects_directory(tool) {
+    if tool == crate::tool_names::READ_TEXT_FILE {
+        let has_dir_or_rel = value.get("directory_request_id").is_some()
+            || value.get("directory").is_some()
+            || value.get("relative_path").is_some();
+        let has_file = value.get("file_result_call_id").is_some()
+            || value.get("file_version_id").is_some()
+            || value.get("file").is_some();
+        if has_dir_or_rel && !has_file {
+            directory(value, refs);
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("version_message_id");
+            }
+        } else {
+            project_file(value, refs);
+            if let Some(fields) = value.as_object_mut() {
+                fields.remove("directory_request_id");
+                fields.remove("version_message_id");
+            }
+        }
+    } else if TextMutationPreflight::selects_directory(tool) {
         project_file(value, refs);
         if let Some(fields) = value.as_object_mut() {
             fields.remove("directory_request_id");
@@ -215,24 +258,32 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
             "directory_request_id",
             "version_message_id",
         ] {
-            if let Some(fields) = schema["properties"].as_object_mut() {
+            if let Some(fields) = schema.get_mut("properties").and_then(Value::as_object_mut) {
                 fields.remove(key);
             }
-            if let Some(required) = schema["required"].as_array_mut() {
+            if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
                 required.retain(|value| value != key);
             }
         }
         schema["properties"]["file"] = file_schema();
-        require(schema, "file");
+        if read {
+            schema["properties"]["directory"] = directory_schema();
+        } else {
+            require(schema, "file");
+        }
     }
     if tool.name == crate::tool_names::INSPECT_FILES
+        || tool.name == crate::tool_names::SEARCH_TEXT_FILES
         || crate::provider_preflight::ArtifactCallPreflight::supports(&tool.name)
     {
         if let Some(fields) = schema["properties"].as_object_mut() {
             fields.remove("directory_request_id");
             fields.insert("directory".into(), directory_schema());
         }
-        if tool.name == crate::tool_names::INSPECT_FILES {
+        if matches!(
+            tool.name.as_str(),
+            crate::tool_names::INSPECT_FILES | crate::tool_names::SEARCH_TEXT_FILES
+        ) {
             require(schema, "directory");
         }
     }
@@ -354,10 +405,11 @@ pub(crate) fn expand_handles(
     let mutation = TextMutationPreflight::selects_directory(tool);
     let read = tool == crate::tool_names::READ_TEXT_FILE;
     let list = tool == crate::tool_names::INSPECT_FILES;
+    let search = tool == crate::tool_names::SEARCH_TEXT_FILES;
     let creates = crate::provider_preflight::ArtifactCallPreflight::supports(tool);
     let office = selection::supports(tool);
     let copy = crate::document_model_ids::copy_tool(tool);
-    if !(read || mutation || list || creates || office || copy) {
+    if !(read || mutation || list || search || creates || office || copy) {
         return Ok(());
     }
     let fields = value
@@ -376,11 +428,25 @@ pub(crate) fn expand_handles(
             return Err(invalid("Use the observed file or directory handle."));
         }
     }
+    let mut read_uses_directory = false;
     if let Some(alias) = fields.remove("directory").filter(|v| !v.is_null()) {
-        if !(list || creates) {
+        if !(list || search || creates || read) {
             return Err(invalid(
                 "This action derives its directory from the file handle.",
             ));
+        }
+        if read {
+            if fields.get("file").is_some_and(|v| !v.is_null()) {
+                return Err(invalid(
+                    "Pass either file or directory + relative_path, not both.",
+                ));
+            }
+            let rel = fields
+                .get("relative_path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid("relative_path is required when reading by directory."))?;
+            desk_agent_protocol::computer_use::validate_relative_path(rel).map_err(invalid)?;
+            read_uses_directory = true;
         }
         let id = crate::file_handles::directory_request_id(
             session,
@@ -399,12 +465,26 @@ pub(crate) fn expand_handles(
             )
         })?;
         fields.insert("directory_request_id".into(), json!(id));
-    } else if list {
+    } else if list || search {
         return Err(crate::result_candidates::format_field_error(
             session,
             Some(device),
             "directory",
             "Select an approved directory with directory: dN.",
+            crate::result_candidates::CandidateScope::Directory,
+            now,
+        ));
+    } else if read && fields.get("relative_path").is_some_and(|v| !v.is_null()) {
+        if fields.get("file").is_some_and(|v| !v.is_null()) {
+            return Err(invalid(
+                "Pass either file or directory + relative_path, not both.",
+            ));
+        }
+        return Err(crate::result_candidates::format_field_error(
+            session,
+            Some(device),
+            "directory",
+            "Select an approved directory with directory: dN when passing relative_path.",
             crate::result_candidates::CandidateScope::Directory,
             now,
         ));
@@ -448,7 +528,10 @@ pub(crate) fn expand_handles(
             out.insert("directory_request_id".into(), json!(id));
         }
     }
-    if read || mutation {
+    if mutation || (read && !read_uses_directory) {
+        if read {
+            fields.remove("relative_path");
+        }
         let alias = fields
             .remove("file")
             .filter(|v| !v.is_null())
@@ -457,7 +540,11 @@ pub(crate) fn expand_handles(
                     session,
                     Some(device),
                     "file",
-                    "Select a file using its observed file handle.",
+                    if read {
+                        "Select a file with file: fN, or pass directory: dN and relative_path."
+                    } else {
+                        "Select a file using its observed file handle."
+                    },
                     crate::result_candidates::CandidateScope::File,
                     now,
                 )
@@ -474,6 +561,11 @@ pub(crate) fn expand_handles(
                 )
             })?;
         if mutation {
+            if binding.name.as_deref().is_some_and(|n| n.contains('/')) {
+                return Err(invalid(
+                    "Nested files read via relative_path cannot be edited or deleted through a parent directory handle. First call request_directory for the file's direct parent directory, inspect that directory to get a direct file handle, then retry.",
+                ));
+            }
             let version = binding.version.as_ref().ok_or_else(|| {
                 invalid(format!(
                     "Read the file first with read_text_file {{\"file\":{alias}}}."
@@ -692,8 +784,14 @@ pub(crate) fn complete_device_input(
         crate::model_input::validate_format(tool, value).map_err(invalid)?;
     }
     let directory_tool = tool == crate::tool_names::INSPECT_FILES
+        || tool == crate::tool_names::SEARCH_TEXT_FILES
         || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
-        || crate::provider_preflight::text_file::TextMutationPreflight::selects_directory(tool);
+        || crate::provider_preflight::text_file::TextMutationPreflight::selects_directory(tool)
+        || (tool == crate::tool_names::READ_TEXT_FILE
+            && value.get("relative_path").is_some()
+            && value.get("file").is_none()
+            && value.get("file_result_call_id").is_none()
+            && value.get("directory").is_none());
     if !directory_tool {
         return Ok(());
     }
@@ -718,6 +816,198 @@ pub(crate) fn complete_comparison(tool: &str, original: &mut Value, resolved: &V
     {
         original["directory"] = id.clone();
     }
+}
+
+pub fn directory_read_authority(
+    session: &PersistedAgentSession,
+    device_id: &str,
+    native_call: &ToolCall,
+    now: u64,
+) -> Result<Option<DirectoryReadAuthority>, AgentError> {
+    if !is_directory_tree_read(&native_call.name) || device_id.is_empty() {
+        return Ok(None);
+    }
+    let Ok(subject) =
+        session.file_scope_subject(&session.actor_id, device_id, &session.conversation_id)
+    else {
+        return Ok(None);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&native_call.arguments_json) else {
+        return Ok(None);
+    };
+    let dir_id = match native_call.name.as_str() {
+        crate::tool_names::INSPECT_FILES | crate::tool_names::SEARCH_TEXT_FILES => {
+            if let Some(id) = value.get("directory_request_id").and_then(Value::as_str) {
+                Some(id.to_owned())
+            } else if let Ok(root) =
+                crate::file_scope::select_device_directory(session, device_id, native_call, now)
+            {
+                device_directory_id(session, device_id, &root, now).ok()
+            } else {
+                None
+            }
+        }
+        crate::tool_names::READ_TEXT_FILE => {
+            if let Some(result_id) = value.get("file_result_call_id").and_then(Value::as_str) {
+                let entry_name = value.get("entry_name").and_then(Value::as_str);
+                resolve_file_call_directory_request_id(session, device_id, result_id, entry_name)
+            } else if value.get("directory_request_id").is_some()
+                || value.get("relative_path").is_some()
+            {
+                if let Some(id) = value.get("directory_request_id").and_then(Value::as_str) {
+                    Some(id.to_owned())
+                } else if let Ok(root) =
+                    crate::file_scope::select_device_directory(session, device_id, native_call, now)
+                {
+                    device_directory_id(session, device_id, &root, now).ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let Some(dir_id) = dir_id else {
+        return Ok(None);
+    };
+    match session
+        .file_scope
+        .live_approved_directory_authority(&subject, 1, &dir_id, now)
+    {
+        Ok((file_scope_revision, consent_source, _)) => Ok(Some(DirectoryReadAuthority {
+            directory_request_id: dir_id,
+            file_scope_revision,
+            consent_source,
+        })),
+        Err(_) => {
+            let known_revoked = session.file_scope.records().iter().any(|r| {
+                r.device_id == device_id
+                    && r.proposal.request_id == dir_id
+                    && matches!(
+                        r.state,
+                        crate::file_scope::DirectoryConsentState::Revoked
+                            | crate::file_scope::DirectoryConsentState::Rejected
+                    )
+            });
+            if known_revoked {
+                Err(directory_revoked_error())
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn resolve_file_call_directory_request_id(
+    session: &PersistedAgentSession,
+    device_id: &str,
+    start_id: &str,
+    entry_name: Option<&str>,
+) -> Option<String> {
+    if let Some(call_dir) = session
+        .ui_references
+        .files
+        .directory_for_call(start_id, device_id)
+    {
+        return Some(call_dir.to_owned());
+    }
+    if let Some(alias_dir) = session
+        .conversation
+        .iter()
+        .find(|m| m.message_id == start_id || m.tool_call_id.as_deref() == Some(start_id))
+        .and_then(|m| {
+            session
+                .ui_references
+                .file_alias_for_message(&m.message_id, entry_name)
+        })
+        .and_then(|alias| {
+            session
+                .ui_references
+                .directory_for_file_alias(alias, device_id)
+        })
+    {
+        return Some(alias_dir.to_owned());
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    let mut current = start_id.to_owned();
+    for _ in 0..64 {
+        if !visited.insert(current.clone()) {
+            return None;
+        }
+        if let Some(call_dir) = session
+            .ui_references
+            .files
+            .directory_for_call(&current, device_id)
+        {
+            return Some(call_dir.to_owned());
+        }
+        // Inspect the recorded Tool result output first (handles FileMetadataInspect and Artifact destinations).
+        if let Some(msg) = session
+            .conversation
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some(&current) || m.message_id == current)
+            && let Ok(val) = serde_json::from_str::<Value>(&msg.trusted_tool_result().text)
+        {
+            if let Some(root_ref) = val
+                .pointer("/ReadContext/FileMetadataInspect/entries/0/object_ref")
+                .or_else(|| val.pointer("/output/value/destination_parent"))
+                .and_then(|v| serde_json::from_value::<ObjectRef>(v.clone()).ok())
+                && let Some(rec) = session
+                    .file_scope
+                    .records()
+                    .iter()
+                    .find(|r| r.device_id == device_id && r.proposal.directory == root_ref)
+            {
+                return Some(rec.proposal.request_id.clone());
+            }
+            if let Some(id) = val
+                .pointer("/output/value/directory_request_id")
+                .and_then(Value::as_str)
+            {
+                return Some(id.to_owned());
+            }
+        }
+        // Inspect the Assistant call that originated `current`.
+        let assistant_call = session
+            .conversation
+            .iter()
+            .filter(|m| m.role == crate::chat::ChatRole::Assistant)
+            .flat_map(|m| &m.tool_calls)
+            .find(|c| c.id == current);
+        let c = assistant_call?;
+        let Ok(args) = serde_json::from_str::<Value>(&c.arguments_json) else {
+            return None;
+        };
+        if let Some(id) = args
+            .get("directory_request_id")
+            .or_else(|| args.pointer("/output/directory_request_id"))
+            .and_then(Value::as_str)
+        {
+            return Some(id.to_owned());
+        }
+        if let Some(alias) = args.get("directory").and_then(Value::as_str)
+            && let Some(id) = session
+                .ui_references
+                .directory_for_directory_alias(alias, device_id)
+        {
+            return Some(id.to_owned());
+        }
+        if let Some(alias) = args.get("file").and_then(Value::as_str)
+            && let Some(id) = session
+                .ui_references
+                .directory_for_file_alias(alias, device_id)
+        {
+            return Some(id.to_owned());
+        }
+        if let Some(next_id) = args.get("file_result_call_id").and_then(Value::as_str) {
+            current = next_id.to_owned();
+            continue;
+        }
+        return None;
+    }
+    None
 }
 
 #[cfg(test)]

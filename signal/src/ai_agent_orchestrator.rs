@@ -2349,6 +2349,7 @@ async fn prepare_composed_turn(
                             desk_diagnose_core::tool_names::CREATE_TEXT_FILE,
                             "create_local_message_draft",
                             desk_diagnose_core::tool_names::READ_TEXT_FILE,
+                            desk_diagnose_core::tool_names::SEARCH_TEXT_FILES,
                             desk_diagnose_core::tool_names::INSPECT_FILES,
                             desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL,
                             desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL,

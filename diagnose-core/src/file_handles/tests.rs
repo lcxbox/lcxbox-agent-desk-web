@@ -74,6 +74,7 @@ pub(crate) fn list(
 ) -> ChatMessage {
     let entry = |name: &str, exact: Option<&str>, dir: bool| DirectoryEntryProjection {
         exact_name: exact.map(str::to_owned),
+        relative_path: None,
         display_name: name.into(),
         is_directory: dir,
         parent_snapshot_id: root.snapshot_id.clone(),
@@ -246,6 +247,7 @@ pub(crate) fn read(s: &mut PersistedAgentSession, id: &str, content: &str, file_
     use sha2::{Digest, Sha256};
     let output = FileContentReadOutput {
         file: file_ref.clone(),
+        relative_path: None,
         display_name: "notes.txt".into(),
         content_utf8: content.into(),
         byte_len: content.len() as u64,
@@ -542,4 +544,171 @@ fn read_text_file_prefers_newer_version_and_falls_back_when_listing_expired() {
         crate::ui_model_ids::resolve_session_call_with_context(&call, &s, 10, None).unwrap();
     let args: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
     assert_eq!(args["file_result_call_id"], "read-after-update");
+}
+
+#[test]
+fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
+    use desk_agent_protocol::computer_use::{
+        FileContentReadOutput, FileContentSearchOutput, FileSearchMatch,
+    };
+
+    assert_eq!(
+        crate::ai_agent::ai_agent_provider_registry()
+            .capability(crate::ai_agent::FILE_METADATA_CAPABILITY_ID)
+            .unwrap()
+            .wire
+            .limits
+            .max_objects,
+        256
+    );
+
+    let mut s = session();
+    let root = crate::file_model_input::tests::approve_directory(&mut s, "root-grant");
+    let make_inspect = |s: &mut PersistedAgentSession, id: &str, args: Value| {
+        let output = FileMetadataInspectOutput {
+            snapshot_id: "snap-internal".into(),
+            entries: vec![FileMetadataProjection {
+                object_ref: root.clone(),
+                display_name: "root".into(),
+                is_directory: true,
+                byte_len: None,
+                modified_at: Some("2026-12-06T08:15:23.987654321Z".into()),
+            }],
+            directory_entries: vec![
+                DirectoryEntryProjection {
+                    exact_name: None,
+                    relative_path: Some("src/lib.rs".into()),
+                    display_name: "lib.rs".into(),
+                    is_directory: false,
+                    parent_snapshot_id: root.snapshot_id.clone(),
+                    byte_len: Some(42),
+                    modified_at: Some("2026-12-06T08:15:23.987654321Z".into()),
+                    object_ref: None,
+                },
+                DirectoryEntryProjection {
+                    exact_name: None,
+                    relative_path: Some("src/nested".into()),
+                    display_name: "nested".into(),
+                    is_directory: true,
+                    parent_snapshot_id: root.snapshot_id.clone(),
+                    byte_len: None,
+                    modified_at: Some("2026-12-06T08:15:23.987654321Z".into()),
+                    object_ref: None,
+                },
+            ],
+            next_cursor: None,
+            pagination_consistency: None,
+            pagination_id: None,
+            truncated: false,
+        };
+        observed(
+            s,
+            "inspect_files",
+            id,
+            args,
+            json!({"directory_request_id": "root-grant"}),
+            json!(OperationOutput::ReadContext(
+                ReadContextOutput::FileMetadataInspect(output)
+            )),
+        )
+    };
+
+    let mut browse = make_inspect(
+        &mut s,
+        "list-browse",
+        json!({"directory": "d1", "max_depth": 2}),
+    );
+    crate::ui_model_ids::project_result_view(&mut browse, Some(&s.ui_references));
+    let browse_json: Value = serde_json::from_str(&browse.text).unwrap();
+    assert!(browse_json.get("snapshot_id").is_none());
+    assert!(browse_json.get("truncated").is_none());
+    assert_eq!(browse_json["entries"][0]["relative_path"], "src/lib.rs");
+    assert!(browse_json["entries"][0].get("name").is_none());
+    assert!(browse_json["entries"][0].get("is_directory").is_none());
+    assert!(browse_json["entries"][0].get("modified_at").is_none());
+    assert_eq!(browse_json["entries"][1]["is_directory"], true);
+    assert!(browse_json["entries"][1].get("modified_at").is_none());
+
+    let mut timed = make_inspect(
+        &mut s,
+        "list-timed",
+        json!({"directory": "d1", "modified_after": "2026-01-01T00:00:00Z"}),
+    );
+    crate::ui_model_ids::project_result_view(&mut timed, Some(&s.ui_references));
+    let timed_json: Value = serde_json::from_str(&timed.text).unwrap();
+    assert_eq!(
+        timed_json["entries"][0]["modified_at"],
+        "2026-12-06T08:15:23Z"
+    );
+
+    let read_out = FileContentReadOutput {
+        file: ObjectRef {
+            token: "ephemeral-file".into(),
+            snapshot_id: "snap".into(),
+            object_kind: ObjectKind::File,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        },
+        display_name: "lib.rs".into(),
+        relative_path: Some("src/lib.rs".into()),
+        content_utf8: "pub fn ok() {}\n".into(),
+        byte_len: 15,
+        sha256: "b".repeat(64),
+        total_lines: 1,
+        start_line: 1,
+        end_line: 1,
+        truncated: false,
+        next_start_byte: None,
+        matches: vec![],
+    };
+    let mut read_msg = observed(
+        &mut s,
+        "read_text_file",
+        "read-rel",
+        json!({"directory": "d1", "relative_path": "src/lib.rs"}),
+        json!({"directory_request_id": "root-grant", "relative_path": "src/lib.rs"}),
+        json!(OperationOutput::ReadContext(
+            ReadContextOutput::FileContentRead(read_out)
+        )),
+    );
+    crate::ui_model_ids::project_result_view(&mut read_msg, Some(&s.ui_references));
+    let read_json: Value = serde_json::from_str(&read_msg.text).unwrap();
+    assert!(read_json.get("sha256").is_none());
+    assert!(read_json.get("display_name").is_none());
+    assert!(read_json.get("matches").is_none());
+    assert!(read_json.get("truncated").is_none());
+    assert_eq!(read_json["relative_path"], "src/lib.rs");
+
+    let search_out = FileContentSearchOutput {
+        directory_snapshot_id: root.snapshot_id,
+        matches: vec![FileSearchMatch {
+            relative_path: "src/lib.rs".into(),
+            line: 1,
+            byte_offset: 7,
+            text: "pub fn ok() {}".into(),
+        }],
+        files_scanned: 12,
+        files_matched: 1,
+        skipped_credential_files: 0,
+        skipped_binary_or_large_files: 0,
+        truncated: false,
+        truncation_reason: None,
+    };
+    let mut search_msg = observed(
+        &mut s,
+        "search_text_files",
+        "search-call",
+        json!({"directory": "d1", "query": "ok"}),
+        json!({"directory_request_id": "root-grant", "query": "ok"}),
+        json!(OperationOutput::ReadContext(
+            ReadContextOutput::FileContentSearch(search_out)
+        )),
+    );
+    crate::ui_model_ids::project_result_view(&mut search_msg, Some(&s.ui_references));
+    let search_json: Value = serde_json::from_str(&search_msg.text).unwrap();
+    assert!(search_json.get("directory_snapshot_id").is_none());
+    assert!(search_json.get("truncated").is_none());
+    assert!(search_json.get("skipped_credential_files").is_none());
+    assert!(search_json.get("skipped_binary_or_large_files").is_none());
+    assert_eq!(search_json["files_scanned"], 12);
+    assert_eq!(search_json["files_matched"], 1);
 }

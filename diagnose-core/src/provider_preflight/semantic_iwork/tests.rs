@@ -31,6 +31,7 @@ fn add_directory_source(
             }],
             directory_entries: vec![DirectoryEntryProjection {
                 exact_name: Some("source".into()),
+                relative_path: None,
                 object_ref: Some(file.clone()),
                 parent_snapshot_id: directory.snapshot_id.clone(),
                 display_name: "source".into(),

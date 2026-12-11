@@ -404,6 +404,11 @@ impl SessionFileScope {
     }
 
     #[cfg(test)]
+    pub(crate) fn records_mut(&mut self) -> &mut [DirectoryConsent] {
+        &mut self.records
+    }
+
+    #[cfg(test)]
     /// Call only in the transaction that retains the immutable operation ledger.
     /// Hosts must replay that ledger before applying an incoming request, so
     /// pruning metadata cannot make an old proposal a new authorization.
@@ -573,6 +578,19 @@ impl SessionFileScope {
         request_id: &str,
         now_unix_ms: u64,
     ) -> Result<&ObjectRef, FileScopeError> {
+        Ok(&self
+            .approved_directory_record(subject, expected_revision, request_id, now_unix_ms)?
+            .proposal
+            .directory)
+    }
+
+    pub fn approved_directory_record(
+        &self,
+        subject: &FileScopeSubject,
+        expected_revision: u64,
+        request_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<&DirectoryConsent, FileScopeError> {
         self.check_subject(subject)?;
         if self.revision != expected_revision {
             return Err(FileScopeError::StaleRevision);
@@ -582,7 +600,35 @@ impl SessionFileScope {
             return Err(FileScopeError::NotApproved);
         }
         validate_proposal(&record.proposal, now_unix_ms)?;
-        Ok(&record.proposal.directory)
+        Ok(record)
+    }
+
+    pub fn live_approved_directory_authority(
+        &self,
+        subject: &FileScopeSubject,
+        min_revision: u64,
+        request_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<
+        (
+            u64,
+            desk_agent_protocol::capability_grant::DirectoryConsentAuthority,
+            &ObjectRef,
+        ),
+        FileScopeError,
+    > {
+        self.check_subject(subject)?;
+        if self.revision < min_revision {
+            return Err(FileScopeError::StaleRevision);
+        }
+        let record = &self.records[self.index(subject, request_id)?];
+        if record.state != DirectoryConsentState::Approved {
+            return Err(FileScopeError::NotApproved);
+        }
+        validate_proposal(&record.proposal, now_unix_ms)?;
+        let consent_source =
+            directory_consent_authority(record).ok_or(FileScopeError::NotApproved)?;
+        Ok((self.revision, consent_source, &record.proposal.directory))
     }
 
     fn index(&self, subject: &FileScopeSubject, request_id: &str) -> Result<usize, FileScopeError> {
@@ -653,6 +699,34 @@ impl PersistedAgentSession {
 
 fn valid_id(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
+pub fn directory_consent_authority(
+    record: &DirectoryConsent,
+) -> Option<desk_agent_protocol::capability_grant::DirectoryConsentAuthority> {
+    use crate::dynamic_run::PermissionDecisionSource;
+    use desk_agent_protocol::capability_grant::DirectoryConsentAuthority;
+
+    if record.state != DirectoryConsentState::Approved {
+        return None;
+    }
+    match (
+        record.proposal.source,
+        record.decision.as_ref().map(|d| &d.source),
+    ) {
+        (DirectoryConsentSource::OwnerSelection, None)
+        | (DirectoryConsentSource::OwnerSelection, Some(PermissionDecisionSource::UserDecision)) => {
+            Some(DirectoryConsentAuthority::OwnerSelection)
+        }
+        (DirectoryConsentSource::ModelProposal, Some(PermissionDecisionSource::UserDecision)) => {
+            Some(DirectoryConsentAuthority::UserDecision)
+        }
+        (
+            DirectoryConsentSource::ModelProposal,
+            Some(PermissionDecisionSource::AutomaticReview { .. }),
+        ) => Some(DirectoryConsentAuthority::AiApproval),
+        _ => None,
+    }
 }
 
 fn validate_proposal(proposal: &DirectoryProposal, _now: u64) -> Result<(), FileScopeError> {
