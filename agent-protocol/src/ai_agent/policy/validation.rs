@@ -307,6 +307,12 @@ pub fn policy_errors(p: &AgentDataPolicy) -> Vec<PolicyIssue> {
             40,
             u64::from(MAX_RETRIEVAL_DOCUMENT_VISITS),
         ),
+        (
+            "memory_idle_ttl_days",
+            u64::from(p.memory_idle_ttl_days),
+            0,
+            3650,
+        ),
     ] {
         range(&mut issues, field, value, minimum, maximum);
     }

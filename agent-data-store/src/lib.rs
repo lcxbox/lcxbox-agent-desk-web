@@ -18,6 +18,7 @@ pub mod issue_reply;
 pub mod keyword_search;
 pub mod main_request;
 pub mod memory_control;
+pub mod memory_gc;
 pub mod memory_history;
 pub mod memory_index;
 pub mod memory_keyword;

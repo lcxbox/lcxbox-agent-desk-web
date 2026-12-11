@@ -287,6 +287,11 @@ export const router = createBrowserRouter([
                         lazy: async () => ({ Component: (await import('@/features/settings/redaction-rules-settings')).RedactionRulesSettings }),
                     },
                     {
+                        path: 'ai-agent-data',
+                        handle: crumbs({ titleKey: 'pages.aiAgentDataPolicy.title' }),
+                        lazy: async () => ({ Component: (await import('@/features/settings/agent-data-policy-settings')).default }),
+                    },
+                    {
                         path: 'model-metrics-settings',
                         handle: crumbs({ titleKey: 'modelMetrics.settingsTitle' }),
                         lazy: async () => ({ Component: (await import('@/features/settings/model-metrics-settings')).default }),

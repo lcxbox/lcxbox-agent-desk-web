@@ -126,10 +126,16 @@ pub struct AgentDataPolicy {
     pub max_metadata_bytes: u64,
 
     pub max_retrieval_document_visits: u32,
+    #[serde(default = "default_memory_idle_ttl_days")]
+    pub memory_idle_ttl_days: u32,
 }
 
 const fn default_conversation_title_max_chars() -> u32 {
     40
+}
+
+const fn default_memory_idle_ttl_days() -> u32 {
+    180
 }
 
 impl Default for AgentDataPolicy {
@@ -149,6 +155,7 @@ impl Default for AgentDataPolicy {
             max_metadata_bytes: 128 * 1024 * 1024,
 
             max_retrieval_document_visits: 10_000,
+            memory_idle_ttl_days: default_memory_idle_ttl_days(),
         }
     }
 }

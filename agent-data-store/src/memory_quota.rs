@@ -17,13 +17,134 @@ pub struct FactQuotaDelta {
     pub metadata_bytes: i64,
 }
 
+impl FactQuotaDelta {
+    pub fn checked_add(self, other: Self) -> Result<Self, AgentStoreError> {
+        Ok(Self {
+            memory_records: self
+                .memory_records
+                .checked_add(other.memory_records)
+                .ok_or(AgentStoreError::Capacity)?,
+            memory_body_bytes: self
+                .memory_body_bytes
+                .checked_add(other.memory_body_bytes)
+                .ok_or(AgentStoreError::Capacity)?,
+            term_records: self
+                .term_records
+                .checked_add(other.term_records)
+                .ok_or(AgentStoreError::Capacity)?,
+            metadata_bytes: self
+                .metadata_bytes
+                .checked_add(other.metadata_bytes)
+                .ok_or(AgentStoreError::Capacity)?,
+        })
+    }
+}
+
+/// Excess amounts (`>= 0`) above policy limits caused by positive quota deltas.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FactQuotaOverflow {
+    pub memory_records: i64,
+    pub memory_body_bytes: i64,
+    pub term_records: i64,
+    pub metadata_bytes: i64,
+}
+
+impl FactQuotaOverflow {
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
+    }
+}
+
+pub async fn overflow_on<C: ConnectionTrait>(
+    db: &C,
+    actor: &str,
+    reclaim: FactQuotaDelta,
+    delta: FactQuotaDelta,
+    policy: &AgentDataPolicy,
+) -> Result<FactQuotaOverflow, AgentStoreError> {
+    let row = quota::Entity::find()
+        .filter(quota::Column::ActorId.eq(actor))
+        .one(db)
+        .await?
+        .ok_or(AgentStoreError::Inaccessible)?;
+    let after_records = after_refund(row.memory_records, reclaim.memory_records, 0)?;
+    let after_bodies = after_refund(row.memory_body_bytes, reclaim.memory_body_bytes, 0)?;
+    let after_terms = after_refund(row.term_records, reclaim.term_records, 0)?;
+    let after_metadata = after_refund(row.metadata_bytes, reclaim.metadata_bytes, 8192)?;
+    Ok(FactQuotaOverflow {
+        memory_records: excess(
+            after_records,
+            delta.memory_records,
+            0,
+            policy.max_memory_records,
+        )?,
+        memory_body_bytes: excess(
+            after_bodies,
+            delta.memory_body_bytes,
+            0,
+            policy.max_memory_body_bytes,
+        )?,
+        term_records: excess(after_terms, delta.term_records, 0, policy.max_term_records)?,
+        metadata_bytes: excess(
+            after_metadata,
+            delta.metadata_bytes,
+            8192,
+            policy.max_metadata_bytes,
+        )?,
+    })
+}
+
+fn after_refund(current: i64, refund: i64, minimum: i64) -> Result<i64, AgentStoreError> {
+    if current < minimum {
+        return Err(AgentStoreError::Invalid("invalid memory quota state"));
+    }
+    if refund > 0 {
+        return Err(AgentStoreError::Inaccessible);
+    }
+    current
+        .checked_add(refund)
+        .filter(|next| *next >= minimum)
+        .ok_or(AgentStoreError::Capacity)
+}
+
+fn excess(current: i64, delta: i64, minimum: i64, maximum: u64) -> Result<i64, AgentStoreError> {
+    if current < minimum {
+        return Err(AgentStoreError::Invalid("invalid memory quota state"));
+    }
+    if delta <= 0 {
+        current
+            .checked_add(delta)
+            .filter(|next| *next >= minimum)
+            .ok_or(AgentStoreError::Capacity)?;
+        return Ok(0);
+    }
+    let max = signed(maximum)?;
+    let sum = i128::from(current) + i128::from(delta);
+    let over = sum - i128::from(max);
+    if over > 0 {
+        Ok(i64::try_from(over).unwrap_or(i64::MAX))
+    } else {
+        Ok(0)
+    }
+}
+
 pub async fn apply_on<C: ConnectionTrait>(
     db: &C,
     actor: &str,
     delta: FactQuotaDelta,
     policy: &AgentDataPolicy,
 ) -> Result<(), AgentStoreError> {
-    if delta == FactQuotaDelta::default() {
+    apply_after_reclaim_on(db, actor, FactQuotaDelta::default(), delta, policy).await
+}
+
+pub async fn apply_after_reclaim_on<C: ConnectionTrait>(
+    db: &C,
+    actor: &str,
+    reclaim: FactQuotaDelta,
+    delta: FactQuotaDelta,
+    policy: &AgentDataPolicy,
+) -> Result<(), AgentStoreError> {
+    if reclaim == FactQuotaDelta::default() && delta == FactQuotaDelta::default() {
         return Ok(());
     }
     let mut select = quota::Entity::find().filter(quota::Column::ActorId.eq(actor));
@@ -32,25 +153,25 @@ pub async fn apply_on<C: ConnectionTrait>(
     }
     let row = select.one(db).await?.ok_or(AgentStoreError::Inaccessible)?;
     let records = project(
-        row.memory_records,
+        after_refund(row.memory_records, reclaim.memory_records, 0)?,
         delta.memory_records,
         0,
         policy.max_memory_records,
     )?;
     let bodies = project(
-        row.memory_body_bytes,
+        after_refund(row.memory_body_bytes, reclaim.memory_body_bytes, 0)?,
         delta.memory_body_bytes,
         0,
         policy.max_memory_body_bytes,
     )?;
     let terms = project(
-        row.term_records,
+        after_refund(row.term_records, reclaim.term_records, 0)?,
         delta.term_records,
         0,
         policy.max_term_records,
     )?;
     let metadata = project(
-        row.metadata_bytes,
+        after_refund(row.metadata_bytes, reclaim.metadata_bytes, 8192)?,
         delta.metadata_bytes,
         8192,
         policy.max_metadata_bytes,

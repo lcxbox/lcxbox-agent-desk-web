@@ -24,7 +24,7 @@ Long-term memory serves the personal AI Agent and belongs to your account across
 
 Ask “What did I previously ask you to call me?” The agent normally uses current memories and can read retained, accessible revisions for historical questions. A version’s recording time is when the platform saved it; check its sources for the actual event time. Forgetting a memory also blocks new reads of its old revisions.
 
-On Web, open **Long-term memories** from the AI Agent overview. On Android, use the device-list menu; on iOS, open it from the device list. Filter by personal or device scope and inspect the text, background, version, recorded and updated times, and available sources.
+On Web, open **Long-term memories** from the AI Agent overview. On Android, use the device-list menu; on iOS, open it from the device list. The top of the Web page shows a memory capacity and retention card with used records against the limit (distinguishing active and pending-cleanup entries), used body storage, max versions per fact, injected facts per turn, inactive eviction days (`memory_idle_ttl_days`, configurable in **AI Data Policy** at `/system/ai-agent-data`, or `0` to disable idle eviction), and superseded revision retention days. When capacity is reached, least recently used inactive memories are evicted automatically. Filter by personal or device scope and inspect the text, background, version, recorded and updated times, and available sources.
 
 - **Delete one:** select **Delete memory** and confirm. If the entry changed, review its latest version before confirming again.
 - **Clear all:** confirm separately to remove all your personal and device memories, including entries outside the current filter.

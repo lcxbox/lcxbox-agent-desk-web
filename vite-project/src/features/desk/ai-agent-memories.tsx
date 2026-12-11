@@ -4,13 +4,16 @@ import { Link } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, Trash2 } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Progress } from '@/components/ui/progress';
 import { SelectItem } from '@/components/ui/select';
 import { SelectField } from '@/components/ui/select-field';
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
-import type { AgentSourceResolution, MemoryListResult, MemoryRecord } from '@/services/types';
+import { formatBytes } from '@/lib/utils';
+import type { AgentSourceResolution, MemoryListResult, MemoryQuotaUsage, MemoryRecord } from '@/services/types';
 import { AiAgentHubLayout } from './ai-agent-hub-layout';
 import { agentDataControlId } from './agent-native-ids';
 import { agentDataErrorKey, clearAgentMemories, deleteAgentMemory,
@@ -19,6 +22,72 @@ import { agentDataErrorKey, clearAgentMemories, deleteAgentMemory,
 import { PageTitle } from '@/features/layout/shell-header';
 type Intent = { kind: 'delete'; operationId: string; memory: MemoryRecord }
     | { kind: 'clear'; operationId: string; generation: number };
+
+function quotaPercent(used: number, max: number): number {
+    if (max <= 0) return used > 0 ? 100 : 0;
+    return Math.min(100, Math.max(0, Math.round((used / max) * 100)));
+}
+
+function MemoryQuotaCard({ quota }: { quota: MemoryQuotaUsage }) {
+    const { t } = useTranslation();
+    const recordPct = quotaPercent(quota.used_records, quota.max_records);
+    const bytesPct = quotaPercent(quota.used_body_bytes, quota.max_body_bytes);
+
+    return (
+        <Card data-testid="memory-quota-card">
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-3">
+                <CardTitle className="text-base font-medium">{t('pages.aiAgent.memory.quota.title')}</CardTitle>
+                <div className="flex flex-wrap gap-1.5">
+                    <Badge variant="secondary">
+                        {quota.idle_ttl_days === 0
+                            ? t('pages.aiAgent.memory.quota.idleTtlDisabled')
+                            : t('pages.aiAgent.memory.quota.idleTtlDays', { days: quota.idle_ttl_days })}
+                    </Badge>
+                    <Badge variant="outline">
+                        {t('pages.aiAgent.memory.quota.oldRevisionDays', { days: quota.old_revision_days })}
+                    </Badge>
+                    <Badge variant="outline">
+                        {t('pages.aiAgent.memory.quota.maxRevisionsPerFact', { count: quota.max_revisions_per_fact })}
+                    </Badge>
+                    <Badge variant="outline">
+                        {t('pages.aiAgent.memory.quota.currentFactsLimit', { count: quota.current_facts_limit })}
+                    </Badge>
+                </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+                <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-sm">
+                            <span>{t('pages.aiAgent.memory.quota.records')}</span>
+                            <span className="font-mono text-xs text-muted-foreground">
+                                {quota.used_records} / {quota.max_records}
+                            </span>
+                        </div>
+                        <Progress value={recordPct} className="h-2" />
+                        <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                            <span>{t('pages.aiAgent.memory.quota.activeCount', { count: quota.active_records })}</span>
+                            {quota.pending_cleanup_records > 0 && (
+                                <Badge variant="outline" className="text-xs font-normal">
+                                    {t('pages.aiAgent.memory.quota.pendingCleanup', { count: quota.pending_cleanup_records })}
+                                </Badge>
+                            )}
+                        </div>
+                    </div>
+                    <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-sm">
+                            <span>{t('pages.aiAgent.memory.quota.bodyBytes')}</span>
+                            <span className="font-mono text-xs text-muted-foreground">
+                                {formatBytes(quota.used_body_bytes)} / {formatBytes(quota.max_body_bytes)}
+                            </span>
+                        </div>
+                        <Progress value={bytesPct} className="h-2" />
+                    </div>
+                </div>
+                <p className="text-xs text-muted-foreground">{t('pages.aiAgent.memory.quota.evictionHint')}</p>
+            </CardContent>
+        </Card>
+    );
+}
 
 function date(value: number | null | undefined, locale: string, timezone?: string | null): string {
     if (value == null || !Number.isFinite(value)) return '';
@@ -50,8 +119,12 @@ export default function AiAgentMemories() {
                 ...(previous?.next_cursor ? { cursor: previous.next_cursor,
                     generation: previous.memory_state_generation, controlGeneration: previous.control_generation } : {}) });
             if (epoch.current !== own) return;
-            setPage(previous ? { ...result, memories: [...previous.memories,
-                ...result.memories.filter(value => !previous.memories.some(old => old.memory_id === value.memory_id))] } : result);
+            setPage(previous ? {
+                ...result,
+                quota: result.quota ?? previous.quota,
+                memories: [...previous.memories,
+                    ...result.memories.filter(value => !previous.memories.some(old => old.memory_id === value.memory_id))],
+            } : result);
         } catch (cause) {
             if (epoch.current !== own) return;
             setPage(null); setError(agentDataErrorKey(cause));
@@ -103,6 +176,7 @@ export default function AiAgentMemories() {
                 </Button>
             </div>
         </div>
+        {page?.quota && <MemoryQuotaCard quota={page.quota} />}
         <label className="flex flex-wrap items-center gap-3 text-sm">
             {t('pages.aiAgent.memory.scope')}
             <SelectField aria-label={t('pages.aiAgent.memory.scope')} className="h-9 w-40" value={scope} disabled={saving}

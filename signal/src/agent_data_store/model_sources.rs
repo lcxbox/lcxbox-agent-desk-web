@@ -322,6 +322,12 @@ async fn validate_usage_on<C: ConnectionTrait + crate::config::ConfigConnection>
             .one(db)
             .await?;
         let evidence_policy = retained_fact.is_some();
+        if retained_fact.is_none()
+            && super::suppression::suppressed_on(db, actor, &dependency).await?
+            && !control_owns(control, &dependency)
+        {
+            return Err(AgentStoreError::Inaccessible);
+        }
         if let Some(row) = retained_fact {
             if usage.purpose == SourceReadPurpose::ModelHistory
                 && usage.roots.iter().chain(&usage.decision_roots).any(|root| {

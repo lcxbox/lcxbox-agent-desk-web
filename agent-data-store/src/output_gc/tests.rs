@@ -99,9 +99,17 @@ async fn gc_cursor_commit_keeps_concurrent_quota_changes_and_rejects_stale_curso
         .await
         .unwrap();
 
-    finish_quota_on(&db, cursor, Some((10, 11)), 200)
-        .await
-        .unwrap();
+    finish_quota_on(
+        &db,
+        cursor,
+        Some((10, 11)),
+        FactQuotaDelta {
+            metadata_bytes: -200,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
     let after = quota::Entity::find_by_id(row.id)
         .one(&db)
         .await
@@ -114,9 +122,17 @@ async fn gc_cursor_commit_keeps_concurrent_quota_changes_and_rejects_stale_curso
     );
 
     assert!(
-        finish_quota_on(&db, cursor, Some((10, 11)), 200)
-            .await
-            .is_err()
+        finish_quota_on(
+            &db,
+            cursor,
+            Some((10, 11)),
+            FactQuotaDelta {
+                metadata_bytes: -200,
+                ..Default::default()
+            },
+        )
+        .await
+        .is_err()
     );
     assert_eq!(
         quota::Entity::find_by_id(row.id)
