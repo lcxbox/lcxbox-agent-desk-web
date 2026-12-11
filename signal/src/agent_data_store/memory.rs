@@ -5,17 +5,20 @@ use crate::{
     config::ConfigConnection,
     entity::{
         agent_device_binding as binding, agent_memory as memory, agent_memory_revision as revision,
-        agent_memory_source as source,
+        agent_memory_source as source, agent_quota as quota,
     },
 };
 use desk_agent_protocol::ai_agent::{
-    memory::{MemoryListRequest, MemoryListResult, MemoryRecord, MemoryScope, MemoryStatus},
+    memory::{
+        MemoryListRequest, MemoryListResult, MemoryQuotaUsage, MemoryRecord, MemoryScope,
+        MemoryStatus,
+    },
     source::AgentSourceDevice,
 };
 use desk_diagnose_core::native_ids::{self, Kind};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
-    QueryTrait, TransactionTrait,
+    ColumnTrait, Condition, ConnectionTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
+    QuerySelect, QueryTrait, TransactionTrait,
 };
 
 pub(crate) async fn memories(
@@ -72,7 +75,8 @@ pub(crate) async fn list_on<C: ConnectionTrait + ConfigConnection>(
     let mut query = memory::Entity::find()
         .filter(memory::Column::ActorId.eq(actor))
         .filter(memory::Column::Status.is_in(statuses))
-        .filter(allowed_scopes);
+        .filter(memory::Column::Body.ne(""))
+        .filter(allowed_scopes.clone());
     if let Some(scope) = request.scope {
         query = match scope {
             MemoryScope::Personal => query.filter(memory::Column::ScopeKey.eq("personal")),
@@ -101,11 +105,51 @@ pub(crate) async fn list_on<C: ConnectionTrait + ConfigConnection>(
             memories.push(record);
         }
     }
+    let quota_row = quota::Entity::find()
+        .filter(quota::Column::ActorId.eq(actor))
+        .one(db)
+        .await?;
+    let used_records = quota_row
+        .as_ref()
+        .map(|row| unsigned(row.memory_records))
+        .transpose()?
+        .unwrap_or(0);
+    let used_body_bytes = quota_row
+        .as_ref()
+        .map(|row| unsigned(row.memory_body_bytes))
+        .transpose()?
+        .unwrap_or(0);
+    let active_records = memory::Entity::find()
+        .filter(memory::Column::ActorId.eq(actor))
+        .filter(memory::Column::Status.is_in(["active", "pending_conflict"]))
+        .filter(memory::Column::Body.ne(""))
+        .filter(allowed_scopes)
+        .count(db)
+        .await?;
+    let pending_cleanup_records = memory::Entity::find()
+        .filter(memory::Column::ActorId.eq(actor))
+        .filter(memory::Column::Status.eq("forgotten"))
+        .filter(memory::Column::Body.ne(""))
+        .count(db)
+        .await?;
+    let policy = &config.agent_data_policy;
     Ok(MemoryListResult {
         memories,
         next_cursor,
         memory_state_generation: generation,
         control_generation: control,
+        quota: Some(MemoryQuotaUsage {
+            used_records,
+            max_records: policy.max_memory_records,
+            used_body_bytes,
+            max_body_bytes: policy.max_memory_body_bytes,
+            active_records,
+            pending_cleanup_records,
+            max_revisions_per_fact: policy.max_memory_revisions_per_fact,
+            current_facts_limit: policy.limits.memory.current_facts,
+            old_revision_days: policy.old_memory_revision_days,
+            idle_ttl_days: policy.memory_idle_ttl_days,
+        }),
     })
 }
 

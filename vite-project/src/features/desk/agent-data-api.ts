@@ -1,5 +1,5 @@
 import type { AgentHistoryWindow, AiAgentSessionSnapshotDto, AgentDataControlReceipt, AgentSourceResolution, MemoryClearRequest,
-    MemoryDeleteRequest, MemoryListResult, MemoryRecord, AgentDataSettingsView,
+    MemoryDeleteRequest, MemoryListResult, MemoryQuotaUsage, MemoryRecord, AgentDataSettingsView,
     AgentDataSettingsUpdate, UserInstructions, UserInstructionsUpdate } from '@/services/types';
 import { deskErrorCodeEnum } from '@/services/types';
 import { requireCompleteSnapshot, type CompleteAiAgentSessionSnapshot } from './agent-snapshot-sections';
@@ -121,6 +121,21 @@ function fact(value: MemoryRecord): boolean {
         && value.source_ids.every(id => typeof id === 'string' && agentSourceIdPattern.test(id));
 }
 
+function memoryQuota(value: unknown): value is MemoryQuotaUsage {
+    if (!value || typeof value !== 'object') return false;
+    const quota = value as Partial<MemoryQuotaUsage>;
+    return nonnegative(quota.used_records)
+        && positive(quota.max_records)
+        && nonnegative(quota.used_body_bytes)
+        && positive(quota.max_body_bytes)
+        && nonnegative(quota.active_records)
+        && nonnegative(quota.pending_cleanup_records)
+        && positive(quota.max_revisions_per_fact)
+        && positive(quota.current_facts_limit)
+        && positive(quota.old_revision_days)
+        && nonnegative(quota.idle_ttl_days);
+}
+
 export async function listAgentMemories(options: { cursor?: string; generation?: number;
     controlGeneration?: number; scope?: 'personal' | 'device' } = {}): Promise<MemoryListResult> {
     const query = new URLSearchParams({ limit: '20' });
@@ -137,7 +152,8 @@ export async function listAgentMemories(options: { cursor?: string; generation?:
         || (options.cursor && (page.memory_state_generation !== options.generation
             || page.control_generation !== options.controlGeneration || page.next_cursor === options.cursor))
         || !positive(page.memory_state_generation) || !positive(page.control_generation)
-        || (page.next_cursor != null && !/^mem_[\w-]{22}$/.test(page.next_cursor))) {
+        || (page.next_cursor != null && !/^mem_[\w-]{22}$/.test(page.next_cursor))
+        || (page.quota != null && !memoryQuota(page.quota))) {
         throw new AgentDataApiError();
     }
     return page;

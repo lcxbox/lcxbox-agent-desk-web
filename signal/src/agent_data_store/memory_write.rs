@@ -393,6 +393,7 @@ async fn write_on(
             sources,
             production_policy: production,
             policy: &fence.policy,
+            session_liveness: &super::HostMemorySessionLiveness,
             now,
         },
     )

@@ -140,6 +140,30 @@ async fn collect_on(
         .invalid
         .checked_add(citations.invalid)
         .ok_or(AgentStoreError::Capacity)?;
+    let archive_receipt_citation_refund = outcome.refunded_metadata_bytes;
+    let memory_gc = desk_agent_data_store::memory_gc::collect_scheduled_on(
+        db,
+        actor,
+        policy,
+        unsigned(now)?,
+        maximum,
+        &super::super::HostMemorySessionLiveness,
+    )
+    .await?;
+    outcome.removed = outcome
+        .removed
+        .checked_add(memory_gc.reclaimed_records + memory_gc.cleared_stubs)
+        .ok_or(AgentStoreError::Capacity)?;
+    outcome.refunded_metadata_bytes = outcome
+        .refunded_metadata_bytes
+        .checked_add(-memory_gc.refunded.metadata_bytes)
+        .ok_or(AgentStoreError::Capacity)?;
+    outcome.cycle_finished &= !memory_gc.has_more;
+    let mut total_refund = memory_gc.refunded;
+    total_refund.metadata_bytes = total_refund
+        .metadata_bytes
+        .checked_sub(archive_receipt_citation_refund)
+        .ok_or(AgentStoreError::Capacity)?;
     desk_agent_data_store::output_gc::finish_quota_on(
         db,
         desk_agent_data_store::output_gc::GcCursor {
@@ -148,7 +172,7 @@ async fn collect_on(
             output: (state.output_gc_completed_at_ms, state.output_gc_archive_id),
         },
         next,
-        outcome.refunded_metadata_bytes,
+        total_refund,
     )
     .await?;
     Ok(outcome)

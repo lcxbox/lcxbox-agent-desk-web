@@ -345,11 +345,30 @@ impl MemoryListRequest {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 #[serde(deny_unknown_fields)]
+pub struct MemoryQuotaUsage {
+    pub used_records: u64,
+    pub max_records: u64,
+    pub used_body_bytes: u64,
+    pub max_body_bytes: u64,
+    pub active_records: u64,
+    pub pending_cleanup_records: u64,
+    pub max_revisions_per_fact: u32,
+    pub current_facts_limit: u32,
+    pub old_revision_days: u32,
+    pub idle_ttl_days: u32,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryListResult {
     pub memories: Vec<MemoryRecord>,
     pub next_cursor: Option<String>,
     pub memory_state_generation: u64,
     pub control_generation: u64,
+    #[serde(default)]
+    pub quota: Option<MemoryQuotaUsage>,
 }
 
 #[derive(

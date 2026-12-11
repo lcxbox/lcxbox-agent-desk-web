@@ -313,3 +313,65 @@ fn ordinary_questions_use_configured_utf8_bytes_at_the_external_boundary() {
     limits.question_bytes -= 1;
     assert!(ask.validate_with_limits(&limits).is_err());
 }
+
+#[test]
+fn memory_idle_ttl_days_validates_bounds_and_defaults_on_legacy_json() {
+    let mut policy = AgentDataPolicy::default();
+    assert_eq!(policy.memory_idle_ttl_days, 180);
+    policy.validate().unwrap();
+
+    policy.memory_idle_ttl_days = 0;
+    policy.validate().unwrap();
+
+    policy.memory_idle_ttl_days = 3650;
+    policy.validate().unwrap();
+
+    policy.memory_idle_ttl_days = 3651;
+    assert!(policy.validate().is_err());
+
+    let mut legacy = serde_json::to_value(AgentDataPolicy::default()).unwrap();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("memory_idle_ttl_days");
+    let decoded: AgentDataPolicy = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.memory_idle_ttl_days, 180);
+}
+
+#[test]
+fn memory_list_result_defaults_optional_quota_and_round_trips_quota_usage() {
+    use crate::ai_agent::memory::{MemoryListResult, MemoryQuotaUsage};
+
+    let legacy_json = serde_json::json!({
+        "memories": [],
+        "next_cursor": null,
+        "memory_state_generation": 1,
+        "control_generation": 1
+    });
+    let legacy: MemoryListResult = serde_json::from_value(legacy_json).unwrap();
+    assert_eq!(legacy.quota, None);
+
+    let full = MemoryListResult {
+        memories: Vec::new(),
+        next_cursor: None,
+        memory_state_generation: 3,
+        control_generation: 2,
+        quota: Some(MemoryQuotaUsage {
+            used_records: 4,
+            max_records: 1000,
+            used_body_bytes: 512,
+            max_body_bytes: 2 * 1024 * 1024,
+            active_records: 3,
+            pending_cleanup_records: 1,
+            max_revisions_per_fact: 10,
+            current_facts_limit: 12,
+            old_revision_days: 30,
+            idle_ttl_days: 180,
+        }),
+    };
+    let wire = serde_json::to_value(&full).unwrap();
+    assert_eq!(
+        serde_json::from_value::<MemoryListResult>(wire).unwrap(),
+        full
+    );
+}

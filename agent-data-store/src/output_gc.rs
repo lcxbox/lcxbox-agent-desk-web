@@ -1,7 +1,7 @@
 //! Shared GC discovery, durable scan hints and final quota cursor writes.
 //! Hosts retain the collector transaction, native reads and accounting locks.
 
-use crate::{AgentStoreError, entity::agent_quota as quota, signed};
+use crate::{AgentStoreError, entity::agent_quota as quota, memory_quota::FactQuotaDelta, signed};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, ExprTrait, Order, QueryFilter,
     QueryOrder, QuerySelect,
@@ -144,16 +144,22 @@ pub fn finish_quota_on<'a, C: ConnectionTrait>(
     db: &'a C,
     original: GcCursor<'a>,
     next: Option<(i64, i64)>,
-
-    refund: i64,
+    refund: FactQuotaDelta,
 ) -> impl std::future::Future<Output = Result<(), AgentStoreError>> + Send + 'a {
     desk_diagnose_core::future::send_phase(|| {
         let future = async move {
-            if refund == 0
+            if refund == FactQuotaDelta::default()
                 && next.map(|(at, _)| at) == original.output.0
                 && next.map(|(_, id)| id) == original.output.1
             {
                 return Ok(());
+            }
+            if refund.memory_records > 0
+                || refund.memory_body_bytes > 0
+                || refund.term_records > 0
+                || refund.metadata_bytes > 0
+            {
+                return Err(AgentStoreError::Inaccessible);
             }
             let mut query =
                 quota::Entity::find().filter(quota::Column::ActorId.eq(original.actor_id));
@@ -164,16 +170,33 @@ pub fn finish_quota_on<'a, C: ConnectionTrait>(
             if current.id != original.id
                 || current.output_gc_completed_at_ms != original.output.0
                 || current.output_gc_archive_id != original.output.1
-                || refund < 0
             {
                 return Err(AgentStoreError::Inaccessible);
             }
+            let records = current
+                .memory_records
+                .checked_add(refund.memory_records)
+                .filter(|value| *value >= 0)
+                .ok_or(AgentStoreError::Capacity)?;
+            let bodies = current
+                .memory_body_bytes
+                .checked_add(refund.memory_body_bytes)
+                .filter(|value| *value >= 0)
+                .ok_or(AgentStoreError::Capacity)?;
+            let terms = current
+                .term_records
+                .checked_add(refund.term_records)
+                .filter(|value| *value >= 0)
+                .ok_or(AgentStoreError::Capacity)?;
             let bytes = current
                 .metadata_bytes
-                .checked_sub(refund)
+                .checked_add(refund.metadata_bytes)
                 .filter(|value| *value >= 8192)
                 .ok_or(AgentStoreError::Capacity)?;
             let mut update = quota::Entity::update_many()
+                .col_expr(quota::Column::MemoryRecords, Expr::value(records))
+                .col_expr(quota::Column::MemoryBodyBytes, Expr::value(bodies))
+                .col_expr(quota::Column::TermRecords, Expr::value(terms))
                 .col_expr(quota::Column::MetadataBytes, Expr::value(bytes))
                 .col_expr(
                     quota::Column::OutputGcCompletedAtMs,
@@ -190,6 +213,9 @@ pub fn finish_quota_on<'a, C: ConnectionTrait>(
                 .filter(quota::Column::Id.eq(current.id))
                 .filter(quota::Column::ActorId.eq(&current.actor_id))
                 .filter(quota::Column::Revision.eq(current.revision))
+                .filter(quota::Column::MemoryRecords.eq(current.memory_records))
+                .filter(quota::Column::MemoryBodyBytes.eq(current.memory_body_bytes))
+                .filter(quota::Column::TermRecords.eq(current.term_records))
                 .filter(quota::Column::MetadataBytes.eq(current.metadata_bytes));
             update = match current.output_gc_completed_at_ms {
                 Some(value) => update.filter(quota::Column::OutputGcCompletedAtMs.eq(value)),

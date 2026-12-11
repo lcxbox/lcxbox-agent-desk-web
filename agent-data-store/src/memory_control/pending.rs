@@ -52,6 +52,7 @@ pub async fn prepare_forget_group_on<C: ConnectionTrait>(
         let Some(row) = row.filter(|row| {
             unsigned(row.revision).ok() == Some(target.expected_revision)
                 && row.status != "forgotten"
+                && !row.body.is_empty()
                 && unsigned(row.accepted_input_seq).is_ok_and(|seq| seq <= request.owner_input_seq)
         }) else {
             return Ok(ControlPreparation::Unchanged(stale(
@@ -91,17 +92,19 @@ pub async fn targets_are_stale_on<C: ConnectionTrait>(
             .select_only()
             .column(memory::Column::Revision)
             .column(memory::Column::Status)
+            .column(memory::Column::Body)
             .column(memory::Column::AcceptedInputSeq)
             .filter(memory::Column::ActorId.eq(actor))
             .filter(memory::Column::MemoryId.eq(&target.memory_id))
-            .into_tuple::<(i64, String, i64)>()
+            .into_tuple::<(i64, String, String, i64)>()
             .one(db)
             .await?;
-        let Some((revision, status, accepted_input_seq)) = row else {
+        let Some((revision, status, body, accepted_input_seq)) = row else {
             return Ok(true);
         };
         if unsigned(revision)? != target.expected_revision
             || status == "forgotten"
+            || body.is_empty()
             || unsigned(accepted_input_seq)? > owner_input_seq
         {
             return Ok(true);

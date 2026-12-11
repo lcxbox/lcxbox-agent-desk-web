@@ -4,6 +4,7 @@ use sea_orm::{
     ColumnTrait, ConnectionTrait, Database, EntityTrait, QueryFilter, Schema, TransactionTrait,
 };
 mod main_request;
+mod memory_gc;
 mod memory_index;
 mod memory_quota;
 mod projection;

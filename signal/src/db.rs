@@ -932,6 +932,9 @@ mod tests {
             "idx-agent-run-event-input",
             "idx_task_budget_schedule_day",
             "agent_task_budget_reservation",
+            "idx_agent_memory_actor_status_updated",
+            "idx_agent_memory_use_activity",
+            "idx_agent_memory_revision_expiry",
         ] {
             assert!(
                 objects.contains(required),
@@ -1229,6 +1232,9 @@ async fn create_agent_data_indexes<C: ConnectionTrait>(db: &C) -> Result<(), DbE
         "CREATE INDEX IF NOT EXISTS idx_agent_source_use_call ON agent_source_use (actor_id, physical_call_id, id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_use_memory ON agent_memory_use (actor_id, memory_id, memory_revision, id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_use_call ON agent_memory_use (actor_id, physical_call_id, id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_memory_actor_status_updated ON agent_memory (actor_id, status, updated_at_ms, id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_memory_use_activity ON agent_memory_use (actor_id, memory_id, created_at_ms DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_memory_revision_expiry ON agent_memory_revision (actor_id, expires_at_ms, id) WHERE expires_at_ms IS NOT NULL",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_source_audience ON agent_device_binding (instance_id, audience)",
     ] {
         db.execute_unprepared(ddl).await?;

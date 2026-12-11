@@ -81,7 +81,7 @@ pub(super) async fn seed_with_body(
         origin_id,
     };
     let body = body.to_owned();
-    fact::ActiveModel {
+    let fact_row = fact::ActiveModel {
         memory_id: Set(memory_id.clone()),
         actor_id: Set(actor.clone()),
         scope_key: Set("personal".into()),
@@ -102,7 +102,7 @@ pub(super) async fn seed_with_body(
     .insert(&store.db)
     .await
     .unwrap();
-    evidence::ActiveModel {
+    let evidence_row = evidence::ActiveModel {
         id: Set(desk_agent_data_store::source_rows::memory(&source_id)),
         memory_id: Set(memory_id.clone()),
         memory_revision: Set(1),
@@ -126,7 +126,7 @@ pub(super) async fn seed_with_body(
     .insert(&store.db)
     .await
     .unwrap();
-    fact_revision::ActiveModel {
+    let rev_row = fact_revision::ActiveModel {
         memory_id: Set(memory_id.clone()),
         revision: Set(1),
         state_generation: Set(generation),
@@ -145,6 +145,24 @@ pub(super) async fn seed_with_body(
         ..Default::default()
     }
     .insert(&store.db)
+    .await
+    .unwrap();
+    let quota_delta = desk_agent_data_store::memory_quota::FactQuotaDelta {
+        memory_records: 1,
+        memory_body_bytes: desk_agent_data_store::memory_quota::memory_body(&fact_row).unwrap()
+            + desk_agent_data_store::memory_quota::version_body(&rev_row).unwrap()
+            + i64::from(evidence_row.retained_bytes),
+        term_records: 0,
+        metadata_bytes: desk_agent_data_store::memory_quota::memory_metadata(&fact_row).unwrap()
+            + desk_agent_data_store::memory_quota::version_metadata(&rev_row).unwrap()
+            + desk_agent_data_store::memory_quota::source_metadata(&evidence_row).unwrap(),
+    };
+    desk_agent_data_store::memory_quota::apply_on(
+        &store.db,
+        &actor,
+        quota_delta,
+        &AgentDataPolicy::default(),
+    )
     .await
     .unwrap();
     runtime::Entity::update_many()
@@ -1326,5 +1344,119 @@ async fn forgetting_one_memory_keeps_sibling_memories_from_same_turn_readable() 
             .0
             .len(),
         1
+    );
+}
+
+#[tokio::test]
+async fn memory_list_reports_quota_for_fresh_actors_skips_body_cleared_stubs_and_gc_reclaims() {
+    let store = setup().await;
+    let policy = AgentDataPolicy::default();
+
+    // Fresh account has no agent_quota row; read path returns 0 usage without inserting one.
+    let fresh = store
+        .memories(1, &MemoryListRequest::default(), &policy, 1_000)
+        .await
+        .unwrap();
+    let fresh_quota = fresh.quota.expect("quota populated on list");
+    assert_eq!(fresh_quota.used_records, 0);
+    assert_eq!(fresh_quota.used_body_bytes, 0);
+    assert_eq!(fresh_quota.active_records, 0);
+    assert_eq!(fresh_quota.pending_cleanup_records, 0);
+    assert_eq!(fresh_quota.idle_ttl_days, policy.memory_idle_ttl_days);
+    assert_eq!(
+        crate::entity::agent_quota::Entity::find()
+            .filter(crate::entity::agent_quota::Column::ActorId.eq("1"))
+            .one(&store.db)
+            .await
+            .unwrap(),
+        None
+    );
+
+    let (mem_a, _, _) = seed(&store, 1, "Q-A").await;
+    let (mem_b, _, _) = seed(&store, 1, "Q-B").await;
+    // Mark mem_a forgotten so pending_cleanup_records becomes 1 while used_records stays 2 until GC.
+    store
+        .forget_memory(
+            1,
+            &MemoryDeleteRequest {
+                memory_id: mem_a.clone(),
+                expected_revision: 1,
+                operation_id: "forget-qa".into(),
+            },
+            &policy,
+            2_000,
+        )
+        .await
+        .unwrap();
+
+    // Inject a body-cleared superseded stub to verify list_on(include_superseded=true) filters it out.
+    let stub_id = native_ids::stable(Kind::Memory, &("1", "Q-Stub"));
+    fact::ActiveModel {
+        memory_id: Set(stub_id.clone()),
+        actor_id: Set("1".into()),
+        scope_key: Set("personal".into()),
+        device_ref: Set(String::new()),
+        body: Set(String::new()),
+        context: Set(None),
+        revision: Set(1),
+        state_generation: Set(3),
+        status: Set("superseded".into()),
+        accepted_input_seq: Set(2),
+        observed_at_ms: Set(1),
+        updated_at_ms: Set(1),
+        valid_from_ms: Set(1),
+        valid_until_ms: Set(Some(1_500)),
+        ..Default::default()
+    }
+    .insert(&store.db)
+    .await
+    .unwrap();
+
+    let listed = store
+        .memories(
+            1,
+            &MemoryListRequest {
+                include_superseded: true,
+                ..Default::default()
+            },
+            &policy,
+            2_500,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.memories.len(), 1);
+    assert_eq!(listed.memories[0].memory_id, mem_b);
+    let q_mid = listed.quota.unwrap();
+    assert_eq!(q_mid.used_records, 2);
+    assert_eq!(q_mid.active_records, 1);
+    assert_eq!(q_mid.pending_cleanup_records, 1);
+
+    // Scheduled GC reclaims the forgotten memory and unpinned stub cleanly at now=3000 (not idle-expiring active mem_b).
+    super::super::output_archive::gc::collect_actor(&store.db, 3_000, 10)
+        .await
+        .unwrap();
+    let after = store
+        .memories(1, &MemoryListRequest::default(), &policy, 3_500)
+        .await
+        .unwrap();
+    let q_after = after.quota.unwrap();
+    assert_eq!(q_after.used_records, 1);
+    assert_eq!(q_after.active_records, 1);
+    assert_eq!(q_after.pending_cleanup_records, 0);
+    assert!(
+        fact::Entity::find()
+            .filter(fact::Column::MemoryId.eq(&mem_a))
+            .one(&store.db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fact::Entity::find()
+            .filter(fact::Column::MemoryId.eq(&stub_id))
+            .one(&store.db)
+            .await
+            .unwrap()
+            .is_none()
     );
 }

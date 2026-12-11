@@ -88,6 +88,38 @@ pub(crate) use current_memory::prepare as prepare_current_memory;
 pub use desk_agent_data_store::AgentStoreError;
 pub(crate) use desk_agent_data_store::{ensure_quota_on, increment, runtime_on, signed, unsigned};
 pub(crate) use memory_control::native::forget as forget_native_memory;
+
+pub(crate) struct HostMemorySessionLiveness;
+
+#[async_trait::async_trait]
+impl<C: ConnectionTrait> desk_agent_data_store::memory_gc::MemorySessionLiveness<C>
+    for HostMemorySessionLiveness
+{
+    async fn any_live_session_on(
+        &self,
+        db: &C,
+        actor: &str,
+        conversation_ids: &[String],
+    ) -> Result<bool, AgentStoreError> {
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
+        if conversation_ids.is_empty() {
+            return Ok(false);
+        }
+        Ok(crate::entity::agent_session::Entity::find()
+            .select_only()
+            .column(crate::entity::agent_session::Column::Id)
+            .filter(crate::entity::agent_session::Column::ActorId.eq(actor))
+            .filter(
+                crate::entity::agent_session::Column::ConversationId
+                    .is_in(conversation_ids.iter().cloned()),
+            )
+            .limit(1)
+            .into_tuple::<i64>()
+            .one(db)
+            .await?
+            .is_some())
+    }
+}
 pub(crate) use memory_history::read as read_memory_history;
 pub(crate) use memory_search::search as search_memories;
 pub(crate) use memory_source::read as read_memory_source;

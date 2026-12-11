@@ -72,7 +72,7 @@ pub struct MemoryWriteSource {
     pub role: SourceRefRole,
 }
 
-pub struct MemoryWrite<'a> {
+pub struct MemoryWrite<'a, C: ConnectionTrait> {
     pub actor: &'a str,
     pub device: &'a str,
     pub instance: Option<&'a str>,
@@ -85,6 +85,7 @@ pub struct MemoryWrite<'a> {
     pub sources: Vec<MemoryWriteSource>,
     pub production_policy: &'a SourceUsePolicy,
     pub policy: &'a AgentDataPolicy,
+    pub session_liveness: &'a dyn crate::memory_gc::MemorySessionLiveness<C>,
     pub now: u64,
 }
 
@@ -145,7 +146,7 @@ pub fn owner_input_policy<'a>(
 
 pub async fn apply_on<C: ConnectionTrait>(
     db: &C,
-    write: MemoryWrite<'_>,
+    write: MemoryWrite<'_, C>,
 ) -> Result<MemoryWriteResult, AgentStoreError> {
     let Some(primary) = write
         .sources
@@ -184,20 +185,6 @@ pub async fn apply_on<C: ConnectionTrait>(
         MemoryWriteRequest::Remember { .. } => None,
         MemoryWriteRequest::Forget { .. } => return Err(AgentStoreError::Inaccessible),
     };
-    if let Some(previous) = &old {
-        let count = revision::Entity::find()
-            .filter(revision::Column::ActorId.eq(write.actor))
-            .filter(revision::Column::MemoryId.eq(&previous.memory_id))
-            .count(db)
-            .await?;
-        if count >= u64::from(write.policy.max_memory_revisions_per_fact) {
-            return Ok(result(
-                MemoryWriteOutcome::Rejected,
-                "memory_revision_limit",
-                None,
-            ));
-        }
-    }
     let (scope_key, device) = match draft.scope {
         MemoryWriteScope::Personal => ("personal".to_owned(), ""),
         MemoryWriteScope::CurrentDevice => (format!("device:{}", write.device), write.device),
@@ -207,6 +194,39 @@ pub async fn apply_on<C: ConnectionTrait>(
         .is_some_and(|row| row.scope_key != scope_key || row.device_ref != device)
     {
         return Ok(result(MemoryWriteOutcome::Rejected, "scope_changed", None));
+    }
+    let now = signed(write.now)?;
+    let mut total_reclaim = quota::FactQuotaDelta::default();
+    if let Some(previous) = &old {
+        total_reclaim = crate::memory_gc::reclaim_expired_revisions_for_fact_on(
+            db,
+            write.actor,
+            &previous.memory_id,
+            write.now,
+            write.session_liveness,
+        )
+        .await?;
+        let count = revision::Entity::find()
+            .filter(revision::Column::ActorId.eq(write.actor))
+            .filter(revision::Column::MemoryId.eq(&previous.memory_id))
+            .filter(revision::Column::Body.ne(""))
+            .filter(
+                sea_orm::sea_query::Condition::any()
+                    .add(revision::Column::ExpiresAtMs.is_null())
+                    .add(revision::Column::ExpiresAtMs.gt(now)),
+            )
+            .count(db)
+            .await?;
+        if count >= u64::from(write.policy.max_memory_revisions_per_fact) {
+            if total_reclaim != quota::FactQuotaDelta::default() {
+                quota::apply_on(db, write.actor, total_reclaim, write.policy).await?;
+            }
+            return Ok(result(
+                MemoryWriteOutcome::Rejected,
+                "memory_revision_limit",
+                None,
+            ));
+        }
     }
     let id = old
         .as_ref()
@@ -219,7 +239,6 @@ pub async fn apply_on<C: ConnectionTrait>(
         });
     let generation = increment(write.runtime.memory_state_generation)?;
     let number = old.as_ref().map_or(Ok(1), |row| increment(row.revision))?;
-    let now = signed(write.now)?;
     let next = memory::Model {
         id: old.as_ref().map_or(0, |row| row.id),
         memory_id: id.clone(),
@@ -360,6 +379,47 @@ pub async fn apply_on<C: ConnectionTrait>(
         delta.memory_body_bytes += i64::from(row.retained_bytes);
         delta.metadata_bytes += quota::source_metadata(row)?;
     }
+    let value = result(
+        MemoryWriteOutcome::Applied,
+        "committed",
+        Some(MemoryWritten {
+            memory_id: id.clone(),
+            revision: unsigned(number)?,
+        }),
+    );
+    let result_json = json(&value)?;
+    let commit = receipt::Model {
+        id: 0,
+        commit_id: logical,
+        actor_id: write.actor.into(),
+        instance_id: write.instance.map(str::to_owned),
+        source_call_id: write.producer_call.into(),
+        request_sha256: write.request_sha256.into(),
+        memory_state_generation: generation,
+        result_json,
+        created_at_ms: now,
+        expires_at_ms: signed(
+            write
+                .now
+                .checked_add(u64::from(write.policy.history_retention_days) * 86_400_000)
+                .ok_or(AgentStoreError::Capacity)?,
+        )?,
+    };
+    delta.metadata_bytes += receipts::metadata_bytes(&commit)?;
+    let overflow = quota::overflow_on(db, write.actor, total_reclaim, delta, write.policy).await?;
+    if !overflow.is_empty() {
+        let write_reclaim = crate::memory_gc::reclaim_for_write_on(
+            db,
+            write.actor,
+            old.as_ref().map(|row| row.memory_id.as_str()),
+            overflow,
+            write.policy,
+            write.now,
+            write.session_liveness,
+        )
+        .await?;
+        total_reclaim = total_reclaim.checked_add(write_reclaim)?;
+    }
     if let Some(old) = &old {
         let mut active: memory::ActiveModel = next.clone().into();
         active = active.reset_all();
@@ -417,37 +477,10 @@ pub async fn apply_on<C: ConnectionTrait>(
     if changed.rows_affected != 1 {
         return Err(AgentStoreError::Inaccessible);
     }
-    let value = result(
-        MemoryWriteOutcome::Applied,
-        "committed",
-        Some(MemoryWritten {
-            memory_id: id,
-            revision: unsigned(number)?,
-        }),
-    );
-    let result_json = json(&value)?;
-    let commit = receipt::Model {
-        id: 0,
-        commit_id: logical,
-        actor_id: write.actor.into(),
-        instance_id: write.instance.map(str::to_owned),
-        source_call_id: write.producer_call.into(),
-        request_sha256: write.request_sha256.into(),
-        memory_state_generation: generation,
-        result_json,
-        created_at_ms: now,
-        expires_at_ms: signed(
-            write
-                .now
-                .checked_add(u64::from(write.policy.history_retention_days) * 86_400_000)
-                .ok_or(AgentStoreError::Capacity)?,
-        )?,
-    };
-    delta.metadata_bytes += receipts::metadata_bytes(&commit)?;
     let mut active: receipt::ActiveModel = commit.into();
     active.id = ActiveValue::NotSet;
     active.insert(db).await?;
-    quota::apply_on(db, write.actor, delta, write.policy).await?;
+    quota::apply_after_reclaim_on(db, write.actor, total_reclaim, delta, write.policy).await?;
     Ok(value)
 }
 

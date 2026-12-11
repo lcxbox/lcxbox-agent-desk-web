@@ -35,13 +35,22 @@ pub async fn delete_on<C: ConnectionTrait>(
         return Ok(previous);
     }
     let state = runtime_on(db, actor).await?;
-    let row = memory::Entity::find()
+    let Some(row) = memory::Entity::find()
         .filter(memory::Column::ActorId.eq(actor))
         .filter(memory::Column::MemoryId.eq(&request.memory_id))
         .one(db)
         .await?
-        .ok_or(AgentStoreError::Inaccessible)?;
-    if unsigned(row.revision)? != request.expected_revision || row.status == "forgotten" {
+    else {
+        return stale(
+            &request.operation_id,
+            DataControlReason::MemoryForget,
+            &state,
+        );
+    };
+    if unsigned(row.revision)? != request.expected_revision
+        || row.status == "forgotten"
+        || row.body.is_empty()
+    {
         return stale(
             &request.operation_id,
             DataControlReason::MemoryForget,
@@ -86,6 +95,7 @@ pub async fn clear_on<C: ConnectionTrait>(
     let rows = memory::Entity::find()
         .filter(memory::Column::ActorId.eq(actor))
         .filter(memory::Column::Status.ne("forgotten"))
+        .filter(memory::Column::Body.ne(""))
         .order_by_asc(memory::Column::MemoryId)
         .all(db)
         .await?;

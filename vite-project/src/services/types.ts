@@ -610,6 +610,11 @@ export type AgentDataPolicy = {
     max_term_records: number;
     /**
      * @minLength 0
+     * @type integer | undefined, int32
+    */
+    memory_idle_ttl_days?: number;
+    /**
+     * @minLength 0
      * @type integer, int32
     */
     old_memory_revision_days: number;
@@ -10208,6 +10213,59 @@ export type MemoryRecord = {
     valid_until_unix_ms?: number | null;
 };
 
+export type MemoryQuotaUsage = {
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    active_records: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    current_facts_limit: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    idle_ttl_days: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    max_body_bytes: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    max_records: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    max_revisions_per_fact: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    old_revision_days: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    pending_cleanup_records: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    used_body_bytes: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    used_records: number;
+};
+
 export type MemoryListResult = {
     /**
      * @minLength 0
@@ -10227,6 +10285,7 @@ export type MemoryListResult = {
      * @type string,null
     */
     next_cursor?: string | null;
+    quota?: (null | MemoryQuotaUsage);
 };
 
 export type MetricAssociatedModel = {
@@ -16054,6 +16113,7 @@ export type RestResponseMemoryListResult = {
          * @type string,null
         */
         next_cursor?: string | null;
+        quota?: (null | MemoryQuotaUsage);
     };
     /**
      * @type string,null

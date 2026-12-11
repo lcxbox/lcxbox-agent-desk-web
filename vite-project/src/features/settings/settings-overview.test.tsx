@@ -79,6 +79,7 @@ describe("SettingsOverview AI settings placement", () => {
             ["goal-budget", "Set runtime budget limits for long-running goals."],
             ["context-management", "Choose summary and trimming settings for long conversations."],
             ["redaction-rules", "Add custom credential formats replaced before content is sent to the model."],
+            ["ai-agent-data", "Configure AI memory quotas, inactive eviction TTL, history retention, and retrieval limits."],
             ["model-metrics-settings", "Choose whether to collect model call statistics, how long to keep records and storage limits."],
         ]
         for (const [path, description] of cards) {

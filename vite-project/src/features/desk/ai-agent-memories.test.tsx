@@ -191,3 +191,63 @@ it('shows saved content and sources beyond the previous fixed capacities', async
     render(<MemoryRouter><AiAgentMemories /></MemoryRouter>);
     expect(await screen.findByText(large.content)).toBeVisible();
 });
+
+it('renders memory quota card with active, pending cleanup, disabled idle TTL, and preserves it on pagination and refresh', async () => {
+    const quota = {
+        used_records: 12,
+        max_records: 1000,
+        used_body_bytes: 2048,
+        max_body_bytes: 2 * 1024 * 1024,
+        active_records: 10,
+        pending_cleanup_records: 2,
+        max_revisions_per_fact: 10,
+        current_facts_limit: 8,
+        old_revision_days: 30,
+        idle_ttl_days: 180,
+    };
+    const nextQuota = {
+        ...quota,
+        used_records: 9,
+        active_records: 9,
+        pending_cleanup_records: 0,
+        idle_ttl_days: 0,
+    };
+    let pageCalls = 0;
+    const fetchMock = vi.fn(async (_url: string, options?: RequestInit) => {
+        if (options?.method === 'POST') {
+            const body = JSON.parse(options.body as string) as { operation_id: string };
+            return receipt(body.operation_id);
+        }
+        pageCalls += 1;
+        if (pageCalls === 1) return response({ ...page([memory]), next_cursor: otherId, quota });
+        if (pageCalls === 2) return response({ ...page([{ ...memory, memory_id: otherId, content: 'Page two memory' }]), quota: null });
+        return response({ ...page([memory]), quota: nextQuota });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<MemoryRouter><AiAgentMemories /></MemoryRouter>);
+    const quotaCard = await screen.findByTestId('memory-quota-card');
+    expect(within(quotaCard).getByText('12 / 1000')).toBeVisible();
+    expect(within(quotaCard).getByText('2 KB / 2 MB')).toBeVisible();
+    expect(within(quotaCard).getByText('Active: 10')).toBeVisible();
+    expect(within(quotaCard).getByText('Pending cleanup: 2')).toBeVisible();
+    expect(within(quotaCard).getByText('Inactive eviction: 180 days')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Page two memory')).toBeVisible();
+    expect(within(screen.getByTestId('memory-quota-card')).getByText('12 / 1000')).toBeVisible();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete memory' })[0]);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete memory' }));
+
+    expect(await within(await screen.findByTestId('memory-quota-card')).findByText('9 / 1000')).toBeVisible();
+    expect(within(screen.getByTestId('memory-quota-card')).queryByText(/Pending cleanup:/)).toBeNull();
+    expect(within(screen.getByTestId('memory-quota-card')).getByText('Inactive eviction: Disabled')).toBeVisible();
+});
+
+it('omits the quota card cleanly when quota is absent', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(page([memory]))));
+    render(<MemoryRouter><AiAgentMemories /></MemoryRouter>);
+    expect(await screen.findByText('Prefer Chinese')).toBeVisible();
+    expect(screen.queryByTestId('memory-quota-card')).toBeNull();
+});
