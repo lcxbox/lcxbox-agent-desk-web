@@ -31,20 +31,34 @@ pub const DETAIL_CONTEXT_RATIO_DENOMINATOR: usize = 4;
 pub const PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR: usize = 8;
 
 /// Lightweight read-only Provider tools kept proactively advertised in tier 5
-/// so heavy or mutating tools stay in the index and load via `describe_tools`.
-const CORE_PROACTIVE_READ_TOOLS: &[&str] = &[
-    "read_system_info",
-    "read_network_ports",
-    "read_container_list",
-    "read_recent_logs",
-    "read_process_list",
-    "read_service_status",
-    "inspect_files",
-    "read_text_file",
-];
+/// so heavy or diagnostic tools stay in the index and load via `describe_tools`.
+const CORE_PROACTIVE_READ_TOOLS: &[&str] = &["inspect_files", "read_text_file"];
 
 pub fn is_core_proactive_tool(name: &str) -> bool {
     CORE_PROACTIVE_READ_TOOLS.contains(&name)
+}
+
+/// Built-in conversation tools deferred behind `describe_tools` on cold turns
+/// when capability discovery is available, while remaining directly offered on
+/// active workflows (planning, active delegation, self-managed schedule).
+pub fn is_deferrable_builtin_tool(name: &str) -> bool {
+    matches!(
+        name,
+        crate::schedule::proposal::REQUEST_SCHEDULE
+            | crate::schedule::management_tools::LIST
+            | crate::schedule::management_tools::CANCEL
+            | crate::skills::authoring::PROPOSE_TOOL
+            | crate::skills::authoring::REMOVE_TOOL
+            | crate::subagent::tools::CREATE
+            | crate::subagent::tools::UPDATE
+            | crate::subagent::tools::LIST
+            | crate::subagent::tools::ASSIGN
+            | crate::subagent::tools::LIST_TASKS
+            | crate::subagent::tools::CANCEL_TASK
+            | crate::subagent::tools::MESSAGE_SUBAGENT
+            | crate::subagent::tools::WAIT_UPDATES
+            | crate::goal_tools::REQUEST_GOAL_TOOL_NAME
+    ) || crate::ai_agent::data_tools::is_data_tool(name)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,12 +111,14 @@ impl CapabilityDisclosureState {
     /// recently used ones, previously advertised ones and the rest of
     /// `callable`. A tool left out stays in the capability index and can be
     /// loaded by name.
+    #[allow(clippy::too_many_arguments)]
     pub fn select_definitions(
         &mut self,
         available: &[RegisteredTool],
         required: &[String],
         callable: &[String],
         authorized: &[String],
+        extra_recent_names: &[&str],
         pin_loaded: bool,
         max_context_bytes: usize,
     ) -> Result<Vec<String>, CapabilityDisclosureError> {
@@ -194,8 +210,10 @@ impl CapabilityDisclosureState {
             self.definition_revision = self.definition_revision.saturating_add(1);
             self.advertised_tool_names = names.clone();
         }
-        self.recent_events
-            .retain(|name, _| available.iter().any(|tool| tool.name() == name));
+        self.recent_events.retain(|name, _| {
+            available.iter().any(|tool| tool.name() == name)
+                || extra_recent_names.contains(&name.as_str())
+        });
         Ok(names)
     }
 
@@ -287,20 +305,24 @@ fn invalid(error: CapabilityDisclosureError) -> AgentError {
             format!("advertised Provider tools are too large ({actual} > {maximum} bytes)")
         }
         CapabilityDisclosureError::InvalidLoad(reason) => format!(
-            "Invalid describe_tools input: {reason}. Required: tool_names, a non-empty array of exact Provider names. Complete example: {{\"tool_names\":[\"inspect_desktop_ui\"]}}. No permission or focus was changed."
+            "Invalid describe_tools input: {reason}. Required: tool_names, a non-empty array of exact tool names from the capability index. Complete example: {{\"tool_names\":[\"inspect_desktop_ui\"]}}. No permission or focus was changed."
         ),
         CapabilityDisclosureError::UnknownOrOutOfSurface(name) => {
             if name == crate::command_confirmation::COMMAND_TOOL {
                 format!(
                     "`{name}` is offered directly for the selected devices whenever a command can be requested in this turn. It does not need capability loading: call it directly with the parameters in its definition when present in the current tool list. Absence means no selected device can run a command in this phase. No working set or permission was changed; no approval card was created."
                 )
+            } else if is_deferrable_builtin_tool(&name) {
+                format!(
+                    "`{name}` is a built-in conversation tool that is not available in this session or phase. Remove it from tool_names and retry only with names listed in the capability index. No working set or permission was changed; no approval card was created."
+                )
             } else if crate::model_input::is_built_in_tool(&name) {
                 format!(
-                    "`{name}` is a built-in conversation tool, not a Provider capability. It does not need capability loading. Use its definition directly when present in the current tool list. Absence means it is not exposed in this phase, not that the product lacks this feature. Remove ALL built-in tools from tool_names and retry with Provider names from the capability index only. No working set or permission was changed; no approval card was created."
+                    "`{name}` is a built-in conversation tool, not a lazily-loaded capability. It does not need capability loading. Use its definition directly when present in the current tool list. Absence means it is not exposed in this phase, not that the product lacks this feature. Remove ALL directly offered built-in tools from tool_names and retry only with names listed in the capability index. No working set or permission was changed; no approval card was created."
                 )
             } else {
                 format!(
-                    "unknown or unavailable capability name `{name}`; use only Provider names from the capability index, not built-in conversation tools. No working set was changed."
+                    "unknown or unavailable capability name `{name}`; use only exact names listed in the capability index. No working set was changed."
                 )
             }
         }
@@ -325,8 +347,10 @@ fn canonical_names(
     names: impl IntoIterator<Item = impl AsRef<str>>,
     registry: &ProviderRegistry,
     inventory: &[CapabilityAvailability],
+    deferred_builtin_tools: &[RegisteredTool],
 ) -> Result<Vec<String>, CapabilityDisclosureError> {
     let current = current_names(inventory);
+    let deferred = names_of(deferred_builtin_tools);
     let mut canonical = names
         .into_iter()
         .map(|name| name.as_ref().to_string())
@@ -334,7 +358,8 @@ fn canonical_names(
     canonical.sort();
     canonical.dedup();
     if let Some(name) = canonical.iter().find(|name| {
-        !current.contains(name.as_str()) || registry.capability_for_tool(name).is_none()
+        !deferred.contains(name.as_str())
+            && (!current.contains(name.as_str()) || registry.capability_for_tool(name).is_none())
     }) {
         return Err(CapabilityDisclosureError::UnknownOrOutOfSurface(
             name.clone(),
@@ -354,6 +379,7 @@ pub fn capability_name_index_prompt(
     inventory: &[CapabilityAvailability],
     callable_tools: &[RegisteredTool],
     permission_candidates: &[RegisteredTool],
+    deferred_builtin_tools: &[RegisteredTool],
     advertised_tool_names: &BTreeSet<&str>,
 ) -> Result<String, CapabilityDisclosureError> {
     let callable = names_of(callable_tools);
@@ -400,13 +426,23 @@ pub fn capability_name_index_prompt(
     permission_requestable_when_loaded_now.sort_unstable();
     known_but_not_requestable_now.sort_unstable();
     unavailable_now.sort_unstable();
-    let index = json!({
+    let mut session_tools_when_loaded_now = deferred_builtin_tools
+        .iter()
+        .map(|tool| tool.name())
+        .filter(|name| !advertised_tool_names.contains(name))
+        .collect::<Vec<_>>();
+    session_tools_when_loaded_now.sort_unstable();
+    session_tools_when_loaded_now.dedup();
+    let mut index = json!({
         "advertised_state": advertised_state,
         "callable_when_loaded_now": callable_when_loaded_now,
         "permission_requestable_when_loaded_now": permission_requestable_when_loaded_now,
         "known_but_not_requestable_now": known_but_not_requestable_now,
         "unavailable_now": unavailable_now,
     });
+    if !session_tools_when_loaded_now.is_empty() {
+        index["session_tools_when_loaded_now"] = json!(session_tools_when_loaded_now);
+    }
     let prompt = format!(
         "This server-authored capability index contains names only. Advertised definitions are not execution authority; advertised_state describes current eligibility. unavailable_now and capability_not_ready describe temporary availability, not a device without those tools. Core read-only, authorized, and recently used callable tools are provided automatically while the definition byte budget lasts. Use {LOAD_CAPABILITY_DETAILS_TOOL_NAME} with exact names only when you need missing parameter details or a callable tool whose definition was not provided. Calling a tool without a matching grant waits for the owner's approval and then runs. Loading grants no authority and cannot change readiness.\n<capability_index>{}</capability_index>",
         serde_json::to_string(&index).expect("name index is serializable")
@@ -518,13 +554,26 @@ pub fn select_advertised_tools(
     required: &[String],
     max_context_bytes: usize,
 ) -> Result<Vec<String>, CapabilityDisclosureError> {
+    select_advertised_tools_with_extra(tools, focus, required, &[], max_context_bytes)
+}
+
+fn select_advertised_tools_with_extra(
+    tools: &[RegisteredTool],
+    focus: &[String],
+    required: &[String],
+    extra_pinned: &[&RegisteredTool],
+    max_context_bytes: usize,
+) -> Result<Vec<String>, CapabilityDisclosureError> {
     let maximum = MAX_ADVERTISED_PROVIDER_TOOL_BYTES
         .min(max_context_bytes / DETAIL_CONTEXT_RATIO_DENOMINATOR);
     let mut selected = tools
         .iter()
         .filter(|t| required.iter().any(|n| n == t.name()))
         .collect::<Vec<_>>();
-    validate_advertised_tool_bytes(selected.iter().copied(), maximum)?;
+    validate_advertised_tool_bytes(
+        selected.iter().copied().chain(extra_pinned.iter().copied()),
+        maximum,
+    )?;
     let mut optional = tools
         .iter()
         .filter(|t| !required.iter().any(|n| n == t.name()))
@@ -532,13 +581,23 @@ pub fn select_advertised_tools(
     optional.sort_by_key(|t| (!focus.iter().any(|n| n == t.name()), t.name()));
     for tool in optional {
         selected.push(tool);
-        if validate_advertised_tool_bytes(selected.iter().copied(), maximum).is_err() {
+        if validate_advertised_tool_bytes(
+            selected.iter().copied().chain(extra_pinned.iter().copied()),
+            maximum,
+        )
+        .is_err()
+        {
             selected.pop();
             if focus.iter().any(|n| n == tool.name()) {
                 // A load call must not acknowledge a definition it cannot expose.
                 let mut required_and_focus = selected.clone();
                 required_and_focus.push(tool);
-                validate_advertised_tool_bytes(required_and_focus, maximum)?;
+                validate_advertised_tool_bytes(
+                    required_and_focus
+                        .into_iter()
+                        .chain(extra_pinned.iter().copied()),
+                    maximum,
+                )?;
             }
         }
     }
@@ -552,19 +611,43 @@ pub fn select_advertised_tools(
 }
 
 /// Project one model step from authorized candidates and current detail focus.
+#[allow(clippy::too_many_arguments)]
 pub fn project_capability_disclosure(
     registry: &ProviderRegistry,
     inventory: &[CapabilityAvailability],
     callable_tools: &[RegisteredTool],
     permission_candidates: &[RegisteredTool],
+    deferred_builtin_tools: &[RegisteredTool],
     required_pins: &[String],
     state: &CapabilityDisclosureState,
     max_context_bytes: usize,
 ) -> Result<CapabilityDisclosureProjection, CapabilityDisclosureError> {
-    let loaded = canonical_names(state.loaded_tool_names.iter(), registry, inventory)?;
-    let pins = canonical_names(required_pins.iter(), registry, inventory)?;
-    let active_working_set =
-        select_advertised_tools(callable_tools, &loaded, &pins, max_context_bytes)?;
+    let loaded = canonical_names(
+        state.loaded_tool_names.iter(),
+        registry,
+        inventory,
+        deferred_builtin_tools,
+    )?;
+    let pins = canonical_names(
+        required_pins.iter(),
+        registry,
+        inventory,
+        deferred_builtin_tools,
+    )?;
+    let loaded_or_pinned_builtins = deferred_builtin_tools
+        .iter()
+        .filter(|tool| {
+            loaded.iter().any(|name| name == tool.name())
+                || pins.iter().any(|name| name == tool.name())
+        })
+        .collect::<Vec<_>>();
+    let active_working_set = select_advertised_tools_with_extra(
+        callable_tools,
+        &loaded,
+        &pins,
+        &loaded_or_pinned_builtins,
+        max_context_bytes,
+    )?;
     let advertised = active_working_set
         .iter()
         .map(String::as_str)
@@ -574,6 +657,7 @@ pub fn project_capability_disclosure(
         inventory,
         callable_tools,
         permission_candidates,
+        deferred_builtin_tools,
         &advertised,
     )?;
     let details = detail_entries(
@@ -620,7 +704,7 @@ pub fn capability_discovery_tool_registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec {
             name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
-            description: "Get missing parameter details for exact Provider tool_names from the capability index, or focus a callable tool whose definition was omitted. Core read-only, granted, and recently used tools are provided automatically while the byte budget lasts. Specify the tools needed now; definitions are added to the current bounded working set. When its byte budget is exhausted, use replace=true to replace the set with only the names needed next; a failed load leaves it unchanged. Built-in conversation tools are used directly, never loaded. This reveals details on the next model step, grants no permission, creates no approval card and executes nothing.".into(),
+            description: "Get missing parameter details for exact tool_names from the capability index (Provider capabilities and on-demand session tools), or focus a callable tool whose definition was omitted. Core read-only, granted, and recently used tools are provided automatically while the byte budget lasts. Specify the tools needed now; definitions are added to the current bounded working set. When its byte budget is exhausted, use replace=true to replace the set with only the names needed next; a failed load leaves it unchanged. This reveals details on the next model step, grants no permission, creates no approval card and executes nothing.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -647,6 +731,7 @@ pub struct CapabilityLoadContext<'a> {
     pub max_context_bytes: usize,
     pub callable_tools: &'a [RegisteredTool],
     pub permission_candidates: &'a [RegisteredTool],
+    pub deferred_builtin_tools: &'a [RegisteredTool],
 }
 
 fn load_error(
@@ -703,8 +788,13 @@ pub fn apply_load_call(
         Vec::new()
     };
     names.extend(requested);
-    let names = canonical_names(names, context.registry, context.inventory)
-        .map_err(|error| load_error(error, state, input_revision))?;
+    let names = canonical_names(
+        names,
+        context.registry,
+        context.inventory,
+        context.deferred_builtin_tools,
+    )
+    .map_err(|error| load_error(error, state, input_revision))?;
     let mut candidate = CapabilityDisclosureState {
         schema_version: CAPABILITY_DISCLOSURE_SCHEMA_VERSION,
         focus_input_revision: input_revision,
@@ -717,6 +807,7 @@ pub fn apply_load_call(
         context.inventory,
         context.callable_tools,
         context.permission_candidates,
+        context.deferred_builtin_tools,
         &[],
         &candidate,
         context.max_context_bytes,
@@ -801,12 +892,12 @@ mod tests {
             .collect::<Vec<_>>();
         let mut state = CapabilityDisclosureState::default();
         let selected = state
-            .select_definitions(&tools, &names, &[], &[], true, 512 * 1024)
+            .select_definitions(&tools, &names, &[], &[], &[], true, 512 * 1024)
             .unwrap();
         state.reset_for_input(2);
         assert_eq!(
             state
-                .select_definitions(&tools, &[], &[], &[], true, 512 * 1024)
+                .select_definitions(&tools, &[], &[], &[], &[], true, 512 * 1024)
                 .unwrap(),
             selected
         );
@@ -816,7 +907,7 @@ mod tests {
         let before = state.clone();
         assert!(
             state
-                .select_definitions(&tools, &names, &[], &[], true, 4)
+                .select_definitions(&tools, &names, &[], &[], &[], true, 4)
                 .is_err()
         );
         assert_eq!(before, state);
@@ -851,6 +942,7 @@ mod tests {
                 &[],
                 &callable,
                 &authorized,
+                &[],
                 true,
                 budget * PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR,
             )
@@ -865,6 +957,7 @@ mod tests {
                     &[],
                     &callable,
                     &authorized,
+                    &[],
                     true,
                     budget * PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR,
                 )
@@ -884,14 +977,14 @@ mod tests {
         };
         assert_eq!(
             state
-                .select_definitions(&tools, &released, &[], &[], false, budget)
+                .select_definitions(&tools, &released, &[], &[], &[], false, budget)
                 .unwrap(),
             released
         );
         // Outside the released step a loaded tool is pinned and must fit.
         assert!(
             state
-                .select_definitions(&tools, &released, &[], &[], true, budget)
+                .select_definitions(&tools, &released, &[], &[], &[], true, budget)
                 .is_err()
         );
     }
@@ -899,12 +992,24 @@ mod tests {
     #[test]
     fn index_is_stable_names_only_and_bounded() {
         let (registry, inventory, callable) = all_ready();
-        let one =
-            capability_name_index_prompt(&registry, &inventory, &callable, &[], &BTreeSet::new())
-                .unwrap();
-        let two =
-            capability_name_index_prompt(&registry, &inventory, &callable, &[], &BTreeSet::new())
-                .unwrap();
+        let one = capability_name_index_prompt(
+            &registry,
+            &inventory,
+            &callable,
+            &[],
+            &[],
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let two = capability_name_index_prompt(
+            &registry,
+            &inventory,
+            &callable,
+            &[],
+            &[],
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert_eq!(one, two);
         assert!(one.len() <= MAX_CAPABILITY_INDEX_BYTES);
         assert!(!one.contains("input_schema"));
@@ -921,7 +1026,7 @@ mod tests {
     fn catalog_needs_no_permission_input_modes_for_call_time_approval() {
         let (registry, inventory, tools) = every_capability_ready();
         let complete_index =
-            capability_name_index_prompt(&registry, &inventory, &[], &tools, &BTreeSet::new())
+            capability_name_index_prompt(&registry, &inventory, &[], &tools, &[], &BTreeSet::new())
                 .unwrap();
         assert!(complete_index.len() <= MAX_CAPABILITY_INDEX_BYTES);
         let candidates = ["execute_ui_actions", "send_gmail_message", "inspect_files"]
@@ -934,9 +1039,15 @@ mod tests {
                     .clone()
             })
             .collect::<Vec<_>>();
-        let index =
-            capability_name_index_prompt(&registry, &inventory, &[], &candidates, &BTreeSet::new())
-                .unwrap();
+        let index = capability_name_index_prompt(
+            &registry,
+            &inventory,
+            &[],
+            &candidates,
+            &[],
+            &BTreeSet::new(),
+        )
+        .unwrap();
         assert!(!index.contains("permission_input_mode"));
         assert!(index.contains("waits for the owner's approval and then runs"));
         let details = detail_entries(
@@ -993,6 +1104,7 @@ mod tests {
                 max_context_bytes: 131_072,
                 callable_tools: &callable,
                 permission_candidates: &[],
+                deferred_builtin_tools: &[],
             },
         )
         .unwrap();
@@ -1016,6 +1128,7 @@ mod tests {
                     max_context_bytes: 131_072,
                     callable_tools: &callable,
                     permission_candidates: &[],
+                    deferred_builtin_tools: &[],
                 },
             )
             .is_err()
@@ -1051,6 +1164,7 @@ mod tests {
             tools,
             &[],
             &[],
+            &[],
             &CapabilityDisclosureState::default(),
             262_144,
         )
@@ -1074,6 +1188,7 @@ mod tests {
                 max_context_bytes: 262_144,
                 callable_tools: tools,
                 permission_candidates: &[],
+                deferred_builtin_tools: &[],
             },
         )
         .unwrap();
@@ -1090,6 +1205,7 @@ mod tests {
             max_context_bytes: 262_144,
             callable_tools: &callable,
             permission_candidates: &[],
+            deferred_builtin_tools: &[],
         };
         let mut state = CapabilityDisclosureState::default();
         for name in ["inspect_desktop_session", "inspect_desktop_ui"] {
@@ -1128,6 +1244,7 @@ mod tests {
             &registry,
             &inventory,
             &callable[..12],
+            &[],
             &[],
             &[],
             &state,
@@ -1180,6 +1297,7 @@ mod tests {
                     &[],
                     &tools,
                     &[],
+                    &[],
                     &state,
                     1_048_576,
                 )
@@ -1192,6 +1310,7 @@ mod tests {
             inventory: &inventory,
             callable_tools: &[],
             permission_candidates: &tools,
+            deferred_builtin_tools: &[],
             max_context_bytes: (single_bytes.into_iter().max().unwrap() + 16)
                 * DETAIL_CONTEXT_RATIO_DENOMINATOR,
         };
@@ -1233,6 +1352,7 @@ mod tests {
                     max_context_bytes: 262_144,
                     callable_tools: &callable,
                     permission_candidates: &[],
+                    deferred_builtin_tools: &[],
                 },
             )
             .unwrap_err();
@@ -1262,6 +1382,7 @@ mod tests {
                     max_context_bytes: 262_144,
                     callable_tools: &callable,
                     permission_candidates: &[],
+                    deferred_builtin_tools: &[],
                 },
             )
             .unwrap_err()
@@ -1320,6 +1441,7 @@ mod tests {
             &registry,
             &inventory,
             &current_callable,
+            &[],
             &[],
             &[],
             &state,
@@ -1393,6 +1515,7 @@ mod tests {
                 &[pin.name().into()],
                 &[pin.name().into(), "cand".into()],
                 &["cand".into()],
+                &[],
                 true,
                 max_context,
             )
@@ -1407,6 +1530,7 @@ mod tests {
                 &[pin.name().into()],
                 &[pin.name().into(), "cand".into()],
                 &["cand".into()],
+                &[],
                 true,
                 max_context,
             )
@@ -1423,6 +1547,7 @@ mod tests {
                 &["big_pin".into()],
                 &["big_pin".into(), "tiny".into()],
                 &["tiny".into()],
+                &[],
                 true,
                 max_context,
             )
@@ -1438,6 +1563,7 @@ mod tests {
                     &[over_pin],
                     &["over_pin".into()],
                     &["over_pin".into()],
+                    &[],
                     &[],
                     true,
                     max_context,
@@ -1456,6 +1582,7 @@ mod tests {
                 &[pin.name().into()],
                 &[pin.name().into(), "cand".into()],
                 &[],
+                &[],
                 false,
                 max_context,
             )
@@ -1471,6 +1598,7 @@ mod tests {
                 &[pin.clone(), one_over],
                 &[pin.name().into()],
                 &[pin.name().into(), "cand".into()],
+                &[],
                 &[],
                 false,
                 max_context,
@@ -1493,6 +1621,7 @@ mod tests {
             &inventory,
             &callable,
             &permission_candidates,
+            &[],
             &BTreeSet::new(),
         )
         .unwrap();
@@ -1534,7 +1663,7 @@ mod tests {
         // Large budget forces tier 5: only strictly read-only core tools (excluding pinned) should be exposed.
         let mut state = CapabilityDisclosureState::default();
         let selected = state
-            .select_definitions(&callable, &[], &callable_names, &[], false, 256 * 1024)
+            .select_definitions(&callable, &[], &callable_names, &[], &[], false, 256 * 1024)
             .unwrap();
         assert!(!selected.is_empty());
         for name in &selected {
@@ -1545,10 +1674,11 @@ mod tests {
             let tool = callable.iter().find(|t| t.name() == name).unwrap();
             assert_eq!(tool.effect, ToolEffect::ReadOnly);
         }
-        assert!(
-            selected.iter().any(|n| n == "read_system_info")
-                && selected.iter().any(|n| n == "read_text_file")
+        assert_eq!(
+            selected,
+            vec!["inspect_files".to_string(), "read_text_file".to_string()]
         );
+        assert!(!selected.iter().any(|n| n == "read_system_info"));
         assert!(
             !selected
                 .iter()
@@ -1599,5 +1729,104 @@ mod tests {
         // No revision bump when advertised_tool_names is already empty.
         state.compact_working_set(6);
         assert_eq!(state.definition_revision, 6);
+    }
+
+    #[test]
+    fn deferred_builtin_tools_index_load_and_preserve_recent_events() {
+        let (registry, inventory, callable) = all_ready();
+        let mut deferred = crate::schedule::proposal::registry();
+        deferred.extend(crate::ai_agent::data_tools::memory_registry(
+            &Default::default(),
+        ));
+        let deferred_names: Vec<&str> = deferred.iter().map(|t| t.name()).collect();
+        assert!(
+            deferred_names
+                .iter()
+                .all(|name| is_deferrable_builtin_tool(name))
+        );
+
+        let index = capability_name_index_prompt(
+            &registry,
+            &inventory,
+            &callable,
+            &[],
+            &deferred,
+            &BTreeSet::from(["list_scheduled_tasks"]),
+        )
+        .unwrap();
+        assert!(
+            index.contains("\"session_tools_when_loaded_now\""),
+            "{index}"
+        );
+        assert!(index.contains("request_scheduled_task"), "{index}");
+        assert!(index.contains("manage_memories"), "{index}");
+        // Already advertised session tools are omitted from session_tools_when_loaded_now.
+        assert!(
+            !index
+                .split("\"session_tools_when_loaded_now\"")
+                .nth(1)
+                .unwrap()
+                .contains("list_scheduled_tasks"),
+            "{index}"
+        );
+
+        let mut state = CapabilityDisclosureState::default();
+        let context = CapabilityLoadContext {
+            registry: &registry,
+            inventory: &inventory,
+            max_context_bytes: 262_144,
+            callable_tools: &callable,
+            permission_candidates: &[],
+            deferred_builtin_tools: &deferred,
+        };
+        apply_load_call(
+            &ToolCall {
+                id: "load-mem".into(),
+                name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                arguments_json: json!({"tool_names": ["manage_memories"]}).to_string(),
+            },
+            &mut state,
+            1,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(state.loaded_tool_names, vec!["manage_memories"]);
+        assert!(state.recent_events.contains_key("manage_memories"));
+
+        // Selecting Provider definitions must keep recent_events for extra_recent_names.
+        let callable_names = callable
+            .iter()
+            .map(|t| t.name().to_string())
+            .collect::<Vec<_>>();
+        state
+            .select_definitions(
+                &callable,
+                &[],
+                &callable_names,
+                &[],
+                &deferred_names,
+                true,
+                256 * 1024,
+            )
+            .unwrap();
+        assert!(state.recent_events.contains_key("manage_memories"));
+
+        // Ineligible deferrable built-ins remain rejected as built-in conversation tools.
+        let err = apply_load_call(
+            &ToolCall {
+                id: "load-sub".into(),
+                name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                arguments_json: json!({"tool_names": ["create_subagent"]}).to_string(),
+            },
+            &mut state,
+            1,
+            &context,
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("built-in conversation tool"),
+            "{}",
+            err.message
+        );
     }
 }

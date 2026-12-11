@@ -395,3 +395,20 @@ async fn a_retained_member_marks_its_trimmed_group_root_unavailable() {
     assert!(root.call.correction_group_unavailable); assert!(root.call.correction_group.is_none());
     assert_resource_accounting(&store).await;
 }
+
+#[tokio::test]
+async fn completed_unknown_tool_ignores_correction_markers_without_staying_pending() {
+    let store=fixture_store(NOW-DAY).await;
+    let mut completed=correction_input("completed-unknown",NOW,InputConclusion::Unknown);
+    if let ObservationPayload::Tool(tool)=&mut completed.payload {
+        tool.stages.insert(Stage::Completion,StageOutcome::Attempted);
+    }
+    let projected=correction_marker("next-step",correction_fence(),None);
+    let response=correction_marker("next-step",correction_fence(),Some(correction_candidate("next-step")));
+    assert_eq!(store.persist(&[completed,projected.clone(),response.clone()],NOW+100).await.unwrap(),0);
+    store.aggregate(NOW+100).await.unwrap();
+    store.aggregate(NOW+101).await.unwrap();
+    assert_eq!(event::Entity::find().filter(event::Column::AssociationPending.eq(true)).count(&store.db).await.unwrap(),0);
+    assert_eq!(detail::Entity::find().filter(detail::Column::Kind.eq("unassociated")).count(&store.db).await.unwrap(),0);
+    assert_resource_accounting(&store).await;
+}

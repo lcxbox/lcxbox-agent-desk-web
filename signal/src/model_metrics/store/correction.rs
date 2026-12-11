@@ -79,14 +79,20 @@ impl Store {
             CorrectionFact::Projected { next_call_id, .. }
             | CorrectionFact::Response { next_call_id, .. } => {
                 if !eligible(tool) {
-                    return Ok(
-                        if tool.conclusion == InputConclusion::Unknown && tool.tool_key != "unknown"
-                        {
-                            relation::Resolution::Pending
-                        } else {
-                            relation::Resolution::Ignored
-                        },
-                    );
+                    let awaiting_input_validation = tool.conclusion == InputConclusion::Unknown
+                        && tool.tool_key != "unknown"
+                        && [Stage::Permission, Stage::Dispatch, Stage::Completion]
+                            .into_iter()
+                            .all(|stage| {
+                                tool.stages
+                                    .get(&stage)
+                                    .is_none_or(|outcome| *outcome == StageOutcome::NotReached)
+                            });
+                    return Ok(if awaiting_input_validation {
+                        relation::Resolution::Pending
+                    } else {
+                        relation::Resolution::Ignored
+                    });
                 }
                 let Some(correction) = &state.correction else {
                     return Ok(relation::Resolution::Pending);

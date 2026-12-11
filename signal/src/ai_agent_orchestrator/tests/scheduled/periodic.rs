@@ -166,7 +166,12 @@ async fn periodic_run_offers_its_task_tools(fixed: bool, max_runs: u32) {
             }]}),
             "tool_calls",
         );
-        let first = capture_one_openai_request_with_sse(captured.as_ref(), &propose).await;
+        let first = super::super::original_input::capture_request_with_tool_or_describe(
+            captured.as_ref(),
+            "request_scheduled_task",
+            |_| propose.clone(),
+        )
+        .await;
         let (receipt, _) = capture_openai_answer_with_title(captured.as_ref(), ANSWER).await;
         (first, receipt)
     });

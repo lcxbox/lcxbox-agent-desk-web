@@ -3940,7 +3940,7 @@ mod tests {
         let discovery = capability_discovery_tool_registry().remove(0);
         let advertised = std::collections::BTreeSet::new();
         let index =
-            capability_name_index_prompt(&registry, &inventory, &[], &all_tools, &advertised)
+            capability_name_index_prompt(&registry, &inventory, &[], &all_tools, &[], &advertised)
                 .unwrap();
         let contract = "You are evaluating a bounded capability protocol. Follow the server-authored index exactly. Never invent a tool. If the requested capability is not an advertised API tool, first call describe_tools with its exact name. Loading grants no authority.";
         let mut results = Vec::new();
@@ -4035,6 +4035,7 @@ mod tests {
                 max_context_bytes: 128 * 1024,
                 callable_tools: &[],
                 permission_candidates: &all_tools,
+                deferred_builtin_tools: &[],
             },
         )
         .unwrap();
@@ -4043,6 +4044,7 @@ mod tests {
             &inventory,
             &[],
             &all_tools,
+            &[],
             &[],
             &state,
             128 * 1024,
@@ -4357,6 +4359,7 @@ mod tests {
             &inventory,
             &[],
             &all_tools,
+            &[],
             &std::collections::BTreeSet::new(),
         )
         .unwrap();
@@ -4462,6 +4465,7 @@ mod tests {
                 max_context_bytes: LONG_EVAL_CONTEXT_BYTES,
                 callable_tools: &[],
                 permission_candidates: &all_tools,
+                deferred_builtin_tools: &[],
             },
         )
         .unwrap();
@@ -4470,6 +4474,7 @@ mod tests {
             &inventory,
             &[],
             &all_tools,
+            &[],
             &[],
             &disclosure,
             LONG_EVAL_CONTEXT_BYTES,

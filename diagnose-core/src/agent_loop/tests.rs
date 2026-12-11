@@ -1979,7 +1979,7 @@ async fn capability_discovery_explicitly_replaces_working_set_without_persisting
     let requests = requests.borrow();
     assert_eq!(requests.len(), 2);
     assert!(
-        requests[0]
+        !requests[0]
             .tools
             .iter()
             .any(|tool| tool.name == "read_system_info")
@@ -3046,6 +3046,9 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
     existing.latest_input_seq = 1;
     existing.focus_epoch.input_revision = 1;
     existing.capability_disclosure.reset_for_input(1);
+    existing
+        .capability_disclosure
+        .record_use(&["read_system_info".into()]);
     existing.capability_disclosure.loaded_tool_names = vec![target.name().into()];
     existing.conversation = vec![
         ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000)),
@@ -10116,6 +10119,9 @@ async fn compaction_cas_failure_rolls_back_capability_disclosure_working_set() {
     existing.latest_input_seq = 1;
     existing.focus_epoch.input_revision = 1;
     existing.capability_disclosure.reset_for_input(1);
+    existing
+        .capability_disclosure
+        .record_use(&["read_system_info".into()]);
     existing.capability_disclosure.loaded_tool_names = vec![target.name().into()];
     existing.conversation = vec![
         ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000)),
@@ -10339,11 +10345,356 @@ async fn active_context_attachment_promotes_matching_callable_tool_in_tier5() {
         "active context attachment tool should be promoted in tier 5: {tool_names:?}"
     );
     assert!(
-        tool_names.contains(&"read_system_info"),
-        "core read tool should remain advertised: {tool_names:?}"
+        !tool_names.contains(&"read_system_info"),
+        "diagnostic read tool must stay deferred in tier 5: {tool_names:?}"
     );
     assert!(
         !tool_names.contains(&"browser_open_page"),
         "unrelated non-core tool must NOT be proactively offered in tier 5: {tool_names:?}"
+    );
+}
+
+#[tokio::test]
+async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_and_delegation() {
+    use desk_agent_protocol::capability_provider::CapabilityBlockedReason;
+
+    let providers = crate::ai_agent::ai_agent_provider_registry();
+    let inventory = providers
+        .providers()
+        .flat_map(|provider| {
+            provider.capabilities.iter().map(|capability| {
+                let ready = capability.tool_spec.name == "read_system_info";
+                crate::capability_availability::CapabilityAvailability {
+                    provider_id: provider.wire.provider_id.clone(),
+                    capability_id: capability.wire.capability_id.clone(),
+                    tool_name: capability.tool_spec.name.clone(),
+                    compiled: true,
+                    enabled: true,
+                    connected: ready,
+                    ready,
+                    reason: (!ready).then_some(CapabilityBlockedReason::AdapterUnavailable),
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let mut full_registry = crate::capability_disclosure::capability_discovery_tool_registry();
+    full_registry.extend(crate::schedule::proposal::registry());
+    full_registry.extend(crate::skills::authoring::registry());
+    full_registry.extend(crate::subagent::tools::registry());
+    full_registry.extend(crate::goal_tools::open_registry());
+    full_registry.push(
+        providers
+            .capability_for_tool("read_system_info")
+            .unwrap()
+            .registered_tool(),
+    );
+
+    struct WithSubAgents<'a>(&'a MemSession);
+
+    #[async_trait(?Send)]
+    impl crate::subagent::seam::SubAgentSeam for WithSubAgents<'_> {
+        async fn execute(
+            &self,
+            _: &mut PersistedAgentSession,
+            _: &ToolCall,
+            _: crate::subagent::tools::Operation,
+            _: &str,
+            _: &crate::model_observability::tool::ToolObservation,
+        ) -> Result<crate::subagent::seam::ToolReceipt, AgentError> {
+            unreachable!()
+        }
+    }
+
+    #[async_trait(?Send)]
+    impl SessionSeam for WithSubAgents<'_> {
+        async fn claim_turn(
+            &self,
+            params: ClaimTurnParams,
+        ) -> Result<PersistedAgentSession, ClaimError> {
+            self.0.claim_turn(params).await
+        }
+        async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {
+            self.0.save(session).await
+        }
+        async fn latest_input_revision(&self, id: &str) -> Result<Option<u64>, AgentError> {
+            self.0.latest_input_revision(id).await
+        }
+        fn subagents(
+            &self,
+            _: &PersistedAgentSession,
+        ) -> Option<&dyn crate::subagent::seam::SubAgentSeam> {
+            Some(self)
+        }
+    }
+
+    // 1. Cold owner turn: request_scheduled_task & create_subagent are deferred,
+    //    clock_prompt is omitted, DELEGATION_DISCOVERY_HINT is used, then describe_tools
+    //    reveals request_scheduled_task + clock_prompt on step 2.
+    let mut cold_session = PersistedAgentSession::new(
+        "cold-conv",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-10T00:00:00Z",
+    );
+    cold_session.surface = AgentSessionSurface::AiAgent;
+    let cold_mem = MemSession {
+        inner: RefCell::new(Some(cold_session)),
+        ..Default::default()
+    };
+    let cold_seam = WithSubAgents(&cold_mem);
+    let cold_requests = Rc::new(RefCell::new(Vec::new()));
+    let cold_model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args(
+                    "load-sched",
+                    crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
+                    r#"{"tool_names":["request_scheduled_task"]}"#,
+                ),
+                answer("done"),
+            ]
+            .into(),
+        ),
+        requests: cold_requests.clone(),
+    };
+    let cold_tools = RecordingTools {
+        calls: Rc::new(RefCell::new(Vec::new())),
+        reply: "unused".into(),
+    };
+    let clock = || "2026-12-10T00:00:01Z".to_string();
+    let mut cold_deps = deps(&cold_mem, &cold_model, &cold_tools, &full_registry, &clock);
+    cold_deps.session_seam = &cold_seam;
+    cold_deps.system_prompt = crate::ai_agent::build_ai_agent_system_message(None);
+    cold_deps.provider_registry = Some(&providers);
+    cold_deps.capability_inventory = Some(&inventory);
+    run_agent_turn(
+        &cold_deps,
+        claim(),
+        ChatMessage::text("u1", ChatRole::User, "schedule check"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    {
+        let reqs = cold_requests.borrow();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            !reqs[0]
+                .tools
+                .iter()
+                .any(|t| t.name == crate::schedule::proposal::REQUEST_SCHEDULE)
+        );
+        assert!(
+            !reqs[0]
+                .tools
+                .iter()
+                .any(|t| t.name == crate::subagent::tools::CREATE)
+        );
+        assert!(
+            !reqs[0]
+                .messages
+                .iter()
+                .any(|m| m.text.contains("SCHEDULE PROPOSAL TIME CONTEXT")),
+            "clock_prompt must be omitted when request_scheduled_task is deferred"
+        );
+        assert!(
+            reqs[0].messages[0]
+                .text
+                .contains("load create_subagent with describe_tools"),
+            "cold turn must use DELEGATION_DISCOVERY_HINT"
+        );
+        assert!(
+            reqs[1]
+                .tools
+                .iter()
+                .any(|t| t.name == crate::schedule::proposal::REQUEST_SCHEDULE)
+        );
+        assert!(
+            reqs[1]
+                .messages
+                .iter()
+                .any(|m| m.text.contains("SCHEDULE PROPOSAL TIME CONTEXT")),
+            "clock_prompt must appear once request_scheduled_task is loaded"
+        );
+    }
+
+    // 2. External/ineligible origin cannot load deferred built-ins (rejected as built-in tool).
+    let mut external_session = PersistedAgentSession::new(
+        "ext-conv",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-10T00:00:00Z",
+    );
+    external_session.surface = AgentSessionSurface::AiAgent;
+    let ext_mem = MemSession {
+        inner: RefCell::new(Some(external_session)),
+        ..Default::default()
+    };
+    let ext_requests = Rc::new(RefCell::new(Vec::new()));
+    let ext_model = ScriptModel {
+        turns: RefCell::new(
+            [
+                tool_use_args(
+                    "bad-load",
+                    crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,
+                    r#"{"tool_names":["request_scheduled_task"]}"#,
+                ),
+                answer("done"),
+            ]
+            .into(),
+        ),
+        requests: ext_requests,
+    };
+    let mut ext_deps = deps(&ext_mem, &ext_model, &cold_tools, &full_registry, &clock);
+    ext_deps.provider_registry = Some(&providers);
+    ext_deps.capability_inventory = Some(&inventory);
+    let mut ext_claim = claim();
+    ext_claim.trigger_origin = TriggerOrigin::IssueSubscription;
+    run_agent_turn(
+        &ext_deps,
+        ext_claim,
+        ChatMessage::text("u2", ChatRole::User, "triage issue"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    {
+        let ext_stored = ext_mem.inner.borrow();
+        let ext_stored = ext_stored.as_ref().unwrap();
+        let bad_load_result = ext_stored
+            .conversation
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("bad-load"))
+            .unwrap();
+        assert!(
+            bad_load_result.text.contains("built-in conversation tool"),
+            "{}",
+            bad_load_result.text
+        );
+        assert!(
+            ext_stored
+                .capability_disclosure
+                .loaded_tool_names
+                .is_empty()
+        );
+    }
+
+    // 3. Cross-phase transition prunes stale deferred built-ins in loaded_tool_names without error.
+    let mut stale_session = PersistedAgentSession::new(
+        "stale-conv",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-10T00:00:00Z",
+    );
+    stale_session.surface = AgentSessionSurface::AiAgent;
+    stale_session.input_revision = 1;
+    stale_session.latest_input_seq = 1;
+    stale_session.focus_epoch.input_revision = 1;
+    stale_session.capability_disclosure.reset_for_input(1);
+    stale_session.capability_disclosure.loaded_tool_names =
+        vec![crate::schedule::proposal::REQUEST_SCHEDULE.into()];
+    let stale_mem = MemSession {
+        inner: RefCell::new(Some(stale_session)),
+        ..Default::default()
+    };
+    let stale_requests = Rc::new(RefCell::new(Vec::new()));
+    let stale_model = ScriptModel {
+        turns: RefCell::new([answer("done")].into()),
+        requests: stale_requests.clone(),
+    };
+    let mut stale_deps = deps(
+        &stale_mem,
+        &stale_model,
+        &cold_tools,
+        &full_registry,
+        &clock,
+    );
+    stale_deps.provider_registry = Some(&providers);
+    stale_deps.capability_inventory = Some(&inventory);
+    run_agent_turn(
+        &stale_deps,
+        ClaimTurnParams {
+            trigger_origin: TriggerOrigin::IssueSubscription,
+            ..claim()
+        },
+        ChatMessage::text("u3", ChatRole::User, "external follow-up"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    {
+        let stale_stored = stale_mem.inner.borrow();
+        assert!(
+            stale_stored
+                .as_ref()
+                .unwrap()
+                .capability_disclosure
+                .loaded_tool_names
+                .is_empty()
+        );
+    }
+
+    // 4. Workbench coordinator / active delegation proactively pins subagent tools & full guidance.
+    let request_id =
+        crate::native_ids::stable(crate::native_ids::Kind::AgentMainRequest, &"wb-req");
+    let wb_session = PersistedAgentSession::new_workbench_coordinator(
+        "actor",
+        "wb",
+        Some(&request_id),
+        1,
+        scope(),
+        "2026-12-10T00:00:00Z",
+    )
+    .unwrap();
+    let mut wb_claim = claim();
+    wb_claim.device_id.clear();
+    wb_claim.conversation_id = wb_session.conversation_id.clone();
+    let wb_mem = MemSession {
+        inner: RefCell::new(Some(wb_session)),
+        ..Default::default()
+    };
+    let wb_seam = WithSubAgents(&wb_mem);
+    let wb_requests = Rc::new(RefCell::new(Vec::new()));
+    let wb_model = ScriptModel {
+        turns: RefCell::new([answer("done")].into()),
+        requests: wb_requests.clone(),
+    };
+    let mut wb_deps = deps(&wb_mem, &wb_model, &cold_tools, &full_registry, &clock);
+    wb_deps.session_seam = &wb_seam;
+    wb_deps.system_prompt = crate::ai_agent::build_ai_agent_system_message(None);
+    wb_deps.provider_registry = Some(&providers);
+    wb_deps.capability_inventory = Some(&inventory);
+    run_agent_turn(
+        &wb_deps,
+        wb_claim,
+        ChatMessage::text("u4", ChatRole::User, "coordinate"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    let wb_reqs = wb_requests.borrow();
+    assert!(
+        wb_reqs[0]
+            .tools
+            .iter()
+            .any(|t| t.name == crate::subagent::tools::CREATE)
+    );
+    assert!(
+        wb_reqs[0]
+            .tools
+            .iter()
+            .any(|t| t.name == crate::subagent::tools::ASSIGN)
+    );
+    assert!(
+        wb_reqs[0].messages[0]
+            .text
+            .contains(crate::subagent::tools::DELEGATION_TASK_GUIDANCE)
     );
 }

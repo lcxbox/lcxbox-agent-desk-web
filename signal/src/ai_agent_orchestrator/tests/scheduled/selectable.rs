@@ -243,7 +243,12 @@ async fn selectable_timer_runs_on_original_device_after_owner_clears_selection()
             }]}),
             "tool_calls",
         );
-        capture_one_openai_request_with_sse(capture.as_ref(), &read).await;
+        super::super::original_input::capture_request_with_tool_or_describe(
+            capture.as_ref(),
+            "read_system_info",
+            |_| read.clone(),
+        )
+        .await;
         capture_one_openai_request_with_sse(capture.as_ref(), ANSWER).await
     });
     let device_connections = connections.clone();
@@ -435,7 +440,12 @@ async fn ai_proposed_timer_runs_on_the_selected_device() {
             }]}),
             "tool_calls",
         );
-        capture_one_openai_request_with_sse(captured.as_ref(), &propose).await;
+        super::super::original_input::capture_request_with_tool_or_describe(
+            captured.as_ref(),
+            "request_scheduled_task",
+            |_| propose.clone(),
+        )
+        .await;
         capture_openai_answer_with_title(captured.as_ref(), ANSWER).await;
     });
     tokio::time::timeout(
@@ -504,7 +514,12 @@ async fn ai_proposed_timer_runs_on_the_selected_device() {
             }]}),
             "tool_calls",
         );
-        capture_one_openai_request_with_sse(capture.as_ref(), &read).await;
+        super::super::original_input::capture_request_with_tool_or_describe(
+            capture.as_ref(),
+            "read_system_info",
+            |_| read.clone(),
+        )
+        .await;
         capture_one_openai_request_with_sse(capture.as_ref(), ANSWER).await
     });
     let device_connections = connections.clone();

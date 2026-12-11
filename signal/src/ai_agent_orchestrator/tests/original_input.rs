@@ -5,15 +5,16 @@ use crate::agent_run_event_store::{InputSubject, SignalAgentRunEventStore};
 use desk_agent_protocol::ai_agent::AiAgentObjectContextOperation;
 use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
 
-async fn capture_request_with_tool_or_describe<F>(
+pub(super) async fn capture_request_with_tool_or_describe<F>(
     listener: &tokio::net::TcpListener,
     tool_name: &str,
     mut make_reply: F,
-) where
+) -> Vec<u8>
+where
     F: FnMut(&serde_json::Value) -> String,
 {
     let mut loaded = false;
-    capture_one_openai_request_with_reply(listener, |body| {
+    let first = capture_one_openai_request_with_reply(listener, |body| {
         let request: serde_json::Value = serde_json::from_slice(body).unwrap();
         if request["tools"]
             .as_array()
@@ -53,7 +54,9 @@ async fn capture_request_with_tool_or_describe<F>(
             );
             make_reply(&request)
         })
-        .await;
+        .await
+    } else {
+        first
     }
 }
 
@@ -2468,7 +2471,7 @@ async fn respond_to_selected_command(
 async fn personal_input_reads_selected_devices_then_runs_the_queued_followup() {
     use desk_agent_protocol::{Capability, computer_use::*};
     use desk_signal_facade::model::os::OperationSystemEnum;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let db = crate::config::test_support::Database::connect("sqlite::memory:")
@@ -2545,8 +2548,7 @@ async fn personal_input_reads_selected_devices_then_runs_the_queued_followup() {
         peers.push(peer);
     }
     let model = actix_web::rt::spawn(async move {
-        let first = capture_one_openai_request_with_reply(&listener, |body| {
-            let request: Value = serde_json::from_slice(body).unwrap();
+        let first = capture_request_with_tool_or_describe(&listener, "read_system_info", |request| {
             let schema = request["tools"].as_array().unwrap().iter()
                 .find(|tool| tool["function"]["name"] == "read_system_info").unwrap();
             assert_eq!(schema["function"]["parameters"]["required"], json!(["target_ref"]));
@@ -4001,7 +4003,7 @@ fn assert_targetless_web_tools(request: &serde_json::Value, approved: bool) {
         approved,
         "{names:?}"
     );
-    assert!(names.contains(tools::CREATE), "{names:?}");
+    assert!(!names.contains(tools::CREATE), "{names:?}");
     assert!(!names.contains(tools::UPDATE_TASK), "{names:?}");
     assert!(
         names.iter().all(|name| matches!(
@@ -4272,14 +4274,7 @@ async fn personal_input_writes_memory_only_for_the_selected_device() {
             (1, "selected-b", "committed"),
         ] {
             let tool_id = format!("write-selected-{index}");
-            capture_one_openai_request_with_reply(&listener, |body| {
-                let request: Value = serde_json::from_slice(body).unwrap();
-                assert!(
-                    request["tools"].as_array().is_some_and(|tools| tools
-                        .iter()
-                        .any(|tool| tool["function"]["name"] == "manage_memories")),
-                    "selected device input {index} should expose memory writes"
-                );
+            capture_request_with_tool_or_describe(&listener, "manage_memories", |_| {
                 memory_sse(json!({"tool_calls":[{"index":0,"id":tool_id,"type":"function","function":{
                     "name":"manage_memories","arguments":json!({
                         "operation":"remember","scope":"current_device","target_ref":reference,"content":content,
@@ -4459,10 +4454,9 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
     let (arrived, ready) = tokio::sync::oneshot::channel();
     let (release, resume) = tokio::sync::oneshot::channel();
     let gateway = actix_web::rt::spawn(async move {
-        let first = capture_one_openai_request_with_reply(&listener, |body| {
+        let first = capture_request_with_tool_or_describe(&listener, "manage_memories", |request| {
             let mut arguments = json!({"operation":"remember","content":"The owner prefers concise Chinese replies"});
             if let Some(target) = &target {
-                let request:Value = serde_json::from_slice(body).unwrap();
                 let alias = {
                             let messages = &request["messages"];
                             assert!(!messages.to_string().contains(target), "the wire shows the alias, not the native id");
@@ -4572,7 +4566,7 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
             .await
             .unwrap()
             .len(),
-        2
+        3
     );
     release.send(()).unwrap();
     tokio::time::timeout(SCENARIO_TIMEOUT, running)
@@ -4625,8 +4619,7 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
         .await
         .unwrap();
     let recall_gateway = actix_web::rt::spawn(async move {
-        capture_one_openai_request_with_reply(&listener, |body| {
-            let request: Value = serde_json::from_slice(body).unwrap();
+        capture_request_with_tool_or_describe(&listener, "search_memories", |request| {
             assert!(request["messages"].as_array().unwrap().iter().any(|message|
                 message["role"] == "user" && message["content"].as_str().is_some_and(|text|
                     text.contains("The owner prefers concise Chinese replies"))),

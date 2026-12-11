@@ -143,7 +143,7 @@ async fn production_compaction_answers_and_restores_checkpoint_from_sqlite() {
     let run = derive_conversation_key(&OWNER.to_string(), "device", Some(client), "unused");
     let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
         .with_client_metadata(Some(client.into()), AgentSessionSurface::AiAgent);
-    for index in 0..3 {
+    for index in 0..4 {
         let first_listener = listener.clone();
         let first = actix_web::rt::spawn(async move {
             let answer = sse(&"z".repeat(14_000));

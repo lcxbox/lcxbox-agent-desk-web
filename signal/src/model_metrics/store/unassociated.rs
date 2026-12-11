@@ -8,6 +8,22 @@ fn identity(object_id: &str) -> String {
     format!("unassociated.{:x}", Sha256::digest(object_id.as_bytes()))
 }
 
+pub(super) struct PreparedUnassociated {
+    id: String,
+    is_new: bool,
+    old_bytes: i64,
+    bytes: i64,
+    incoming: UnassociatedSnapshot,
+    provider: String,
+    model: String,
+    purpose: String,
+    surface: String,
+    origin: String,
+    contract: String,
+    state: String,
+    snapshot: String,
+}
+
 impl Store {
     pub(super) async fn association_candidates(
         &self,
@@ -43,17 +59,16 @@ impl Store {
 
     // Keep the observed fact, missing prerequisite and optional source independent.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn retain_unassociated(
+    pub(super) async fn prepare_unassociated(
         &self,
         txn: &DatabaseTransaction,
         row: &event::Model,
         observed: &ObservationEvent,
-        config: &MetricsSettings,
         now: i64,
         missing: AssociationGapKind,
         state: AssociationGapState,
         source: Option<&ObservationEvent>,
-    ) -> Result<(), DbErr> {
+    ) -> Result<Option<PreparedUnassociated>, DbErr> {
         let id = identity(&row.object_id);
         let current = detail::Entity::find_by_id(&id).one(txn).await?;
         if current.is_none() {
@@ -66,7 +81,7 @@ impl Store {
             // A deleted or unretained detail remains a visible coverage gap;
             // repeated prerequisite checks must not reconstruct it.
             if row.association_pending || earlier.is_some() {
-                return Ok(());
+                return Ok(None);
             }
         }
         let mut incoming = UnassociatedSnapshot::new(
@@ -108,13 +123,18 @@ impl Store {
             }
             if observed.occurred_at_ms < previous.occurred_at_ms {
                 incoming.occurred_at_ms = previous.occurred_at_ms;
-                incoming.phase = previous.phase;
+                incoming.phase = previous.phase.clone();
                 incoming.ordinal = previous.ordinal;
-                incoming.permission = previous.permission;
-                incoming.fact_outcome = previous.fact_outcome;
+                incoming.permission = previous.permission.clone();
+                incoming.fact_outcome = previous.fact_outcome.clone();
             }
             if previous.state != AssociationGapState::Waiting {
                 incoming.state = previous.state;
+            }
+            let mut comparable = incoming.clone();
+            comparable.updated_at_ms = previous.updated_at_ms;
+            if comparable == previous && current.outcome == tag(&incoming.state) {
+                return Ok(None);
             }
         }
         let snapshot = encode(&incoming)?;
@@ -146,12 +166,36 @@ impl Store {
         if old_bytes < 0 {
             return Err(DbErr::Custom("metrics accounting unavailable".into()));
         }
+        Ok(Some(PreparedUnassociated {
+            id,
+            is_new: current.is_none(),
+            old_bytes,
+            bytes,
+            incoming,
+            provider,
+            model,
+            purpose,
+            surface,
+            origin,
+            contract,
+            state,
+            snapshot,
+        }))
+    }
+
+    pub(super) async fn apply_unassociated(
+        &self,
+        txn: &DatabaseTransaction,
+        config: &MetricsSettings,
+        now: i64,
+        prepared: PreparedUnassociated,
+    ) -> Result<(), DbErr> {
         if !resources::resize(
             txn,
             config,
             StorageKind::Detail,
-            if current.is_none() { 1 } else { 0 },
-            bytes - old_bytes,
+            if prepared.is_new { 1 } else { 0 },
+            prepared.bytes - prepared.old_bytes,
         )
         .await?
         {
@@ -159,18 +203,18 @@ impl Store {
             return Ok(());
         }
         detail::Entity::insert(detail::ActiveModel {
-            storage_bytes: Set(bytes),
-            object_id: Set(id),
-            call_id: Set(incoming.call_id.clone()),
+            storage_bytes: Set(prepared.bytes),
+            object_id: Set(prepared.id),
+            call_id: Set(prepared.incoming.call_id.clone()),
             kind: Set("unassociated".into()),
-            provider_id: Set(provider),
-            model_id: Set(model),
-            purpose: Set(purpose),
-            surface: Set(surface),
-            origin: Set(origin),
-            contract_revision: Set(contract),
-            tool: Set(incoming.tool.clone()),
-            outcome: Set(state),
+            provider_id: Set(prepared.provider),
+            model_id: Set(prepared.model),
+            purpose: Set(prepared.purpose),
+            surface: Set(prepared.surface),
+            origin: Set(prepared.origin),
+            contract_revision: Set(prepared.contract),
+            tool: Set(prepared.incoming.tool.clone()),
+            outcome: Set(prepared.state),
             output: Set(None),
             duration_ms: Set(None),
             first_content_ms: Set(None),
@@ -180,9 +224,9 @@ impl Store {
             retention_priority: Set(2),
             correction_group_observed: Set(false),
             started_at_ms: Set(None),
-            received_at_ms: Set(incoming.received_at_ms),
+            received_at_ms: Set(prepared.incoming.received_at_ms),
             updated_at_ms: Set(now),
-            snapshot_json: Set(snapshot),
+            snapshot_json: Set(prepared.snapshot),
         })
         .on_conflict(
             OnConflict::column(detail::Column::ObjectId)

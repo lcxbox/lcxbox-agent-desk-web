@@ -297,12 +297,11 @@ impl Store {
     }
 
     pub async fn aggregate(&self, now: i64) -> Result<BatchResult, DbErr> {
-        let txn = self.db.begin().await?;
+        let txn = self.db.begin_named().await?;
         if !self.claim(&txn, now).await? {
             txn.rollback().await?;
             return Ok(BatchResult::default());
         }
-        let (config_row, config) = resources::configuration(&txn).await?;
         // Give every dependency class a bounded share. A missing source or a
         // result waiting for dispatch must not starve its later prerequisite.
         let mut pending = Vec::with_capacity(100);
@@ -334,6 +333,18 @@ impl Store {
             );
         }
         pending.sort_by_key(|row| (std::cmp::Reverse(row.binding), row.id));
+        let (config_row, config, early_candidates) = if pending.is_empty() {
+            let candidates = self.association_candidates(&txn, now).await?;
+            if candidates.is_empty() {
+                txn.commit().await?;
+                return Ok(BatchResult::default());
+            }
+            let (config_row, config) = resources::configuration(&txn).await?;
+            (config_row, config, Some(candidates))
+        } else {
+            let (config_row, config) = resources::configuration(&txn).await?;
+            (config_row, config, None)
+        };
         let mut result = BatchResult::default();
         for row in pending {
             self.process_event(&txn, &row, &config_row, &config, now, &mut result)
@@ -342,7 +353,11 @@ impl Store {
         // Recovery has its own fixed share and runs after new prerequisites.
         // Raw unresolved facts are acknowledged, so they do not occupy normal
         // event slots or contribute to model, input, operation or token totals.
-        for row in self.association_candidates(&txn, now).await? {
+        let candidates = match early_candidates {
+            Some(candidates) => candidates,
+            None => self.association_candidates(&txn, now).await?,
+        };
+        for row in candidates {
             self.process_event(&txn, &row, &config_row, &config, now, &mut result)
                 .await?;
         }
@@ -437,22 +452,11 @@ impl Store {
                         unreachable!()
                     }
                 };
-                let isolated = txn.begin().await?;
                 let reason = match self
-                    .retain_unassociated(
-                        &isolated,
-                        row,
-                        &raw,
-                        config,
-                        now,
-                        missing,
-                        state,
-                        source.as_ref(),
-                    )
+                    .prepare_unassociated(txn, row, &raw, now, missing, state, source.as_ref())
                     .await
                 {
-                    Ok(()) => {
-                        isolated.commit().await?;
+                    Ok(None) => {
                         if pending {
                             None
                         } else {
@@ -463,14 +467,36 @@ impl Store {
                             })
                         }
                     }
-                    Err(DbErr::Custom(_)) => {
-                        isolated.rollback().await?;
-                        Some("projection_unavailable")
+                    Ok(Some(prepared)) => {
+                        let isolated = txn.begin().await?;
+                        match self
+                            .apply_unassociated(&isolated, config, now, prepared)
+                            .await
+                        {
+                            Ok(()) => {
+                                isolated.commit().await?;
+                                if pending {
+                                    None
+                                } else {
+                                    Some(if state == AssociationGapState::Conflict {
+                                        "association_conflict"
+                                    } else {
+                                        "association_unavailable"
+                                    })
+                                }
+                            }
+                            Err(DbErr::Custom(_)) => {
+                                isolated.rollback().await?;
+                                Some("projection_unavailable")
+                            }
+                            Err(error) => {
+                                isolated.rollback().await?;
+                                return Err(error);
+                            }
+                        }
                     }
-                    Err(error) => {
-                        isolated.rollback().await?;
-                        return Err(error);
-                    }
+                    Err(DbErr::Custom(_)) => Some("projection_unavailable"),
+                    Err(error) => return Err(error),
                 };
                 if pending && reason.is_none() {
                     event::Entity::update_many()
@@ -478,7 +504,10 @@ impl Store {
                             applied: Set(true),
                             association_pending: Set(true),
                             next_association_at_ms: Set(if row.association_pending {
-                                now.saturating_add(1_000)
+                                desk_signal_facade::service::model_metrics::unassociated::next_association_retry_ms(
+                                    row.received_at_ms,
+                                    now,
+                                )
                             } else {
                                 now
                             }),

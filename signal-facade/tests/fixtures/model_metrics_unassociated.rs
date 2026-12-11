@@ -185,3 +185,53 @@ async fn corrupt_gap_projection_cannot_poison_unrelated_current_calls() {
     assert_eq!(store.aggregate(NOW+3_001).await.unwrap().discarded,0);
     assert_resource_accounting(&store).await;
 }
+
+#[tokio::test]
+async fn unchanged_pending_retry_skips_detail_rewrite_and_steps_backoff() {
+    let store=fixture_store(NOW-DAY).await;
+    let alias=ObservationAlias::permission_request("missing-source","missing-perm").unwrap();
+    let fact=ObservationEvent::deferred_tool(alias,ObservationPhase::Completed,1,NOW+100,
+        BTreeMap::new(),PermissionOutcome::Denied,None,InputIssue::None);
+    // Use an unrelated correction source with an existing binding alias so association_candidates keeps selecting it.
+    let source=bound_tool(ObservationAlias::source_message("backoff-msg",0).unwrap());
+    let mut projected=ObservationEvent::deferred_tool(
+        ObservationAlias::source_message("backoff-msg",0).unwrap(),
+        ObservationPhase::Stage,0,NOW+200,BTreeMap::new(),PermissionOutcome::NotReached,None,InputIssue::None);
+    projected.object_id="backoff-next.correction.projected".into();
+    projected.event_id=projected.object_id.clone();
+    projected.relation=Some(ObservationRelation::Correction {
+        source:ObservationAlias::source_message("backoff-msg",0).unwrap(),
+        fact:desk_diagnose_core::model_observability::correction::CorrectionFact::Projected {
+            fence:desk_diagnose_core::model_observability::correction::CorrectionFence {
+                input_revision:1,focus_revision:1,source_input_id:"owner-input".into(),goal:None,
+                provider_id:"provider-1".into(),model_id:"model-1".into(),configuration_revision:"1".into(),contract_revision:"1".into(),
+            },
+            next_call_id:"backoff-next".into(),
+        },
+    });
+    let mut source_unknown=source.clone();
+    if let ObservationPayload::Tool(tool)=&mut source_unknown.payload {
+        tool.conclusion=InputConclusion::Unknown;
+    }
+    store.persist(&[fact,source_unknown,projected.clone()],NOW).await.unwrap();
+    store.aggregate(NOW).await.unwrap();
+    let row0=event::Entity::find().filter(event::Column::EventId.eq(&projected.event_id)).one(&store.db).await.unwrap().unwrap();
+    assert!(row0.association_pending);
+    assert_eq!(row0.next_association_at_ms,NOW+1_000);
+    let detail0=detail::Entity::find().filter(detail::Column::Kind.eq("unassociated")).all(&store.db).await.unwrap();
+    assert!(!detail0.is_empty());
+    let first_updated=detail0.iter().find(|d| d.snapshot_json.contains(&projected.object_id)).unwrap().updated_at_ms;
+
+    // Retrying 20s later (>10s tier) steps next_association_at_ms by +5_000 and does NOT bump detail.updated_at_ms.
+    store.aggregate(NOW+20_000).await.unwrap();
+    let row1=event::Entity::find_by_id(row0.id).one(&store.db).await.unwrap().unwrap();
+    assert_eq!(row1.next_association_at_ms,NOW+25_000);
+    let detail1=detail::Entity::find().filter(detail::Column::Kind.eq("unassociated")).all(&store.db).await.unwrap();
+    let second_updated=detail1.iter().find(|d| d.snapshot_json.contains(&projected.object_id)).unwrap().updated_at_ms;
+    assert_eq!(second_updated,first_updated);
+
+    // Calling aggregate before backoff deadline is a clean idle tick.
+    let idle=store.aggregate(NOW+21_000).await.unwrap();
+    assert_eq!((idle.applied,idle.discarded),(0,0));
+    assert_resource_accounting(&store).await;
+}

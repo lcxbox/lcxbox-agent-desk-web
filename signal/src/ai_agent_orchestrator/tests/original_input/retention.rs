@@ -84,7 +84,7 @@ async fn retention_scenario() {
                 )
                 .await;
             });
-            tokio::time::timeout(MODEL_IO_TIMEOUT, capture_one_openai_request_with_reply(&listener, |_| memory_sse(json!({"tool_calls":[{
+            tokio::time::timeout(MODEL_IO_TIMEOUT, super::capture_request_with_tool_or_describe(&listener, "manage_memories", |_| memory_sse(json!({"tool_calls":[{
                 "index":0,"id":call_id,"type":"function","function":{"name":"manage_memories","arguments":args.to_string()}
             }]}), "tool_calls"))).await.unwrap_or_else(|error| panic!("tool request step {step}: {error}; task finished={}", running.is_finished()));
             tokio::time::timeout(

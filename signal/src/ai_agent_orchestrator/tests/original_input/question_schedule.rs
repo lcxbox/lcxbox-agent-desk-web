@@ -25,6 +25,36 @@ fn tool_result(request: &Value, call_id: &str) -> String {
         .to_owned()
 }
 
+/// The next main model request after ensuring every `required_tool` is loaded.
+async fn next_model_request_with_tools(
+    listener: &TcpListener,
+    required_tools: &[&str],
+    reply: impl FnOnce(&Value) -> String,
+) -> Value {
+    let mut reply = Some(reply);
+    loop {
+        let request = next_model_request(listener, |request| {
+            let names = tool_names(request);
+            if required_tools
+                .iter()
+                .all(|required| names.iter().any(|name| name == required))
+            {
+                (reply.take().unwrap())(request)
+            } else {
+                super::permission_object::tool_reply_with_id(
+                    "load-schedule-tools",
+                    "describe_tools",
+                    json!({"tool_names": required_tools}),
+                )
+            }
+        })
+        .await;
+        if reply.is_none() {
+            return request;
+        }
+    }
+}
+
 /// The next main model request, answering any title request on the way.
 async fn next_model_request(listener: &TcpListener, reply: impl FnOnce(&Value) -> String) -> Value {
     let mut reply = Some(reply);
@@ -148,9 +178,12 @@ async fn scenario() {
     let first_tools = tool_names(&first);
     assert!(first_tools.iter().any(|name| name == "ask_user"));
     assert!(
-        first_tools
-            .iter()
-            .any(|name| name == "request_scheduled_task")
+        first["messages"].as_array().unwrap().iter().any(|message| {
+            message["content"].as_str().is_some_and(|prompt| {
+                prompt.contains("<capability_index>") && prompt.contains("request_scheduled_task")
+            })
+        }),
+        "request_scheduled_task should remain discoverable in the system index"
     );
     finish(&listener, running).await;
     let (conversation, paused) = stored(&db).await;
@@ -191,13 +224,17 @@ async fn scenario() {
             .unwrap();
         })
     };
-    let resumed = next_model_request(&listener, |_| {
-        tool_call(
-            TIMER,
-            "request_scheduled_task",
-            json!({"kind":"conversation_resume","title":"Backup check","prompt":"Check the backups again","rule":{"kind":"after_confirmation","delay_seconds":600}}),
-        )
-    })
+    let resumed = next_model_request_with_tools(
+        &listener,
+        &["request_scheduled_task", "list_scheduled_tasks"],
+        |_| {
+            tool_call(
+                TIMER,
+                "request_scheduled_task",
+                json!({"kind":"conversation_resume","title":"Backup check","prompt":"Check the backups again","rule":{"kind":"after_confirmation","delay_seconds":600}}),
+            )
+        },
+    )
     .await;
     assert!(tool_result(&resumed, ASK).contains("Ten minutes"));
     let resumed_tools = tool_names(&resumed);

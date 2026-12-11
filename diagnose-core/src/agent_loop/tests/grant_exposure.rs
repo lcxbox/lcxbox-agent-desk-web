@@ -604,6 +604,9 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
     initial.input_revision = 1;
     initial.latest_input_seq = 1;
     initial.focus_epoch.input_revision = 1;
+    initial.capability_disclosure.reset_for_input(1);
+    initial.capability_disclosure.loaded_tool_names =
+        vec![crate::request_devices::SYSTEM_INFO_TOOL.into()];
     initial
         .bind_agent_request_targets(vec!["device".into()])
         .unwrap();
