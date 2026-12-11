@@ -563,6 +563,18 @@ pub trait ModelSeam {
 
     fn on_context_compression_failed(&self, _kind: ContextCompressionFailureKind) {}
 
+    /// Observe a content-free format/schema diagnostic when a compression
+    /// response fails validation. Never attach user or model text.
+    fn on_context_compression_format_issue(
+        &self,
+        _generation: u32,
+        _attempt: u32,
+        _issue: crate::model_context::SummaryFormatIssue,
+        _output_bytes: usize,
+        _had_code_fence: bool,
+    ) {
+    }
+
     /// Persist a content-free terminal audit outcome. Implementations must be
     /// fail-open: audit storage failure cannot alter a committed checkpoint or
     /// replace the stable compression error selected by the loop.
