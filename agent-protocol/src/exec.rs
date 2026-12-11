@@ -836,7 +836,8 @@ impl From<crate::capability_grant::CapabilityGrantIssuer> for ExecAuthorization 
         match issuer {
             CapabilityGrantIssuer::PolicyAuto
             | CapabilityGrantIssuer::UserDecision
-            | CapabilityGrantIssuer::ScheduledRun(_) => Self::PerAction,
+            | CapabilityGrantIssuer::ScheduledRun(_)
+            | CapabilityGrantIssuer::DirectoryScope(_) => Self::PerAction,
             CapabilityGrantIssuer::AiApproval(_) => Self::AiReviewed,
             CapabilityGrantIssuer::OwnerNoReview(authority) => Self::OwnerNoReview(authority),
             CapabilityGrantIssuer::ApprovalExemption(exemption) => {

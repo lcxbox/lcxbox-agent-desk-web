@@ -58,6 +58,7 @@ pub fn source_format(output: &OperationOutput) -> SourceFormat {
             | ReadContextOutput::PresentationLiveInspect(_)
             | ReadContextOutput::FileMetadataInspect(_)
             | ReadContextOutput::FileDirectoryResolve(_)
+            | ReadContextOutput::FileContentSearch(_)
             | ReadContextOutput::SpreadsheetFileInspect(_)
             | ReadContextOutput::SpreadsheetMergePreview(_)
             | ReadContextOutput::ApplicationList(_)

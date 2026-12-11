@@ -493,10 +493,18 @@ fn project_schema_field(schema: &mut Value, native: &str, model: &str) {
 
 pub(crate) fn project_tool(tool: &mut ToolSpec) {
     if tool.name == "preview_computer_action" {
-        if let Some(properties) = tool.parameters_schema["properties"].as_object_mut() {
+        if let Some(properties) = tool
+            .parameters_schema
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+        {
             properties.remove("adapter");
         }
-        if let Some(required) = tool.parameters_schema["required"].as_array_mut() {
+        if let Some(required) = tool
+            .parameters_schema
+            .get_mut("required")
+            .and_then(Value::as_array_mut)
+        {
             required.retain(|key| key != "adapter");
         }
         if !tool.description.contains("The server restores the adapter") {

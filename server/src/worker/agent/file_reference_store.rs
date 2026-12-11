@@ -19,14 +19,16 @@ use std::sync::{Mutex, OnceLock};
 
 use desk_agent_protocol::computer_use::{
     DirectoryEntryProjection, FileContentReadOutput, FileContentReadParams,
-    FileDirectoryResolveParams, FileMetadataInspectOutput, FileMetadataInspectParams,
-    FileMetadataProjection, ObjectKind, ObjectRef,
+    FileContentSearchOutput, FileContentSearchParams, FileDirectoryResolveParams,
+    FileMetadataInspectOutput, FileMetadataInspectParams, FileMetadataProjection, ObjectKind,
+    ObjectRef,
 };
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use sha2::{Digest, Sha256};
 
 const DURABLE_ARTIFACT_REF_TTL_SECS: i64 = 24 * 60 * 60;
+const EPHEMERAL_SUBTREE_READ_TTL_SECS: i64 = 15 * 60;
 const DURABLE_ARTIFACT_REGISTRY_FILE: &str = "agent-artifact-registry.json";
 const DURABLE_ARTIFACT_REGISTRY_VERSION: u32 = 2;
 const MAX_FILE_REFS: usize = 8_192;
@@ -45,6 +47,15 @@ pub(crate) mod publication;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[path = "file_reference_store/command_changes.rs"]
 pub(crate) mod command_changes;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[path = "file_reference_store/search.rs"]
+mod search;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "file_reference_store/subtree_unix.rs"]
+mod subtree_unix;
+#[cfg(windows)]
+#[path = "file_reference_store/subtree_windows.rs"]
+mod subtree_windows;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[path = "file_reference_store/text_edit.rs"]
 mod text_edit;
@@ -559,6 +570,19 @@ fn issue_opened_with_lifetime(
                 .expires_at
                 .is_some_and(|expiry| expiry > jiff::Timestamp::now())
     });
+    if state.objects.len() >= MAX_FILE_REFS
+        && !durable_artifact
+        && let Some(evict_token) = state
+            .objects
+            .iter()
+            .filter(|(_, object)| {
+                !object.durable_artifact && object.object_kind == ObjectKind::File
+            })
+            .min_by_key(|(_, object)| object.expires_at)
+            .map(|(token, _)| token.clone())
+    {
+        state.objects.remove(&evict_token);
+    }
     if state.objects.len() >= MAX_FILE_REFS {
         return Err(error(
             AgentErrorKind::OutputLimitExceeded,
@@ -712,6 +736,58 @@ pub fn inspect(
         ));
     }
     let directory_filter = ValidatedDirectoryFilter::from_params(params)?;
+    let effective_depth = params.max_depth.unwrap_or(1);
+    if !(1..=desk_agent_protocol::computer_use::MAX_INSPECT_FILES_DEPTH).contains(&effective_depth)
+    {
+        return Err(error(
+            AgentErrorKind::InvalidInput,
+            "inspect_files max_depth exceeds the allowed tree depth",
+            false,
+        ));
+    }
+    if let Some(rel) = params.relative_path.as_deref() {
+        desk_agent_protocol::computer_use::validate_relative_path(rel)
+            .map_err(|msg| error(AgentErrorKind::InvalidInput, msg, false))?;
+    }
+    if params.relative_path.is_some() || effective_depth > 1 {
+        if !params.enumerate_directories
+            || params.roots.len() != 1
+            || params.roots[0].object_kind != ObjectKind::Directory
+            || params.paginate
+            || params.cursor.is_some()
+        {
+            return Err(error(
+                AgentErrorKind::InvalidInput,
+                "recursive or relative directory browse requires one directory root without pagination",
+                false,
+            ));
+        }
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        {
+            let stored = resolve(&params.roots[0])?;
+            let opened = open_verified_for_read(&stored.path)?;
+            if opened.identity != stored.identity || !opened.metadata.is_dir() {
+                return Err(error(
+                    AgentErrorKind::InvalidInput,
+                    "selected directory changed before browse",
+                    false,
+                ));
+            }
+            return search::inspect_subtree(
+                &params.roots[0],
+                &stored,
+                &opened,
+                params,
+                &directory_filter,
+            );
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        return Err(error(
+            AgentErrorKind::UnsupportedCapability,
+            "subtree inspection is unavailable on this platform",
+            false,
+        ));
+    }
     if params.paginate || params.cursor.is_some() {
         return inspect_paginated(params, &directory_filter);
     }
@@ -756,14 +832,8 @@ pub fn inspect(
         };
         let mut candidate = entries.clone();
         candidate.push(projection.clone());
-        let encoded = serde_json::to_vec(&candidate).map_err(|_| {
-            error(
-                AgentErrorKind::Internal,
-                "cannot encode selected file metadata",
-                false,
-            )
-        })?;
-        if encoded.len() > params.max_bytes as usize {
+        if search::encoded_inspect_len(&candidate, &directory_entries)? > params.max_bytes as usize
+        {
             truncated = true;
             break;
         }
@@ -783,17 +853,10 @@ pub fn inspect(
             truncated |= listed_truncated;
         }
 
-        let encoded = serde_json::to_vec(&(&entries, &directory_entries)).map_err(|_| {
-            error(
-                AgentErrorKind::Internal,
-                "cannot encode selected file metadata",
-                false,
-            )
-        })?;
-        if encoded.len() > params.max_bytes as usize {
+        if search::encoded_inspect_len(&entries, &directory_entries)? > params.max_bytes as usize {
             while !directory_entries.is_empty()
-                && serde_json::to_vec(&(&entries, &directory_entries))
-                    .is_ok_and(|value| value.len() > params.max_bytes as usize)
+                && search::encoded_inspect_len(&entries, &directory_entries)
+                    .is_ok_and(|len| len > params.max_bytes as usize)
             {
                 directory_entries.pop();
             }
@@ -1236,6 +1299,9 @@ fn enumerate_directory_from(
             continue;
         }
         let display_name = String::from_utf8_lossy(name.to_bytes()).into_owned();
+        if crate::credential_paths::credential_kind(&stored.path.join(&display_name)).is_some() {
+            continue;
+        }
         let (stat_bytes, mut modified_at) = stat_entry_metadata(&stat);
         let mut byte_len = is_file.then_some(stat_bytes);
         let matches = if is_directory {
@@ -1302,6 +1368,7 @@ fn enumerate_directory_from(
         matched += 1;
         rows.push(DirectoryEntryProjection {
             exact_name: name.to_str().ok().map(str::to_owned),
+            relative_path: None,
             object_ref,
             parent_snapshot_id: stored.snapshot_id.clone(),
             display_name: display_name.chars().take(512).collect(),
@@ -1355,6 +1422,24 @@ fn enumerate_directory_from(
     ))
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub fn search_text(
+    params: &FileContentSearchParams,
+) -> Result<FileContentSearchOutput, AgentError> {
+    search::search_directory_text(params)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn search_text(
+    _params: &FileContentSearchParams,
+) -> Result<FileContentSearchOutput, AgentError> {
+    Err(error(
+        AgentErrorKind::UnsupportedCapability,
+        "directory text search is unavailable on this platform",
+        false,
+    ))
+}
+
 /// Reads a window of a UTF-8 text file of at most 16 MiB. Every read reports
 /// the whole file's size, line count and SHA-256, so a later edit binds to the
 /// full version even when only a window was returned.
@@ -1367,22 +1452,129 @@ pub fn read_text(params: &FileContentReadParams) -> Result<FileContentReadOutput
             false,
         ));
     }
-    if params.file.object_kind != ObjectKind::File {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "selected text read requires a regular file reference",
-            false,
-        ));
+    enum TargetSource {
+        File {
+            file_ref: ObjectRef,
+            stored: StoredFile,
+        },
+        DirectoryRelative {
+            stored_dir: StoredFile,
+            relative_path: String,
+            full_path: PathBuf,
+        },
     }
-    let stored = resolve(&params.file)?;
-    if let Some(kind) = crate::credential_paths::credential_kind(&stored.path) {
-        return Err(credential_refusal(kind));
-    }
+    let source = match (&params.file, &params.directory, &params.relative_path) {
+        (Some(file_ref), None, None) => {
+            if file_ref.object_kind != ObjectKind::File {
+                return Err(error(
+                    AgentErrorKind::InvalidInput,
+                    "selected text read requires a regular file reference",
+                    false,
+                ));
+            }
+            let stored = resolve(file_ref)?;
+            if let Some(kind) = crate::credential_paths::credential_kind(&stored.path) {
+                return Err(credential_refusal(kind));
+            }
+            TargetSource::File {
+                file_ref: file_ref.clone(),
+                stored,
+            }
+        }
+        (None, Some(dir_ref), Some(rel)) => {
+            if dir_ref.object_kind != ObjectKind::Directory {
+                return Err(error(
+                    AgentErrorKind::InvalidInput,
+                    "directory-relative text read requires a directory reference",
+                    false,
+                ));
+            }
+            let segments = desk_agent_protocol::computer_use::validate_relative_path(rel)
+                .map_err(|msg| error(AgentErrorKind::InvalidInput, msg, false))?;
+            let stored_dir = resolve(dir_ref)?;
+            search::check_relative_dir_credentials(&stored_dir.path, rel)?;
+            let mut full_path = stored_dir.path.clone();
+            for segment in &segments {
+                full_path.push(segment);
+            }
+            TargetSource::DirectoryRelative {
+                stored_dir,
+                relative_path: rel.clone(),
+                full_path,
+            }
+        }
+        _ => {
+            return Err(error(
+                AgentErrorKind::InvalidInput,
+                "selected text read requires either file or directory + relative_path",
+                false,
+            ));
+        }
+    };
+
     #[cfg(windows)]
-    let (mut opened, _ancestors) = windows_path_anchor::open_text(&stored.path)?;
-    #[cfg(not(windows))]
-    let mut opened = open_verified_for_read(&stored.path)?;
-    if opened.identity != stored.identity || !opened.metadata.is_file() {
+    let _win_ancestors: Vec<File>;
+    let (mut opened, expected_identity, target_file, target_rel, target_display) = match &source {
+        TargetSource::File { file_ref, stored } => {
+            #[cfg(windows)]
+            let (opened, ancestors) = windows_path_anchor::open_text(&stored.path)?;
+            #[cfg(windows)]
+            {
+                _win_ancestors = ancestors;
+            }
+            #[cfg(not(windows))]
+            let opened = open_verified_for_read(&stored.path)?;
+            let display_name = stored
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().chars().take(512).collect())
+                .unwrap_or_else(|| "selected-file".into());
+            (
+                opened,
+                stored.identity.clone(),
+                Some(file_ref.clone()),
+                None,
+                display_name,
+            )
+        }
+        TargetSource::DirectoryRelative {
+            stored_dir,
+            relative_path,
+            full_path,
+        } => {
+            let dir_opened = open_verified_for_read(&stored_dir.path)?;
+            if dir_opened.identity != stored_dir.identity || !dir_opened.metadata.is_dir() {
+                return Err(error(
+                    AgentErrorKind::InvalidInput,
+                    "selected directory changed after reference issuance",
+                    false,
+                ));
+            }
+            let segments = desk_agent_protocol::computer_use::validate_relative_path(relative_path)
+                .map_err(|msg| error(AgentErrorKind::InvalidInput, msg, false))?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let opened =
+                subtree_unix::open_subtree_file(stored_dir, &dir_opened.handle, &segments)?;
+            #[cfg(windows)]
+            let opened = {
+                _win_ancestors = Vec::new();
+                subtree_windows::open_subtree_file(stored_dir, &dir_opened.handle, &segments)?
+            };
+            let display_name = full_path
+                .file_name()
+                .map(|name| name.to_string_lossy().chars().take(512).collect())
+                .unwrap_or_else(|| "selected-file".into());
+            let identity = opened.identity.clone();
+            (
+                opened,
+                identity,
+                None,
+                Some(relative_path.clone()),
+                display_name,
+            )
+        }
+    };
+    if opened.identity != expected_identity || !opened.metadata.is_file() {
         return Err(error(
             AgentErrorKind::InvalidInput,
             "selected file changed after reference issuance",
@@ -1444,13 +1636,30 @@ pub fn read_text(params: &FileContentReadParams) -> Result<FileContentReadOutput
         return Err(credential_refusal("private_key"));
     }
     let window = text_read::select(&text, &params.selection, params.max_bytes as usize)?;
+    let returned_file = match (target_file, &source) {
+        (Some(file_ref), _) => file_ref,
+        (None, TargetSource::DirectoryRelative { full_path, .. }) => {
+            let cloned = opened
+                .handle
+                .try_clone()
+                .map_err(|cause| io_error("duplicate subtree file handle", cause))?;
+            issue_opened_with_lifetime(
+                full_path,
+                OpenedFile {
+                    handle: cloned,
+                    identity: opened.identity,
+                    metadata: opened.metadata,
+                },
+                EPHEMERAL_SUBTREE_READ_TTL_SECS,
+                false,
+            )?
+        }
+        (None, TargetSource::File { .. }) => unreachable!(),
+    };
     Ok(FileContentReadOutput {
-        file: params.file.clone(),
-        display_name: stored
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().chars().take(512).collect())
-            .unwrap_or_else(|| "selected-file".into()),
+        file: returned_file,
+        display_name: target_display,
+        relative_path: target_rel,
         content_utf8: window.content,
         byte_len,
         sha256,
@@ -2876,6 +3085,9 @@ mod tests {
                 max_file_bytes: None,
                 modified_after: None,
                 modified_before: None,
+                relative_path: None,
+                max_depth: None,
+                include_ignored_dirs: false,
             })
         };
         let listing = inspect_directory(parent.directory.clone()).unwrap();
@@ -3152,6 +3364,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap();
         assert_eq!(output.entries.len(), 1);
@@ -3173,6 +3388,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap_err();
         assert_eq!(error.kind, AgentErrorKind::InvalidInput);
@@ -3201,6 +3419,9 @@ mod tests {
                 max_file_bytes: None,
                 modified_after: None,
                 modified_before: None,
+                relative_path: None,
+                max_depth: None,
+                include_ignored_dirs: false,
             })
             .is_err()
         );
@@ -3306,6 +3527,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap();
         let names = output
@@ -3332,11 +3556,11 @@ mod tests {
                 .as_ref()
                 .expect("native regular child reference");
             assert_eq!(
-                read_text(&FileContentReadParams {
-                    file: reference.clone(),
-                    max_bytes: 1024,
-                    selection: TextReadSelection::Whole,
-                })
+                read_text(&FileContentReadParams::for_file(
+                    reference.clone(),
+                    1024,
+                    TextReadSelection::Whole,
+                ))
                 .unwrap()
                 .content_utf8,
                 "alpha"
@@ -3352,11 +3576,11 @@ mod tests {
             );
             std::fs::write(temp.path().join("a.txt"), b"external replacement").unwrap();
             assert!(
-                read_text(&FileContentReadParams {
-                    file: reference.clone(),
-                    max_bytes: 1024,
-                    selection: TextReadSelection::Whole,
-                })
+                read_text(&FileContentReadParams::for_file(
+                    reference.clone(),
+                    1024,
+                    TextReadSelection::Whole,
+                ))
                 .is_err()
             );
         }
@@ -3372,11 +3596,11 @@ mod tests {
                 .clone()
                 .expect("native regular child reference");
             assert_eq!(
-                read_text(&FileContentReadParams {
-                    file: reference.clone(),
-                    max_bytes: 1024,
-                    selection: TextReadSelection::Whole,
-                })
+                read_text(&FileContentReadParams::for_file(
+                    reference.clone(),
+                    1024,
+                    TextReadSelection::Whole,
+                ))
                 .unwrap()
                 .content_utf8,
                 "alpha"
@@ -3394,11 +3618,11 @@ mod tests {
             std::fs::rename(temp.path().join("a.txt"), temp.path().join("old.txt")).unwrap();
             std::fs::write(temp.path().join("a.txt"), b"alpha").unwrap();
             assert!(
-                read_text(&FileContentReadParams {
-                    file: reference,
-                    max_bytes: 1024,
-                    selection: TextReadSelection::Whole,
-                })
+                read_text(&FileContentReadParams::for_file(
+                    reference,
+                    1024,
+                    TextReadSelection::Whole,
+                ))
                 .is_err()
             );
             std::fs::remove_file(temp.path().join("old.txt")).unwrap();
@@ -3417,6 +3641,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap();
         assert_eq!(bounded.directory_entries.len(), 1);
@@ -3445,6 +3672,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap();
 
@@ -3470,6 +3700,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap();
         assert_eq!(targeted.directory_entries.len(), 1);
@@ -3500,6 +3733,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         };
         let first = inspect(&params).unwrap();
         assert_eq!(first.pagination_consistency.as_deref(), Some("best_effort"));
@@ -3587,11 +3823,11 @@ mod tests {
 
         std::fs::rename(&parent, &retained).unwrap();
         create_junction(&parent, outside.path());
-        let error = read_text(&FileContentReadParams {
-            file: selected,
-            max_bytes: MAX_TEXT_READ_OUTPUT_BYTES,
-            selection: TextReadSelection::Whole,
-        })
+        let error = read_text(&FileContentReadParams::for_file(
+            selected,
+            MAX_TEXT_READ_OUTPUT_BYTES,
+            TextReadSelection::Whole,
+        ))
         .expect_err("the stored path must not rebind through a replacement junction");
         assert!(matches!(
             error.kind,
@@ -3615,11 +3851,11 @@ mod tests {
         std::fs::rename(&parent, &retained).unwrap();
         std::fs::create_dir(&parent).unwrap();
         std::fs::write(parent.join("selected.txt"), b"replacement bytes").unwrap();
-        let error = read_text(&FileContentReadParams {
-            file: selected,
-            max_bytes: MAX_TEXT_READ_OUTPUT_BYTES,
-            selection: TextReadSelection::Whole,
-        })
+        let error = read_text(&FileContentReadParams::for_file(
+            selected,
+            MAX_TEXT_READ_OUTPUT_BYTES,
+            TextReadSelection::Whole,
+        ))
         .expect_err("the stored path must not rebind through a replacement parent");
         assert_eq!(error.kind, AgentErrorKind::InvalidInput);
         assert!(!error.message.contains("replacement bytes"));
@@ -3680,6 +3916,9 @@ mod tests {
             modified_before: Some(desk_utils::datetime::rfc3339(
                 jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24),
             )),
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap();
         assert_eq!(output.directory_entries.len(), 1);
@@ -3706,6 +3945,9 @@ mod tests {
                 max_file_bytes: maximum,
                 modified_after: after,
                 modified_before: None,
+                relative_path: None,
+                max_depth: None,
+                include_ignored_dirs: false,
             })
             .unwrap_err();
             assert_eq!(error.kind, AgentErrorKind::InvalidInput);
@@ -3724,6 +3966,9 @@ mod tests {
                 max_file_bytes: None,
                 modified_after: None,
                 modified_before: None,
+                relative_path: None,
+                max_depth: None,
+                include_ignored_dirs: false,
             })
             .unwrap_err();
             assert_eq!(error.kind, AgentErrorKind::InvalidInput);
@@ -3743,11 +3988,11 @@ mod tests {
             issue(&path).unwrap()
         };
         let read = |file: &ObjectRef, selection: TextReadSelection| {
-            read_text(&FileContentReadParams {
-                file: file.clone(),
-                max_bytes: 64 * 1024,
+            read_text(&FileContentReadParams::for_file(
+                file.clone(),
+                64 * 1024,
                 selection,
-            })
+            ))
         };
         let selections = || {
             [
@@ -3816,11 +4061,11 @@ mod tests {
         std::fs::write(&path, "hello, 世界").unwrap();
         reset_worker_incarnation();
         let selected = issue(&path).unwrap();
-        let output = read_text(&FileContentReadParams {
-            file: selected.clone(),
-            max_bytes: 64 * 1024,
-            selection: TextReadSelection::Whole,
-        })
+        let output = read_text(&FileContentReadParams::for_file(
+            selected.clone(),
+            64 * 1024,
+            TextReadSelection::Whole,
+        ))
         .unwrap();
         assert_eq!(output.display_name, "selected.txt");
         assert_eq!(output.content_utf8, "hello, 世界");
@@ -3835,20 +4080,20 @@ mod tests {
             let alias = temp.path().join("alias.txt");
             std::fs::hard_link(&path, &alias).unwrap();
             assert!(
-                read_text(&FileContentReadParams {
-                    file: selected.clone(),
-                    max_bytes: 64 * 1024,
-                    selection: TextReadSelection::Whole,
-                })
+                read_text(&FileContentReadParams::for_file(
+                    selected.clone(),
+                    64 * 1024,
+                    TextReadSelection::Whole,
+                ))
                 .is_err()
             );
             std::fs::remove_file(alias).unwrap();
             assert!(
-                read_text(&FileContentReadParams {
-                    file: selected.clone(),
-                    max_bytes: 64 * 1024,
-                    selection: TextReadSelection::Whole,
-                })
+                read_text(&FileContentReadParams::for_file(
+                    selected.clone(),
+                    64 * 1024,
+                    TextReadSelection::Whole,
+                ))
                 .is_ok()
             );
         }
@@ -3857,21 +4102,21 @@ mod tests {
         std::fs::write(&binary_path, [0xff, 0xfe, 0x00]).unwrap();
         let binary = issue(&binary_path).unwrap();
         assert!(
-            read_text(&FileContentReadParams {
-                file: binary,
-                max_bytes: 64 * 1024,
-                selection: TextReadSelection::Whole,
-            })
+            read_text(&FileContentReadParams::for_file(
+                binary,
+                64 * 1024,
+                TextReadSelection::Whole,
+            ))
             .is_err()
         );
 
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, "replacement").unwrap();
-        let error = read_text(&FileContentReadParams {
-            file: selected,
-            max_bytes: 64 * 1024,
-            selection: TextReadSelection::Whole,
-        })
+        let error = read_text(&FileContentReadParams::for_file(
+            selected,
+            64 * 1024,
+            TextReadSelection::Whole,
+        ))
         .unwrap_err();
         assert_eq!(error.kind, AgentErrorKind::InvalidInput);
     }
@@ -3922,6 +4167,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap();
         assert!(output.directory_entries.is_empty());
@@ -3977,6 +4225,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap();
         assert_eq!(output.directory_entries.len(), 1);
@@ -4024,6 +4275,9 @@ mod tests {
             max_file_bytes: None,
             modified_after: None,
             modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
         })
         .unwrap();
 
@@ -4050,5 +4304,317 @@ mod tests {
                 "unreadable file should still be listed without object_ref: {unreadable_entry:?}"
             );
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn subtree_inspect_search_and_relative_read_cover_depth_filters_credentials_and_symlinks() {
+        let _guard = file_store_test_lock();
+        let temp = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("escape.txt"), b"NEEDLE outside\n").unwrap();
+        std::fs::write(outside.path().join("hard.txt"), b"NEEDLE hardlink\n").unwrap();
+
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("src/nested")).unwrap();
+        std::fs::create_dir_all(root.join("target/debug")).unwrap();
+        std::fs::create_dir_all(root.join(".ssh")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn needle_fn() {}\nline2\n").unwrap();
+        std::fs::write(root.join("src/nested/mod.rs"), "let NEEDLE_CASE = 1;\n").unwrap();
+        std::fs::write(root.join("target/debug/out.txt"), "needle_in_ignored\n").unwrap();
+        std::fs::write(root.join("src/.env"), "API_KEY=needle_secret\n").unwrap();
+        std::fs::write(root.join(".ssh/id_ed25519"), "needle_ssh\n").unwrap();
+        std::fs::write(
+            root.join("src/cert.txt"),
+            "-----BEGIN RSA PRIVATE KEY-----\nneedle_pem\n-----END RSA PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/bin.dat"), b"needle\0binary").unwrap();
+        let _ = std::fs::hard_link(
+            outside.path().join("hard.txt"),
+            root.join("src/hardlinked.txt"),
+        );
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let _ = std::os::unix::fs::symlink(
+                outside.path().join("escape.txt"),
+                root.join("src/link.txt"),
+            );
+            let _ = std::os::unix::fs::symlink(outside.path(), root.join("src/link_dir"));
+        }
+
+        reset_worker_incarnation();
+        let registry_dir = tempfile::tempdir().unwrap();
+        let registry_file = registry_dir.path().join(DURABLE_ARTIFACT_REGISTRY_FILE);
+        configure_durable_artifact_store(Some(registry_dir.path()));
+        let dir_ref = resolve_directory(root.to_str().unwrap()).unwrap().directory;
+        assert!(registry_file.exists());
+        let reg_before = std::fs::read(&registry_file).unwrap();
+
+        // Recursive inspect skips ignored dirs and credential files/dirs, and does not allocate object_refs.
+        let tree = inspect(&FileMetadataInspectParams {
+            roots: vec![dir_ref.clone()],
+            max_entries: 64,
+            max_bytes: 32 * 1024,
+            enumerate_directories: true,
+            file_extensions: vec![],
+            file_name: None,
+            paginate: false,
+            cursor: None,
+            min_file_bytes: None,
+            max_file_bytes: None,
+            modified_after: None,
+            modified_before: None,
+            relative_path: None,
+            max_depth: Some(4),
+            include_ignored_dirs: false,
+        })
+        .unwrap();
+        let rel_paths: std::collections::BTreeSet<&str> = tree
+            .directory_entries
+            .iter()
+            .filter_map(|e| e.relative_path.as_deref())
+            .collect();
+        assert!(rel_paths.contains("src/lib.rs"));
+        assert!(rel_paths.contains("src/nested/mod.rs"));
+        assert!(!rel_paths.contains("target"));
+        assert!(!rel_paths.contains("target/debug/out.txt"));
+        assert!(!rel_paths.contains("src/.env"));
+        assert!(!rel_paths.contains(".ssh/id_ed25519"));
+        assert!(
+            tree.directory_entries
+                .iter()
+                .all(|e| e.object_ref.is_none() && e.exact_name.is_none())
+        );
+
+        // include_ignored_dirs = true surfaces target/debug/out.txt.
+        let with_ignored = inspect(&FileMetadataInspectParams {
+            roots: vec![dir_ref.clone()],
+            max_entries: 64,
+            max_bytes: 32 * 1024,
+            enumerate_directories: true,
+            file_extensions: vec![],
+            file_name: None,
+            paginate: false,
+            cursor: None,
+            min_file_bytes: None,
+            max_file_bytes: None,
+            modified_after: None,
+            modified_before: None,
+            relative_path: Some("target".into()),
+            max_depth: Some(3),
+            include_ignored_dirs: true,
+        })
+        .unwrap();
+        assert!(
+            with_ignored
+                .directory_entries
+                .iter()
+                .any(|e| e.relative_path.as_deref() == Some("target/debug/out.txt"))
+        );
+
+        // search_text finds code matches while skipping credentials, private keys, binary, symlinks, hardlinks.
+        let search_out = search_text(&FileContentSearchParams {
+            directory: dir_ref.clone(),
+            relative_path: Some("src".into()),
+            query: "needle".into(),
+            regex: false,
+            case_sensitive: false,
+            file_extensions: vec![],
+            max_depth: 4,
+            context_lines: 0,
+            max_matches: 50,
+            max_bytes: 32 * 1024,
+            include_ignored_dirs: false,
+        })
+        .unwrap();
+        let match_paths: std::collections::BTreeSet<&str> = search_out
+            .matches
+            .iter()
+            .map(|m| m.relative_path.as_str())
+            .collect();
+        assert_eq!(
+            match_paths,
+            std::collections::BTreeSet::from(["src/lib.rs", "src/nested/mod.rs"])
+        );
+        assert!(search_out.skipped_credential_files >= 2);
+        assert!(search_out.skipped_binary_or_large_files >= 1);
+
+        // read_text via { directory, relative_path } works and returns ephemeral handle without altering durable registry.
+        let read_out = read_text(&FileContentReadParams::for_directory_relative(
+            dir_ref.clone(),
+            "src/nested/mod.rs".into(),
+            64 * 1024,
+            TextReadSelection::Whole,
+        ))
+        .unwrap();
+        assert_eq!(read_out.relative_path.as_deref(), Some("src/nested/mod.rs"));
+        assert!(read_out.content_utf8.contains("NEEDLE_CASE"));
+        let reg_after = std::fs::read(&registry_file).unwrap();
+        assert_eq!(
+            reg_before, reg_after,
+            "ephemeral read must not rewrite durable registry"
+        );
+
+        // Follow-up paging using returned ephemeral handle works.
+        let paged = read_text(&FileContentReadParams::for_file(
+            read_out.file,
+            64 * 1024,
+            TextReadSelection::Lines {
+                start_line: 1,
+                max_lines: Some(1),
+            },
+        ))
+        .unwrap();
+        assert!(paged.content_utf8.contains("NEEDLE_CASE"));
+
+        // Direct credential, PEM key, symlink, hardlink, and .. traversal are denied.
+        for blocked in [
+            "src/.env",
+            ".ssh/id_ed25519",
+            "src/cert.txt",
+            "src/hardlinked.txt",
+            "../outside",
+        ] {
+            assert!(
+                read_text(&FileContentReadParams::for_directory_relative(
+                    dir_ref.clone(),
+                    blocked.into(),
+                    64 * 1024,
+                    TextReadSelection::Whole,
+                ))
+                .is_err(),
+                "{blocked} should be rejected"
+            );
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        for sym in ["src/link.txt", "src/link_dir"] {
+            assert!(
+                read_text(&FileContentReadParams::for_directory_relative(
+                    dir_ref.clone(),
+                    sym.into(),
+                    64 * 1024,
+                    TextReadSelection::Whole,
+                ))
+                .is_err(),
+                "{sym} symlink should be rejected"
+            );
+        }
+        configure_durable_artifact_store(None);
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn inspect_and_search_byte_caps_include_outer_operation_wrapper() {
+        let _guard = file_store_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("nested_subdir");
+        std::fs::create_dir_all(&nested).unwrap();
+        for idx in 0..160 {
+            let name = format!(
+                "file_{idx:03}_{}.txt",
+                "segment_padding_for_byte_budget".repeat(2)
+            );
+            std::fs::write(
+                nested.join(&name),
+                format!("match_needle_line_{}\n", "x".repeat(220)),
+            )
+            .unwrap();
+        }
+        reset_worker_incarnation();
+        let registry_dir = tempfile::tempdir().unwrap();
+        configure_durable_artifact_store(Some(registry_dir.path()));
+        let dir_ref = resolve_directory(dir.path().to_str().unwrap())
+            .unwrap()
+            .directory;
+
+        let flat = inspect(&FileMetadataInspectParams {
+            roots: vec![dir_ref.clone()],
+            enumerate_directories: true,
+            file_name: None,
+            max_entries: 256,
+            max_bytes: 32 * 1024,
+            paginate: false,
+            cursor: None,
+            file_extensions: vec![],
+            min_file_bytes: None,
+            max_file_bytes: None,
+            modified_after: None,
+            modified_before: None,
+            max_depth: None,
+            relative_path: None,
+            include_ignored_dirs: false,
+        })
+        .unwrap();
+        let flat_wire = serde_json::to_vec(&desk_agent_protocol::OperationOutput::ReadContext(
+            desk_agent_protocol::ReadContextOutput::FileMetadataInspect(flat.clone()),
+        ))
+        .unwrap();
+        assert!(
+            flat_wire.len() <= 32 * 1024,
+            "flat wire={}",
+            flat_wire.len()
+        );
+
+        let subtree = inspect(&FileMetadataInspectParams {
+            roots: vec![dir_ref.clone()],
+            enumerate_directories: true,
+            file_name: None,
+            max_entries: 256,
+            max_bytes: 32 * 1024,
+            paginate: false,
+            cursor: None,
+            file_extensions: vec![],
+            min_file_bytes: None,
+            max_file_bytes: None,
+            modified_after: None,
+            modified_before: None,
+            max_depth: Some(2),
+            relative_path: None,
+            include_ignored_dirs: false,
+        })
+        .unwrap();
+        assert!(subtree.truncated);
+        let subtree_wire = serde_json::to_vec(&desk_agent_protocol::OperationOutput::ReadContext(
+            desk_agent_protocol::ReadContextOutput::FileMetadataInspect(subtree.clone()),
+        ))
+        .unwrap();
+        assert!(
+            subtree_wire.len() <= 32 * 1024,
+            "subtree wire={}",
+            subtree_wire.len()
+        );
+        assert!(
+            subtree_wire.len()
+                <= search::encoded_inspect_len(&subtree.entries, &subtree.directory_entries)
+                    .unwrap()
+        );
+
+        let search_out = search_text(&FileContentSearchParams {
+            directory: dir_ref,
+            relative_path: None,
+            query: "match_needle".into(),
+            regex: false,
+            case_sensitive: false,
+            file_extensions: vec![],
+            max_depth: 3,
+            context_lines: 0,
+            max_matches: 200,
+            max_bytes: 32 * 1024,
+            include_ignored_dirs: false,
+        })
+        .unwrap();
+        assert!(search_out.truncated);
+        assert_eq!(search_out.truncation_reason.as_deref(), Some("max_bytes"));
+        let search_wire = serde_json::to_vec(&desk_agent_protocol::OperationOutput::ReadContext(
+            desk_agent_protocol::ReadContextOutput::FileContentSearch(search_out),
+        ))
+        .unwrap();
+        assert!(
+            search_wire.len() <= 32 * 1024,
+            "search wire={}",
+            search_wire.len()
+        );
+        configure_durable_artifact_store(None);
     }
 }

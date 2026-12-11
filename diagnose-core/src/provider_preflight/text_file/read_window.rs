@@ -42,6 +42,10 @@ pub(super) struct ReadArgs {
     #[serde(default)]
     pub entry_name: Option<String>,
     #[serde(default)]
+    pub directory_request_id: Option<String>,
+    #[serde(default)]
+    pub relative_path: Option<String>,
+    #[serde(default)]
     start_line: Option<u64>,
     #[serde(default)]
     max_lines: Option<u64>,
@@ -327,6 +331,7 @@ mod tests {
                 object_kind: ObjectKind::File,
                 expires_at: "2099-01-01T00:00:00Z".into(),
             },
+            relative_path: None,
             display_name: "notes.txt".into(),
             content_utf8: content.into(),
             byte_len,

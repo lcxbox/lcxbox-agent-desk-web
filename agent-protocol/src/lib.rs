@@ -561,6 +561,7 @@ impl OperationInput {
                 ContextKind::DocumentPreview(_) | ContextKind::DocumentPreviewPage(_) => {
                     Capability::DocumentPreview
                 }
+                ContextKind::FileContentSearch(_) => Capability::FileContentRead,
             }),
             OperationInput::Exec(_) => None,
         }
@@ -628,6 +629,7 @@ pub enum ContextKind {
     ApplicationLaunchResolve(application_launch::LaunchApplicationRequest),
     DocumentPreview(document_conversion::DocumentPreviewParams),
     DocumentPreviewPage(document_conversion::DocumentPreviewPageParams),
+    FileContentSearch(computer_use::FileContentSearchParams),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema)]
@@ -657,6 +659,7 @@ pub enum ReadContextOutput {
     ApplicationLaunchResolve(application_launch::LaunchPreflightReceipt),
     DocumentPreview(document_conversion::DocumentPreviewOutput),
     DocumentPreviewPage(document_conversion::DocumentPreviewPageOutput),
+    FileContentSearch(computer_use::FileContentSearchOutput),
 }
 
 // -------- read params (fields are additive) --------
@@ -1524,19 +1527,43 @@ mod tests {
                     max_file_bytes: None,
                     modified_after: None,
                     modified_before: None,
+                    relative_path: None,
+                    max_depth: None,
+                    include_ignored_dirs: false,
                 }),
                 Capability::FileMetadataRead,
             ),
             (
-                ContextKind::FileContentRead(computer_use::FileContentReadParams {
-                    file: computer_use::ObjectRef {
+                ContextKind::FileContentRead(computer_use::FileContentReadParams::for_file(
+                    computer_use::ObjectRef {
                         token: "opaque".to_string(),
                         snapshot_id: "snapshot".to_string(),
                         object_kind: computer_use::ObjectKind::File,
                         expires_at: "2026-08-23T12:00:00Z".to_string(),
                     },
-                    max_bytes: 65_536,
-                    selection: computer_use::TextReadSelection::Whole,
+                    65_536,
+                    computer_use::TextReadSelection::Whole,
+                )),
+                Capability::FileContentRead,
+            ),
+            (
+                ContextKind::FileContentSearch(computer_use::FileContentSearchParams {
+                    directory: computer_use::ObjectRef {
+                        token: "dir".to_string(),
+                        snapshot_id: "snapshot".to_string(),
+                        object_kind: computer_use::ObjectKind::Directory,
+                        expires_at: String::new(),
+                    },
+                    relative_path: None,
+                    query: "fn".to_string(),
+                    regex: false,
+                    case_sensitive: true,
+                    file_extensions: vec![],
+                    max_depth: 8,
+                    context_lines: 0,
+                    max_matches: 20,
+                    max_bytes: 32_768,
+                    include_ignored_dirs: false,
                 }),
                 Capability::FileContentRead,
             ),

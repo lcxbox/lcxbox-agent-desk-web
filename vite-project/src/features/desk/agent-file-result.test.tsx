@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { parseFileReceipt, parseTextFileChange, AgentFileResult } from './agent-file-result';
-import { AgentCommandResult, parseReadWindow } from './agent-command-result';
+import { AgentCommandResult, parseFileSearchSummary, parseReadWindow } from './agent-command-result';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 const mutation = (verified = true, operation = 'delete') => ({ result: verified ? 'verified' : 'outcome_unknown', output: { kind: 'text_file_mutation', value: { operation, original_file_name: 'notes.txt', original_size_bytes: 3, original_sha256: 'a'.repeat(64), recovery: { recovery_id: 'b'.repeat(64), created_at_unix_ms: 1, expires_at_unix_ms: 1000, cleanup_pending: false }, verified, updated_file: null } } });
 describe('native file receipts', () => {
@@ -141,6 +141,14 @@ describe('native file receipts', () => {
         expect(parseReadWindow('{"Exec":{}}')).toBeNull();
         render(<AgentCommandResult text={read({})} />);
         expect(screen.getByTestId('read-window').textContent).toContain('app.log · pages.aiAgent.readWindow.lines · pages.aiAgent.readWindow.truncated');
+        const searchPayload = JSON.stringify({ ReadContext: { FileContentSearch: {
+            directory_snapshot_id: 'snap-1', matches: [{ relative_path: 'src/lib.rs', line: 12, byte_offset: 80, text: 'needle' }],
+            files_scanned: 14, files_matched: 1, skipped_credential_files: 1, skipped_binary_or_large_files: 0, truncated: true,
+        } } });
+        expect(parseFileSearchSummary(searchPayload)).toEqual({ filesScanned: 14, filesMatched: 1, matches: 1, truncated: true });
+        render(<AgentCommandResult text={searchPayload} />);
+        expect(screen.getByTestId('file-search-summary').textContent).toContain('pages.aiAgent.readWindow.searchSummary');
+        expect(screen.getByTestId('file-search-summary').textContent).toContain('pages.aiAgent.readWindow.truncated');
     });
 });
 

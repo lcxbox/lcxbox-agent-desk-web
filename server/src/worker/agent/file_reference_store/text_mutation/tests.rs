@@ -863,11 +863,11 @@ fn a_sixteen_mebibyte_file_reads_in_windows_and_by_search() {
     std::fs::write(&path, &content).unwrap();
     let file = issue(&path).unwrap();
     let read = |selection| {
-        read_text(&FileContentReadParams {
-            file: file.clone(),
-            max_bytes: 64 * 1024,
+        read_text(&FileContentReadParams::for_file(
+            file.clone(),
+            64 * 1024,
             selection,
-        })
+        ))
         .unwrap()
     };
     let first = read(TextReadSelection::Whole);
@@ -896,11 +896,11 @@ fn a_sixteen_mebibyte_file_reads_in_windows_and_by_search() {
     // One byte more than the limit is rejected.
     std::fs::write(&path, vec![b'a'; MAX_TEXT_FILE_BYTES as usize + 1]).unwrap();
     assert!(
-        read_text(&FileContentReadParams {
-            file: issue(&path).unwrap(),
-            max_bytes: 64 * 1024,
-            selection: TextReadSelection::Whole,
-        })
+        read_text(&FileContentReadParams::for_file(
+            issue(&path).unwrap(),
+            64 * 1024,
+            TextReadSelection::Whole,
+        ))
         .is_err()
     );
 }

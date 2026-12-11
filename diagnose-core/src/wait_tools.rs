@@ -303,6 +303,21 @@ pub enum TaskOutputStatus {
     Exited,
 }
 
+/// Terminal process status fields carried on a completed command output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskTerminalMeta {
+    pub exit_code: Option<i32>,
+    pub termination_signal: Option<i32>,
+}
+
+/// Stored tail plus completeness and terminal metadata from a settled command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoredTaskOutput {
+    pub tail: ExecOutputTail,
+    pub terminal: Option<TaskTerminalMeta>,
+    pub complete_without_file_changes: bool,
+}
+
 /// The model-facing `read_task_output` result both runtimes return, so the
 /// two hosts answer in one shape.
 ///
@@ -315,25 +330,51 @@ pub fn task_output_content(
     status: TaskOutputStatus,
     tail: &ExecOutputTail,
 ) -> String {
+    task_output_content_with_meta(background_task_id, status, tail, None).0
+}
+
+/// Same model-facing JSON payload as [`task_output_content`], optionally
+/// carrying terminal `exit_code`/`termination_signal` and returning whether
+/// the JSON size bound trimmed any line.
+pub fn task_output_content_with_meta(
+    background_task_id: &str,
+    status: TaskOutputStatus,
+    tail: &ExecOutputTail,
+    terminal: Option<&TaskTerminalMeta>,
+) -> (String, bool) {
     let mut tail = tail.clone();
+    let mut trimmed = false;
     loop {
-        let content = json!({
-            "background_task_id": background_task_id,
-            "status": match status {
+        let mut object = serde_json::Map::new();
+        object.insert("background_task_id".into(), json!(background_task_id));
+        object.insert(
+            "status".into(),
+            json!(match status {
                 TaskOutputStatus::Running => "running",
                 TaskOutputStatus::Exited => "exited",
-            },
-            "stdout": tail.stdout,
-            "stderr": tail.stderr,
-            "stdout_total_bytes": tail.stdout_total_bytes,
-            "stderr_total_bytes": tail.stderr_total_bytes,
-            "stdout_truncated": tail.stdout_truncated,
-            "stderr_truncated": tail.stderr_truncated,
-        })
-        .to_string();
-        if content.len() <= crate::conversation_attachment::MAX_JSON_BYTES {
-            return content;
+            }),
+        );
+        if status == TaskOutputStatus::Exited
+            && let Some(meta) = terminal
+        {
+            if let Some(code) = meta.exit_code {
+                object.insert("exit_code".into(), json!(code));
+            }
+            if let Some(signal) = meta.termination_signal {
+                object.insert("termination_signal".into(), json!(signal));
+            }
         }
+        object.insert("stdout".into(), json!(tail.stdout));
+        object.insert("stderr".into(), json!(tail.stderr));
+        object.insert("stdout_total_bytes".into(), json!(tail.stdout_total_bytes));
+        object.insert("stderr_total_bytes".into(), json!(tail.stderr_total_bytes));
+        object.insert("stdout_truncated".into(), json!(tail.stdout_truncated));
+        object.insert("stderr_truncated".into(), json!(tail.stderr_truncated));
+        let content = serde_json::Value::Object(object).to_string();
+        if content.len() <= crate::conversation_attachment::MAX_JSON_BYTES {
+            return (content, trimmed);
+        }
+        trimmed = true;
         let (text, truncated) = if tail.stdout.len() >= tail.stderr.len() {
             (&mut tail.stdout, &mut tail.stdout_truncated)
         } else {
@@ -389,42 +430,70 @@ pub fn stored_output_tail(
     result_text: &str,
     max_bytes: u32,
 ) -> ExecOutputTail {
+    stored_task_output(outcome, result_text, max_bytes).tail
+}
+
+/// Extract stored stream tails, terminal process metadata, and whether the
+/// read captured the full successful `ExecOutput` with no `file_changes`.
+pub fn stored_task_output(
+    outcome: Option<&desk_agent_protocol::AgentOutcome>,
+    result_text: &str,
+    max_bytes: u32,
+) -> StoredTaskOutput {
     use desk_agent_protocol::{AgentOutcome, ExecOutputStreams, OperationOutput};
     let limit = max_bytes.min(MAX_READ_OUTPUT_BYTES) as usize;
-    let tail = |text: &str, truncated: bool| {
+    let mut cut_by_read = false;
+    let mut tail_of = |text: &str, truncated: bool| {
         let (kept, cut) = line_tail(text, limit);
+        cut_by_read |= cut;
         (kept.to_string(), truncated || cut)
     };
     let mut result = ExecOutputTail::default();
     match outcome {
-        Some(AgentOutcome::Ok(OperationOutput::Exec(output))) => match &output.streams {
-            ExecOutputStreams::Split {
-                stdout,
-                stderr,
-                stdout_truncated,
-                stderr_truncated,
-                stdout_total_bytes,
-                stderr_total_bytes,
-            } => {
-                (result.stdout, result.stdout_truncated) = tail(stdout, *stdout_truncated);
-                (result.stderr, result.stderr_truncated) = tail(stderr, *stderr_truncated);
-                result.stdout_total_bytes = *stdout_total_bytes;
-                result.stderr_total_bytes = *stderr_total_bytes;
+        Some(AgentOutcome::Ok(OperationOutput::Exec(output))) => {
+            match &output.streams {
+                ExecOutputStreams::Split {
+                    stdout,
+                    stderr,
+                    stdout_truncated,
+                    stderr_truncated,
+                    stdout_total_bytes,
+                    stderr_total_bytes,
+                } => {
+                    (result.stdout, result.stdout_truncated) = tail_of(stdout, *stdout_truncated);
+                    (result.stderr, result.stderr_truncated) = tail_of(stderr, *stderr_truncated);
+                    result.stdout_total_bytes = *stdout_total_bytes;
+                    result.stderr_total_bytes = *stderr_total_bytes;
+                }
+                ExecOutputStreams::PtyCombined {
+                    terminal,
+                    truncated,
+                } => {
+                    (result.stdout, result.stdout_truncated) = tail_of(terminal, *truncated);
+                    result.stdout_total_bytes = terminal.len() as u64;
+                }
             }
-            ExecOutputStreams::PtyCombined {
-                terminal,
-                truncated,
-            } => {
-                (result.stdout, result.stdout_truncated) = tail(terminal, *truncated);
-                result.stdout_total_bytes = terminal.len() as u64;
+            StoredTaskOutput {
+                tail: result,
+                terminal: Some(TaskTerminalMeta {
+                    exit_code: output.exit_code,
+                    termination_signal: output.termination_signal,
+                }),
+                complete_without_file_changes: !cut_by_read
+                    && output.file_changes.is_none()
+                    && output.failure.is_none(),
             }
-        },
+        }
         _ => {
-            (result.stderr, result.stderr_truncated) = tail(result_text, false);
+            (result.stderr, result.stderr_truncated) = tail_of(result_text, false);
             result.stderr_total_bytes = result_text.len() as u64;
+            StoredTaskOutput {
+                tail: result,
+                terminal: None,
+                complete_without_file_changes: false,
+            }
         }
     }
-    result
 }
 
 /// The last at most `limit` bytes of `text` that begin a line, and whether
@@ -499,6 +568,7 @@ pub fn authorize_task_output_read(
 /// so it carries the command result's label frozen at dispatch, exported to
 /// `destination` for this one answer only; the model egress still projects
 /// its bytes.
+#[allow(clippy::too_many_arguments)]
 pub fn task_output_read(
     origin: &crate::action_result::ActionResultOrigin,
     background_task_id: &str,
@@ -508,6 +578,30 @@ pub fn task_output_read(
     envelope_id: &str,
     now_unix_ms: u64,
 ) -> Result<crate::seam::TaskOutputRead, AgentError> {
+    task_output_read_with_meta(
+        origin,
+        background_task_id,
+        status,
+        tail,
+        None,
+        destination,
+        envelope_id,
+        now_unix_ms,
+    )
+    .map(|(read, _)| read)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn task_output_read_with_meta(
+    origin: &crate::action_result::ActionResultOrigin,
+    background_task_id: &str,
+    status: TaskOutputStatus,
+    tail: &ExecOutputTail,
+    terminal: Option<&TaskTerminalMeta>,
+    destination: &desk_agent_protocol::data_lineage::DestinationIdentity,
+    envelope_id: &str,
+    now_unix_ms: u64,
+) -> Result<(crate::seam::TaskOutputRead, bool), AgentError> {
     use desk_agent_protocol::data_lineage::{
         ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance, RetentionBoundary,
         Sensitivity,
@@ -523,7 +617,8 @@ pub fn task_output_read(
         safe_for_model: true,
         error_code: None,
     };
-    let content = task_output_content(background_task_id, status, tail);
+    let (content, trimmed) =
+        task_output_content_with_meta(background_task_id, status, tail, terminal);
     let source = DataEnvelope {
         schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
         envelope_id: format!("{envelope_id}-source"),
@@ -560,15 +655,19 @@ pub fn task_output_read(
         now_unix_ms,
     )
     .map_err(|_| refused())?;
-    Ok(crate::seam::TaskOutputRead {
-        output: crate::seam::ToolRunOutput {
-            format: crate::seam::ToolOutputFormat::Json,
-            content,
-            image_data_url: None,
-            document_preview: None,
+    Ok((
+        crate::seam::TaskOutputRead {
+            output: crate::seam::ToolRunOutput {
+                format: crate::seam::ToolOutputFormat::Json,
+                content,
+                image_data_url: None,
+                document_preview: None,
+            },
+            data_envelope: Some(exported),
+            settled_event_id: None,
         },
-        data_envelope: Some(exported),
-    })
+        trimmed,
+    ))
 }
 
 #[cfg(test)]
@@ -779,5 +878,89 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn stored_task_output_tracks_completeness_and_terminal_meta() {
+        use desk_agent_protocol::{
+            AgentOutcome, ExecOutput, ExecOutputStreams, OperationOutput,
+            exec::{ExecFileChanges, ExecSnapshotOutcome},
+        };
+        let base = |file_changes: Option<ExecFileChanges>, failure: Option<AgentError>| {
+            AgentOutcome::Ok(OperationOutput::Exec(ExecOutput {
+                started: true,
+                exit_code: Some(0),
+                termination_signal: None,
+                failure,
+                diagnostics: vec![],
+                streams: ExecOutputStreams::Split {
+                    stdout: "line1\nline2\n".into(),
+                    stderr: String::new(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                    stdout_total_bytes: 12,
+                    stderr_total_bytes: 0,
+                },
+                duration_ms: 5,
+                redactions: vec![],
+                file_changes,
+            }))
+        };
+        let full = stored_task_output(Some(&base(None, None)), "", 1024);
+        assert!(full.complete_without_file_changes);
+        assert_eq!(
+            full.terminal,
+            Some(TaskTerminalMeta {
+                exit_code: Some(0),
+                termination_signal: None,
+            })
+        );
+        let (json, trimmed) = task_output_content_with_meta(
+            "j1",
+            TaskOutputStatus::Exited,
+            &full.tail,
+            full.terminal.as_ref(),
+        );
+        assert!(!trimmed);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["exit_code"], 0);
+        assert!(parsed.get("termination_signal").is_none());
+
+        let cut = stored_task_output(Some(&base(None, None)), "", 6);
+        assert!(!cut.complete_without_file_changes);
+
+        let with_changes = stored_task_output(
+            Some(&base(
+                Some(ExecFileChanges {
+                    snapshot: ExecSnapshotOutcome::Taken,
+                    recovery_id: Some("b".repeat(64)),
+                    started_at_unix_ms: 2,
+                    finished_at_unix_ms: 3,
+                    roots: vec![],
+                    changes: vec![],
+                    truncated: false,
+                }),
+                None,
+            )),
+            "",
+            1024,
+        );
+        assert!(!with_changes.complete_without_file_changes);
+
+        let with_failure = stored_task_output(
+            Some(&base(
+                None,
+                Some(AgentError {
+                    kind: AgentErrorKind::Internal,
+                    message: "boom".into(),
+                    retryable: false,
+                    safe_for_model: true,
+                    error_code: None,
+                }),
+            )),
+            "",
+            1024,
+        );
+        assert!(!with_failure.complete_without_file_changes);
     }
 }

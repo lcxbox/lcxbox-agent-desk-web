@@ -127,7 +127,15 @@ pub(super) fn enumerate_directory_from(
                 .as_deref()
                 .is_none_or(|requested| exact_name.as_deref() == Some(requested));
             let reparse = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
-            if display_name != "." && display_name != ".." && !reparse && exact_name_matches {
+            let credential =
+                crate::credential_paths::credential_kind(&stored.path.join(&display_name))
+                    .is_some();
+            if display_name != "."
+                && display_name != ".."
+                && !reparse
+                && !credential
+                && exact_name_matches
+            {
                 let is_directory = info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
                 let byte_len = (!is_directory).then_some(info.EndOfFile.max(0) as u64);
                 let modified_at = windows_file_time_value(info.LastWriteTime);
@@ -165,6 +173,7 @@ pub(super) fn enumerate_directory_from(
                             _ => None,
                         },
                         exact_name,
+                        relative_path: None,
                         parent_snapshot_id: stored.snapshot_id.clone(),
                         display_name: display_name.chars().take(512).collect(),
                         is_directory,

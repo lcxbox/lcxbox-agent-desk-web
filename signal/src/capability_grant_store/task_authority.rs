@@ -5,7 +5,7 @@ use desk_agent_protocol::capability_grant::{CapabilityGrant, CapabilityGrantIssu
 use desk_diagnose_core::{
     capability_grant::{
         CapabilityGrantCall, match_ai_capability_grant, match_capability_grant,
-        match_exemption_command_grant, match_no_review_command_grant,
+        match_directory_scope_grant, match_exemption_command_grant, match_no_review_command_grant,
         match_reserved_ai_capability_grant, match_reserved_capability_grant,
         match_reserved_task_capability_grant, match_task_capability_grant,
     },
@@ -93,6 +93,33 @@ pub(super) async fn match_current_on(
             })
             .await?;
             match_no_review_command_grant(grant, call, &current, reserved).map_err(|_| invalid())
+        } else if let CapabilityGrantIssuer::DirectoryScope(issued) = &grant.issued_by {
+            let session = session.ok_or_else(invalid)?;
+            if session.actor_id != call.actor_id {
+                return Err(invalid());
+            }
+            let subject = session
+                .file_scope_subject(
+                    &session.actor_id,
+                    call.target_device_id,
+                    &session.conversation_id,
+                )
+                .map_err(|_| invalid())?;
+            let (rev, consent_source, _) = session
+                .file_scope
+                .live_approved_directory_authority(
+                    &subject,
+                    issued.file_scope_revision,
+                    &issued.directory_request_id,
+                    call.now_unix_ms,
+                )
+                .map_err(|_| invalid())?;
+            let current = desk_agent_protocol::capability_grant::DirectoryScopeGrantProvenance {
+                directory_request_id: issued.directory_request_id.clone(),
+                file_scope_revision: rev,
+                consent_source,
+            };
+            match_directory_scope_grant(grant, call, &current, reserved).map_err(|_| invalid())
         } else if matches!(grant.issued_by, CapabilityGrantIssuer::AiApproval(_)) {
             let session = session.ok_or_else(invalid)?;
             // The recorded decision binds the grant to the action device even

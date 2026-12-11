@@ -264,6 +264,7 @@ impl Fixture {
             canonical_input_json: evaluated.canonical_input_json(),
             call: authority.clone(),
             exemption: None,
+            directory_scope: None,
         };
         let prepared = store.prepare(request()).await.unwrap();
         let dispatch_id = if prepared_only {

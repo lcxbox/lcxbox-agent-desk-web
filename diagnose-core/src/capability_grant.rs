@@ -6,7 +6,8 @@
 use desk_agent_protocol::{
     capability_grant::{
         AiApprovalGrantProvenance, CapabilityGrant, CapabilityGrantIssuer,
-        CapabilityGrantUsePolicy, CapabilityRiskTier, NoReviewGrantProvenance, TaskGrantProvenance,
+        CapabilityGrantUsePolicy, CapabilityRiskTier, DirectoryScopeGrantProvenance,
+        NoReviewGrantProvenance, TaskGrantProvenance,
     },
     capability_provider::{AuthorizationResourceKind, CapabilityEffect, ProductSurface},
     data_lineage::DestinationIdentity,
@@ -179,6 +180,9 @@ pub enum GrantMismatch {
     /// An approval-exemption grant used outside its own call's exact match,
     /// or another grant presented as one.
     ApprovalExemption,
+    /// A directory-scope grant used without current live directory verification,
+    /// or another grant presented as one.
+    DirectoryScope,
     Revoked,
     NotYetValid,
     Expired,
@@ -204,7 +208,7 @@ pub fn match_capability_grant(
     grant: &CapabilityGrant,
     call: &CapabilityGrantCall<'_>,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, true, None, None, None, false)
+    match_capability_grant_inner(grant, call, true, None, None, None, false, None)
 }
 
 /// An active exact grant exists for this tool, but with different arguments.
@@ -341,10 +345,21 @@ pub fn is_capability_grant_candidate_for_use(
             (None, None, None)
         }
         // Usable only by the call it was issued for, through its own id.
-        CapabilityGrantIssuer::ApprovalExemption(_) => return false,
+        CapabilityGrantIssuer::ApprovalExemption(_) | CapabilityGrantIssuer::DirectoryScope(_) => {
+            return false;
+        }
     };
-    match_capability_grant_inner(grant, call, consumes_use, task, approval, no_review, false)
-        .is_ok()
+    match_capability_grant_inner(
+        grant,
+        call,
+        consumes_use,
+        task,
+        approval,
+        no_review,
+        false,
+        None,
+    )
+    .is_ok()
 }
 
 /// Revalidate a call that already owns a durable reservation. The reservation
@@ -354,7 +369,7 @@ pub fn match_reserved_capability_grant(
     grant: &CapabilityGrant,
     call: &CapabilityGrantCall<'_>,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, false, None, None, None, false)
+    match_capability_grant_inner(grant, call, false, None, None, None, false, None)
 }
 
 /// The expected binding must come from current authoritative task/authorization rows
@@ -365,7 +380,7 @@ pub fn match_task_capability_grant(
     call: &CapabilityGrantCall<'_>,
     current: &TaskGrantProvenance,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, true, Some(current), None, None, false)
+    match_capability_grant_inner(grant, call, true, Some(current), None, None, false, None)
 }
 
 pub fn match_reserved_task_capability_grant(
@@ -373,7 +388,7 @@ pub fn match_reserved_task_capability_grant(
     call: &CapabilityGrantCall<'_>,
     current: &TaskGrantProvenance,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, false, Some(current), None, None, false)
+    match_capability_grant_inner(grant, call, false, Some(current), None, None, false, None)
 }
 
 /// The caller must derive this binding from the current delegation and review
@@ -383,7 +398,7 @@ pub fn match_ai_capability_grant(
     call: &CapabilityGrantCall<'_>,
     current: &AiApprovalGrantProvenance,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, true, None, Some(current), None, false)
+    match_capability_grant_inner(grant, call, true, None, Some(current), None, false, None)
 }
 
 pub fn match_reserved_ai_capability_grant(
@@ -391,7 +406,7 @@ pub fn match_reserved_ai_capability_grant(
     call: &CapabilityGrantCall<'_>,
     current: &AiApprovalGrantProvenance,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, false, None, Some(current), None, false)
+    match_capability_grant_inner(grant, call, false, None, Some(current), None, false, None)
 }
 
 /// Match the approval-exemption grant the dispatch transaction issued for this
@@ -402,7 +417,7 @@ pub fn match_exemption_command_grant(
     call: &CapabilityGrantCall<'_>,
     reserved: bool,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, !reserved, None, None, None, true)
+    match_capability_grant_inner(grant, call, !reserved, None, None, None, true, None)
 }
 
 pub fn match_no_review_command_grant(
@@ -411,9 +426,37 @@ pub fn match_no_review_command_grant(
     current: &NoReviewGrantProvenance,
     reserved: bool,
 ) -> Result<(), GrantMismatch> {
-    match_capability_grant_inner(grant, call, !reserved, None, None, Some(current), false)
+    match_capability_grant_inner(
+        grant,
+        call,
+        !reserved,
+        None,
+        None,
+        Some(current),
+        false,
+        None,
+    )
 }
 
+pub fn match_directory_scope_grant(
+    grant: &CapabilityGrant,
+    call: &CapabilityGrantCall<'_>,
+    current: &DirectoryScopeGrantProvenance,
+    reserved: bool,
+) -> Result<(), GrantMismatch> {
+    match_capability_grant_inner(
+        grant,
+        call,
+        !reserved,
+        None,
+        None,
+        None,
+        false,
+        Some(current),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn match_capability_grant_inner(
     grant: &CapabilityGrant,
     call: &CapabilityGrantCall<'_>,
@@ -422,10 +465,27 @@ fn match_capability_grant_inner(
     current_approval: Option<&AiApprovalGrantProvenance>,
     current_no_review: Option<&NoReviewGrantProvenance>,
     exemption: bool,
+    current_directory_scope: Option<&DirectoryScopeGrantProvenance>,
 ) -> Result<(), GrantMismatch> {
     grant.validate().map_err(|_| GrantMismatch::InvalidGrant)?;
     if matches!(grant.issued_by, CapabilityGrantIssuer::ApprovalExemption(_)) != exemption {
         return Err(GrantMismatch::ApprovalExemption);
+    }
+    if let CapabilityGrantIssuer::DirectoryScope(parent) = &grant.issued_by {
+        let Some(current) = current_directory_scope else {
+            return Err(GrantMismatch::DirectoryScope);
+        };
+        if current.directory_request_id != parent.directory_request_id
+            || current.consent_source != parent.consent_source
+            || current.file_scope_revision < parent.file_scope_revision
+            || current_task.is_some()
+            || current_approval.is_some()
+            || current_no_review.is_some()
+        {
+            return Err(GrantMismatch::DirectoryScope);
+        }
+    } else if current_directory_scope.is_some() {
+        return Err(GrantMismatch::DirectoryScope);
     }
     if let CapabilityGrantIssuer::OwnerNoReview(parent) = &grant.issued_by {
         if current_no_review != Some(parent) || current_task.is_some() || current_approval.is_some()
@@ -436,7 +496,7 @@ fn match_capability_grant_inner(
         return Err(GrantMismatch::NoReviewAuthorization);
     }
     match &grant.issued_by {
-        CapabilityGrantIssuer::OwnerNoReview(_) => {}
+        CapabilityGrantIssuer::OwnerNoReview(_) | CapabilityGrantIssuer::DirectoryScope(_) => {}
         CapabilityGrantIssuer::ApprovalExemption(_) => {
             if current_task.is_some() || current_approval.is_some() {
                 return Err(GrantMismatch::ApprovalExemption);
@@ -1085,6 +1145,73 @@ mod tests {
         assert_eq!(
             on_no_grant(TriggerOrigin::ScheduledTask, false),
             NoGrant::Unavailable
+        );
+    }
+
+    #[test]
+    fn directory_scope_grant_matches_live_provenance_and_blocks_non_directory_calls() {
+        use desk_agent_protocol::capability_grant::DirectoryConsentAuthority;
+
+        let provenance = DirectoryScopeGrantProvenance {
+            directory_request_id: "dir-req-1".into(),
+            file_scope_revision: 3,
+            consent_source: DirectoryConsentAuthority::UserDecision,
+        };
+        let resources = vec!["root:selected".into()];
+        let operations = vec!["read_content".into()];
+        let envelopes = vec!["envelope-1".into()];
+        let canonical = digest('d');
+        let mut current = call(&resources, &operations, &envelopes, &canonical);
+        current.target_session_id = None;
+        current.tool_name = crate::tool_names::SEARCH_TEXT_FILES;
+        current.capability_id = crate::ai_agent::FILE_SEARCH_CAPABILITY_ID;
+        current.effect = desk_agent_protocol::capability_provider::CapabilityEffect::ReadFile;
+        current.risk_tier = CapabilityRiskTier::R1;
+
+        let mut g = grant();
+        g.grant_id = "grant-dir-1".into();
+        g.target_session_id = None;
+        g.use_policy = CapabilityGrantUsePolicy::Reusable;
+        g.tool_name = crate::tool_names::SEARCH_TEXT_FILES.into();
+        g.capability_id = crate::ai_agent::FILE_SEARCH_CAPABILITY_ID.into();
+        g.effect = desk_agent_protocol::capability_provider::CapabilityEffect::ReadFile;
+        g.risk_tier = CapabilityRiskTier::R1;
+        g.operation_scope = operations.clone();
+        g.canonical_input_digest_sha256 = Some(canonical.clone());
+        g.issued_by = CapabilityGrantIssuer::DirectoryScope(provenance.clone());
+        g.validate().unwrap();
+
+        assert_eq!(
+            match_directory_scope_grant(&g, &current, &provenance, true),
+            Ok(())
+        );
+        assert!(
+            !is_capability_grant_candidate_for_use(&g, &current, false),
+            "ordinary candidate matching must never accept DirectoryScope grants"
+        );
+        let monotonic = DirectoryScopeGrantProvenance {
+            file_scope_revision: 4,
+            ..provenance.clone()
+        };
+        assert_eq!(
+            match_directory_scope_grant(&g, &current, &monotonic, true),
+            Ok(())
+        );
+        let stale = DirectoryScopeGrantProvenance {
+            file_scope_revision: 2,
+            ..provenance.clone()
+        };
+        assert_eq!(
+            match_directory_scope_grant(&g, &current, &stale, true),
+            Err(GrantMismatch::DirectoryScope)
+        );
+        let wrong_dir = DirectoryScopeGrantProvenance {
+            directory_request_id: "dir-req-other".into(),
+            ..provenance
+        };
+        assert_eq!(
+            match_directory_scope_grant(&g, &current, &wrong_dir, true),
+            Err(GrantMismatch::DirectoryScope)
         );
     }
 }

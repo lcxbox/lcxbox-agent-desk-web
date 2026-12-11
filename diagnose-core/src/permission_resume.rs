@@ -40,6 +40,11 @@ pub fn is_resume_control_message(message: &ChatMessage) -> bool {
         || is_decision_resume_message(message)
 }
 
+/// Resume control messages filtered from owner transcript snapshots.
+pub fn is_internal_resume_message(message: &ChatMessage) -> bool {
+    is_permission_resume_message(message) || is_decision_resume_message(message)
+}
+
 fn is_resume_message(message: &ChatMessage, source_tool: &str) -> bool {
     message.role == ChatRole::User
         && message.data_envelope.as_ref().is_some_and(|envelope| {

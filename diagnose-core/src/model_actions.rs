@@ -122,7 +122,7 @@ pub(crate) fn project_tool(tool: &mut crate::chat::ToolSpec) {
             };
             body["properties"]["direction"] = json!({"type":"string","enum":if background {json!(["up","down"])} else {json!(["up","down","left","right"])}});
             body["properties"]["amount"] = json!({"type":"integer","minimum":1,"maximum":if background {10000} else {2},"description":if background {"Distance in original window pixels; e.g. direction=down, amount=300."} else {"1=small increment, 2=large increment; e.g. direction=down, amount=1."}});
-            if let Some(required) = body["required"].as_array_mut() {
+            if let Some(required) = body.get_mut("required").and_then(Value::as_array_mut) {
                 required.retain(|key| key != h && key != v);
             }
             body["oneOf"] = json!([

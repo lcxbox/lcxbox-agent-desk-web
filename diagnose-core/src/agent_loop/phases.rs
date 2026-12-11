@@ -357,6 +357,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             }
             // A loaded tool without a grant stays callable: the call itself
             // becomes the approval request.
+            let directory_tree_read = crate::file_model_input::is_directory_tree_read(tool.name())
+                && session.file_scope.records().iter().any(|record| {
+                    record.device_id == session.device_id
+                        && record.state == crate::file_scope::DirectoryConsentState::Approved
+                });
             names.contains(tool.name())
                 || (session
                     .capability_disclosure
@@ -364,7 +369,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     .iter()
                     .any(|name| name == tool.name())
                     && (session.trigger_origin.uses_call_time_approval()
-                        || policy_read_names.iter().any(|name| name == tool.name())))
+                        || policy_read_names.iter().any(|name| name == tool.name())
+                        || directory_tree_read))
         });
     }
     if planning_goal.is_some() {

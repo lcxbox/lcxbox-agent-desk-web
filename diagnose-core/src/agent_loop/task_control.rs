@@ -65,13 +65,17 @@ fn checked_envelope(
 }
 
 /// Run a `read_task_output` call. The output is device-produced data and is
-/// recorded under the runtime's label like any read result.
+/// recorded under the runtime's label like any read result. When the runtime
+/// reports a complete terminal output (`settled_event_id`), retire the task from
+/// `execution_state` and acknowledge its delivery once the group saves.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run_read<F: FnMut() -> String>(
     deps: &LoopDeps<'_>,
     session: &mut crate::session::PersistedAgentSession,
     call: &crate::chat::ToolCall,
     remaining_calls: &[crate::chat::ToolCall],
     mint: &mut F,
+    deferred_acks: &mut Vec<String>,
     sink: &mut dyn TurnSink,
     observation: &crate::model_observability::tool::ToolObservation,
 ) -> Result<Option<LoopOutcome>, AgentError> {
@@ -101,6 +105,7 @@ pub(super) async fn run_read<F: FnMut() -> String>(
         Ok(crate::seam::TaskOutputRead {
             output,
             data_envelope,
+            settled_event_id,
         }) => {
             let data_envelope = checked_envelope(deps, call, &output, data_envelope)?;
             let failure =
@@ -118,6 +123,12 @@ pub(super) async fn run_read<F: FnMut() -> String>(
                 )
                 .await
                 .map(Some);
+            }
+            if let Some(event_id) = settled_event_id {
+                if let Some(action) = session.execution_state.task(&request.task_id).cloned() {
+                    session.execution_state.remove(&action);
+                }
+                deferred_acks.push(event_id);
             }
             finish_tool(session, &call.id, true, sink);
         }

@@ -108,6 +108,7 @@ pub(crate) fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgen
             .iter()
             .map(|name| DirectoryEntryProjection {
                 exact_name: Some((*name).into()),
+                relative_path: None,
                 object_ref: Some(ObjectRef {
                     token: format!("file-{name}"),
                     snapshot_id: "file-version".into(),
@@ -589,4 +590,258 @@ fn office_freezes_binary_creation_or_a_separately_authorized_directory_entry() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_mutations() {
+    use desk_agent_protocol::capability_grant::DirectoryConsentAuthority;
+
+    let mut session = crate::file_handles::tests::session();
+    let dir = approve_directory(&mut session, "dir-1");
+    let subject = session
+        .file_scope_subject(&session.actor_id, "device", &session.conversation_id)
+        .unwrap();
+    if let Some(rec) = session
+        .file_scope
+        .records_mut()
+        .iter_mut()
+        .find(|r| r.proposal.request_id == "dir-1")
+    {
+        rec.decision = Some(crate::directory_review::DirectoryDecision {
+            source: crate::dynamic_run::PermissionDecisionSource::UserDecision,
+            reason: "approved".into(),
+            candidate_id: None,
+        });
+    }
+    assert_eq!(
+        crate::file_model_input::directory_read_authority(
+            &session,
+            "device",
+            &call(
+                "search_text_files",
+                json!({"directory_request_id":"dir-1","query":"needle"})
+            ),
+            NOW,
+        )
+        .unwrap()
+        .unwrap()
+        .consent_source,
+        DirectoryConsentAuthority::UserDecision
+    );
+
+    // Propose and approve a second directory via AI approval.
+    session
+        .file_scope
+        .propose(
+            &subject,
+            session.file_scope.revision(),
+            crate::file_scope::DirectoryProposal {
+                source_directory_handle: None,
+                request_id: "dir-ai".into(),
+                requested_path: "/ai".into(),
+                canonical_path: "/ai".into(),
+                purpose: "Inspect logs".into(),
+                source: crate::file_scope::DirectoryConsentSource::ModelProposal,
+                directory: ObjectRef {
+                    token: "dir-token-ai".into(),
+                    snapshot_id: "dir-snap-ai".into(),
+                    object_kind: ObjectKind::Directory,
+                    expires_at: "2099-01-01T00:00:00Z".into(),
+                },
+            },
+            NOW,
+        )
+        .unwrap();
+    session
+        .file_scope
+        .decide(&subject, session.file_scope.revision(), "dir-ai", true, NOW)
+        .unwrap();
+    if let Some(rec) = session
+        .file_scope
+        .records_mut()
+        .iter_mut()
+        .find(|r| r.proposal.request_id == "dir-ai")
+    {
+        rec.decision = Some(crate::directory_review::DirectoryDecision {
+            source: crate::dynamic_run::PermissionDecisionSource::AutomaticReview {
+                delegation_id: "del-1".into(),
+                delegation_revision: 1,
+                reviews: vec![],
+                failures: vec![],
+                goal_binding: None,
+            },
+            reason: "ok".into(),
+            candidate_id: Some("cand-1".into()),
+        });
+    }
+    assert_eq!(
+        crate::file_model_input::directory_read_authority(
+            &session,
+            "device",
+            &call(
+                "read_text_file",
+                json!({"directory_request_id":"dir-ai","relative_path":"logs/app.log"})
+            ),
+            NOW,
+        )
+        .unwrap()
+        .unwrap()
+        .consent_source,
+        DirectoryConsentAuthority::AiApproval
+    );
+
+    // Multi-hop listing -> read_text_file { file_result_call_id, entry_name } -> paging read_text_file { file_result_call_id }
+    let list_msg = crate::file_handles::tests::list(&mut session, "list-call", &dir, "dir-1");
+    session.conversation.push(list_msg);
+    session.observe_references().unwrap();
+    let first_read_call = call(
+        "read_text_file",
+        json!({"file_result_call_id": "list-call", "entry_name": "notes.txt"}),
+    );
+    assert_eq!(
+        crate::file_model_input::directory_read_authority(
+            &session,
+            "device",
+            &first_read_call,
+            NOW
+        )
+        .unwrap()
+        .unwrap()
+        .directory_request_id,
+        "dir-1"
+    );
+
+    // ContextAttachment reads have no directory_read_authority (returns Ok(None)).
+    let attach_call = call(
+        "read_text_file",
+        json!({"file_result_call_id": "attachment-only"}),
+    );
+    assert_eq!(
+        crate::file_model_input::directory_read_authority(&session, "device", &attach_call, NOW)
+            .unwrap(),
+        None
+    );
+
+    // expand_handles enforces XOR between file and directory+relative_path.
+    session.observe_references().unwrap();
+    let mut mixed = json!({"file":"f1","directory":"d1","relative_path":"notes.txt"});
+    assert!(
+        crate::file_model_input::expand_handles(
+            "read_text_file",
+            &mut mixed,
+            &session,
+            "device",
+            "c1",
+            NOW,
+        )
+        .is_err()
+    );
+    let mut dir_only = json!({"directory":"d1"});
+    assert!(
+        crate::file_model_input::expand_handles(
+            "read_text_file",
+            &mut dir_only,
+            &session,
+            "device",
+            "c1",
+            NOW,
+        )
+        .is_err()
+    );
+    let mut rel_ok = json!({"directory":"d1","relative_path":"src/main.rs"});
+    crate::file_model_input::expand_handles(
+        "read_text_file",
+        &mut rel_ok,
+        &session,
+        "device",
+        "c1",
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(rel_ok["directory_request_id"], "dir-1");
+    assert_eq!(rel_ok["relative_path"], "src/main.rs");
+
+    // Nested path on mutations is rejected.
+    let mut update_nested = json!({"directory":"d1","relative_path":"sub/a.txt","change":{"kind":"write","content_utf8":"x"}});
+    assert!(
+        crate::file_model_input::expand_handles(
+            "update_text_file",
+            &mut update_nested,
+            &session,
+            "device",
+            "c2",
+            NOW,
+        )
+        .is_err()
+    );
+    let create_nested = json!({"directory":"d1","file_name":"sub/a.txt","content_utf8":"x"});
+    assert!(crate::model_input::validate_format("create_text_file", &create_nested).is_err());
+
+    // Revoking directory blocks directory_read_authority with PermissionDenied.
+    session
+        .file_scope
+        .revoke(&subject, session.file_scope.revision(), "dir-1")
+        .unwrap();
+    let revoked_err = crate::file_model_input::directory_read_authority(
+        &session,
+        "device",
+        &call("inspect_files", json!({"directory_request_id":"dir-1"})),
+        NOW,
+    )
+    .unwrap_err();
+    assert_eq!(revoked_err.kind, AgentErrorKind::PermissionDenied);
+}
+
+fn assert_no_null_required(tool: &str, value: &Value) {
+    match value {
+        Value::Object(map) => {
+            if let Some(required) = map.get("required") {
+                let array = required.as_array().unwrap_or_else(|| {
+                    panic!("{tool}: 'required' must be an array, found {required}")
+                });
+                assert!(
+                    array
+                        .iter()
+                        .all(|entry| entry.as_str().is_some_and(|s| !s.is_empty())),
+                    "{tool}: 'required' entries must be non-empty strings: {array:?}"
+                );
+            }
+            for child in map.values() {
+                assert_no_null_required(tool, child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                assert_no_null_required(tool, item);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn all_projected_tool_schemas_never_emit_null_required_arrays() {
+    let mut registry = crate::ai_agent::ai_agent_provider_registry().registered_tools();
+    // Also exercise all file mutation tool specs exposed to agent loops.
+    for extra in crate::provider_preflight::text_file::registered_tools() {
+        if !registry.iter().any(|tool| tool.name() == extra.name()) {
+            registry.push(extra);
+        }
+    }
+    for mut registered in registry {
+        crate::ui_model_ids::project_tool(&mut registered.spec);
+        crate::ui_model_ids::strip_server_keywords(&mut registered.spec.parameters_schema);
+        assert_no_null_required(registered.name(), &registered.spec.parameters_schema);
+
+        if registered.name() == "read_text_file" {
+            let schema = &registered.spec.parameters_schema;
+            assert!(
+                schema.get("required").is_none(),
+                "read_text_file must not serialize required: null: {schema}"
+            );
+            assert!(schema["properties"].get("file").is_some());
+            assert!(schema["properties"].get("directory").is_some());
+            assert!(schema["properties"].get("relative_path").is_some());
+        }
+    }
 }

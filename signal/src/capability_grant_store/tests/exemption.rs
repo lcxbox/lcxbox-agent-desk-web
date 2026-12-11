@@ -101,6 +101,7 @@ fn command_request<'a>(
             now_unix_ms: 500,
         },
         exemption: Some(ApprovalExemption::CommandTemplate),
+        directory_scope: None,
     }
 }
 

@@ -270,6 +270,33 @@ fn identity<'a>(
     })
 }
 
+/// Whether a JSON result shrinks under model projection to at most
+/// `INLINE_JSON_BYTES`, while also rejecting projected JSON above `MAX_JSON_BYTES`.
+fn json_projected_fits_inline(
+    session: &PersistedAgentSession,
+    message: &ChatMessage,
+    format: ToolOutputFormat,
+) -> Result<bool, AgentError> {
+    let checks_projected_json = match format {
+        ToolOutputFormat::Json => true,
+        ToolOutputFormat::Operation => crate::ui_model_output::deserialize(&message.text)
+            .ok()
+            .is_some_and(|output| source_format(&output) == SourceFormat::Json),
+        _ => false,
+    };
+    if !checks_projected_json {
+        return Ok(false);
+    }
+    let mut projected = message.clone();
+    crate::ui_model_ids::project_result_view(&mut projected, Some(&session.ui_references));
+    if projected.text == message.text {
+        return Ok(false);
+    }
+    let len = projected.text.len();
+    prepare_text(ContentKind::Json, projected.text)?;
+    Ok(len <= INLINE_JSON_BYTES)
+}
+
 /// Whether delivery stores any part of this tool result as an attachment.
 pub fn stores_body(
     session: &PersistedAgentSession,
@@ -277,7 +304,10 @@ pub fn stores_body(
     format: ToolOutputFormat,
 ) -> Result<bool, AgentError> {
     let prepared = prepare(&identity(session, message)?, &message.text, format, 0)?;
-    Ok(!prepared.delivery.attachments.is_empty())
+    if prepared.delivery.attachments.is_empty() {
+        return Ok(false);
+    }
+    Ok(!json_projected_fits_inline(session, message, format)?)
 }
 
 pub async fn externalize(
@@ -307,15 +337,9 @@ pub async fn externalize_with(
         ));
     }
     let identity = identity(session, &message)?;
-    if matches!(format, ToolOutputFormat::Json | ToolOutputFormat::Operation) {
-        let mut projected = message.clone();
-        crate::ui_model_ids::project_tool_message(&mut projected, Some(&session.ui_references));
-        if projected.text != message.text {
-            prepare_text(ContentKind::Json, projected.text)?;
-        }
-    }
+    let projected_fits_inline = json_projected_fits_inline(session, &message, format)?;
     let prepared = prepare(&identity, &message.text, format, 0)?;
-    if prepared.delivery.attachments.is_empty() {
+    if prepared.delivery.attachments.is_empty() || projected_fits_inline {
         if !extra.is_empty() {
             store.store_attachment_batch(session, extra).await?;
         }
@@ -943,5 +967,166 @@ pub(crate) mod tests {
             desk_agent_protocol::AgentErrorKind::OutputLimitExceeded
         );
         assert!(store.0.borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn forty_kib_file_content_read_externalizes_without_json_32kib_error() {
+        use desk_agent_protocol::computer_use::{FileContentReadOutput, ObjectKind, ObjectRef};
+        let store = Store::default();
+        let mut sess = session();
+        let body = "0123456789abcdef0123456789abcdef\n".repeat(1250);
+        assert!(body.len() > MAX_JSON_BYTES);
+        let read_out = OperationOutput::ReadContext(ReadContextOutput::FileContentRead(
+            FileContentReadOutput {
+                file: ObjectRef {
+                    token: "file-tok".into(),
+                    snapshot_id: "snap-1".into(),
+                    object_kind: ObjectKind::File,
+                    expires_at: "2099-01-01T00:00:00Z".into(),
+                },
+                display_name: "README.md".into(),
+                relative_path: Some("README.md".into()),
+                content_utf8: body.clone(),
+                byte_len: body.len() as u64,
+                sha256: "a".repeat(64),
+                total_lines: 1250,
+                start_line: 1,
+                end_line: 1250,
+                truncated: false,
+                next_start_byte: None,
+                matches: vec![],
+            },
+        ));
+        let raw = serde_json::to_string(&read_out).unwrap();
+        let msg = externalize(
+            &store,
+            &sess,
+            ChatMessage::tool_result("msg-big-read", "call-big-read", raw),
+            ToolOutputFormat::Operation,
+            None,
+            Ok(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(store.0.borrow().len(), 1);
+        assert_eq!(store.0.borrow()[0].metadata.kind, ContentKind::Text);
+        sess.conversation.push(msg);
+        let mut restored =
+            PersistedAgentSession::decode_json(&sess.encode_json_for_storage().unwrap()).unwrap();
+        resolve_session(&store, &mut restored).await.unwrap();
+        assert_eq!(
+            serde_json::from_str::<OperationOutput>(
+                &restored.conversation[0].trusted_tool_result().text
+            )
+            .unwrap(),
+            read_out
+        );
+    }
+
+    #[tokio::test]
+    async fn projected_small_json_inspect_stays_inline_without_attachment() {
+        use desk_agent_protocol::computer_use::{
+            DirectoryEntryProjection, FileMetadataInspectOutput, FileMetadataProjection,
+            ObjectKind, ObjectRef,
+        };
+        use desk_agent_protocol::data_lineage::{
+            ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataProvenance, RetentionBoundary,
+            Sensitivity,
+        };
+        let store = Store::default();
+        let sess = session();
+        let make_ref = |idx: usize| ObjectRef {
+            token: format!("token-{idx:04}-{}", "0".repeat(24)),
+            snapshot_id: "file-selection-snapshot-0001".into(),
+            object_kind: ObjectKind::File,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        };
+        let make_inspect = |count: usize| {
+            let directory_entries = (0..count)
+                .map(|idx| DirectoryEntryProjection {
+                    display_name: format!("entry_{idx:03}.rs"),
+                    exact_name: None,
+                    relative_path: Some(format!("src/entry_{idx:03}.rs")),
+                    is_directory: false,
+                    byte_len: Some(128 + idx as u64),
+                    modified_at: Some("2026-12-10T00:00:00Z".into()),
+                    object_ref: Some(make_ref(idx)),
+                    parent_snapshot_id: "file-selection-parent-snapshot-0001".into(),
+                })
+                .collect();
+            OperationOutput::ReadContext(ReadContextOutput::FileMetadataInspect(
+                FileMetadataInspectOutput {
+                    snapshot_id: "file-selection-root".into(),
+                    entries: vec![FileMetadataProjection {
+                        object_ref: make_ref(9999),
+                        display_name: "workspace".into(),
+                        is_directory: true,
+                        byte_len: None,
+                        modified_at: None,
+                    }],
+                    directory_entries,
+                    truncated: false,
+                    pagination_id: None,
+                    pagination_consistency: None,
+                    next_cursor: None,
+                },
+            ))
+        };
+        let inline_raw = serde_json::to_string(&make_inspect(64)).unwrap();
+        assert!(
+            inline_raw.len() > INLINE_JSON_BYTES && inline_raw.len() <= MAX_JSON_BYTES,
+            "raw len={}",
+            inline_raw.len()
+        );
+        let mut msg = ChatMessage::tool_result("msg-inspect", "call-inspect", &inline_raw);
+        msg.set_label(Some(DataEnvelope {
+            schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
+            envelope_id: "env-inspect".into(),
+            content: ContentRef::ImmutableBlob {
+                blob_id: "blob-inspect".into(),
+                sha256: "a".repeat(64),
+                size_bytes: inline_raw.len() as u64,
+                media_type: "application/json".into(),
+            },
+            provenance: DataProvenance {
+                source_provider_id: crate::tool_names::INSPECT_FILES.into(),
+                source_tool_name: crate::tool_names::INSPECT_FILES.into(),
+                source_object_id: None,
+                source_envelope_ids: vec![],
+            },
+            sensitivity: Sensitivity::Sensitive,
+            allowed_destinations: vec![],
+            retention: RetentionBoundary {
+                expires_at_unix_ms: None,
+                delete_with_run: true,
+            },
+        }));
+        assert!(!super::stores_body(&sess, &msg, ToolOutputFormat::Operation).unwrap());
+        let delivered = externalize(&store, &sess, msg, ToolOutputFormat::Operation, None, Ok(1))
+            .await
+            .unwrap();
+        assert!(store.0.borrow().is_empty());
+        assert!(delivered.raw_result.is_none());
+        assert_eq!(delivered.text, inline_raw);
+
+        // Above 32 KiB raw JSON still fails even if projection would shrink it.
+        let oversized_raw = serde_json::to_string(&make_inspect(140)).unwrap();
+        assert!(oversized_raw.len() > MAX_JSON_BYTES);
+        let mut oversized_msg = ChatMessage::tool_result("msg-over", "call-over", &oversized_raw);
+        oversized_msg.set_label(delivered.data_envelope.clone());
+        let err = externalize(
+            &store,
+            &sess,
+            oversized_msg,
+            ToolOutputFormat::Operation,
+            None,
+            Ok(1),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            err.kind,
+            desk_agent_protocol::AgentErrorKind::OutputLimitExceeded
+        );
     }
 }

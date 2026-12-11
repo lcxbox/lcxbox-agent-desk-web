@@ -1667,6 +1667,7 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
                     parent_snapshot_id: directory.snapshot_id,
                     display_name: "notes.md".into(),
                     exact_name: Some("notes.md".into()),
+                    relative_path: None,
                     is_directory: false,
                     byte_len: Some(4),
                     modified_at: None,

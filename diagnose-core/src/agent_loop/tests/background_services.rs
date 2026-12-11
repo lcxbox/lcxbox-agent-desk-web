@@ -239,6 +239,7 @@ async fn read_task_output_records_the_device_output_as_the_call_result() {
         .push_back(crate::seam::TaskOutputRead {
             output: output(&content),
             data_envelope: None,
+            settled_event_id: None,
         });
     let reg = registry();
     let clock = || "t".to_string();
@@ -559,6 +560,7 @@ async fn the_next_turn_reads_the_output_of_a_finished_command() {
         .push_back(crate::seam::TaskOutputRead {
             output: output(&content),
             data_envelope: None,
+            settled_event_id: None,
         });
     let reg = registry();
     let clock = || "t".to_string();
@@ -653,6 +655,7 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
                 document_preview: None,
             },
             data_envelope: None,
+            settled_event_id: None,
         });
     let reg = registry();
     let clock = || "2026-06-20T00:01:00Z".to_string();
@@ -703,4 +706,67 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
         assert_eq!(value[format!("{stream}_truncated")], true);
     }
     assert_eq!(value["stdout_total_bytes"], 1 << 20);
+}
+
+#[tokio::test]
+async fn a_settled_read_retires_the_task_and_acks_after_the_whole_group() {
+    let sess = seeded(vec![]);
+    let content = crate::wait_tools::task_output_content_with_meta(
+        "exec_service",
+        crate::wait_tools::TaskOutputStatus::Exited,
+        &desk_agent_protocol::exec_lifecycle::ExecOutputTail {
+            stdout: "done\n".into(),
+            stdout_total_bytes: 5,
+            ..Default::default()
+        },
+        Some(&crate::wait_tools::TaskTerminalMeta {
+            exit_code: Some(0),
+            termination_signal: None,
+        }),
+    )
+    .0;
+    let mut group = tool_use_args(
+        "r1",
+        "read_task_output",
+        r#"{"background_task_id":"exec_service"}"#,
+    );
+    group.tool_calls.push(ToolCall {
+        id: "r2".into(),
+        name: "read_sys".into(),
+        arguments_json: "{}".into(),
+    });
+    let model = ScriptModel {
+        turns: RefCell::new([group, answer("completed")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools(vec![]);
+    scripted
+        .task_outputs
+        .borrow_mut()
+        .push_back(crate::seam::TaskOutputRead {
+            output: output(&content),
+            data_envelope: None,
+            settled_event_id: Some("work:8:done".into()),
+        });
+    let reg = registry();
+    let clock = || "t".to_string();
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+    run_agent_turn(
+        &exec_deps(&sess, &model, &scripted, &reg, &clock),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "did it finish?"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    let saved = sess.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    let read = result(saved, "r1");
+    assert_ne!(
+        read.message_id, "work:8:done",
+        "read result keeps its own freshly minted message_id"
+    );
+    assert_eq!(read.text, content);
+    assert_eq!(saved.execution_state, ExecutionState::None);
+    assert_eq!(*scripted.acks.borrow(), vec!["work:8:done".to_string()]);
 }

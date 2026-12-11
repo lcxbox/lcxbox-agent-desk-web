@@ -82,6 +82,11 @@ pub fn bind(
             p.max_bytes = p.max_bytes.min(bytes);
             1
         }
+        ContextKind::FileContentSearch(p) => {
+            p.max_bytes = p.max_bytes.min(bytes);
+            p.max_matches = p.max_matches.min(items);
+            1
+        }
         ContextKind::SpreadsheetFileInspect(p) => {
             p.max_bytes = p.max_bytes.min(bytes);
             p.max_workbooks = p.max_workbooks.min(items);
@@ -163,6 +168,9 @@ pub fn validate_output(
         }
         (ContextKind::FileMetadataInspect(_), ReadContextOutput::FileMetadataInspect(p)) => {
             p.entries.len().saturating_add(p.directory_entries.len())
+        }
+        (ContextKind::FileContentSearch(_), ReadContextOutput::FileContentSearch(p)) => {
+            p.matches.len()
         }
         (ContextKind::SpreadsheetFileInspect(_), ReadContextOutput::SpreadsheetFileInspect(p)) => {
             p.workbooks.len()

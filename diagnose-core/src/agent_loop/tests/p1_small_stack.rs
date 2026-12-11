@@ -262,6 +262,7 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                                             desk_agent_protocol::computer_use::DirectoryEntryProjection {
                                                 display_name: "notes.txt".into(),
                                                 exact_name: Some("notes.txt".into()),
+                                                relative_path: None,
                                                 is_directory: false,
                                                 byte_len: None,
                                                 modified_at: None,

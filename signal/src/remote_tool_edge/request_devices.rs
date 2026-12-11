@@ -174,6 +174,8 @@ impl SignalAiAgentTools {
                 .get_fresh(&connection_id, jiff::Timestamp::now())
                 .map(|current| current.readiness.revision)
                 .ok_or_else(unavailable)?;
+        let now_unix_ms =
+            u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| unavailable())?;
         if !desk_diagnose_core::request_devices::require_current_read_target(
             session,
             &native_call,
@@ -183,6 +185,7 @@ impl SignalAiAgentTools {
                 connection_id: connection_id.clone(),
                 readiness_revision,
             },
+            now_unix_ms,
         )? {
             if let desk_diagnose_core::capability_grant::NoGrant::Required { input_mismatch } =
                 desk_diagnose_core::capability_grant::on_no_grant(session.trigger_origin, false)

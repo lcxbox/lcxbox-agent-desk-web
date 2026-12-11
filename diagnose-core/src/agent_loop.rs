@@ -3650,6 +3650,7 @@ pub(crate) fn bind_tool_input_envelopes(
             call.name.as_str(),
             "read_terminal_output"
                 | crate::tool_names::INSPECT_FILES
+                | crate::tool_names::SEARCH_TEXT_FILES
                 | crate::tool_names::READ_TEXT_FILE
                 | crate::tool_names::CREATE_TEXT_FILE
                 | crate::tool_names::INSPECT_SPREADSHEETS

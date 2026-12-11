@@ -63,6 +63,7 @@ fn read_output_limits_count_wire_bytes_and_actual_projections() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let text = output(ReadContextOutput::FileContentRead(FileContentReadOutput {
         file: reference(),
+        relative_path: None,
         display_name: "synthetic".into(),
         content_utf8: "中文".into(),
         byte_len: 6,

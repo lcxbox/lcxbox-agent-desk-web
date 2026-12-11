@@ -1680,6 +1680,25 @@ impl SignalAiAgentTools {
                 false,
             )
         })?;
+        let directory_scope = if capability.wire.effect
+            == desk_agent_protocol::capability_provider::CapabilityEffect::ReadFile
+        {
+            desk_diagnose_core::file_model_input::directory_read_authority(
+                &session,
+                &self.target_device_id,
+                call,
+                now_unix_ms,
+            )?
+            .map(|authority| {
+                desk_agent_protocol::capability_grant::DirectoryScopeGrantProvenance {
+                    directory_request_id: authority.directory_request_id,
+                    file_scope_revision: authority.file_scope_revision,
+                    consent_source: authority.consent_source,
+                }
+            })
+        } else {
+            None
+        };
         desk_diagnose_core::future::phase(|| async {
             let grant_id = if let Some(existing) = desk_diagnose_core::future::boxed(|| async {
                 store.prepared_grant_id(&server_call_id).await
@@ -1713,6 +1732,11 @@ impl SignalAiAgentTools {
                 )
             })? {
                 grant.grant_id.clone()
+            } else if directory_scope.is_some() {
+                crate::capability_grant_store::directory_scope_grant::identity(
+                    &self.run_id,
+                    &server_call_id,
+                )
             } else if risk_tier == CapabilityRiskTier::R0 {
                 let grant_id = format!(
                     "policy-auto-{:x}",
@@ -1804,6 +1828,7 @@ impl SignalAiAgentTools {
                 canonical_input_json: &canonical_input_json,
                 call: current,
                 exemption: None,
+                directory_scope: directory_scope.clone(),
             }
         };
         let preparation = desk_diagnose_core::future::boxed(|| async {
@@ -2366,6 +2391,7 @@ impl SignalAiAgentTools {
             canonical_input_json: &canonical_input_json,
             call: call_authority.clone(),
             exemption,
+            directory_scope: None,
         };
         // The consumed grant names the call's authority source.
         let permission = if grant_id == exemption_grant_id {
@@ -3618,6 +3644,7 @@ impl SignalAiAgentTools {
                 canonical_input_json: &canonical_input_json,
                 call: call_authority.clone(),
                 exemption: None,
+                directory_scope: None,
             };
             let prepared = desk_diagnose_core::future::boxed(|| async {
                 store
@@ -4518,6 +4545,7 @@ impl SignalAiAgentTools {
             canonical_input_json: &canonical_input_json,
             call: call_authority.clone(),
             exemption: None,
+            directory_scope: None,
         };
         let prepared = desk_diagnose_core::future::boxed(|| async {
             store
@@ -5309,6 +5337,7 @@ impl SignalAiAgentTools {
                     canonical_input_json: &canonical_input_json,
                     call: call_authority.clone(),
                     exemption: None,
+                    directory_scope: None,
                 };
                 let prepared = desk_diagnose_core::future::boxed(|| async {
                     store
@@ -6021,6 +6050,7 @@ impl SignalAiAgentTools {
             canonical_input_json: &canonical_input_json,
             call: call_authority.clone(),
             exemption: None,
+            directory_scope: None,
         };
         let prepared = desk_diagnose_core::future::boxed(|| async {
             store

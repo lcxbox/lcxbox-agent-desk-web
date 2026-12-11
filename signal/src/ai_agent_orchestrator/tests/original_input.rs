@@ -3280,7 +3280,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 ..Default::default()
             },
         );
-        if name == "inspect_files" {
+        let decided_request_id: Option<String> = if name == "inspect_files" {
             let decide_directory = async {
                 use desk_agent_protocol::ai_agent::{
                     AiAgentConversationTarget, AiAgentObjectContextUpdate,
@@ -3341,123 +3341,138 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             };
             tokio::time::timeout(SCENARIO_TIMEOUT, async {
                 tokio::join!(turn, decide_directory);
-                // The request ended the turn; the decision resumes it.
-                crate::decision_resume::DecisionResumeExecutor::new(
-                    db.clone(),
-                    connections.clone(),
-                    crate::ai_agent_gate::global_ai_agent_gate(),
-                )
-                .scan_once(0)
-                .await
-                .unwrap();
             })
             .await
             .unwrap();
+            // The request ended the turn; the decision resumes it and immediately
+            // executes `inspect_files` under `DirectoryScope` without an extra prompt.
+            let executor = crate::decision_resume::DecisionResumeExecutor::new(
+                db.clone(),
+                connections.clone(),
+                crate::ai_agent_gate::global_ai_agent_gate(),
+            );
+            tokio::time::timeout(SCENARIO_TIMEOUT, async {
+                let (resume_res, ()) = tokio::join!(
+                    executor.scan_once(0),
+                    respond_to_selected_desktop(
+                        &connections,
+                        target,
+                        peers.get_mut(target).unwrap(),
+                        name,
+                        window,
+                    ),
+                );
+                resume_res.unwrap();
+            })
+            .await
+            .unwrap();
+            None
         } else {
             turn.await;
-        }
-        let pending = store
-            .read_snapshot_for_subject(&run, &actor, "")
-            .await
-            .unwrap()
-            .unwrap();
-        let Some(request) = pending
-            .permission_requests
-            .iter()
-            .rev()
-            .find(|request| request.state.can_user_decide())
-        else {
-            panic!(
-                "{name}: missing permission; tool results: {:?}",
-                pending
-                    .messages
-                    .iter()
-                    .rev()
-                    .filter_map(|m| Some((m.tool_call_id.as_deref()?, &m.text)))
-                    .take(4)
-                    .collect::<Vec<_>>()
-            );
-        };
-        assert_eq!(request.selected_device_id(), Some(target));
-        if index == 0 || files {
-            let item = &request.items[0];
-            let body: PermissionDecisionBody = serde_json::from_value(json!({
-                "conversation":intent, "requestId":request.request_id, "items":[{
-                    "itemId":item.item_id,"decision":"approve","resource_scope":item.resource_scope,
-                    "operation_scope":item.operation_scope,"ttl_seconds":60,"max_uses":1
-                }]
-            }))
-            .unwrap();
-            let decision = decide_permission_on(&db, connections.clone(), web::Json(body))
+            let pending = store
+                .read_snapshot_for_subject(&run, &actor, "")
                 .await
+                .unwrap()
                 .unwrap();
-            let response: Value = serde_json::from_slice(
-                &actix_web::body::to_bytes(decision.into_body())
-                    .await
-                    .unwrap(),
-            )
-            .unwrap();
-            assert_eq!(response["data"]["state"], "approved", "{response}");
-        } else {
-            let mut config = crate::approval_model_provider::ApprovalModelConfig {
-                enabled: true,
-                ..Default::default()
+            let Some(request) = pending
+                .permission_requests
+                .iter()
+                .rev()
+                .find(|request| request.state.can_user_decide())
+            else {
+                panic!(
+                    "{name}: missing permission; tool results: {:?}",
+                    pending
+                        .messages
+                        .iter()
+                        .rev()
+                        .filter_map(|m| Some((m.tool_call_id.as_deref()?, &m.text)))
+                        .take(4)
+                        .collect::<Vec<_>>()
+                );
             };
-            config.gateway.wire_protocol =
-                Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
-            config.gateway.model = Some("selected-screen-reviewer".into());
-            config.gateway.base_url = Some(format!("http://{reviewer_address}"));
-            config.gateway.api_key = Some("test-only-key".into());
-            db.config_context()
-                .update::<_, sea_orm::DbErr, _>(|file| {
-                    file.approval_gateway = config;
-                    Ok(Some(()))
+            assert_eq!(request.selected_device_id(), Some(target));
+            if index == 0 || files {
+                let item = &request.items[0];
+                let body: PermissionDecisionBody = serde_json::from_value(json!({
+                    "conversation":intent, "requestId":request.request_id, "items":[{
+                        "itemId":item.item_id,"decision":"approve","resource_scope":item.resource_scope,
+                        "operation_scope":item.operation_scope,"ttl_seconds":60,"max_uses":1
+                    }]
+                }))
+                .unwrap();
+                let decision = decide_permission_on(&db, connections.clone(), web::Json(body))
+                    .await
+                    .unwrap();
+                let response: Value = serde_json::from_slice(
+                    &actix_web::body::to_bytes(decision.into_body())
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(response["data"]["state"], "approved", "{response}");
+            } else {
+                let mut config = crate::approval_model_provider::ApprovalModelConfig {
+                    enabled: true,
+                    ..Default::default()
+                };
+                config.gateway.wire_protocol =
+                    Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
+                config.gateway.model = Some("selected-screen-reviewer".into());
+                config.gateway.base_url = Some(format!("http://{reviewer_address}"));
+                config.gateway.api_key = Some("test-only-key".into());
+                db.config_context()
+                    .update::<_, sea_orm::DbErr, _>(|file| {
+                        file.approval_gateway = config;
+                        Ok(Some(()))
+                    })
+                    .await
+                    .unwrap();
+                let now = jiff::Timestamp::now().as_millisecond() as u64;
+                crate::agent_approval_store::discover_default_review_roots(&db, 0, 64, now)
+                    .await
+                    .unwrap();
+                let (pending, _) =
+                    crate::agent_approval_store::pending_permission_reviews(&db, 0, 64, now)
+                        .await
+                        .unwrap();
+                let subject = pending
+                    .into_iter()
+                    .find(|review| review.request_id == request.request_id)
+                    .expect("discover the selected screenshot for independent review");
+                assert_eq!(subject.target_device_id, target);
+                let (captured, decided) = tokio::time::timeout(MODEL_IO_TIMEOUT, async {
+                    tokio::join!(
+                        capture_one_openai_request_with_reply(&reviewer, |body| {
+                            concrete_review_reply(body, true)
+                        }),
+                        crate::approval_dispatch::process_pending_permission_review(
+                            db.clone(),
+                            connections.clone(),
+                            subject
+                        ),
+                    )
                 })
                 .await
                 .unwrap();
-            let now = jiff::Timestamp::now().as_millisecond() as u64;
-            crate::agent_approval_store::discover_default_review_roots(&db, 0, 64, now)
-                .await
-                .unwrap();
-            let (pending, _) =
-                crate::agent_approval_store::pending_permission_reviews(&db, 0, 64, now)
-                    .await
-                    .unwrap();
-            let subject = pending
-                .into_iter()
-                .find(|review| review.request_id == request.request_id)
-                .expect("discover the selected screenshot for independent review");
-            assert_eq!(subject.target_device_id, target);
-            let (captured, decided) = tokio::time::timeout(MODEL_IO_TIMEOUT, async {
-                tokio::join!(
-                    capture_one_openai_request_with_reply(&reviewer, |body| concrete_review_reply(
-                        body, true
-                    )),
-                    crate::approval_dispatch::process_pending_permission_review(
-                        db.clone(),
-                        connections.clone(),
-                        subject
-                    ),
-                )
-            })
+                assert!(decided);
+                let review: Value = serde_json::from_slice(&captured).unwrap();
+                assert_eq!(review["model"], "selected-screen-reviewer");
+            }
+            tokio::time::timeout(
+                SCENARIO_TIMEOUT,
+                respond_to_selected_desktop(
+                    &connections,
+                    target,
+                    peers.get_mut(target).unwrap(),
+                    name,
+                    window,
+                ),
+            )
             .await
             .unwrap();
-            assert!(decided);
-            let review: Value = serde_json::from_slice(&captured).unwrap();
-            assert_eq!(review["model"], "selected-screen-reviewer");
-        }
-        tokio::time::timeout(
-            SCENARIO_TIMEOUT,
-            respond_to_selected_desktop(
-                &connections,
-                target,
-                peers.get_mut(target).unwrap(),
-                name,
-                window,
-            ),
-        )
-        .await
-        .unwrap();
+            Some(request.request_id.clone())
+        };
         let expected_answer = if name == "preview_document" {
             "Selected preview complete."
         } else if target == "selected-file-peer" {
@@ -3519,13 +3534,10 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
         }
         if index == 1 && !files {
             use desk_diagnose_core::dynamic_run::PermissionDecisionActor;
-            assert!(
-                snapshot
-                    .permission_decisions
-                    .iter()
-                    .any(|decision| decision.request_id == request.request_id
-                        && decision.actor == PermissionDecisionActor::AiApproval)
-            );
+            assert!(snapshot.permission_decisions.iter().any(|decision| {
+                decided_request_id.as_deref() == Some(decision.request_id.as_str())
+                    && decision.actor == PermissionDecisionActor::AiApproval
+            }));
             let row = crate::entity::agent_session::Entity::find()
                 .filter(crate::entity::agent_session::Column::ConversationId.eq(&run))
                 .one(&db)
@@ -3722,6 +3734,7 @@ async fn respond_to_selected_desktop(
                 .into_iter()
                 .map(|(name, file)| DirectoryEntryProjection {
                     exact_name: Some(name.into()),
+                    relative_path: None,
                     object_ref: Some(file),
                     parent_snapshot_id: root.snapshot_id.clone(),
                     display_name: name.into(),
