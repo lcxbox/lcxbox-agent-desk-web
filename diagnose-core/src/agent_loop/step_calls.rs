@@ -23,6 +23,7 @@ pub(super) struct StepCalls<'s, 'a> {
     pub selected_reads: &'s Vec<(RegisteredTool, bool)>,
     pub step_inventory: &'s Option<Vec<crate::capability_availability::CapabilityAvailability>>,
     pub permission_candidates: &'s [RegisteredTool],
+    pub deferred_builtin_tools: &'s [RegisteredTool],
     pub pinned_context: &'s crate::model_context::PinnedContextPolicy,
     pub skill_catalog: &'s crate::skills::SkillCatalog,
     pub planning_goal: &'s Option<Box<crate::goal::GoalRun>>,
@@ -60,6 +61,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         selected_reads,
         step_inventory,
         permission_candidates,
+        deferred_builtin_tools,
         pinned_context,
         skill_catalog,
         planning_goal,
@@ -227,7 +229,11 @@ pub(super) async fn run<M: FnMut() -> String>(
             tool_batch.reject(
                 call_index,
                 crate::model_observability::Stage::Exposure,
-                if deps.registry.iter().any(|tool| tool.name() == call.name) {
+                if deps.registry.iter().any(|tool| tool.name() == call.name)
+                    || deferred_builtin_tools
+                        .iter()
+                        .any(|tool| tool.name() == call.name)
+                {
                     crate::model_observability::InputIssue::UnexposedTool
                 } else {
                     crate::model_observability::InputIssue::UnknownTool
@@ -243,7 +249,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                     call,
                     parent_envelope,
                     format!(
-                        "tool_not_advertised: tool `{}` is not advertised in this request. This does not by itself mean permission was denied. Load it with describe_tools when describe_tools is advertised; calling a loaded tool asks for approval when needed. Currently advertised tools (includes built-in conversation tools; only Provider names from the capability index can be loaded): {}",
+                        "tool_not_advertised: tool `{}` is not advertised in this request. This does not by itself mean permission was denied. Load it with describe_tools if it appears in the capability index and describe_tools is advertised; calling a loaded tool asks for approval when needed. Currently advertised tools: {}",
                         call.name,
                         exposed
                             .iter()
@@ -1647,6 +1653,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             max_context_bytes: pinned_context.max_context_bytes,
                             callable_tools: raw_provider_exposed,
                             permission_candidates,
+                            deferred_builtin_tools,
                         },
                     );
                     tool_observation.preflight_result(&result);

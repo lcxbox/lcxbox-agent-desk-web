@@ -170,7 +170,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     if session.uses_request_device_tools()
         && let Some((inventory, providers)) = step_inventory.as_mut().zip(deps.provider_registry)
     {
-        // Device capabilities are projected from each admitted target below.
+        // Device capabilities are projected from each admitted target below;
+        // stale `loaded_tool_names` are pruned once `selected_reads` and
+        // `eligible_deferred_builtins` are resolved.
         inventory.retain(|item| {
             providers
                 .capability_for_tool(&item.tool_name)
@@ -179,10 +181,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         == desk_agent_protocol::capability_provider::ExecutionLocality::Central
                 })
         });
-        session
-            .capability_disclosure
-            .loaded_tool_names
-            .retain(|name| inventory.iter().any(|item| item.tool_name == *name));
     }
     if let Some((snapshot, inventory)) = authority.as_ref().zip(step_inventory.as_mut()) {
         snapshot.narrow_inventory(
@@ -289,6 +287,24 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     let mut exposed = exposed_for_session(&callable_registry, session);
     if deps.session_seam.subagents(session).is_none() {
         exposed.retain(|tool| crate::subagent::tools::effect(tool.name()).is_none());
+    }
+    let has_personal_ai_skill = skill_catalog.stored.iter().any(|entry| {
+        entry.scope == desk_agent_protocol::ai_agent::skill::SkillScope::Personal
+            && entry.origin == desk_agent_protocol::ai_agent::skill::SkillOrigin::AiAuthored
+    });
+    if !has_personal_ai_skill {
+        exposed.retain(|tool| tool.name() != crate::skills::authoring::REMOVE_TOOL);
+    }
+    let can_cancel_schedule = session.scheduled_self_management()
+        || session.ui_references.has_prefix("sc")
+        || session.conversation.iter().any(|message| {
+            message.data_envelope.as_ref().is_some_and(|label| {
+                label.provenance.source_tool_name
+                    == crate::model_message_labels::ServerResultSource::ScheduleQuery.as_str()
+            })
+        });
+    if !can_cancel_schedule {
+        exposed.retain(|tool| tool.name() != crate::schedule::management_tools::CANCEL);
     }
     let policy_read_names = if planning_goal.is_some() {
         Vec::new()
@@ -479,6 +495,92 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     if let Some(tool) = &selected_directory {
         exposed.push(tool);
     }
+    let released_tool = session
+        .released_permission_call
+        .as_ref()
+        .and_then(|released| {
+            let issuing = session.marker_issuing_index(released)?;
+            let mut names = Vec::new();
+            for call in &session.conversation[issuing].tool_calls {
+                if (call.id == released.tool_call_id
+                    || released.pending_call_ids.contains(&call.id))
+                    && !names.contains(&call.name)
+                {
+                    names.push(call.name.clone());
+                }
+            }
+            Some(names)
+        });
+    let defer_builtins = disclosure_enabled
+        && !adjustment
+        && !goal_control_only
+        && planning_goal.is_none()
+        && exposed
+            .iter()
+            .any(|tool| tool.effect == ToolEffect::CapabilityDiscovery);
+    let eligible_deferred_builtins: Vec<RegisteredTool> = if defer_builtins {
+        exposed
+            .iter()
+            .filter(|tool| crate::capability_disclosure::is_deferrable_builtin_tool(tool.name()))
+            .map(|tool| (*tool).clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if disclosure_enabled {
+        session
+            .capability_disclosure
+            .loaded_tool_names
+            .retain(|name| {
+                step_inventory
+                    .as_deref()
+                    .is_some_and(|items| items.iter().any(|item| item.tool_name == *name))
+                    || eligible_deferred_builtins
+                        .iter()
+                        .any(|tool| tool.name() == name)
+            });
+    }
+    if defer_builtins {
+        let active_delegation = session.trigger_origin == TriggerOrigin::SubAgentCompletion
+            || session.subagent_wait.is_some()
+            || session.ui_references.has_prefix("ag")
+            || session.ui_references.has_prefix("task")
+            || session.agent_role.workbench_id().is_some()
+            || session.conversation.iter().any(|message| {
+                crate::subagent::model_ids::is_receipt(message)
+                    || crate::subagent::model_ids::is_runtime(message)
+            });
+        let planning_goal_pin =
+            planning_goal.is_some() || crate::owner_question::planning_reply(session);
+        let self_managed_schedule = session.scheduled_self_management();
+        exposed.retain(|tool| {
+            let name = tool.name();
+            if !crate::capability_disclosure::is_deferrable_builtin_tool(name) {
+                return true;
+            }
+            let proactively_pinned = released_tool
+                .as_deref()
+                .is_some_and(|names| names.iter().any(|required| required == name))
+                || (self_managed_schedule
+                    && matches!(
+                        name,
+                        crate::schedule::management_tools::LIST
+                            | crate::schedule::management_tools::CANCEL
+                    ))
+                || (active_delegation && crate::subagent::tools::effect(name).is_some())
+                || (planning_goal_pin && name == crate::goal_tools::REQUEST_GOAL_TOOL_NAME);
+            proactively_pinned
+                || session
+                    .capability_disclosure
+                    .loaded_tool_names
+                    .iter()
+                    .any(|loaded| loaded == name)
+                || session
+                    .capability_disclosure
+                    .recent_events
+                    .contains_key(name)
+        });
+    }
     let raw_provider_exposed = exposed
         .iter()
         .filter(|tool| {
@@ -599,22 +701,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         // them before calling the model. Every other callable tool is offered
         // within the byte budget, so approving a directory or many grants
         // cannot make the conversation fail; a tool left out is loaded by name.
-        let released_tool = session
-            .released_permission_call
-            .as_ref()
-            .and_then(|released| {
-                let issuing = session.marker_issuing_index(released)?;
-                let mut names = Vec::new();
-                for call in &session.conversation[issuing].tool_calls {
-                    if (call.id == released.tool_call_id
-                        || released.pending_call_ids.contains(&call.id))
-                        && !names.contains(&call.name)
-                    {
-                        names.push(call.name.clone());
-                    }
-                }
-                Some(names)
-            });
         let required = released_tool.clone().unwrap_or_default();
         let callable = raw_provider_exposed
             .iter()
@@ -658,11 +744,16 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 }
             }
         }
+        let extra_recent_names = eligible_deferred_builtins
+            .iter()
+            .map(|tool| tool.name())
+            .collect::<Vec<_>>();
         let selected = session.capability_disclosure.select_definitions(
                 &candidates,
                 &required,
                 &callable,
                 &authorized,
+                &extra_recent_names,
                 released_tool.is_none(),
                 pinned_context.max_context_bytes,
             ).map_err(|error| AgentError {
@@ -764,6 +855,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     selected_reads: &selected_reads,
                     step_inventory: &step_inventory,
                     permission_candidates: &permission_candidates,
+                    deferred_builtin_tools: &eligible_deferred_builtins,
                     pinned_context: &pinned_context,
                     skill_catalog: &skill_catalog,
                     planning_goal: &planning_goal,
@@ -791,24 +883,16 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         .map(|tool| tool.spec.clone())
         .collect::<Vec<_>>();
     let owned_permission_candidates = permission_candidates;
+    let owned_deferred_builtins = eligible_deferred_builtins;
     let mut owned_exposed = exposed.into_iter().cloned().collect::<Vec<_>>();
     let prompt: PromptPhase<'a> = crate::future::phase(|| async move {
         let exposed = owned_exposed.iter().collect::<Vec<_>>();
         let permission_candidates = owned_permission_candidates.as_slice();
+        let deferred_builtin_tools = owned_deferred_builtins.as_slice();
         let mut stable_system = Box::new(deps.system_prompt.clone());
-        let disclosed_provider_tools = exposed
-            .iter()
-            .filter(|tool| {
-                deps.provider_registry
-                    .is_some_and(|registry| registry.capability_for_tool(tool.name()).is_some())
-            })
-            .map(|tool| tool.name())
-            .collect::<Vec<_>>();
+        let disclosed_tools = exposed.iter().map(|tool| tool.name()).collect::<Vec<_>>();
         if deps.provider_registry.is_some() {
-            crate::ai_agent::scope_disclosed_instructions(
-                &mut stable_system,
-                &disclosed_provider_tools,
-            );
+            crate::ai_agent::scope_disclosed_instructions(&mut stable_system, &disclosed_tools);
         }
         if session.agent_role.subagent().is_some()
             && deps.model.command_completion_event_id().is_none()
@@ -852,8 +936,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             shown_directories = shown;
             crate::runtime_context::append(&mut system_prompt, &directory_scope);
         }
-        if deps
-            .registry
+        if exposed
             .iter()
             .any(|tool| tool.name() == crate::schedule::proposal::REQUEST_SCHEDULE)
         {
@@ -923,6 +1006,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 inventory,
                 &raw_provider_exposed,
                 permission_candidates,
+                deferred_builtin_tools,
                 &[],
                 &session.capability_disclosure,
                 pinned_context.max_context_bytes,
@@ -942,6 +1026,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 inventory,
                 &raw_provider_exposed,
                 permission_candidates,
+                deferred_builtin_tools,
                 &advertised,
             )
             .map_err(|error| AgentError {
@@ -2444,6 +2529,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     let tools: ToolPhase<'a> = crate::future::phase(|| async move {
                         let exposed = owned_exposed.iter().collect::<Vec<_>>();
                         let permission_candidates = owned_permission_candidates.as_slice();
+                        let deferred_builtin_tools = owned_deferred_builtins.as_slice();
                         let _observation_preflight = _observation_preflight;
                         let _correction_projection = correction_projection;
                         let _protocol_correction = protocol_correction;
@@ -2753,6 +2839,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                             selected_reads: &selected_reads,
                                             step_inventory: &step_inventory,
                                             permission_candidates,
+                                            deferred_builtin_tools,
                                             pinned_context: &pinned_context,
                                             skill_catalog: &skill_catalog,
                                             planning_goal: &planning_goal,

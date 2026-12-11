@@ -280,8 +280,8 @@ async fn scenario(stack_bytes: Option<usize>) {
         == i64::from(policy.history_retention_days) * 86_400_000));
     let calls = gateway.requests.lock().unwrap().len();
     assert_eq!(
-        calls, 7,
-        "three answers, two title calls and the search/read tool roundtrips"
+        calls, 8,
+        "three answers, two title calls, history load and the search/read tool roundtrips"
     );
     let session =
         crate::entity::agent_session::Entity::find()

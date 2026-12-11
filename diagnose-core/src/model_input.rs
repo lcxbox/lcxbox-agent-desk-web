@@ -37,6 +37,7 @@ pub(crate) fn is_built_in_tool(name: &str) -> bool {
                 .collect()
         })
         .contains(name)
+        || crate::ai_agent::data_tools::is_data_tool(name)
 }
 
 fn tools() -> &'static BTreeMap<String, ToolSpec> {
@@ -1616,5 +1617,111 @@ mod tests {
             error.message
         );
         assert!(!error.message.contains("kind, kind"), "{}", error.message);
+    }
+
+    #[test]
+    fn data_tools_are_built_in_and_flattened_manage_memories_schema_validates_by_operation() {
+        let tools = crate::ai_agent::data_tools::memory_registry(&Default::default());
+        let schema = &tools
+            .iter()
+            .find(|tool| tool.name() == crate::ai_agent::data_tools::MANAGE_MEMORIES)
+            .unwrap()
+            .spec
+            .parameters_schema;
+
+        assert!(is_built_in_tool(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES
+        ));
+        assert!(is_built_in_tool(
+            crate::ai_agent::data_tools::SEARCH_CONVERSATIONS
+        ));
+
+        let empty_err = validate_format_reported(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            schema,
+            &json!({}),
+        )
+        .unwrap_err();
+        assert!(
+            empty_err.message.contains("$.operation"),
+            "{}",
+            empty_err.message
+        );
+        assert!(
+            !empty_err.message.contains("$.content"),
+            "{}",
+            empty_err.message
+        );
+        assert!(
+            !empty_err.message.contains("before requesting permission"),
+            "{}",
+            empty_err.message
+        );
+
+        let remember_err = validate_format_reported(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            schema,
+            &json!({"operation": "remember"}),
+        )
+        .unwrap_err();
+        assert!(
+            remember_err.message.contains("$.content"),
+            "{}",
+            remember_err.message
+        );
+
+        let update_err = validate_format_reported(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            schema,
+            &json!({"operation": "update"}),
+        )
+        .unwrap_err();
+        assert!(
+            update_err.message.contains("$.memory_id"),
+            "{}",
+            update_err.message
+        );
+
+        let forget_err = validate_format_reported(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            schema,
+            &json!({"operation": "forget"}),
+        )
+        .unwrap_err();
+        assert!(
+            forget_err.message.contains("$.memory_id"),
+            "{}",
+            forget_err.message
+        );
+
+        validate_format_reported(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            schema,
+            &json!({"operation": "forget", "memory_id": "mem1", "expected_revision": 1, "content": "extra"}),
+        )
+        .unwrap_err();
+
+        validate_format_reported(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            schema,
+            &json!({"operation": "remember", "content": "User prefers Rust"}),
+        )
+        .unwrap();
+        validate_format_reported(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            schema,
+            &json!({"operation": "update", "memory_id": "mem1", "expected_revision": 2, "content": "User prefers Rust 2024"}),
+        )
+        .unwrap();
+        validate_format_reported(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            schema,
+            &json!({"operation": "forget", "memory_id": "mem1", "expected_revision": 2}),
+        )
+        .unwrap();
+        assert_eq!(
+            example_for_input(schema, None),
+            json!({"operation": "remember", "content": "<value>"})
+        );
     }
 }

@@ -79,25 +79,18 @@ fn configured_limits_stay_in_schema_and_descriptions_use_one_reminder() {
                 .is_none()
         );
         let write = find(data_tools::MANAGE_MEMORIES);
-        for variant in write.parameters_schema["oneOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .take(2)
-        {
-            assert_eq!(
-                variant["properties"]["source_refs"]["maxItems"],
-                references - 1
-            );
-            assert_eq!(
-                variant["x-maxCombinedUtf8Bytes"]["fields"],
-                json!(["content", "context"])
-            );
-            assert_eq!(
-                variant["x-maxCombinedUtf8Bytes"]["maximum"],
-                limits.memory.draft_bytes
-            );
-        }
+        assert_eq!(
+            write.parameters_schema["properties"]["source_refs"]["maxItems"],
+            references - 1
+        );
+        assert_eq!(
+            write.parameters_schema["x-maxCombinedUtf8Bytes"]["fields"],
+            json!(["content", "context"])
+        );
+        assert_eq!(
+            write.parameters_schema["x-maxCombinedUtf8Bytes"]["maximum"],
+            limits.memory.draft_bytes
+        );
         for tool in registry
             .iter()
             .filter(|tool| data_tools::is_data_tool(tool.name()))
@@ -250,7 +243,7 @@ fn search_mode_limits_and_compound_metadata_use_the_configured_schema() {
         .unwrap()
         .spec;
     assert_eq!(
-        write.parameters_schema["oneOf"][0]["x-maxCombinedUtf8Bytes"]["maximum"],
+        write.parameters_schema["x-maxCombinedUtf8Bytes"]["maximum"],
         8
     );
     let call = crate::chat::ToolCall {

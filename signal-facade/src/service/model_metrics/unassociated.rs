@@ -11,7 +11,7 @@ use desk_diagnose_core::model_observability::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnassociatedSnapshot {
     pub id: String,
@@ -128,6 +128,22 @@ impl ResolvedUnassociatedQuery {
         coverage.usage_filter_dimensions.clear();
         coverage
     }
+}
+
+pub fn next_association_retry_ms(received_at_ms: i64, now: i64) -> i64 {
+    let age = now.saturating_sub(received_at_ms);
+    let delay = if age < 10_000 {
+        1_000
+    } else if age < 60_000 {
+        5_000
+    } else if age < 600_000 {
+        30_000
+    } else if age < 3_600_000 {
+        300_000
+    } else {
+        1_800_000
+    };
+    now.saturating_add(delay)
 }
 
 impl UnassociatedSnapshot {
@@ -370,6 +386,35 @@ mod tests {
         assert_eq!(
             (coverage.effective_from, coverage.effective_to),
             (timestamp(1_000), timestamp(50_000))
+        );
+    }
+
+    #[test]
+    fn stepped_association_backoff_grows_with_event_age() {
+        let received = 100_000;
+        assert_eq!(
+            next_association_retry_ms(received, received - 500),
+            received + 500
+        );
+        assert_eq!(
+            next_association_retry_ms(received, received + 9_999),
+            received + 10_999
+        );
+        assert_eq!(
+            next_association_retry_ms(received, received + 10_000),
+            received + 15_000
+        );
+        assert_eq!(
+            next_association_retry_ms(received, received + 60_000),
+            received + 90_000
+        );
+        assert_eq!(
+            next_association_retry_ms(received, received + 600_000),
+            received + 900_000
+        );
+        assert_eq!(
+            next_association_retry_ms(received, received + 3_600_000),
+            received + 5_400_000
         );
     }
 }

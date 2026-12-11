@@ -31,25 +31,46 @@ pub async fn start() -> Gateway {
             let delta = if body["messages"][0]["content"].as_str().is_some_and(|text| text.contains("Create a short conversation title")) {
                 json!({"content":r#"{"title":"Find a result"}"#})
             } else {
-                match count.fetch_add(1, Ordering::SeqCst) {
+                let loaded_search = body["tools"].as_array().is_some_and(|tools| {
+                    tools
+                        .iter()
+                        .any(|tool| tool["function"]["name"] == "search_conversations")
+                });
+                match count.load(Ordering::SeqCst) {
                     0 => {
+                        count.fetch_add(1, Ordering::SeqCst);
                         assert!(body["messages"].to_string().contains("INTERACTIVE USER HOME"));
                         json!({"content":ANSWER})
                     }
-                    1 => tool("search-reply", "search_conversations", json!({"queries":["Cobaltarchive"],"limit":5})),
+                    1 if !loaded_search => {
+                        tool(
+                            "load-history",
+                            "describe_tools",
+                            json!({"tool_names":["search_conversations","read_conversation"]}),
+                        )
+                    }
+                    1 => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        tool("search-reply", "search_conversations", json!({"queries":["Cobaltarchive"],"limit":5}))
+                    }
                     2 => {
+                        count.fetch_add(1, Ordering::SeqCst);
                         assert!(body["messages"].as_array().unwrap().iter().any(|message| message["role"] == "tool"
                             && message["tool_call_id"] == "search-reply" && message["content"].to_string().contains("Cobaltarchive")),
                             "search tool messages: {:?}", body["messages"].as_array().unwrap().iter().filter(|message| message["role"] == "tool").collect::<Vec<_>>());
                         tool("read-reply", "read_conversation", json!({"source_id":source.lock().unwrap().clone()}))
                     }
                     3 => {
+                        count.fetch_add(1, Ordering::SeqCst);
                         assert!(body["messages"].as_array().unwrap().iter().any(|message| message["role"] == "tool"
                             && message["tool_call_id"] == "read-reply" && message["content"].to_string().contains(ANSWER)),
                             "read tool messages: {:?}", body["messages"].as_array().unwrap().iter().filter(|message| message["role"] == "tool").collect::<Vec<_>>());
                         json!({"content":"Found the previous reply."})
                     }
-                    4 => json!({"content":FOLLOWUP}),
+                    4 => {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        json!({"content":FOLLOWUP})
+                    }
                     _ => panic!("unexpected provider retry"),
                 }
             };

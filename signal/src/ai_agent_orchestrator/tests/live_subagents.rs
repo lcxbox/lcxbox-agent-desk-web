@@ -66,13 +66,16 @@ async fn assign_one_task(
     crate::entity::agent_subagent_task::Model,
 ) {
     let capture = actix_web::rt::spawn(async move {
-        capture_one_openai_request_with_sse(
+        original_input::capture_request_with_tool_or_describe(
             listener.as_ref(),
-            &original_input::memory_sse(
-                json!({"tool_calls":[tool_call("create-0", "create_subagent",
-                    json!({"name":"checker","instructions":"Check the supplied values"}))]}),
-                "tool_calls",
-            ),
+            "create_subagent",
+            |_| {
+                original_input::memory_sse(
+                    json!({"tool_calls":[tool_call("create-0", "create_subagent",
+                        json!({"name":"checker","instructions":"Check the supplied values"}))]}),
+                    "tool_calls",
+                )
+            },
         )
         .await;
         capture_one_openai_request_with_reply(listener.as_ref(), |body| {
@@ -661,6 +664,11 @@ async fn main_wait_round_trip(auto_follow_up: bool) {
     let server = serve_model(
         listener.clone(),
         vec![
+            calls(
+                "load-0",
+                "describe_tools",
+                |_| json!({"tool_names":["create_subagent"]}),
+            ),
             calls(
                 "create-0",
                 "create_subagent",

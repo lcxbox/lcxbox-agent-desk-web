@@ -50,44 +50,58 @@ fn scope() -> Value {
 pub fn memory_registry(
     limits: &desk_agent_protocol::ai_agent::limits::AgentDataLimits,
 ) -> Vec<RegisteredTool> {
-    let draft_fields = json!({
-        "kind":{"type":"string","enum":["fact"],"default":"fact"},
-        "content":{"type":"string","minLength":1,"maxLength":limits.memory.draft_bytes},
-        "context":{"type":"string","maxLength":limits.memory.draft_bytes},
-        "scope":{"type":"string","enum":["personal","current_device"],"default":"personal"},
-        "target_ref":{"type":"string","minLength":1,"maxLength":256,"description":"For current_device scope, use the target_ref from this request's selected devices. Required when several devices are selected."},
-        "source_refs":{"type":"array","maxItems":limits.memory.source_refs.saturating_sub(1),"items":{
-            "type":"object","required":["kind","id","role"],"additionalProperties":false,"properties":{
-                "kind":{"type":"string","enum":["input","agent_message","receipt","native_status","previous_memory"]},
-                "id":{"type":"string","minLength":1,"maxLength":256},"revision":{"type":"integer","minimum":1},
-                "role":{"type":"string","enum":["background","evidence","previous_memory"]}
+    let manage_schema = json!({
+        "type": "object",
+        "required": ["operation"],
+        "additionalProperties": false,
+        "x-maxCombinedUtf8Bytes": {"fields": ["content", "context"], "maximum": limits.memory.draft_bytes},
+        "examples": [{"operation": "remember", "content": "<value>"}],
+        "properties": {
+            "operation": {"type": "string", "enum": ["remember", "update", "forget"]},
+            "kind": {"type": "string", "enum": ["fact"], "default": "fact"},
+            "content": {"type": "string", "minLength": 1, "maxLength": limits.memory.draft_bytes},
+            "context": {"type": "string", "maxLength": limits.memory.draft_bytes},
+            "scope": {"type": "string", "enum": ["personal", "current_device"], "default": "personal"},
+            "target_ref": {"type": "string", "minLength": 1, "maxLength": 256, "description": "For current_device scope, use the target_ref from this request's selected devices. Required when several devices are selected."},
+            "source_refs": {"type": "array", "maxItems": limits.memory.source_refs.saturating_sub(1), "items": {
+                "type": "object", "required": ["kind", "id", "role"], "additionalProperties": false, "properties": {
+                    "kind": {"type": "string", "enum": ["input", "agent_message", "receipt", "native_status", "previous_memory"]},
+                    "id": {"type": "string", "minLength": 1, "maxLength": 256},
+                    "revision": {"type": "integer", "minimum": 1},
+                    "role": {"type": "string", "enum": ["background", "evidence", "previous_memory"]}
+                }
+            }},
+            "memory_id": {"type": "string", "minLength": 4, "maxLength": 16, "pattern": "^mem[1-9][0-9]{0,12}$"},
+            "expected_revision": {"type": "integer", "minimum": 1}
+        },
+        "allOf": [
+            {
+                "if": {"required": ["operation"], "properties": {"operation": {"const": "remember"}}},
+                "then": {
+                    "required": ["content"],
+                    "not": {"anyOf": [{"required": ["memory_id"]}, {"required": ["expected_revision"]}]}
+                }
+            },
+            {
+                "if": {"required": ["operation"], "properties": {"operation": {"const": "update"}}},
+                "then": {"required": ["memory_id", "expected_revision", "content"]}
+            },
+            {
+                "if": {"required": ["operation"], "properties": {"operation": {"const": "forget"}}},
+                "then": {
+                    "required": ["memory_id", "expected_revision"],
+                    "not": {"anyOf": [
+                        {"required": ["content"]},
+                        {"required": ["context"]},
+                        {"required": ["kind"]},
+                        {"required": ["scope"]},
+                        {"required": ["target_ref"]},
+                        {"required": ["source_refs"]}
+                    ]}
+                }
             }
-        }}
+        ]
     });
-    let make_variant = |operation: &str, update: bool| {
-        let mut fields = draft_fields
-            .as_object()
-            .expect("static draft schema")
-            .clone();
-        fields.insert(
-            "operation".into(),
-            json!({"type":"string","const":operation}),
-        );
-        let mut required = vec!["operation", "content"];
-        if update {
-            fields.insert(
-                "memory_id".into(),
-                json!({"type":"string","minLength":4,"maxLength":16,"pattern":"^mem[1-9][0-9]{0,12}$"}),
-            );
-            fields.insert(
-                "expected_revision".into(),
-                json!({"type":"integer","minimum":1}),
-            );
-            required.extend(["memory_id", "expected_revision"]);
-        }
-        json!({"type":"object","required":required,"properties":fields,"additionalProperties":false,
-            "x-maxCombinedUtf8Bytes":{"fields":["content","context"],"maximum":limits.memory.draft_bytes}})
-    };
     vec![
         tool(
             SEARCH_MEMORIES,
@@ -109,11 +123,7 @@ pub fn memory_registry(
         tool(
             MANAGE_MEMORIES,
             "You decide which stable facts to retain and how they relate to existing memories. Check current memories or search first; update an observed memory_id and expected_revision for a changed fact, preserving still-valid information in complete replacement content. Supply self-contained content and useful context. The platform stores your exact draft after deterministic source, permission, version and quota checks; no second model rewrites or reviews it. The platform binds the actual current owner input automatically; optional source_refs add observed evidence or background. Distinguish owner assertions from questions, quotes, drafts, guesses and one-off activities. Ask for clarification when necessary. Remember/update must be the only tool in the model response. Applied means committed; skipped/rejected/conflict does not confirm a write. content_retention_denied comes from the data in this conversation, never from the wording or topic of the draft: do not reword or retry it. When the fact came from the owner, cite only their input in source_refs; otherwise tell the owner it could not be saved. Continue your answer using the actual tool result. Forget requires an explicit owner request and an observed target revision; every call in that batch must be forget. Never persist credentials.",
-            json!({"type":"object","oneOf":[make_variant("remember", false),make_variant("update", true),{
-            "type":"object","required":["operation","memory_id","expected_revision"],"additionalProperties":false,"properties":{
-                "operation":{"type":"string","const":"forget"},"memory_id":{"type":"string","minLength":4,"maxLength":16,"pattern":"^mem[1-9][0-9]{0,12}$"},
-                "expected_revision":{"type":"integer","minimum":1}
-            }}]}),
+            manage_schema,
             ToolEffect::MemoryWrite,
         ),
         tool(
@@ -201,56 +211,59 @@ pub fn for_session(
     }
     if session.trigger_origin != TriggerOrigin::User {
         for tool in &mut tools {
-            if tool.name() == MANAGE_MEMORIES
-                && let Some(variants) = tool
+            if tool.name() == MANAGE_MEMORIES {
+                if let Some(allowed) = tool
                     .spec
                     .parameters_schema
-                    .get_mut("oneOf")
+                    .pointer_mut("/properties/operation/enum")
                     .and_then(Value::as_array_mut)
-            {
-                variants.retain(|variant| variant["properties"]["operation"]["const"] != "forget");
+                {
+                    allowed.retain(|value| value != "forget");
+                }
+                if let Some(clauses) = tool
+                    .spec
+                    .parameters_schema
+                    .get_mut("allOf")
+                    .and_then(Value::as_array_mut)
+                {
+                    clauses.retain(|clause| {
+                        clause["if"]["properties"]["operation"]["const"] != "forget"
+                    });
+                }
             }
         }
     }
     if let Some(tool) = tools.iter_mut().find(|tool| tool.name() == MANAGE_MEMORIES)
-        && let Some(sources) = owner_input_sources(session)
+        && let Some(max_refs) = owner_input_source_ref_limit(session)
     {
-        tool.spec.description.push_str(&format!(
-            "\nLatest owner input source_ref: {}. Use it only for that owner's explicit assertion; a locator grants no permission.", sources[0]["source_ref"]
-        ));
-        if sources.len() > 1 {
+        tool.spec.description.push_str(
+            "\nLatest native owner input source_ref: {\"kind\":\"input\",\"id\":\"input:0\",\"role\":\"evidence\"}. Use it only for that owner's explicit assertion; a locator grants no permission.",
+        );
+        if max_refs > 1 {
+            let max_ago = max_refs - 1;
             tool.spec.description.push_str(&format!(
-                "\nEarlier owner inputs in this conversation (newest first; owner_inputs_ago=1 is the owner input immediately before the latest): {}. Use only inputs actually present in this model context. Select the relevant fact together with its follow-up confirmation, not unrelated earlier facts.",
-                Value::Array(sources[1..].to_vec())
+                "\nWhen earlier native owner inputs are present in this model context, cite \"input:1\"..\"input:{max_ago}\" (\"input:1\" is immediately before \"input:0\") with role \"background\" and combine only the relevant fact with its follow-up confirmation.",
             ));
         }
     }
     tools
 }
 
-fn owner_input_sources(session: &PersistedAgentSession) -> Option<Vec<Value>> {
+fn owner_input_source_ref_limit(session: &PersistedAgentSession) -> Option<usize> {
     let data = session.agent_data.as_deref()?;
     let scope = data.memory_access_scope.as_deref()?;
     if scope.authorized_input_seq != data.current_actor_input_seq {
         return None;
     }
-    let sources: Vec<_> = owner_inputs(&session.conversation)
-        .take(data.limits.memory.source_refs as usize)
-        .enumerate()
-        .map(|(index, _)| {
-            json!({"owner_inputs_ago": index,
-                "source_ref": {"kind":"input","id":owner_input_ref(index),"role": if index == 0 {"evidence"} else {"background"}}})
-        })
-        .collect();
-    (!sources.is_empty()).then_some(sources)
+    let limit = data.limits.memory.source_refs as usize;
+    if limit == 0 || owner_inputs(&session.conversation).next().is_none() {
+        return None;
+    }
+    Some(limit)
 }
 
 /// Prefix of the reserved owner input source reference `input:<owner_inputs_ago>`.
 pub const OWNER_INPUT_REF_PREFIX: &str = "input:";
-
-fn owner_input_ref(ago: usize) -> String {
-    format!("{OWNER_INPUT_REF_PREFIX}{ago}")
-}
 
 /// Native owner inputs, newest first. Runtime bridges may also have the user
 /// role; locators only identify native owner inputs and the host verifies
@@ -773,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn write_source_hint_uses_native_owner_provenance_and_the_persisted_locator() {
+    fn write_source_hint_uses_native_owner_provenance_and_is_byte_identical_across_turns() {
         let mut session = personal_session("actor", "root", "device");
         let destination = desk_agent_protocol::data_lineage::DestinationIdentity::Model {
             connection_id: "account".into(),
@@ -782,20 +795,20 @@ mod tests {
             profile_revision: 1,
         };
         session.conversation.push(
-            model_bound_user_message("owner-input".into(), "Use Chinese".into(), destination)
-                .unwrap(),
+            model_bound_user_message(
+                "owner-input-1".into(),
+                "Use Chinese".into(),
+                destination.clone(),
+            )
+            .unwrap(),
         );
         session.conversation.push(ChatMessage::text(
             "runtime-user",
             ChatRole::User,
             "runtime context",
         ));
-        let source = owner_input_sources(&session).unwrap()[0]["source_ref"].clone();
-        assert_eq!(
-            source,
-            json!({"kind":"input","id":"input:0","role":"evidence"})
-        );
-        let tools = for_session(
+        assert!(owner_input_source_ref_limit(&session).is_some());
+        let first_tools = for_session(
             &session,
             &AgentDataSettings::default(),
             true,
@@ -803,12 +816,41 @@ mod tests {
             true,
             1000,
         );
-        let tool = tools
+        let first_desc = first_tools
             .iter()
             .find(|tool| tool.name() == MANAGE_MEMORIES)
-            .unwrap();
-        assert!(tool.spec.description.contains(&source.to_string()));
-        assert!(!tool.spec.description.contains("Use Chinese"));
+            .unwrap()
+            .spec
+            .description
+            .clone();
+        assert!(first_desc.contains(r#"{"kind":"input","id":"input:0","role":"evidence"}"#));
+        assert!(!first_desc.contains("Use Chinese"));
+        // Adding turns 2..8 must keep manage_memories.description byte-identical.
+        for turn in 2..=8 {
+            session.conversation.push(
+                model_bound_user_message(
+                    format!("owner-input-{turn}"),
+                    format!("turn {turn} message"),
+                    destination.clone(),
+                )
+                .unwrap(),
+            );
+            let tools = for_session(
+                &session,
+                &AgentDataSettings::default(),
+                true,
+                true,
+                true,
+                1000,
+            );
+            let desc = &tools
+                .iter()
+                .find(|tool| tool.name() == MANAGE_MEMORIES)
+                .unwrap()
+                .spec
+                .description;
+            assert_eq!(desc, &first_desc, "description changed on turn {turn}");
+        }
         assert!(
             !for_session(
                 &session,
@@ -822,7 +864,7 @@ mod tests {
             .any(|tool| tool.name() == MANAGE_MEMORIES)
         );
         session.agent_data.as_mut().unwrap().current_actor_input_seq += 1;
-        assert!(owner_input_sources(&session).is_none());
+        assert!(owner_input_source_ref_limit(&session).is_none());
     }
 
     #[test]
@@ -890,18 +932,7 @@ mod tests {
             .limits
             .memory
             .source_refs = 2;
-        let sources = owner_input_sources(&session).unwrap();
-        assert_eq!(sources.len(), 2);
-        assert_eq!(sources[0]["owner_inputs_ago"], 0);
-        assert_eq!(sources[1]["owner_inputs_ago"], 1);
-        assert_eq!(sources[0]["source_ref"]["id"], "input:0");
-        assert_eq!(sources[1]["source_ref"]["id"], "input:1");
-        assert_eq!(sources[0]["source_ref"]["role"], "evidence");
-        assert_eq!(sources[1]["source_ref"]["role"], "background");
-        assert_ne!(
-            sources[0]["source_ref"]["id"],
-            sources[1]["source_ref"]["id"]
-        );
+        assert_eq!(owner_input_source_ref_limit(&session), Some(2));
         let tools = for_session(
             &session,
             &AgentDataSettings::default(),
@@ -916,8 +947,33 @@ mod tests {
             .unwrap()
             .spec
             .description;
-        assert!(description.contains(sources[1]["source_ref"]["id"].as_str().unwrap()));
+        assert!(description.contains("input:0"));
+        assert!(description.contains("input:1"));
         assert!(!description.contains("private input") && !description.contains("runtime input"));
+
+        session
+            .agent_data
+            .as_mut()
+            .unwrap()
+            .limits
+            .memory
+            .source_refs = 1;
+        let single_tools = for_session(
+            &session,
+            &AgentDataSettings::default(),
+            true,
+            true,
+            true,
+            1000,
+        );
+        let single_description = &single_tools
+            .iter()
+            .find(|tool| tool.name() == MANAGE_MEMORIES)
+            .unwrap()
+            .spec
+            .description;
+        assert!(single_description.contains("input:0"));
+        assert!(!single_description.contains("input:1"));
     }
 
     #[test]
@@ -928,7 +984,7 @@ mod tests {
             ChatRole::User,
             "Use Chinese",
         ));
-        assert!(owner_input_sources(&session).is_none());
+        assert!(owner_input_source_ref_limit(&session).is_none());
         session.agent_data.as_mut().unwrap().temporary = true;
         assert!(
             for_session(

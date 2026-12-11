@@ -133,6 +133,18 @@ impl DatabaseConnection {
     pub async fn close(self) -> Result<(), DbErr> {
         self.inner.close().await
     }
+
+    #[track_caller]
+    pub(crate) fn begin_named(
+        &self,
+    ) -> impl Future<Output = Result<DatabaseTransaction, DbErr>> + '_ {
+        let caller = std::panic::Location::caller();
+        async move {
+            let mut txn = sea_orm::TransactionTrait::begin(self).await?;
+            txn.name_holder(caller);
+            Ok(txn)
+        }
+    }
 }
 
 impl std::ops::Deref for DatabaseConnection {

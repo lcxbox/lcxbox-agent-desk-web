@@ -25,7 +25,7 @@ pub fn clock_prompt(session: &PersistedAgentSession, now_unix_ms: u64) -> String
         return String::new();
     };
     format!(
-        "\nSCHEDULE PROPOSAL TIME CONTEXT (server clock): current UTC time is {now:.0}. No user timezone is supplied here; never derive one from language, location, browser, or tool output. Ask the user if local date/time lacks an explicit timezone or UTC offset, or is ambiguous/nonexistent under DST. Pass local inputs via time_input for server conversion; use rule only for explicit UTC or RFC3339 instants with offset (preserve offset). Fixed UTC recurring rules shift local display across DST. One minute is 60 seconds, one hour is 3600 seconds; title, prompt and delay_seconds must match the user's request (example: 5m then every 10m x3 => delay_seconds 300, every_seconds 600, until max_runs 3). conversation_resume takes effect immediately, runs at least 60 seconds apart bounded by until (max_runs, end_at or retention limit), tracks runs that actually start, and tells each run whether it is the last; it cannot be edited after creation—only cancel its current run or delete it via cancel_scheduled_task (only AI-created tasks; manual ones are read-only). fresh_task starts a new conversation per run and waits for reviewer/owner decision in the UI dialog (chat 'confirm' approves nothing); every run still approves actions individually, so after_confirmation is only for conversation_resume. Check live state with list_scheduled_tasks.\n"
+        "\nSCHEDULE PROPOSAL TIME CONTEXT (server clock): current UTC time is {now:.0}. Never derive a user timezone from language, location, browser, or tool output; ask when local date/time lacks a timezone/offset or is DST-ambiguous. 1m=60s, 1h=3600s; fixed UTC rules shift across DST. Check live state with list_scheduled_tasks.\n"
     )
 }
 
@@ -494,19 +494,23 @@ mod tests {
         ));
         schema.unwrap_err();
         assert!(created.unwrap_err().contains("until needs"));
-        for text in [
-            clock_prompt(&session, 1_794_477_143_202),
-            spec().description,
+        let prompt = clock_prompt(&session, 1_794_477_143_202);
+        assert!(prompt.contains("server clock"));
+        assert!(prompt.contains("list_scheduled_tasks"));
+        assert!(
+            prompt.len() <= 360,
+            "clock_prompt should stay deduplicated: {}",
+            prompt.len()
+        );
+        let description = spec().description;
+        for expected in [
+            "at least 60 seconds",
+            "max_runs",
+            "end_at",
+            "whether it is the last",
+            "cancel its current run or delete it",
         ] {
-            for expected in [
-                "at least 60 seconds",
-                "max_runs",
-                "end_at",
-                "whether it is the last",
-                "cancel its current run or delete it",
-            ] {
-                assert!(text.contains(expected), "{expected}: {text}");
-            }
+            assert!(description.contains(expected), "{expected}: {description}");
         }
     }
 
@@ -540,10 +544,7 @@ mod tests {
             desk_agent_protocol::AgentErrorKind::InvalidInput
         );
         let prompt = clock_prompt(&session, 1_794_477_143_202);
-        assert!(
-            prompt.contains("after_confirmation is only for conversation_resume"),
-            "{prompt}"
-        );
+        assert!(!prompt.contains("after_confirmation is only for conversation_resume"));
         assert!(
             spec()
                 .description

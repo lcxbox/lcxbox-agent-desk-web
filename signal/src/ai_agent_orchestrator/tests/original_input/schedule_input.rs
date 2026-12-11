@@ -52,7 +52,7 @@ async fn scenario() {
             )
             .await;
         });
-        tokio::time::timeout(MODEL_IO_TIMEOUT,capture_one_openai_request_with_reply(&listener, |_| memory_sse(json!({"tool_calls":[{
+        tokio::time::timeout(MODEL_IO_TIMEOUT,super::capture_request_with_tool_or_describe(&listener, name, |_| memory_sse(json!({"tool_calls":[{
             "index":0,"id":call_id,"type":"function","function":{"name":name,"arguments":original}
         }]}),"tool_calls"))).await.expect("tool request timed out");
         // A fresh-task proposal ends the turn; once it has paused the owner
@@ -108,6 +108,14 @@ async fn scenario() {
                     tools
                         .iter()
                         .any(|tool| tool["function"]["name"] == "request_scheduled_task")
+                }) || request["messages"].as_array().is_some_and(|messages| {
+                    messages.iter().any(|message| {
+                        message["content"]
+                            .as_str()
+                            .and_then(|text| text.split_once("<capability_index>"))
+                            .and_then(|(_, rest)| rest.split_once("</capability_index>"))
+                            .is_some_and(|(index, _)| index.contains("request_scheduled_task"))
+                    })
                 });
                 assert_eq!(planning, step != 2, "step {step}");
                 memory_sse(json!({"content":"schedule-answer"}), "stop")

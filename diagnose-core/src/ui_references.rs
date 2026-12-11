@@ -1105,9 +1105,11 @@ impl UiReferenceState {
     }
 
     pub(crate) fn has_attachment_aliases(&self) -> bool {
-        self.entries
-            .values()
-            .any(|entry| entry.prefix == ATTACHMENT_PREFIX)
+        self.has_prefix(ATTACHMENT_PREFIX)
+    }
+
+    pub(crate) fn has_prefix(&self, prefix: &str) -> bool {
+        self.entries.values().any(|entry| entry.prefix == prefix)
     }
 
     fn project_cursors(&self, tool: &str, value: &mut Value) {
