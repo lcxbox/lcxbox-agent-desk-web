@@ -7,7 +7,7 @@ mod schedule_review;
 mod scheduled_continuation;
 mod secrets;
 use super::*;
-use crate::chat::{ChatRole, ModelTurn, StopReason, ToolCall, ToolCallRef, ToolSpec};
+use crate::chat::{ChatRole, ModelTurn, StopReason, TokenUsage, ToolCall, ToolCallRef, ToolSpec};
 use crate::model_profile::WireProtocol;
 use crate::prompt::ResponseFormatSpec;
 use crate::replay::{ProviderResponseMeta, ReplayDisposition, SourceContextKey};
@@ -3523,6 +3523,325 @@ async fn unhealthy_lease_prevents_compression_dial_and_checkpoint_commit() {
             .model_context_state
             .entries
             .is_empty()
+    );
+}
+
+type CompressionFormatIssues = Rc<
+    RefCell<
+        Vec<(
+            u32,
+            u32,
+            crate::model_context::SummaryFormatIssue,
+            usize,
+            bool,
+        )>,
+    >,
+>;
+
+struct CompressionRetryModel {
+    inner: CompressionScriptModel,
+    format_issues: CompressionFormatIssues,
+}
+
+#[async_trait(?Send)]
+impl ModelSeam for CompressionRetryModel {
+    fn model_output_token_limit(&self, request: &ModelRequest) -> Result<i64, AgentError> {
+        self.inner.model_output_token_limit(request)
+    }
+
+    async fn context_policy(
+        &self,
+        requirements: crate::model_capability::ModelRequirements,
+    ) -> Result<crate::model_context::PinnedContextPolicy, AgentError> {
+        self.inner.context_policy(requirements).await
+    }
+
+    fn context_compression_provenance(
+        &self,
+        turn_id: &str,
+        created_at: &str,
+    ) -> Result<crate::model_context::CompressorProvenanceV1, AgentError> {
+        self.inner
+            .context_compression_provenance(turn_id, created_at)
+    }
+
+    fn on_context_compression_format_issue(
+        &self,
+        generation: u32,
+        attempt: u32,
+        issue: crate::model_context::SummaryFormatIssue,
+        output_bytes: usize,
+        had_code_fence: bool,
+    ) {
+        self.format_issues.borrow_mut().push((
+            generation,
+            attempt,
+            issue,
+            output_bytes,
+            had_code_fence,
+        ));
+    }
+
+    async fn audit_context_compression(
+        &self,
+        outcome: crate::seam::ContextCompressionAuditOutcome,
+    ) {
+        self.inner.audit_context_compression(outcome).await;
+    }
+
+    async fn call(
+        &self,
+        request: ModelRequest,
+        sink: &mut dyn TurnSink,
+    ) -> Result<ModelTurn, AgentError> {
+        self.inner.call(request, sink).await
+    }
+}
+
+#[tokio::test]
+async fn context_compression_uses_json_object_and_retries_once_on_format_or_size_errors() {
+    let valid_json = serde_json::json!({
+        "goals": [{"text": "Recovered summary fact", "source_message_ids": ["old-a"]}],
+        "historical_constraints": [], "reported_observations": [],
+        "completed_actions": [], "unresolved_questions": [], "next_steps": [],
+        "important_identifiers": [], "omitted_evidence": []
+    })
+    .to_string();
+
+    for (first_raw, expected_issue) in [
+        (
+            serde_json::json!({
+                "completed_actions": [{"text": "Ran read", "source_message_ids": ["old-a"]}]
+            })
+            .to_string(),
+            crate::model_context::SummaryFormatIssue::MissingField,
+        ),
+        (
+            serde_json::json!({
+                "goals": [
+                    {"text": "g1 ".repeat(1000), "source_message_ids": ["old-a"]},
+                    {"text": "g2 ".repeat(1000), "source_message_ids": ["old-a"]}
+                ]
+            })
+            .to_string(),
+            crate::model_context::SummaryFormatIssue::SummaryTooLarge,
+        ),
+    ] {
+        let sess = MemSession::default();
+        let mut existing = PersistedAgentSession::new(
+            "conv",
+            "actor",
+            "device",
+            1,
+            scope(),
+            "2026-06-19T00:00:00Z",
+        );
+        existing.conversation = vec![
+            ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
+            ChatMessage::text("old-b", ChatRole::User, "b".repeat(12000)),
+        ];
+        *sess.inner.borrow_mut() = Some(existing);
+
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let audits = Rc::new(RefCell::new(Vec::new()));
+        let issues = Rc::new(RefCell::new(Vec::new()));
+        let bad_turn = ModelTurn {
+            text: first_raw,
+            stop_reason: StopReason::EndTurn,
+            usage: TokenUsage {
+                input_tokens: Some(11),
+                output_tokens: Some(7),
+                ..Default::default()
+            },
+            provider_meta: ProviderResponseMeta::without_reasoning(StopReason::EndTurn),
+            ..Default::default()
+        };
+        let good_turn = ModelTurn {
+            text: valid_json.clone(),
+            stop_reason: StopReason::EndTurn,
+            usage: TokenUsage {
+                input_tokens: Some(12),
+                output_tokens: Some(6),
+                ..Default::default()
+            },
+            provider_meta: ProviderResponseMeta::without_reasoning(StopReason::EndTurn),
+            ..Default::default()
+        };
+        let model = CompressionRetryModel {
+            inner: CompressionScriptModel {
+                turns: RefCell::new([Ok(bad_turn), Ok(good_turn), Ok(answer("done"))].into()),
+                requests: requests.clone(),
+                audits: audits.clone(),
+                source: SourceContextKey::derive(
+                    WireProtocol::OpenAiChatCompletions,
+                    "test",
+                    "test",
+                    "test",
+                ),
+                max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
+            },
+            format_issues: issues.clone(),
+        };
+        let tools = RecordingTools {
+            calls: Rc::new(RefCell::new(vec![])),
+            reply: "unused".into(),
+        };
+        let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+        let clock = || "2026-06-20T00:00:01Z".to_string();
+        let mut loop_deps = deps(&sess, &model, &tools, &registry, &clock);
+        loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
+        let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+
+        let outcome = run_agent_turn(
+            &loop_deps,
+            claim(),
+            ChatMessage::text("current", ChatRole::User, "c".repeat(2000)),
+            &mut sink,
+        )
+        .await
+        .expect("bounded retry should commit checkpoint and complete turn");
+        assert_eq!(outcome, LoopOutcome::Answered("done".into()));
+
+        let reqs = requests.borrow();
+        assert_eq!(reqs.len(), 3, "attempt 0, attempt 1 retry, and main turn");
+        assert!(matches!(
+            reqs[0].response_format,
+            ResponseFormatSpec::JsonObject
+        ));
+        assert!(matches!(
+            reqs[1].response_format,
+            ResponseFormatSpec::JsonObject
+        ));
+        assert_ne!(reqs[0].compression_identity, reqs[1].compression_identity);
+        assert!(
+            reqs[1]
+                .compression_identity
+                .as_deref()
+                .is_some_and(|id| id.ends_with(":format-retry-1"))
+        );
+        assert!(
+            reqs[1].messages[0]
+                .text
+                .contains("SERVER FORMAT CORRECTION:")
+        );
+        assert_eq!(reqs[1].messages[1].text, reqs[0].messages[1].text);
+
+        let recorded_issues = issues.borrow();
+        assert_eq!(recorded_issues.len(), 1);
+        assert_eq!(recorded_issues[0].0, 1);
+        assert_eq!(recorded_issues[0].1, 0);
+        assert_eq!(recorded_issues[0].2, expected_issue);
+
+        let audits = audits.borrow();
+        assert_eq!(audits.len(), 1);
+        assert!(matches!(
+            audits[0],
+            crate::seam::ContextCompressionAuditOutcome::Committed { .. }
+        ));
+    }
+}
+
+#[tokio::test]
+async fn context_compression_stops_after_one_format_retry_and_retains_history() {
+    let sess = MemSession::default();
+    let mut existing = PersistedAgentSession::new(
+        "conv",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-06-19T00:00:00Z",
+    );
+    existing.conversation = vec![
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
+        ChatMessage::text("old-b", ChatRole::User, "b".repeat(12000)),
+    ];
+    *sess.inner.borrow_mut() = Some(existing);
+
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let audits = Rc::new(RefCell::new(Vec::new()));
+    let issues = Rc::new(RefCell::new(Vec::new()));
+    let bad_turn = |text: &str| ModelTurn {
+        text: text.to_string(),
+        stop_reason: StopReason::EndTurn,
+        usage: TokenUsage {
+            input_tokens: Some(10),
+            output_tokens: Some(4),
+            ..Default::default()
+        },
+        provider_meta: ProviderResponseMeta::without_reasoning(StopReason::EndTurn),
+        ..Default::default()
+    };
+    let model = CompressionRetryModel {
+        inner: CompressionScriptModel {
+            turns: RefCell::new(
+                [
+                    Ok(bad_turn("not json")),
+                    Ok(bad_turn(r#"{"goals":[],"extra":1}"#)),
+                ]
+                .into(),
+            ),
+            requests: requests.clone(),
+            audits: audits.clone(),
+            source: SourceContextKey::derive(
+                WireProtocol::OpenAiChatCompletions,
+                "test",
+                "test",
+                "test",
+            ),
+            max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 4,
+        },
+        format_issues: issues.clone(),
+    };
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: "unused".into(),
+    };
+    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let clock = || "2026-06-20T00:00:01Z".to_string();
+    let loop_deps = deps(&sess, &model, &tools, &registry, &clock);
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+
+    let error = run_agent_turn(
+        &loop_deps,
+        claim(),
+        ChatMessage::text("current", ChatRole::User, "c".repeat(4000)),
+        &mut sink,
+    )
+    .await
+    .expect_err("exhausted format retry must fail safely without invoking main model");
+    assert_eq!(
+        error.message,
+        "model context compression failed: invalid_schema"
+    );
+    assert_eq!(requests.borrow().len(), 2, "at most 2 compression attempts");
+    let recorded_issues = issues.borrow();
+    assert_eq!(recorded_issues.len(), 2);
+    assert_eq!(recorded_issues[0].1, 0);
+    assert_eq!(
+        recorded_issues[0].2,
+        crate::model_context::SummaryFormatIssue::JsonSyntax
+    );
+    assert_eq!(recorded_issues[1].1, 1);
+    assert_eq!(
+        recorded_issues[1].2,
+        crate::model_context::SummaryFormatIssue::UnknownField
+    );
+    let stored = sess.inner.borrow();
+    let stored = stored.as_ref().unwrap();
+    assert_eq!(stored.turn_state, TurnState::Failed);
+    assert!(
+        stored
+            .model_context_state
+            .entries
+            .iter()
+            .all(|entry| entry.checkpoint.is_none())
+    );
+    assert!(
+        stored
+            .conversation
+            .iter()
+            .any(|msg| msg.message_id == "old-a" && msg.text.len() == 2000)
     );
 }
 

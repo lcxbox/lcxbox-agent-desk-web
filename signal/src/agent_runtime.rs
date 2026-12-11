@@ -250,6 +250,23 @@ impl ModelSeam for CompletionModel {
         self.inner.context_policy(requirements).await
     }
 
+    fn on_context_compression_format_issue(
+        &self,
+        generation: u32,
+        attempt: u32,
+        issue: desk_diagnose_core::model_context::SummaryFormatIssue,
+        output_bytes: usize,
+        had_code_fence: bool,
+    ) {
+        self.inner.on_context_compression_format_issue(
+            generation,
+            attempt,
+            issue,
+            output_bytes,
+            had_code_fence,
+        );
+    }
+
     fn on_model_request_projected(
         &self,
         metrics: desk_diagnose_core::seam::ModelRequestProjectionMetrics,
