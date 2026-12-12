@@ -6428,22 +6428,6 @@ export type BackgroundStart = {
     path_valid: boolean;
 };
 
-export type BrowserExtensionPairing = {
-    /**
-     * @type string
-    */
-    bridge_url: string;
-    /**
-     * @type string
-    */
-    extension_version: string;
-    /**
-     * @description Strong owner-only secret entered once in the locally installed extension.
-     * @type string
-    */
-    pairing_code: string;
-};
-
 export const skillResourceKindEnum = {
     script: "script",
     reference: "reference",
@@ -9796,13 +9780,6 @@ export type LcxboxRTCIceServer = {
      * @type string
     */
     username: string;
-};
-
-export type LocalPairingProof = {
-    /**
-     * @type string
-    */
-    local_proof: string;
 };
 
 export const localScheduleRuleKindEnum = {
@@ -14675,39 +14652,6 @@ export type RestResponseBackgroundTaskDto = {
     success: boolean;
 };
 
-export type RestResponseBrowserExtensionPairing = {
-    /**
-     * @type integer, int32
-    */
-    code: number;
-    /**
-     * @type object | undefined
-    */
-    data?: {
-        /**
-         * @type string
-        */
-        bridge_url: string;
-        /**
-         * @type string
-        */
-        extension_version: string;
-        /**
-         * @description Strong owner-only secret entered once in the locally installed extension.
-         * @type string
-        */
-        pairing_code: string;
-    };
-    /**
-     * @type string,null
-    */
-    message?: string | null;
-    /**
-     * @type boolean
-    */
-    success: boolean;
-};
-
 export type RestResponseBundledSkillList = {
     /**
      * @type integer, int32
@@ -17227,11 +17171,6 @@ export type RestResponseServerInfo = {
          * @type boolean
         */
         is_admin: boolean;
-        /**
-         * @description Stable identity of a desktop hosted by this HTTP server; absent for a central signaling service.
-         * @type string,null
-        */
-        local_device_id?: string | null;
         macos_permissions?: (null | MacosPermissions);
         /**
          * @description Rust target operating-system name used for local host UI branching.
@@ -20640,11 +20579,6 @@ export type ServerInfo = {
      * @type boolean
     */
     is_admin: boolean;
-    /**
-     * @description Stable identity of a desktop hosted by this HTTP server; absent for a central signaling service.
-     * @type string,null
-    */
-    local_device_id?: string | null;
     macos_permissions?: (null | MacosPermissions);
     /**
      * @description Rust target operating-system name used for local host UI branching.
@@ -22500,26 +22434,6 @@ export type QueryBackendInfoQueryResponse = QueryBackendInfo200;
 export type QueryBackendInfoQuery = {
     Response: QueryBackendInfo200;
     Errors: any;
-};
-
-/**
- * @description Pairing configuration
-*/
-export type CreateBrowserExtensionPairing200 = RestResponseBrowserExtensionPairing;
-
-/**
- * @description Extension bridge is not initialized
-*/
-export type CreateBrowserExtensionPairing500 = any;
-
-export type CreateBrowserExtensionPairingMutationRequest = LocalPairingProof;
-
-export type CreateBrowserExtensionPairingMutationResponse = CreateBrowserExtensionPairing200;
-
-export type CreateBrowserExtensionPairingMutation = {
-    Response: CreateBrowserExtensionPairing200;
-    Request: CreateBrowserExtensionPairingMutationRequest;
-    Errors: CreateBrowserExtensionPairing500;
 };
 
 /**

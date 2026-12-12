@@ -704,11 +704,7 @@ pub async fn start_inprocess_daemon(
         .system
         .get_client_id()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
-    computer_use_broker.start_browser_extension_bridge(
-        paths.data_root(),
-        device_id,
-        session_id.to_string(),
-    );
+    computer_use_broker.start_browser_extension_bridge(device_id, session_id.to_string());
 
     // Spawn the in-process worker: same WorkerSession::run_with_transports
     // entry point as the ServiceDaemon path; only difference is the

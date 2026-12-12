@@ -213,7 +213,6 @@ pub enum BrowserToolKind {
 #[serde(rename_all = "snake_case")]
 pub enum BrowserReadinessReason {
     ExtensionUnavailable,
-    PairingRequired,
     HostPermissionMissing,
     Disconnected,
     InteractiveSessionLocked,
@@ -230,9 +229,6 @@ pub struct BrowserReadiness {
     pub adapter: BrowserAdapterRef,
     /// The selected edge adapter is installed and locally enabled.
     pub adapter_enabled: bool,
-    /// The owner completed the adapter-specific authorization step: extension
-    /// pairing for the product path or Chrome approval for development MCP.
-    pub user_authorized: bool,
     pub connected: bool,
     /// Informational session state. A live adapter may remain usable while the
     /// desktop is locked, so this field is not itself an execution fence.
@@ -249,11 +245,8 @@ impl BrowserReadiness {
         if self.observed_at_unix_ms == 0 {
             return Err(BrowserControlContractError::InvalidTimestamp);
         }
-        // Authorization or a live connection both require an enabled adapter;
-        // a live connection also requires authorization.
-        if (self.connected || self.user_authorized)
-            && (!self.adapter_enabled || !self.user_authorized)
-        {
+        // A live connection requires an enabled adapter.
+        if self.connected && !self.adapter_enabled {
             return Err(BrowserControlContractError::InvalidReadiness);
         }
         if self.connected {
@@ -1252,7 +1245,6 @@ mod tests {
             schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
             adapter: adapter(),
             adapter_enabled: true,
-            user_authorized: true,
             connected: true,
             interactive_session_unlocked: true,
             tools: vec![
@@ -1277,12 +1269,11 @@ mod tests {
     }
 
     #[test]
-    fn old_chrome_and_unapproved_connections_fail_closed() {
+    fn disabled_adapter_cannot_report_connected() {
         let readiness = BrowserReadiness {
             schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
             adapter: adapter(),
-            adapter_enabled: true,
-            user_authorized: false,
+            adapter_enabled: false,
             connected: true,
             interactive_session_unlocked: true,
             tools: vec![BrowserToolKind::TakeSnapshot],

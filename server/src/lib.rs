@@ -49,7 +49,6 @@ use crate::telemetry::TelemetryGuards;
 use crate::{
     controller::{
         api_token::create_token,
-        browser_extension::create_browser_extension_pairing,
         connection::verify_connection,
         host_readiness::{authorize_wayland, cancel_wayland, request_macos_permissions},
         info::{query_backend_info, query_macos_autologin, query_server_info, query_sysinfo},
@@ -409,7 +408,6 @@ pub fn configure_api_surface(
             })
             .service(
                 utoipa_actix_web::scope("/desk")
-                    .service(create_browser_extension_pairing)
                     .service(query_settings)
                     .service(update_settings)
                     .service(query_ai_policy_settings)

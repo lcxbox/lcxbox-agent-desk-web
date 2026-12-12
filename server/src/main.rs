@@ -52,11 +52,21 @@ struct DumpOpenapiCli {
     out: String,
 }
 
-/// Mint an OS-user proof without starting the server or exposing its pairing secret.
+/// Manage Chrome Native Messaging host manifest registration.
 #[derive(clap::Parser, Debug)]
-struct BrowserPairingCli {
-    #[arg(short, long)]
-    config_file_path: Option<PathBuf>,
+struct BrowserHostCli {
+    #[command(subcommand)]
+    command: BrowserHostCommand,
+}
+
+#[derive(clap::Subcommand, Debug)]
+enum BrowserHostCommand {
+    /// Register the current executable as a Chrome Native Messaging host.
+    Register,
+    /// Print Native Messaging host registration status as JSON.
+    Status,
+    /// Remove the Native Messaging host registration.
+    Uninstall,
 }
 
 /// One-shot local remote-access controls. These commands only talk to the
@@ -205,18 +215,59 @@ fn main() {
         return;
     }
 
-    if std::env::args().nth(1).as_deref() == Some("browser-pairing-proof") {
-        let cli = BrowserPairingCli::parse_from(std::env::args().skip(1));
-        let result = (|| -> anyhow::Result<String> {
-            let paths = HostDataPaths::resolve_current(cli.config_file_path.as_deref())?;
-            Ok(lcxbox_agent_desk_server::worker::agent::browser_extension_bridge::pairing::issue_local_proof(paths.data_root())?)
-        })();
-        match result {
-            Ok(proof) => println!("{proof}"),
-            Err(error) => {
-                eprintln!("browser-pairing-proof: {error}");
-                std::process::exit(1);
-            }
+    {
+        use lcxbox_agent_desk_server::worker::agent::browser_extension_bridge::{
+            native_host, native_manifest,
+        };
+        let expected_origin = format!(
+            "chrome-extension://{}/",
+            native_manifest::DEFAULT_EXTENSION_ID
+        );
+        let mut args = std::env::args().skip(1);
+        let first = args.next();
+        if first.as_deref() == Some("browser-native-host")
+            || first.as_deref() == Some(expected_origin.as_str())
+            || args.any(|arg| arg == expected_origin)
+        {
+            std::process::exit(native_host::run());
+        }
+    }
+
+    if std::env::args().nth(1).as_deref() == Some("browser-host") {
+        use lcxbox_agent_desk_server::worker::agent::browser_extension_bridge::native_manifest;
+        let cli = BrowserHostCli::parse_from(std::env::args().skip(1));
+        match cli.command {
+            BrowserHostCommand::Register => match native_manifest::register_current_executable() {
+                Ok(paths) => {
+                    for path in paths {
+                        println!("{}", path.display());
+                    }
+                }
+                Err(error) => {
+                    eprintln!("browser-host register: {error}");
+                    std::process::exit(1);
+                }
+            },
+            BrowserHostCommand::Status => match native_manifest::status() {
+                Ok(statuses) => match serde_json::to_string_pretty(&statuses) {
+                    Ok(json) => println!("{json}"),
+                    Err(error) => {
+                        eprintln!("browser-host status: {error}");
+                        std::process::exit(1);
+                    }
+                },
+                Err(error) => {
+                    eprintln!("browser-host status: {error}");
+                    std::process::exit(1);
+                }
+            },
+            BrowserHostCommand::Uninstall => match native_manifest::uninstall() {
+                Ok(removed) => println!("removed {removed} registration entry(s)"),
+                Err(error) => {
+                    eprintln!("browser-host uninstall: {error}");
+                    std::process::exit(1);
+                }
+            },
         }
         return;
     }

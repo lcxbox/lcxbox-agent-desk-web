@@ -51,7 +51,6 @@ pub fn browser_readiness_report(
 fn map_blocked_reason(reason: BrowserReadinessReason) -> CapabilityBlockedReason {
     match reason {
         BrowserReadinessReason::ExtensionUnavailable => CapabilityBlockedReason::AdapterUnavailable,
-        BrowserReadinessReason::PairingRequired => CapabilityBlockedReason::BrowserApprovalRequired,
         BrowserReadinessReason::HostPermissionMissing => CapabilityBlockedReason::PermissionMissing,
         BrowserReadinessReason::Disconnected | BrowserReadinessReason::ProfileChanged => {
             CapabilityBlockedReason::BrowserDisconnected
@@ -86,7 +85,6 @@ mod tests {
                 connection_revision: 7,
             },
             adapter_enabled: connected,
-            user_authorized: connected,
             connected,
             interactive_session_unlocked: true,
             tools: if connected {

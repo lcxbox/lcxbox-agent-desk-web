@@ -1,26 +1,15 @@
 import { createSendReceiptCoordinator } from "./send-receipts.js";
 import { createInboundQueue } from "./inbound-queue.js";
 import { runBoundedCommand } from "./command-lifetime.js";
-import { parsePairingSettings } from "./pairing-settings.js";
-import { createBridgeCipher } from "./bridge-crypto.js";
+import { NATIVE_HOST_NAME, createChunkAssembler } from "./native-framing.js";
 import { SCHEMA_VERSION, parseHostCommand, response } from "./protocol.js";
 import { assertHostPermissionForUrl, assertTabHostPermission } from "./host-permissions.js";
 import { registerContentDigest } from "./content-digest.js";
 
 registerContentDigest(chrome);
 
-const secureConnections = new WeakMap();
-
-async function sendSecure(activeSocket, payload) {
-    const cipher = secureConnections.get(activeSocket);
-    if (!cipher) throw new Error("bridge_not_authenticated");
-    const encrypted = await cipher.seal(JSON.stringify(payload));
-    if (socket !== activeSocket || activeSocket.readyState !== WebSocket.OPEN) throw new Error("bridge_disconnected");
-    activeSocket.send(encrypted);
-}
 const RECONNECT_ALARM = "lcxbox-browser-extension-reconnect";
 const RECONNECT_MAX_MS = 30000;
-const KEEPALIVE_INTERVAL_MS = 20000;
 const NAVIGATION_SETTLE_TIMEOUT_MS = 15000;
 const TAB_MESSAGE_TIMEOUT_MS = 4000;
 const TAB_DESCRIBE_RETRY_TIMEOUT_MS = 12000;
@@ -29,10 +18,9 @@ const TAB_QUERY_TIMEOUT_MS = 3000;
 const TARGET_TAB_CACHE_KEY = "openedTargetTabs";
 const MAX_REMEMBERED_TARGET_TABS = 16;
 const SEND_RECEIPTS_KEY = "exactSendReceipts";
-let socket = null;
+let port = null;
 let reconnectDelayMs = 1000;
 let reconnectTimer = null;
-let keepaliveTimer = null;
 let connectionGeneration = 0;
 const executeSend = createSendReceiptCoordinator({
     read: async () => (await storageGet("local", [SEND_RECEIPTS_KEY]))?.[SEND_RECEIPTS_KEY] || {},
@@ -41,23 +29,21 @@ const executeSend = createSendReceiptCoordinator({
     pageFromAction: rawPageFromAction
 });
 
-function stopKeepalive() {
-    if (keepaliveTimer) {
-        clearInterval(keepaliveTimer);
-        keepaliveTimer = null;
+function setConnectionState(connectionState, lastError = null) {
+    if (typeof chrome === "undefined" || !chrome.storage?.session?.set) {
+        return Promise.resolve();
     }
+    return chrome.storage.session.set({ connectionState, lastError }).catch(() => {});
 }
 
-function startKeepalive(activeSocket) {
-    stopKeepalive();
-    // Chrome may terminate an otherwise idle MV3 service worker after roughly
-    // 30 seconds. A message inside that window keeps the authenticated bridge
-    // alive without granting any capability or performing a browser action.
-    keepaliveTimer = setInterval(() => {
-        if (socket === activeSocket && activeSocket.readyState === WebSocket.OPEN) {
-            void sendSecure(activeSocket, { schema_version: SCHEMA_VERSION, type: "keepalive" }).catch(() => activeSocket.close());
-        }
-    }, KEEPALIVE_INTERVAL_MS);
+function classifyDisconnectError(message) {
+    if (typeof message !== "string" || !message) {
+        return null;
+    }
+    if (/native messaging host not found|forbidden/iu.test(message)) {
+        return "host_not_registered";
+    }
+    return "host_disconnected";
 }
 
 async function storageGet(area, keys) {
@@ -80,7 +66,7 @@ function browserVersion() {
 }
 
 function scheduleReconnect() {
-    if (reconnectTimer) {
+    if (reconnectTimer || typeof chrome === "undefined") {
         return;
     }
     const reconnectAt = Date.now() + reconnectDelayMs;
@@ -90,7 +76,9 @@ function scheduleReconnect() {
     void chrome.alarms.create(RECONNECT_ALARM, { when: reconnectAt }).catch(() => {});
     reconnectTimer = setTimeout(() => {
         reconnectTimer = null;
-        void connect();
+        if (typeof chrome !== "undefined") {
+            void connect();
+        }
     }, reconnectDelayMs);
     reconnectDelayMs = Math.min(reconnectDelayMs * 2, RECONNECT_MAX_MS);
 }
@@ -446,44 +434,41 @@ export async function execute(action, guard = () => {}, requestId = null) {
     return executeSend(action, guard);
 }
 
-async function handleMessage(event, activeSocket, deadline) {
-    if (socket !== activeSocket) {
+async function handleMessage(raw, activePort, deadline, isPortOpen, onTimeout) {
+    if (port !== activePort || !isPortOpen()) {
         return;
     }
     let command;
     try {
-        const envelope = JSON.parse(event.data);
-        if (envelope?.schema_version === SCHEMA_VERSION && envelope?.type === "hello_ack") {
-            await chrome.storage.session.set({ connectionState: "connected" }).catch(() => {});
-            if (socket !== activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
-            startKeepalive(activeSocket);
-            return;
-        }
-        command = parseHostCommand(event.data);
+        command = parseHostCommand(raw);
         const result = await runBoundedCommand(
             guard => execute(command.action, guard, command.request_id),
-            () => socket === activeSocket && activeSocket.readyState === WebSocket.OPEN,
-            () => activeSocket.close(),
+            isPortOpen,
+            onTimeout,
             Math.max(0, deadline - performance.now()),
         );
-        if (socket === activeSocket && activeSocket.readyState === WebSocket.OPEN) {
-            await sendSecure(activeSocket, response(command.request_id, true, result, null));
+        if (isPortOpen()) {
+            activePort.postMessage(response(command.request_id, true, result, null));
         }
     } catch (error) {
         const requestId = command?.request_id || "invalid";
-        if (socket === activeSocket && activeSocket.readyState === WebSocket.OPEN) {
-            await sendSecure(activeSocket, response(requestId, false, null, error instanceof Error ? error.message : "extension_error"));
+        if (isPortOpen()) {
+            try {
+                activePort.postMessage(
+                    response(requestId, false, null, error instanceof Error ? error.message : "extension_error")
+                );
+            } catch {
+                onTimeout();
+            }
         }
     }
 }
 
 async function connect() {
     const generation = ++connectionGeneration;
-    const previousSocket = socket;
-    socket = null;
-    if (previousSocket) secureConnections.delete(previousSocket);
-    previousSocket?.close();
-    stopKeepalive();
+    const previousPort = port;
+    port = null;
+    try { previousPort?.disconnect(); } catch {}
     if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -491,95 +476,106 @@ async function connect() {
     // Alarm service failure must not strand an otherwise usable connection.
     try { await withTimeout(chrome.alarms.clear(RECONNECT_ALARM), 3000, "alarm_clear_timeout"); } catch {}
     if (generation !== connectionGeneration) return;
-    let settings;
+    if (typeof chrome === "undefined" || typeof chrome.runtime?.connectNative !== "function") {
+        await setConnectionState("disconnected", null);
+        return;
+    }
+    let incarnation;
     try {
-        settings = parsePairingSettings(await withTimeout(
-            storageGet("local", ["bridgeUrl", "pairingToken"]), 3000, "pairing_read_timeout"));
+        incarnation = await withTimeout(profileIncarnation(), 3000, "profile_read_timeout");
     } catch {
         if (generation === connectionGeneration) {
-            void chrome.storage.session.set({ connectionState: "disconnected" }).catch(() => {});
+            void setConnectionState("disconnected", null);
             scheduleReconnect();
         }
         return;
     }
     if (generation !== connectionGeneration) return;
-    if (!settings) {
-        await chrome.storage.session.set({ connectionState: "disconnected" }).catch(() => {});
-        return;
-    }
-    let activeSocket;
-    try { activeSocket = new WebSocket(settings.bridgeUrl); }
-    catch {
-        void chrome.storage.session.set({ connectionState: "disconnected" }).catch(() => {});
-        scheduleReconnect();
-        return;
-    }
-    socket = activeSocket;
-    void chrome.storage.session.set({ connectionState: "connecting" }).catch(() => {});
-    activeSocket.addEventListener("open", async () => {
-        if (socket !== activeSocket || generation !== connectionGeneration) {
-            activeSocket.close();
-            return;
+    let activePort;
+    try {
+        activePort = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+    } catch (error) {
+        if (generation === connectionGeneration) {
+            void setConnectionState("disconnected", classifyDisconnectError(error?.message));
+            scheduleReconnect();
         }
-        try {
-            const incarnation = await withTimeout(profileIncarnation(), 3000, "profile_read_timeout");
-            if (
-                socket !== activeSocket ||
-                generation !== connectionGeneration ||
-                activeSocket.readyState !== WebSocket.OPEN
-            ) {
-                return;
-            }
-            const cipher = await createBridgeCipher(settings.pairingToken, {
-                extension_version: chrome.runtime.getManifest().version,
-                browser_version: browserVersion(),
-                profile_incarnation: incarnation
-            });
-            if (socket !== activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
-            secureConnections.set(activeSocket, cipher);
-            activeSocket.send(cipher.hello);
-        } catch { activeSocket.close(); }
-    });
-    let proved = false;
+        return;
+    }
+    port = activePort;
+    void setConnectionState("connecting", null);
+
     let acknowledged = false;
-    const handshakeTimer = setTimeout(() => { if (!acknowledged) activeSocket.close(); }, 10000);
-    const inbound = createInboundQueue(async (text, deadline) => {
-        if (socket !== activeSocket) return;
-        const cipher = secureConnections.get(activeSocket);
-        if (!cipher) throw new Error("unexpected_handshake_message");
-        if (!proved) {
-            const proof = await cipher.challenge(text);
-            if (socket !== activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
-            activeSocket.send(proof);
-            proved = true;
+    let closed = false;
+    let handshakeTimer = null;
+    const isCurrentOpen = () => !closed && port === activePort && generation === connectionGeneration;
+    const assembler = createChunkAssembler();
+
+    const closePort = (errorReason = null, retry = true) => {
+        if (closed) return;
+        closed = true;
+        clearTimeout(handshakeTimer);
+        inbound.stop();
+        assembler.reset();
+        try { activePort.disconnect(); } catch {}
+        if (port !== activePort || generation !== connectionGeneration) {
             return;
         }
-        const plaintext = await cipher.open(text);
-        if (socket !== activeSocket) return;
+        port = null;
+        void setConnectionState("disconnected", errorReason);
+        if (retry) {
+            scheduleReconnect();
+        }
+    };
+
+    handshakeTimer = setTimeout(() => {
+        if (!acknowledged) closePort("host_disconnected", true);
+    }, 10000);
+
+    const inbound = createInboundQueue(async (text, deadline) => {
+        if (!isCurrentOpen()) return;
         if (!acknowledged) {
-            const ack = JSON.parse(plaintext);
-            if (ack?.schema_version !== SCHEMA_VERSION || ack?.type !== "hello_ack") throw new Error("invalid_handshake_ack");
+            const ack = JSON.parse(text);
+            if (ack?.schema_version !== SCHEMA_VERSION || ack?.type !== "hello_ack") {
+                throw new Error("invalid_handshake_ack");
+            }
             acknowledged = true;
             reconnectDelayMs = 1000;
             clearTimeout(handshakeTimer);
-        }
-        if (performance.now() >= deadline) throw new Error("bridge_command_expired");
-        await handleMessage({ data: plaintext }, activeSocket, deadline);
-    }, () => activeSocket.close());
-    activeSocket.addEventListener("message", event => { inbound.push(event.data); });
-    activeSocket.addEventListener("close", () => {
-        inbound.stop();
-        clearTimeout(handshakeTimer);
-        secureConnections.delete(activeSocket);
-        if (socket !== activeSocket || generation !== connectionGeneration) {
+            await setConnectionState("connected", null);
             return;
         }
-        socket = null;
-        stopKeepalive();
-        void chrome.storage.session.set({ connectionState: "disconnected" }).catch(() => {});
-        scheduleReconnect();
+        if (performance.now() >= deadline) throw new Error("bridge_command_expired");
+        await handleMessage(text, activePort, deadline, isCurrentOpen, () => closePort("host_disconnected", true));
+    }, () => closePort("host_disconnected", true));
+
+    activePort.onMessage.addListener((rawMessage) => {
+        if (!isCurrentOpen()) return;
+        let assembled;
+        try {
+            assembled = assembler.push(rawMessage);
+        } catch {
+            closePort("host_disconnected", true);
+            return;
+        }
+        if (!assembled) return;
+        inbound.push(assembled.text);
     });
-    activeSocket.addEventListener("error", () => activeSocket.close());
+    activePort.onDisconnect.addListener(() => {
+        const message = chrome.runtime?.lastError?.message;
+        closePort(classifyDisconnectError(message), true);
+    });
+
+    try {
+        activePort.postMessage({
+            schema_version: SCHEMA_VERSION,
+            type: "hello",
+            extension_version: chrome.runtime.getManifest().version,
+            browser_version: browserVersion(),
+            profile_incarnation: incarnation,
+        });
+    } catch (error) {
+        closePort(classifyDisconnectError(error?.message) || "host_disconnected", true);
+    }
 }
 
 // A closed tab can no longer be recovered. A navigated one is rejected and
@@ -588,14 +584,18 @@ chrome.tabs?.onRemoved?.addListener((tabId) => void forgetRememberedTab(tabId));
 
 chrome.runtime.onInstalled.addListener(() => void connect());
 chrome.runtime.onStartup.addListener(() => void connect());
+chrome.runtime.onMessage?.addListener?.((message, _sender, sendResponse) => {
+    if (message?.type === "lcxbox_reconnect") {
+        reconnectDelayMs = 1000;
+        void connect();
+        sendResponse?.({ ok: true });
+        return false;
+    }
+    return undefined;
+});
 chrome.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === RECONNECT_ALARM) {
         reconnectTimer = null;
-        void connect();
-    }
-});
-chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && ("bridgeUrl" in changes || "pairingToken" in changes)) {
         void connect();
     }
 });

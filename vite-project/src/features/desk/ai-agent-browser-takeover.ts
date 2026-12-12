@@ -15,7 +15,6 @@ const BROWSER_CAPABILITY_IDS = new Set([
 
 const TAKEOVER_REASONS = new Set([
     'adapter_unavailable',
-    'browser_approval_required',
     'browser_disconnected',
     'permission_missing',
 ]);
@@ -23,7 +22,7 @@ const TAKEOVER_REASONS = new Set([
 /**
  * Returns true only when the Browser Provider is present but none of its core
  * capabilities is ready and the edge reports a condition the owner can repair
- * through the existing remote desktop. No pairing secret is projected here.
+ * through the existing remote desktop.
  */
 export function requiresBrowserRemoteTakeover(
     entries: readonly BrowserTakeoverEntry[] | null | undefined,

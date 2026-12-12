@@ -494,7 +494,7 @@ cargo run -p lcxbox-agent-desk-server -- --help
   - `mcp-stdio`: 只读 MCP stdio JSON-RPC 服务（禁止向 stdout 写日志）
 - `--prod-frontend` / `--dev-frontend` / `--hidden`: 前端资源来源切换及静默启动（用于开机自启）
 - 系统服务管理（Windows / Linux）：`--install-service`、`--uninstall-service`、`--update-service`（仅 Windows）、`--install-path <DIR>`、`--install-idd-driver`
-- 一次性子命令：`dump-openapi [--out <PATH>]`、`access`、`reset-password`、`browser-pairing-proof`、`ai-input-control`（Linux）
+- 一次性子命令：`dump-openapi [--out <PATH>]`、`access`、`reset-password`、`browser-host {register|status|uninstall}`、`ai-input-control`（Linux）与由 Chrome 拉起的 `browser-native-host`
 
 ## 常见问题
 
@@ -537,7 +537,7 @@ Linux 桌面适配面向已登录的 GNOME Wayland 普通用户会话，使用 s
 
 文件修改使用 openat2、renameat2，不做较弱 syscall 回退；运行时另检查文件系统支持和文件属主。AT-SPI 适配直接使用 zbus，不新增原生 AT-SPI 开发库依赖。即使 AI 桌面范围排除 X11，完整产品的采集构建仍需上方通用依赖。
 
-浏览器扩展使用 WebCrypto 原语，Node 测试不需安装额外依赖（Node 22.16.0，`cd browser-extension && npm test`）。`Browser Agent Contract` CI 运行 Chrome API mock 测试，不进行真实配对或页面操作。父工作空间 `pocs/poc-linux-wayland-assistant` 提供显式启用的 GNOME 探针，其 README 记录 Python/GStreamer 运行依赖和外部 timeout。真实 Portal 测试与普通 CI 分开，禁止无筛选运行所有 ignored 测试。
+浏览器扩展采用 Chrome Native Messaging 与分段分片重组（`native-framing.js`），Node 测试不需安装额外依赖（Node 22.16.0，`cd browser-extension && npm test`）。`Browser Agent Contract` CI 运行 Chrome API mock 测试，不进行真实 Native Messaging 连接或页面操作。父工作空间 `pocs/poc-linux-wayland-assistant` 提供显式启用的 GNOME 探针，其 README 记录 Python/GStreamer 运行依赖和外部 timeout。真实 Portal 测试与普通 CI 分开，禁止无筛选运行所有 ignored 测试。
 
 Linux AI 桌面写能力仍需 GNOME 输入抢占和新鲜目标证据才能开放。构建或客户端生成成功不代表桌面验收通过。
 

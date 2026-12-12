@@ -33,6 +33,6 @@ OSS 与 Manager 的 `GET /api/desk/connections` 使用相同的 `RestResponse` �
 
 节点凭据留在握手 Query 中，不进入连接元数据。私有 Server 登记包含客户端身份、已验证的 shell、PTY 能力、命令时限与智能体设置。shell 只在 URL Query 中使用 CSV，公开能力中使用数组。不再报告源码仓库 URL。
 
-Server 连接的 `device_id` 稳定：OSS 使用持久客户端身份，Manager 使用已登记设备 UUID。该标识不授予访问权限；每次重连的 `connection_id` 会变化。本机浏览器配对还要求 HTTP 服务的 `ServerInfo.local_device_id` 与目标一致；中心服务、info 接口不可用或身份未知时不开放配对。
+Server 连接的 `device_id` 稳定：OSS 使用持久客户端身份，Manager 使用已登记设备 UUID。该标识不授予访问权限；每次重连的 `connection_id` 会变化。浏览器扩展通过本机 Chrome Native Messaging 直接接入，不再经由 HTTP 查验 `ServerInfo` 进行本地配对。
 
 浏览器桌面、文件与终端连接共用真实客户端构建报告。`ServerInfo.ai_agent.device_settings` 明确表示当前 HTTP 服务是否实现设备级 AI 设置更新，客户端不能根据设备 ID 是否存在来推断该能力。

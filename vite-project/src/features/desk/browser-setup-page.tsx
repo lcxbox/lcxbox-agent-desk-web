@@ -36,7 +36,7 @@ export default function BrowserSetupPage() {
                     </Link></Button>
                 </div>
                 <ol className="space-y-4">
-                    {(['install', 'pair', 'permission', 'finish'] as const).map((step, index) => (
+                    {(['install', 'permission', 'finish'] as const).map((step, index) => (
                         <li key={step}>
                             <Card>
                                 <CardHeader><CardTitle className="text-base">

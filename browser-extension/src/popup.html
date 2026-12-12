@@ -10,9 +10,8 @@
     <main>
         <h1 data-i18n="extensionName">LCXBOX Browser Agent</h1>
         <p id="connection-state"></p>
-        <label><span data-i18n="bridgeUrlLabel">Local bridge URL</span><input id="bridge-url" type="url"></label>
-        <label><span data-i18n="pairingCodeLabel">Pairing code</span><input id="pairing-token" type="password" autocomplete="off"></label>
-        <button id="save" type="button" data-i18n="pairButton">Pair this browser</button>
+        <p id="connection-hint" hidden></p>
+        <button id="reconnect" type="button" data-i18n="reconnectButton">Reconnect</button>
         <button id="allow-site" type="button" data-i18n="allowSiteButton">Allow current site</button>
         <button id="allow-all-web" type="button" data-i18n="allowAllWebButton">Allow all HTTP and HTTPS websites</button>
         <p data-i18n="allowAllWebHint">Optional: allow access to all HTTP and HTTPS websites. AI actions still require authorization. Manage or revoke access in Chrome extension settings.</p>

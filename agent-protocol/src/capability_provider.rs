@@ -474,7 +474,6 @@ pub enum CapabilityBlockedReason {
     VersionMismatch,
     EdgeDisconnected,
     AdapterUnavailable,
-    BrowserApprovalRequired,
     BrowserDisconnected,
     ApplicationNotInstalled,
     PermissionMissing,

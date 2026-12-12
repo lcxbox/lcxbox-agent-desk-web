@@ -1,10 +1,8 @@
-import { parsePairingSettings } from "./pairing-settings.js";
 import { permissionPatternForUrl } from "./host-permissions.js";
 
-const bridgeUrl = document.querySelector("#bridge-url");
-const pairingToken = document.querySelector("#pairing-token");
 const status = document.querySelector("#status");
 const connectionState = document.querySelector("#connection-state");
+const connectionHint = document.querySelector("#connection-hint");
 
 function message(key, substitutions) {
     return chrome.i18n.getMessage(key, substitutions) || key;
@@ -16,8 +14,18 @@ for (const element of document.querySelectorAll("[data-i18n]")) {
 document.documentElement.lang = chrome.i18n.getUILanguage();
 
 async function refreshConnectionState() {
-    const stored = await chrome.storage.session.get(["connectionState"]);
-    connectionState.textContent = message(`connection_${stored.connectionState || "disconnected"}`);
+    const stored = await chrome.storage.session.get(["connectionState", "lastError"]);
+    const state = stored.connectionState || "disconnected";
+    connectionState.textContent = message(`connection_${state}`);
+    const hintKey = state === "disconnected" && stored.lastError ? `connectionHint_${stored.lastError}` : "";
+    const hintText = hintKey ? chrome.i18n.getMessage(hintKey) : "";
+    if (hintText) {
+        connectionHint.textContent = hintText;
+        connectionHint.hidden = false;
+    } else {
+        connectionHint.textContent = "";
+        connectionHint.hidden = true;
+    }
 }
 
 chrome.storage.onChanged.addListener((_changes, area) => {
@@ -25,26 +33,12 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 });
 void refreshConnectionState();
 
-void chrome.storage.local.get(["bridgeUrl"]).then((stored) => {
-    if (stored.bridgeUrl) bridgeUrl.value = stored.bridgeUrl;
-});
-
-document.querySelector("#save").addEventListener("click", async () => {
-    if (!pairingToken.value.trim()) {
-        status.textContent = message("pairingCodeRequired");
-        return;
-    }
-    const settings = parsePairingSettings({ bridgeUrl: bridgeUrl.value, pairingToken: pairingToken.value });
-    if (!settings) {
-        status.textContent = message("pairingInvalid");
-        return;
-    }
+document.querySelector("#reconnect").addEventListener("click", async () => {
     try {
-        await chrome.storage.local.set(settings);
-        pairingToken.value = "";
-        status.textContent = message("pairingSaved");
+        await chrome.runtime.sendMessage({ type: "lcxbox_reconnect" });
+        status.textContent = message("reconnectTriggered");
     } catch {
-        status.textContent = message("pairingSaveFailed");
+        status.textContent = message("reconnectFailed");
     }
 });
 

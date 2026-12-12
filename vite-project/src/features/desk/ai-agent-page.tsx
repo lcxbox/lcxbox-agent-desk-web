@@ -66,8 +66,6 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { MarkdownContent } from '@/components/markdown-content';
 import { useGetModelProvider } from '@/services/hooks/modelProviderController/useGetModelProvider';
 import { useGetCurrentUser } from '@/services/hooks/userController/useGetCurrentUser';
-import { AgentBrowserPairing } from './agent-browser-pairing';
-import { canPairLocalDevice } from './local-device-pairing';
 import { useQueryServerInfo } from '@/services/hooks/systemController/useQueryServerInfo';
 import { useRestrictedSession } from './restricted-session';
 import { useDeskSignaling } from './use-desk-signaling';
@@ -269,7 +267,6 @@ export function AiAgentWorkspace({
     deskId,
     stableDeviceId,
     personalScope,
-    localPairingAvailable,
     featureProfile,
     agentEnabled,
     backTo,
@@ -278,7 +275,6 @@ export function AiAgentWorkspace({
     deskId: string;
     stableDeviceId: string;
     personalScope?: string;
-    localPairingAvailable: boolean;
     featureProfile: AiAgentFeatureProfile;
     agentEnabled: boolean;
     backTo?: string;
@@ -803,7 +799,6 @@ export function AiAgentWorkspace({
                 connection: () => <>
             {(recoveryConnection?.connection_id === deskId) && <FileRecoverySettings
                 key={deskId} target={{ connection: deskId, device_id: recoveryConnection?.device_id }} />}
-            {localPairingAvailable && <AgentBrowserPairing agentEnabled={agentEnabled} />}
 </>,
                 observation: () => <>            <div className="grid gap-4 lg:grid-cols-2">
                 <ObservationCard
@@ -1381,7 +1376,6 @@ function AiAgentLivePage({
         : suppliedFeatureProfile;
     const restricted = useRestrictedSession(deskId);
     const connection = target?.connection;
-    const localPairingAvailable = canPairLocalDevice(connection?.device_id, serverInfo);
 
     if (suppliedFeatureProfile === undefined && serverInfo.isLoading) {
         return <div className="p-6"><Skeleton className="h-64 w-full" /></div>;
@@ -1415,7 +1409,7 @@ function AiAgentLivePage({
         return <div className="absolute inset-0 flex min-w-0 flex-col gap-2 overflow-hidden">
             <AiAgentWorkspace key={personalScope} personalScope={personalScope}
                 initialConversationId={searchParams.get('conversation')} backTo="/ai-agent/conversations"
-                deskId="" stableDeviceId="" localPairingAvailable={false}
+                deskId="" stableDeviceId=""
                 featureProfile={featureProfile} agentEnabled />
         </div>;
     }
@@ -1438,7 +1432,6 @@ function AiAgentLivePage({
                 initialConversationId={searchParams.get('conversation')}
                 deskId={deskId}
                 stableDeviceId={connection.device_id ?? ''}
-                localPairingAvailable={localPairingAvailable}
                 featureProfile={featureProfile}
                 agentEnabled={isAiAgentEnabled(connection.ai_agent_settings)}
             />

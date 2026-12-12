@@ -22,7 +22,6 @@ mod windows_office;
 mod windows_word;
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant as StdInstant};
@@ -494,15 +493,9 @@ impl ComputerUseBroker {
         self.file_recovery_ready.store(ready, Ordering::SeqCst);
     }
 
-    pub(crate) fn start_browser_extension_bridge(
-        &self,
-        data_root: &Path,
-        device_id: String,
-        os_session_id: String,
-    ) {
-        if let Err(error) = super::browser_extension_bridge::start_loopback_bridge(
+    pub(crate) fn start_browser_extension_bridge(&self, device_id: String, os_session_id: String) {
+        if let Err(error) = super::browser_extension_bridge::start_native_bridge(
             Arc::clone(&self.browser_extension),
-            data_root,
             device_id,
             os_session_id,
         ) {
@@ -1660,8 +1653,7 @@ impl ComputerUseBroker {
                 .as_ref()
                 .and_then(|readiness| readiness.reason)
             {
-                Some(BrowserReadinessReason::PairingRequired)
-                | Some(BrowserReadinessReason::HostPermissionMissing) => {
+                Some(BrowserReadinessReason::HostPermissionMissing) => {
                     ComputerUseReadinessReason::PermissionMissing
                 }
                 _ => ComputerUseReadinessReason::AdapterUnavailable,

@@ -249,7 +249,7 @@ Available flags and startup modes:
   - `mcp-stdio`: Read-only MCP stdio JSON-RPC server (never logs to stdout)
 - `--prod-frontend` / `--dev-frontend` / `--hidden`: Frontend serving selection and hidden startup (for auto-start)
 - Service management flags (Windows / Linux): `--install-service`, `--uninstall-service`, `--update-service` (Windows), `--install-path <DIR>`, `--install-idd-driver`
-- One-shot subcommands: `dump-openapi [--out <PATH>]`, `access`, `reset-password`, `browser-pairing-proof`, `ai-input-control` (Linux)
+- One-shot subcommands: `dump-openapi [--out <PATH>]`, `access`, `reset-password`, `browser-host {register|status|uninstall}`, `ai-input-control` (Linux), and Chrome-invoked `browser-native-host`
 
 ### Adding Features
 
@@ -318,7 +318,7 @@ The Linux desktop adapter targets a logged-in GNOME Wayland user session. It use
 
 File changes use Linux openat2 and renameat2 without a weaker syscall fallback; runtime checks also constrain filesystem support and file ownership. No extra native AT-SPI development library is required: this adapter uses zbus directly. Retain the general capture build dependencies above even though this AI desktop scope excludes X11.
 
-The browser extension uses WebCrypto primitives and has dependency-free Node tests (`cd browser-extension && npm test`, Node 22.16.0). `Browser Agent Contract` runs these tests with mocked Chrome APIs; it does not perform a live pairing or page action. The parent workspace contains opt-in GNOME probes in `pocs/poc-linux-wayland-assistant`; their README documents Python/GStreamer runtime dependencies and external timeouts. Keep live Portal tests separate from ordinary CI and never run all ignored tests indiscriminately.
+The browser extension uses Chrome Native Messaging (`native-framing.js`) and has dependency-free Node tests (`cd browser-extension && npm test`, Node 22.16.0). `Browser Agent Contract` runs these tests with mocked Chrome APIs; it does not perform a live Native Messaging or page action. The parent workspace contains opt-in GNOME probes in `pocs/poc-linux-wayland-assistant`; their README documents Python/GStreamer runtime dependencies and external timeouts. Keep live Portal tests separate from ordinary CI and never run all ignored tests indiscriminately.
 
 Linux AI desktop writes remain gated pending GNOME input-ownership and fresh-target evidence. A successful build or generated client is not desktop acceptance.
 

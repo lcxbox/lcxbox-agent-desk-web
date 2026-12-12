@@ -166,7 +166,6 @@ export type { StartLocalRecoveryMutationKey } from "./authController/useStartLoc
 export type { GetAutomationPolicyQueryKey } from "./automationAdminController/useGetAutomationPolicy.ts";
 export type { GetAutomationPolicySuspenseQueryKey } from "./automationAdminController/useGetAutomationPolicySuspense.ts";
 export type { UpdateAutomationPolicyMutationKey } from "./automationAdminController/useUpdateAutomationPolicy.ts";
-export type { CreateBrowserExtensionPairingMutationKey } from "./browserExtensionController/useCreateBrowserExtensionPairing.ts";
 export type { QueryComputerUseApplicationPolicyMutationKey } from "./computerUsePolicyController/useQueryComputerUseApplicationPolicy.ts";
 export type { QueryComputerUseCommunicationPolicyMutationKey } from "./computerUsePolicyController/useQueryComputerUseCommunicationPolicy.ts";
 export type { QueryComputerUseSwitchesMutationKey } from "./computerUsePolicyController/useQueryComputerUseSwitches.ts";
@@ -834,9 +833,6 @@ export { useGetAutomationPolicySuspense } from "./automationAdminController/useG
 export { updateAutomationPolicyMutationKey } from "./automationAdminController/useUpdateAutomationPolicy.ts";
 export { updateAutomationPolicyMutationOptions } from "./automationAdminController/useUpdateAutomationPolicy.ts";
 export { useUpdateAutomationPolicy } from "./automationAdminController/useUpdateAutomationPolicy.ts";
-export { createBrowserExtensionPairingMutationKey } from "./browserExtensionController/useCreateBrowserExtensionPairing.ts";
-export { createBrowserExtensionPairingMutationOptions } from "./browserExtensionController/useCreateBrowserExtensionPairing.ts";
-export { useCreateBrowserExtensionPairing } from "./browserExtensionController/useCreateBrowserExtensionPairing.ts";
 export { queryComputerUseApplicationPolicyMutationKey } from "./computerUsePolicyController/useQueryComputerUseApplicationPolicy.ts";
 export { queryComputerUseApplicationPolicyMutationOptions } from "./computerUsePolicyController/useQueryComputerUseApplicationPolicy.ts";
 export { useQueryComputerUseApplicationPolicy } from "./computerUsePolicyController/useQueryComputerUseApplicationPolicy.ts";

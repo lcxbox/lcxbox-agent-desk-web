@@ -9,7 +9,7 @@ const entry = (capabilityId: string, ready: boolean, reason?: string) => ({
 });
 
 describe('requiresBrowserRemoteTakeover', () => {
-    it('offers takeover for a disconnected or unpaired Browser Provider', () => {
+    it('offers takeover for a disconnected or unapproved Browser Provider', () => {
         expect(requiresBrowserRemoteTakeover([
             entry('browser.page.snapshot', false, 'adapter_unavailable'),
             entry('browser.page.open', false, 'permission_missing'),
@@ -23,7 +23,7 @@ describe('requiresBrowserRemoteTakeover', () => {
         ])).toBe(false);
     });
 
-    it('does not treat policy or unrelated providers as a pairing problem', () => {
+    it('does not treat policy or unrelated providers as a browser takeover problem', () => {
         expect(requiresBrowserRemoteTakeover([
             entry('browser.page.snapshot', false, 'local_ceiling'),
             entry('desktop.session.inspect', false, 'adapter_unavailable'),

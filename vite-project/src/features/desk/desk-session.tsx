@@ -1,4 +1,3 @@
-import { canPairLocalDevice } from "./local-device-pairing"
 import { useDeskFileUpload } from './use-desk-file-upload';
 import { AiAgentWorkspace } from "./ai-agent-page"
 import { DeskAgentPanel } from "./desk-agent-panel"
@@ -2195,7 +2194,6 @@ export default function DeskSession({
                                 <AiAgentWorkspace key={deskId}
                                     deskId={deskId}
                                     stableDeviceId={agentConnection.device_id ?? ''}
-                                    localPairingAvailable={canPairLocalDevice(agentConnection.device_id, serverInfo)}
                                     featureProfile={agentFeatureProfile}
                                     agentEnabled={true}
                                     />
