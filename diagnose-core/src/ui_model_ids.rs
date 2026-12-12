@@ -32,6 +32,7 @@ pub fn needs_resolution(tool: &str) -> bool {
         || !fields(tool).is_empty()
         || tool == crate::tool_names::INSPECT_FILES
         || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+        || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         || crate::browser_model_ids::supports(tool)
         || crate::result_model_ids::supports(tool)
         || crate::document_model_ids::supports(tool)

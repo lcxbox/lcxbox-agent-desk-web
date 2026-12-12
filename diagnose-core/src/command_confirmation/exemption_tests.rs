@@ -207,6 +207,7 @@ fn approve(
             command_confirmation: Some(confirmation.clone()),
             selected_device_target: None,
             launch_confirmation: None,
+            skill_materialize_confirmation: None,
             item_id: "command".into(),
             provider_id: "system.command".into(),
             tool_name: COMMAND_TOOL.into(),

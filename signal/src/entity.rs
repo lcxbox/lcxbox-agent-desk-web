@@ -34,6 +34,7 @@ pub mod agent_file_recovery_cleanup;
 pub mod agent_file_recovery_scope;
 
 pub mod agent_attachment;
+pub mod agent_skill_asset;
 
 pub use desk_agent_data_store::entity::agent_delegation_group;
 

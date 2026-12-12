@@ -94,6 +94,8 @@ pub struct SkillPackageInput {
     pub files: Vec<SkillFileInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_member: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_asset_paths: Option<Vec<String>>,
 }
 
 /// Request to inspect all valid skill packages inside a `.zip` or `.skill` archive.
@@ -194,7 +196,7 @@ pub struct SkillScanResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SkillSkipReason {
-    Binary,
+    UnsupportedBinary,
     TooLarge,
     InvalidPath,
     TooManyFiles,
@@ -224,6 +226,9 @@ pub struct SkillFileMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     pub size_bytes: u64,
+    pub is_binary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -276,6 +281,8 @@ pub struct SkillVersionView {
     pub info: SkillVersionInfo,
     pub skill_md: String,
     pub files: Vec<SkillFileView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<SkillFileMeta>,
     /// Changes from this version to the current version.
     pub diff_to_current: Vec<SkillFileDiff>,
 }
@@ -312,6 +319,8 @@ pub struct SkillDetail {
     /// The canonical `SKILL.md` of the current version, as edited online.
     pub skill_md: String,
     pub files: Vec<SkillFileView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<SkillFileMeta>,
     pub versions: Vec<SkillVersionInfo>,
 }
 

@@ -1276,6 +1276,116 @@ pub(super) async fn handle_computer_action_inbound(
     Ok(())
 }
 
+/// Receive one authorized `StageComputerActionPayload` chunk from a central host and forward
+/// it to the session worker for bounded reassembly & digest verification.
+pub(super) async fn handle_stage_computer_action_payload_inbound(
+    ctx: &RouterContext,
+    model: &SignalingModel,
+) -> Result<(), RouterError> {
+    use desk_agent_protocol::Capability;
+    use desk_agent_protocol::computer_use::{
+        ComputerActionPayloadStaged, StageComputerActionPayload,
+    };
+    use desk_ipc_protocol::message::StageComputerActionPayloadIpc;
+
+    if !ctx.settings.read().await.ai_agent.enabled {
+        emit_error_response(
+            ctx,
+            model,
+            DeskErrorCode::FEATURE_UNAVAILABLE,
+            "AI Agent is disabled on this device",
+        );
+        return Ok(());
+    }
+    let Some(authz) = ctx.inbound_authz.as_ref() else {
+        emit_error_response(
+            ctx,
+            model,
+            DeskErrorCode::PERMISSION_ERROR,
+            "Computer Action staging authorization is missing",
+        );
+        return Ok(());
+    };
+    if model.from_connection_id.is_some()
+        || model.request_id != authz.request_id
+        || !authz
+            .scope
+            .granted
+            .contains(&Capability::SkillBundleMaterializeConfirmed)
+        || authz
+            .validate(
+                &model.request_id,
+                &authz.audience,
+                &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+            )
+            .is_err()
+    {
+        emit_error_response(
+            ctx,
+            model,
+            DeskErrorCode::PERMISSION_ERROR,
+            "Computer Action staging authorization is invalid",
+        );
+        return Ok(());
+    }
+    let Ok(staged) = model.get_data::<StageComputerActionPayload>() else {
+        emit_error_response(
+            ctx,
+            model,
+            DeskErrorCode::INVALID_PARAMS,
+            "invalid StageComputerActionPayload payload",
+        );
+        return Ok(());
+    };
+    if staged.validate().is_err() {
+        emit_error_response(
+            ctx,
+            model,
+            DeskErrorCode::INVALID_PARAMS,
+            "StageComputerActionPayload failed protocol bounds",
+        );
+        return Ok(());
+    }
+    let lost = SignalingModel::error(
+        &model.request_id,
+        SignalingType::ComputerActionPayloadStaged,
+        None,
+        None,
+        DeskErrorCode::FEATURE_UNAVAILABLE,
+        "Computer Action worker unavailable during staging",
+    )
+    .expect("staging worker loss reply");
+    let _lost_shape: Option<ComputerActionPayloadStaged> = None;
+    let Some(dispatch_id) =
+        register_central_reply(ctx, model, SignalingType::ComputerActionPayloadStaged, lost)
+    else {
+        return Ok(());
+    };
+    let payload = StageComputerActionPayloadIpc {
+        request_id: dispatch_id.clone(),
+        connection_id: None,
+        payload: staged,
+    };
+    if ctx
+        .worker_mgr
+        .send_central_or_connection_worker(
+            None,
+            ServiceToWorker::StageComputerActionPayload(payload),
+        )
+        .await
+        .is_err()
+    {
+        ctx.worker_mgr.reply_routes().take(&dispatch_id);
+        emit_error_response(
+            ctx,
+            model,
+            DeskErrorCode::FEATURE_UNAVAILABLE,
+            "Computer Action worker is unavailable or ambiguous for staging",
+        );
+    }
+    Ok(())
+}
+
 /// A central stop request cannot grant a new action or infer a completed effect.
 /// The worker compares the stamped actor and full identity with its original lease.
 pub(super) async fn handle_computer_action_cancel_inbound(

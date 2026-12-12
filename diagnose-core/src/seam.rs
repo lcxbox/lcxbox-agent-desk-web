@@ -1089,6 +1089,15 @@ pub trait ToolSeam {
     ) -> Result<desk_agent_protocol::application_launch::LaunchPreflightReceipt, AgentError> {
         Err(crate::directory_tools::unavailable())
     }
+    /// Internal metadata-only preflight for skill bundle materialization.
+    /// Returns frozen version/digest/count metadata without reading or transferring bytes to model context.
+    async fn resolve_skill_materialize_candidate(
+        &self,
+        _session: &PersistedAgentSession,
+        _request: &crate::skill_materialize::SkillMaterializePreflightInput,
+    ) -> Result<crate::skill_materialize::SkillMaterializeConfirmationBinding, AgentError> {
+        Err(crate::directory_tools::unavailable())
+    }
     /// Run a read-only tool call and return its redacted result. The loop has
     /// already validated that the call names an exposed read tool.
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError>;

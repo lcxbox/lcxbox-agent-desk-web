@@ -58,7 +58,8 @@ pub fn require_device_observation(capability: Capability) -> Result<(), AgentErr
         | Capability::BrowserInputFallbackConfirmed
         | Capability::FileDeleteConfirmed
         | Capability::ApplicationLaunchConfirmed
-        | Capability::DocumentConvertConfirmed => Err(AgentError {
+        | Capability::DocumentConvertConfirmed
+        | Capability::SkillBundleMaterializeConfirmed => Err(AgentError {
             kind: AgentErrorKind::UnsupportedCapability,
             message: "AI Agent may only invoke selected read-only observations".into(),
             retryable: false,

@@ -1056,6 +1056,7 @@ pub async fn settle_permission_review(
     })
     .await?;
     // Only a final AI verdict decides a proposal; otherwise the owner decides it.
+    let mut unlink_skill_asset_keys = Vec::new();
     if let Some(proposal) = reviewed_proposal
         && let Some(review) = decision
         && matches!(
@@ -1066,7 +1067,7 @@ pub async fn settle_permission_review(
         let reason = desk_diagnose_core::proposal_review::provenance::AiDecisionReason::from_review(
             review, candidate,
         );
-        desk_diagnose_core::future::send_phase(|| {
+        unlink_skill_asset_keys = desk_diagnose_core::future::send_phase(|| {
             crate::schedule_store::decide_by_ai_on(
                 &txn,
                 &candidate.owner_id,
@@ -1079,6 +1080,7 @@ pub async fn settle_permission_review(
         .map_err(schedule_error)?;
     }
     txn.commit().await?;
+    crate::agent_skills::assets::unlink_asset_keys(db, None, &unlink_skill_asset_keys).await;
     crate::approval_metrics::committed(db, &candidate.candidate_id);
     Ok(status.to_owned())
 }

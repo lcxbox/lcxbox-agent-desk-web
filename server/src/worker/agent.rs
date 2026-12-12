@@ -45,6 +45,7 @@ pub(crate) mod native_ui_identity;
 pub mod office_bridge_observer;
 pub mod outlook_new_handoff;
 pub mod spreadsheet_file;
+pub(crate) mod staged_payload_store;
 pub mod terminal_reference_store;
 #[cfg(target_os = "windows")]
 pub mod windows_excel_batch;

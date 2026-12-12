@@ -10,7 +10,7 @@ pub(crate) async fn decide_by_ai_on(
     proposal: &ReviewedProposal,
     approve: bool,
     ai: &desk_diagnose_core::proposal_review::provenance::AiDecisionReason,
-) -> Result<(), ScheduleStoreError> {
+) -> Result<Vec<String>, ScheduleStoreError> {
     desk_agent_data_store::proposal_review::decide_by_ai_on(
         &super::session_host::SignalScheduleHost,
         txn,
@@ -18,6 +18,7 @@ pub(crate) async fn decide_by_ai_on(
         proposal,
         approve,
         ai,
+        &crate::agent_skills::assets::SignalSkillAssetPort::default(),
     )
     .await
 }

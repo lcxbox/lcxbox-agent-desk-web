@@ -76,7 +76,9 @@ impl SkillServiceError {
             Self::Package(_) => SkillErrorKind::Invalid,
             Self::Store(SkillStoreError::NotFound) => SkillErrorKind::NotFound,
             Self::Store(SkillStoreError::Conflict) => SkillErrorKind::Conflict,
-            Self::Store(SkillStoreError::NameTaken) => SkillErrorKind::Invalid,
+            Self::Store(SkillStoreError::NameTaken | SkillStoreError::InvalidAssetSelection) => {
+                SkillErrorKind::Invalid
+            }
             Self::Store(SkillStoreError::Limit(_)) => SkillErrorKind::Limit,
             Self::Store(SkillStoreError::Backend(_)) => SkillErrorKind::Backend,
         }
@@ -92,6 +94,9 @@ impl SkillServiceError {
             Self::Store(SkillStoreError::NameTaken) => {
                 "a skill with this name already exists".into()
             }
+            Self::Store(SkillStoreError::InvalidAssetSelection) => {
+                "invalid retained_asset_paths selection for the current skill version".into()
+            }
             Self::Store(SkillStoreError::Limit(what)) => format!("too many {what}"),
             Self::Store(SkillStoreError::Backend(_)) => "skill storage is unavailable".into(),
         }
@@ -106,74 +111,115 @@ pub fn inspect_archive_on(
 }
 
 /// Validates an upload against the current version without saving it.
-pub async fn preview_on<C: ConnectionTrait>(
+pub async fn preview_on<C: ConnectionTrait + Sync>(
     db: &C,
     scope_key: &str,
     skill_id: Option<&str>,
     input: &SkillPackageInput,
+    assets: &dyn super::assets::SkillAssetStoragePort<C>,
 ) -> Result<(ParsedPackage, SkillPreview), SkillServiceError> {
-    let current = match skill_id {
-        Some(id) => Some(current_package_on(db, scope_key, id).await?.1),
+    let mut current_metas = Vec::new();
+    let mut current = match skill_id {
+        Some(id) => {
+            let (row, mut package) = current_package_on(db, scope_key, id).await?;
+            current_metas = assets
+                .list_asset_metas_on(db, id, row.current_version)
+                .await?;
+            package.assets = current_metas.iter().map(|a| a.diff_stub()).collect();
+            Some(package)
+        }
         None => None,
     };
     let parsed = parse_input(input, current.as_ref().map(|p| p.name.as_str()))?;
+    let mut preview_target = parsed.package.clone();
+    let mut preview_files = preview_target.file_metas();
+    if current.is_some()
+        && let Some(paths) = &input.retained_asset_paths
+    {
+        let retained = super::assets::select_retained_assets(
+            current_metas
+                .iter()
+                .map(|m| (m.path.as_str(), m.size_bytes as usize, m.clone())),
+            paths,
+        )?;
+        for meta in &retained {
+            preview_files.push(meta.file_meta());
+            preview_target.assets.push(meta.diff_stub());
+        }
+        preview_files.sort_by(|a, b| a.path.cmp(&b.path));
+    } else if current.is_some()
+        && input.zip_base64.is_none()
+        && input.retained_asset_paths.is_none()
+    {
+        let _ = &mut current;
+    }
     let preview = SkillPreview {
         name: parsed.package.name.clone(),
-        files: parsed.package.file_metas(),
+        files: preview_files,
         skipped: parsed.skipped.clone(),
         warnings: parsed.warnings.clone(),
-        diff: diff_packages(current.as_ref(), &parsed.package, MAX_PREVIEW_DIFF_BYTES),
+        diff: diff_packages(current.as_ref(), &preview_target, MAX_PREVIEW_DIFF_BYTES),
         scan: None,
         scan_id: None,
     };
     Ok((parsed, preview))
 }
 
-pub async fn create_from_input_on<C: ConnectionTrait>(
+pub async fn create_from_input_on<C: ConnectionTrait + Sync>(
     db: &C,
     scope_key: &str,
     request: &SkillCreate,
+    assets: &dyn super::assets::SkillAssetStoragePort<C>,
     now_ms: i64,
 ) -> Result<SkillSaved, SkillServiceError> {
     let parsed = parse_input(&request.package, None)?;
-    let skill = save_manual_on(
+    let (skill, _) = save_manual_on(
         db,
         scope_key,
         &parsed,
         None,
         SkillOrigin::Imported,
         request.scan_id.as_deref(),
+        None,
+        assets,
         now_ms,
     )
     .await?;
-    Ok(saved(skill, parsed))
+    Ok(saved(skill, parsed, &[]))
 }
 
 /// A new version, an `enabled` change, or both.
-pub async fn update_from_input_on<C: ConnectionTrait>(
+/// Returns the saved summary plus any unreferenced OSS asset keys to unlink post-commit.
+pub async fn update_from_input_on<C: ConnectionTrait + Sync>(
     db: &C,
     scope_key: &str,
     skill_id: &str,
     request: &SkillUpdate,
+    assets: &dyn super::assets::SkillAssetStoragePort<C>,
     now_ms: i64,
-) -> Result<SkillSaved, SkillServiceError> {
+) -> Result<(SkillSaved, Vec<String>), SkillServiceError> {
     let Some(package) = &request.package else {
-        let skill = update_on(
+        let (skill, unlink_keys) = update_on(
             db,
             scope_key,
             skill_id,
             request.expected_revision,
             request.enabled,
             None,
+            None,
+            assets,
             now_ms,
         )
         .await?;
-        return Ok(SkillSaved {
-            skill,
-            files: Vec::new(),
-            skipped: Vec::new(),
-            warnings: Vec::new(),
-        });
+        return Ok((
+            SkillSaved {
+                skill,
+                files: Vec::new(),
+                skipped: Vec::new(),
+                warnings: Vec::new(),
+            },
+            unlink_keys,
+        ));
     };
     let (row, _) = current_package_on(db, scope_key, skill_id).await?;
     let parsed = parse_input(package, Some(&row.name))?;
@@ -187,23 +233,36 @@ pub async fn update_from_input_on<C: ConnectionTrait>(
         Some(id) => scan_summary_on(db, scope_key, id, now_ms).await?,
         None => None,
     };
-    let skill = update_on(
+    let (skill, unlink_keys) = update_on(
         db,
         scope_key,
         skill_id,
         request.expected_revision,
         request.enabled,
         Some((&parsed.package, &VersionSource::manual(origin, scan))),
+        package.retained_asset_paths.as_deref(),
+        assets,
         now_ms,
     )
     .await?;
-    Ok(saved(skill, parsed))
+    let current = current_of(db, &skill_on(db, scope_key, skill_id).await?).await?;
+    let indexed = resource_index_of(&current)?;
+    Ok((saved(skill, parsed, &indexed), unlink_keys))
 }
 
-fn saved(skill: SkillSummary, parsed: ParsedPackage) -> SkillSaved {
+fn saved(
+    skill: SkillSummary,
+    parsed: ParsedPackage,
+    indexed: &[desk_agent_protocol::ai_agent::skill::SkillFileMeta],
+) -> SkillSaved {
+    let files = if indexed.is_empty() {
+        parsed.package.file_metas()
+    } else {
+        indexed.to_vec()
+    };
     SkillSaved {
         skill,
-        files: parsed.package.file_metas(),
+        files,
         skipped: parsed.skipped,
         warnings: parsed.warnings,
     }
@@ -250,6 +309,10 @@ pub async fn host_catalog_on<C: ConnectionTrait>(
             continue;
         };
         let package = package_of(&row.name, &stored_version)?;
+        let assets = resource_index_of(&stored_version)?
+            .into_iter()
+            .filter(|meta| meta.is_binary)
+            .collect();
         let authored = authored_note_on(db, &stored_version).await?;
         contents.push(StoredSkillContent {
             skill_id: skill_id.clone(),
@@ -266,6 +329,7 @@ pub async fn host_catalog_on<C: ConnectionTrait>(
                     text: r.text,
                 })
                 .collect(),
+            assets,
             authored,
         });
     }
@@ -338,6 +402,8 @@ pub fn bundled_view(
                             kind: SkillResourceKind::Reference,
                             language: None,
                             size_bytes: text.len() as u64,
+                            is_binary: false,
+                            media_type: None,
                         },
                         text: text.into(),
                     })

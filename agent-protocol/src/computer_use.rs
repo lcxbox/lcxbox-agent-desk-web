@@ -34,6 +34,9 @@ pub const MAX_LIVE_SPREADSHEET_CELL_BYTES: usize = 16 * 1024;
 pub const MAX_LIVE_SPREADSHEET_FORMULA_BYTES: usize = 4 * 1024;
 pub const MAX_RAW_INPUT_TEXT_BYTES: usize = 512;
 pub const MAX_RAW_INPUT_SCROLL_DELTA: i32 = 1200;
+pub const MAX_STAGED_ACTION_PAYLOAD_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_STAGED_ACTION_CHUNK_RAW_BYTES: usize = 512 * 1024;
+pub const MAX_SKILL_BUNDLE_PREVIEW_PATHS: usize = 32;
 
 #[derive(
     Debug,
@@ -1452,6 +1455,20 @@ pub enum FilePatchAction {
         recovery_id: String,
         entries: Vec<crate::exec::RestoreChangeEntry>,
     },
+    /// Materialize a frozen skill bundle into a newly created unique
+    /// subdirectory under one approved conversation directory.
+    MaterializeSkillBundle {
+        skill_id: String,
+        skill_name: String,
+        version: u64,
+        include_assets: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+        bundle_sha256: String,
+        file_count: u32,
+        asset_count: u32,
+        total_bytes: u64,
+    },
 }
 
 /// Closed UTF-8 edits. No shell, executable patch format, or implicit overwrite.
@@ -1684,6 +1701,45 @@ impl FilePatchAction {
             _ => Ok(()),
         }
     }
+
+    pub fn validate_materialize_skill_bundle(&self) -> Result<(), ComputerUseValidationError> {
+        let Self::MaterializeSkillBundle {
+            skill_id,
+            skill_name,
+            version,
+            paths,
+            bundle_sha256,
+            file_count,
+            asset_count,
+            total_bytes,
+            ..
+        } = self
+        else {
+            return Ok(());
+        };
+        let invalid = || {
+            ComputerUseValidationError::InvalidContextReference(
+                "invalid skill bundle materialization",
+            )
+        };
+        if skill_id.is_empty()
+            || skill_id.len() > 64
+            || skill_name.is_empty()
+            || skill_name.len() > 64
+            || *version == 0
+            || !is_sha256(bundle_sha256)
+            || *file_count == 0
+            || *file_count > 512
+            || *asset_count > *file_count
+            || *total_bytes == 0
+            || *total_bytes > MAX_STAGED_ACTION_PAYLOAD_BYTES as u64
+            || paths.len() > 384
+            || paths.iter().any(|p| validate_relative_path(p).is_err())
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
 }
 
 // Wire enum: variants stay inline so serde, wincode and OpenAPI shapes are unchanged.
@@ -1763,6 +1819,9 @@ impl ComputerActionKind {
             Self::File(
                 FilePatchAction::UpdateText { .. } | FilePatchAction::RestoreChanges { .. },
             ) => Capability::FilePatchConfirmed,
+            Self::File(FilePatchAction::MaterializeSkillBundle { .. }) => {
+                Capability::SkillBundleMaterializeConfirmed
+            }
             Self::Browser(request) => match &request.action {
                 BrowserAction::TakeSnapshot { .. } | BrowserAction::WaitFor { .. } => {
                     Capability::BrowserPageObserve
@@ -2178,6 +2237,7 @@ fn validate_actions(
                             | FilePatchAction::CreateWordReportArtifact { .. }
                             | FilePatchAction::CreateLocalCommunicationDraftArtifact { .. }
                             | FilePatchAction::RestoreChanges { .. }
+                            | FilePatchAction::MaterializeSkillBundle { .. }
                     ),
                     ObjectKind::Directory
                 )
@@ -2244,6 +2304,7 @@ fn validate_actions(
                 }
             }
             action.validate_text_mutation()?;
+            action.validate_materialize_skill_bundle()?;
         }
         if let ComputerActionKind::DocumentConversion(action) = &step.action {
             action
@@ -2626,6 +2687,259 @@ pub enum ComputerActionOutput {
     TextCreate(TextCreateOutput),
     ApplicationLaunch(crate::application_launch::LaunchApplicationResult),
     DocumentArtifact(crate::document_conversion::DocumentArtifactOutput),
+    SkillBundleMaterialized(MaterializedSkillBundleOutput),
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SkillBundleMaterializeConfirmationDto {
+    pub skill_name: String,
+    pub skill_version: u64,
+    pub target_directory_label: String,
+    pub include_assets: bool,
+    pub file_count: u32,
+    pub asset_count: u32,
+    pub total_bytes: u64,
+    pub bundle_sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sample_paths: Vec<String>,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct MaterializedSkillBundleOutput {
+    pub directory: ObjectRef,
+    pub subdirectory_name: String,
+    pub skill_name: String,
+    pub skill_version: u64,
+    pub bundle_sha256: String,
+    pub file_count: u32,
+    pub asset_count: u32,
+    pub total_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sample_paths: Vec<String>,
+}
+
+impl MaterializedSkillBundleOutput {
+    pub fn validate(&self) -> Result<(), ComputerUseValidationError> {
+        let invalid = || {
+            ComputerUseValidationError::InvalidContextReference(
+                "materialized skill bundle output is invalid",
+            )
+        };
+        if self.directory.object_kind != ObjectKind::Directory
+            || self.directory.token.is_empty()
+            || self.directory.snapshot_id.is_empty()
+            || self.subdirectory_name.is_empty()
+            || self.subdirectory_name.len() > 256
+            || validate_relative_path(&self.subdirectory_name).is_err()
+            || self.skill_name.is_empty()
+            || self.skill_name.len() > 64
+            || self.skill_version == 0
+            || !is_sha256(&self.bundle_sha256)
+            || self.file_count == 0
+            || self.asset_count > self.file_count
+            || self.total_bytes == 0
+            || self.total_bytes > MAX_STAGED_ACTION_PAYLOAD_BYTES as u64
+            || self.sample_paths.len() > MAX_SKILL_BUNDLE_PREVIEW_PATHS
+            || self
+                .sample_paths
+                .iter()
+                .any(|p| validate_relative_path(p).is_err())
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct StageComputerActionPayload {
+    pub work_id: String,
+    pub action_request_id: String,
+    pub execution_generation: String,
+    pub payload_sha256: String,
+    pub total_bytes: u64,
+    pub chunk_index: u32,
+    pub total_chunks: u32,
+    pub chunk_b64: String,
+}
+
+impl StageComputerActionPayload {
+    pub fn validate(&self) -> Result<(), ComputerUseValidationError> {
+        let invalid = || {
+            ComputerUseValidationError::InvalidContextReference(
+                "invalid staged computer action payload",
+            )
+        };
+        if self.work_id.is_empty()
+            || self.action_request_id.is_empty()
+            || self.execution_generation.is_empty()
+            || !is_sha256(&self.payload_sha256)
+            || self.total_bytes == 0
+            || self.total_bytes > MAX_STAGED_ACTION_PAYLOAD_BYTES as u64
+            || self.total_chunks == 0
+            || self.chunk_index >= self.total_chunks
+            || self.chunk_b64.is_empty()
+            || self.chunk_b64.len() > crate::remote_tool::REMOTE_TOOL_CHUNK_PAYLOAD_LIMIT
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ComputerActionPayloadStaged {
+    pub work_id: String,
+    pub action_request_id: String,
+    pub execution_generation: String,
+    pub payload_sha256: String,
+    pub chunk_index: u32,
+    pub total_chunks: u32,
+    pub ready: bool,
+}
+
+pub const SKILL_BUNDLE_MAGIC: &[u8; 8] = b"LCXSKB01";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillBundleEntry {
+    pub path: String,
+    pub is_binary: bool,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillBundleEntryRef<'a> {
+    pub path: &'a str,
+    pub is_binary: bool,
+    pub bytes: &'a [u8],
+}
+
+pub fn skill_bundle_sha256(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
+pub fn encode_skill_bundle(
+    entries: &[SkillBundleEntryRef<'_>],
+) -> Result<Vec<u8>, ComputerUseValidationError> {
+    let invalid =
+        || ComputerUseValidationError::InvalidContextReference("invalid skill bundle archive");
+    if entries.is_empty() || entries.len() > 512 {
+        return Err(invalid());
+    }
+    let mut sorted = Vec::with_capacity(entries.len());
+    for entry in entries {
+        validate_relative_path(entry.path).map_err(|_| invalid())?;
+        sorted.push(*entry);
+    }
+    sorted.sort_by(|a, b| a.path.cmp(b.path));
+    if sorted.windows(2).any(|pair| pair[0].path == pair[1].path) {
+        return Err(invalid());
+    }
+    let mut total_size: usize = SKILL_BUNDLE_MAGIC.len() + 4;
+    for entry in &sorted {
+        if entry.path.len() > u16::MAX as usize || entry.bytes.len() > u32::MAX as usize {
+            return Err(invalid());
+        }
+        total_size = total_size
+            .checked_add(1 + 2 + entry.path.len() + 4 + entry.bytes.len())
+            .filter(|&size| size <= MAX_STAGED_ACTION_PAYLOAD_BYTES)
+            .ok_or_else(invalid)?;
+    }
+    let mut out = Vec::with_capacity(total_size);
+    out.extend_from_slice(SKILL_BUNDLE_MAGIC);
+    out.extend_from_slice(&(sorted.len() as u32).to_le_bytes());
+    for entry in sorted {
+        out.push(if entry.is_binary { 1 } else { 0 });
+        out.extend_from_slice(&(entry.path.len() as u16).to_le_bytes());
+        out.extend_from_slice(entry.path.as_bytes());
+        out.extend_from_slice(&(entry.bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(entry.bytes);
+    }
+    debug_assert_eq!(out.len(), total_size);
+    Ok(out)
+}
+
+pub fn decode_skill_bundle(
+    bytes: &[u8],
+) -> Result<Vec<SkillBundleEntry>, ComputerUseValidationError> {
+    let invalid =
+        || ComputerUseValidationError::InvalidContextReference("invalid skill bundle archive");
+    if bytes.len() > MAX_STAGED_ACTION_PAYLOAD_BYTES
+        || bytes.len() < SKILL_BUNDLE_MAGIC.len() + 4
+        || !bytes.starts_with(SKILL_BUNDLE_MAGIC)
+    {
+        return Err(invalid());
+    }
+    let mut cursor = SKILL_BUNDLE_MAGIC.len();
+    let count = u32::from_le_bytes(
+        bytes[cursor..cursor + 4]
+            .try_into()
+            .map_err(|_| invalid())?,
+    ) as usize;
+    cursor += 4;
+    if count == 0 || count > 512 {
+        return Err(invalid());
+    }
+    let mut entries = Vec::with_capacity(count);
+    let mut prev_path: Option<String> = None;
+    for _ in 0..count {
+        let flags = *bytes.get(cursor).ok_or_else(invalid)?;
+        cursor += 1;
+        let is_binary = match flags {
+            0 => false,
+            1 => true,
+            _ => return Err(invalid()),
+        };
+        let path_len_bytes: [u8; 2] = bytes
+            .get(cursor..cursor + 2)
+            .ok_or_else(invalid)?
+            .try_into()
+            .map_err(|_| invalid())?;
+        let path_len = u16::from_le_bytes(path_len_bytes) as usize;
+        cursor += 2;
+        let path_slice = bytes.get(cursor..cursor + path_len).ok_or_else(invalid)?;
+        cursor += path_len;
+        let path = std::str::from_utf8(path_slice).map_err(|_| invalid())?;
+        validate_relative_path(path).map_err(|_| invalid())?;
+        if prev_path.as_deref().is_some_and(|prev| prev >= path) {
+            return Err(invalid());
+        }
+        let content_len_bytes: [u8; 4] = bytes
+            .get(cursor..cursor + 4)
+            .ok_or_else(invalid)?
+            .try_into()
+            .map_err(|_| invalid())?;
+        let content_len = u32::from_le_bytes(content_len_bytes) as usize;
+        cursor += 4;
+        let content_slice = bytes
+            .get(cursor..cursor + content_len)
+            .ok_or_else(invalid)?;
+        cursor += content_len;
+        let path_owned = path.to_owned();
+        prev_path = Some(path_owned.clone());
+        entries.push(SkillBundleEntry {
+            path: path_owned,
+            is_binary,
+            bytes: content_slice.to_vec(),
+        });
+    }
+    if cursor != bytes.len() {
+        return Err(invalid());
+    }
+    Ok(entries)
 }
 
 #[derive(
@@ -3943,5 +4257,189 @@ mod relative_path_and_search_tests {
             expires_at: "2026-12-12T00:00:00Z".into(),
         });
         assert!(!bad.target_valid());
+    }
+
+    #[test]
+    fn materialize_skill_bundle_and_staged_payload_validation_enforces_bounds() {
+        let dir = ObjectRef {
+            token: "dir-tok".into(),
+            snapshot_id: "snap-1".into(),
+            object_kind: ObjectKind::Directory,
+            expires_at: String::new(),
+        };
+        let draft = ComputerActionDraft {
+            schema_version: COMPUTER_USE_SCHEMA_VERSION,
+            adapter: ComputerUseAdapterRef {
+                kind: ComputerUseAdapterKind::FileSystem,
+                version: "file-ops/v1".into(),
+            },
+            risk: RiskLevel::Medium,
+            reversible: true,
+            data_egress: false,
+            actions: vec![ComputerActionStep {
+                target: dir.clone(),
+                action: ComputerActionKind::File(FilePatchAction::MaterializeSkillBundle {
+                    skill_id: "sk1".into(),
+                    skill_name: "canvas-design".into(),
+                    version: 3,
+                    include_assets: true,
+                    paths: vec!["assets/font.ttf".into()],
+                    bundle_sha256: "a".repeat(64),
+                    file_count: 2,
+                    asset_count: 1,
+                    total_bytes: 1024,
+                }),
+                before_summary: "empty target directory".into(),
+                after_intent: "materialize skill bundle".into(),
+                verification: "confirm subdirectory created".into(),
+            }],
+        };
+        draft.validate().unwrap();
+        assert_eq!(
+            draft.actions[0].action.required_capability(),
+            Capability::SkillBundleMaterializeConfirmed
+        );
+
+        let mut bad_draft = draft.clone();
+        bad_draft.actions[0].action =
+            ComputerActionKind::File(FilePatchAction::MaterializeSkillBundle {
+                skill_id: "sk1".into(),
+                skill_name: "canvas-design".into(),
+                version: 3,
+                include_assets: true,
+                paths: vec!["../escape".into()],
+                bundle_sha256: "a".repeat(64),
+                file_count: 2,
+                asset_count: 1,
+                total_bytes: 1024,
+            });
+        assert!(bad_draft.validate().is_err());
+
+        let out = MaterializedSkillBundleOutput {
+            directory: dir,
+            subdirectory_name: ".skill-bundles/canvas-design-v3-abc12345".into(),
+            skill_name: "canvas-design".into(),
+            skill_version: 3,
+            bundle_sha256: "a".repeat(64),
+            file_count: 2,
+            asset_count: 1,
+            total_bytes: 1024,
+            sample_paths: vec!["SKILL.md".into(), "assets/font.ttf".into()],
+        };
+        out.validate().unwrap();
+
+        let stage = StageComputerActionPayload {
+            work_id: "w1".into(),
+            action_request_id: "req1".into(),
+            execution_generation: "gen1".into(),
+            payload_sha256: "b".repeat(64),
+            total_bytes: 1024,
+            chunk_index: 0,
+            total_chunks: 1,
+            chunk_b64: "QQ==".into(),
+        };
+        stage.validate().unwrap();
+        let json = serde_json::to_string(&StageComputerActionPayload {
+            chunk_b64: "A".repeat(crate::remote_tool::REMOTE_TOOL_CHUNK_PAYLOAD_LIMIT),
+            ..stage.clone()
+        })
+        .unwrap();
+        assert!(json.len() < crate::remote_tool::SIGNALING_FRAME_LIMIT);
+
+        let bad_stage = StageComputerActionPayload {
+            chunk_index: 1,
+            total_chunks: 1,
+            ..stage
+        };
+        assert!(bad_stage.validate().is_err());
+    }
+
+    #[test]
+    fn skill_bundle_codec_round_trips_and_rejects_malformed_streams() {
+        let encoded = encode_skill_bundle(&[
+            SkillBundleEntryRef {
+                path: "assets/font.ttf",
+                is_binary: true,
+                bytes: b"\x00\x01\x00\x00font",
+            },
+            SkillBundleEntryRef {
+                path: "SKILL.md",
+                is_binary: false,
+                bytes: b"# Design\nUse Inter.",
+            },
+        ])
+        .unwrap();
+        let decoded = decode_skill_bundle(&encoded).unwrap();
+        assert_eq!(decoded.len(), 2);
+        // Sorted deterministically by ascending relative path.
+        assert_eq!(decoded[0].path, "SKILL.md");
+        assert!(!decoded[0].is_binary);
+        assert_eq!(decoded[0].bytes, b"# Design\nUse Inter.");
+        assert_eq!(decoded[1].path, "assets/font.ttf");
+        assert!(decoded[1].is_binary);
+        assert_eq!(decoded[1].bytes, b"\x00\x01\x00\x00font");
+        assert_eq!(skill_bundle_sha256(&encoded).len(), 64);
+
+        // Reject duplicates and path traversal.
+        assert!(
+            encode_skill_bundle(&[
+                SkillBundleEntryRef {
+                    path: "SKILL.md",
+                    is_binary: false,
+                    bytes: b"a",
+                },
+                SkillBundleEntryRef {
+                    path: "SKILL.md",
+                    is_binary: false,
+                    bytes: b"b",
+                },
+            ])
+            .is_err()
+        );
+        assert!(
+            encode_skill_bundle(&[SkillBundleEntryRef {
+                path: "../evil",
+                is_binary: false,
+                bytes: b"x",
+            }])
+            .is_err()
+        );
+
+        // Reject oversized stream (> MAX_STAGED_ACTION_PAYLOAD_BYTES).
+        let huge = vec![0u8; MAX_STAGED_ACTION_PAYLOAD_BYTES];
+        assert!(
+            encode_skill_bundle(&[SkillBundleEntryRef {
+                path: "big.bin",
+                is_binary: true,
+                bytes: &huge,
+            }])
+            .is_err()
+        );
+
+        // Reject trailing bytes, bad magic, bad flags, and out-of-order entries.
+        let mut with_tail = encoded.clone();
+        with_tail.push(0);
+        assert!(decode_skill_bundle(&with_tail).is_err());
+
+        let mut bad_magic = encoded.clone();
+        bad_magic[0] = b'X';
+        assert!(decode_skill_bundle(&bad_magic).is_err());
+
+        let mut bad_flag = encoded.clone();
+        bad_flag[SKILL_BUNDLE_MAGIC.len() + 4] = 2;
+        assert!(decode_skill_bundle(&bad_flag).is_err());
+
+        // Manually swap paths to violate ascending order.
+        let mut unordered = Vec::new();
+        unordered.extend_from_slice(SKILL_BUNDLE_MAGIC);
+        unordered.extend_from_slice(&2_u32.to_le_bytes());
+        for path in ["b.txt", "a.txt"] {
+            unordered.push(0);
+            unordered.extend_from_slice(&(path.len() as u16).to_le_bytes());
+            unordered.extend_from_slice(path.as_bytes());
+            unordered.extend_from_slice(&1_u32.to_le_bytes());
+            unordered.push(b'x');
+        }
+        assert!(decode_skill_bundle(&unordered).is_err());
     }
 }

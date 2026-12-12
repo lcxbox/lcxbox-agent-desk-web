@@ -15,6 +15,7 @@ fn item(device: &str) -> GrantRequestItem {
             readiness_revision: 1,
         }),
         launch_confirmation: None,
+        skill_materialize_confirmation: None,
         item_id: "first".into(),
         provider_id: "desktop.session".into(),
         tool_name: "inspect_desktop_session".into(),

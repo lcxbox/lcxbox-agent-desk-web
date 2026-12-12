@@ -1058,6 +1058,7 @@ impl WorkerSession {
                                         remote_access_locked.load(Ordering::Acquire);
                                     let (cancelled_terminals, cancelled_transfers, cancelled_execs) =
                                         if now_locked && !was_locked {
+                                            computer_use_broker.staged_payloads.clear_all();
                                             input_dispatcher.shutdown();
                                             let cancelled_terminals = if let Some(session) =
                                                 desk_session.as_mut()
@@ -2196,6 +2197,26 @@ impl WorkerSession {
                                         let _ = reply_tx.send(WorkerToService::FileRecoveryManaged(reply));
                                     });
                                 }
+                                ServiceToWorker::StageComputerActionPayload(payload) => {
+                                    let reply = match computer_use_broker
+                                        .staged_payloads
+                                        .ingest(&payload.payload)
+                                    {
+                                        Ok(staged) => desk_ipc_protocol::message::ComputerActionPayloadStagedIpc {
+                                            request_id: payload.request_id,
+                                            connection_id: payload.connection_id,
+                                            staged: Some(staged),
+                                            error_message: None,
+                                        },
+                                        Err(error_message) => desk_ipc_protocol::message::ComputerActionPayloadStagedIpc {
+                                            request_id: payload.request_id,
+                                            connection_id: payload.connection_id,
+                                            staged: None,
+                                            error_message: Some(error_message),
+                                        },
+                                    };
+                                    let _ = writer_tx.send(WorkerToService::ComputerActionPayloadStaged(reply));
+                                }
                                 ServiceToWorker::ComputerTurnStatus(reply) => {
                                     #[cfg(target_os = "linux")]
                                     computer_use_broker.apply_linux_input_turn_status(&reply);
@@ -2333,6 +2354,21 @@ impl WorkerSession {
                                         // The file workspace is not Computer Use. Each file
                                         // operation is checked against its approved directory,
                                         // file version and recovery storage where it runs.
+                                        ComputerActionKind::File(FilePatchAction::MaterializeSkillBundle {
+                                            bundle_sha256,
+                                            ..
+                                        }) => {
+                                            if computer_use_broker.staged_payloads.has_ready(
+                                                &plan.work_id,
+                                                &plan.action_request_id,
+                                                &plan.execution_generation,
+                                                bundle_sha256,
+                                            ) {
+                                                Ok(())
+                                            } else {
+                                                Err("staged skill bundle payload is missing or expired".to_string())
+                                            }
+                                        }
                                         ComputerActionKind::File(_)
                                         | ComputerActionKind::DocumentConversion(_) => Ok(()),
                                         ComputerActionKind::Browser(request) => {
@@ -3036,6 +3072,97 @@ impl WorkerSession {
                                             }));
                                             return;
                                         }
+                                        if let ComputerActionKind::File(FilePatchAction::MaterializeSkillBundle {
+                                            skill_name,
+                                            version,
+                                            bundle_sha256,
+                                            file_count,
+                                            asset_count,
+                                            total_bytes,
+                                            ..
+                                        }) = &step.action
+                                        {
+                                            let Some(staged_bytes) = action_broker.staged_payloads.take_ready(
+                                                &plan.work_id,
+                                                &plan.action_request_id,
+                                                &generation,
+                                                bundle_sha256,
+                                            ) else {
+                                                action_broker.release_writer_lease(&generation);
+                                                let _ = action_writer.send(WorkerToService::ComputerActionCompleted(
+                                                    ComputerActionCompletedPayload {
+                                                        request_id: payload.request_id,
+                                                        connection_id: payload.connection_id,
+                                                        completed: ComputerActionCompleted {
+                                                            work_id: plan.work_id,
+                                                            action_request_id: plan.action_request_id,
+                                                            execution_generation: generation,
+                                                            result: ComputerActionResultClass::DefinitelyNotStarted,
+                                                            facts: vec![],
+                                                            message: Some("staged skill bundle payload is missing or expired".into()),
+                                                            output: None,
+                                                        },
+                                                    },
+                                                ));
+                                                return;
+                                            };
+                                            let target = step.target.clone();
+                                            let skill_name = skill_name.clone();
+                                            let version = *version;
+                                            let expected_sha = bundle_sha256.clone();
+                                            let expected_files = *file_count;
+                                            let expected_assets = *asset_count;
+                                            let expected_bytes = *total_bytes;
+                                            let broker = action_broker.clone();
+                                            let generation_for_call = generation.clone();
+                                            let materialized = crate::worker::agent::computer_use_writer::spawn_writer_task(
+                                                broker.clone(),
+                                                generation.clone(),
+                                                move || {
+                                                    broker.require_writer_lease(&generation_for_call)?;
+                                                    Ok::<_, crate::worker::agent::file_reference_store::publication::Failure>(
+                                                        crate::worker::agent::file_reference_store::skill_bundle::materialize(
+                                                            &target,
+                                                            &skill_name,
+                                                            version,
+                                                            &expected_sha,
+                                                            expected_files,
+                                                            expected_assets,
+                                                            expected_bytes,
+                                                            &staged_bytes,
+                                                        ),
+                                                    )
+                                                },
+                                            )
+                                            .await;
+                                            action_broker.release_writer_lease(&generation);
+                                            let (result, facts, message, output) = match materialized {
+                                                Ok(Ok(receipt)) => receipt,
+                                                Ok(Err(failure)) => (failure.class, vec![], Some(failure.message), None),
+                                                Err(_) => (
+                                                    ComputerActionResultClass::OutcomeUnknown,
+                                                    vec![],
+                                                    Some("Materialization worker ended without a verified receipt".into()),
+                                                    None,
+                                                ),
+                                            };
+                                            let _ = action_writer.send(WorkerToService::ComputerActionCompleted(
+                                                ComputerActionCompletedPayload {
+                                                    request_id: payload.request_id,
+                                                    connection_id: payload.connection_id,
+                                                    completed: ComputerActionCompleted {
+                                                        work_id: plan.work_id,
+                                                        action_request_id: plan.action_request_id,
+                                                        execution_generation: generation,
+                                                        result,
+                                                        facts,
+                                                        message,
+                                                        output,
+                                                    },
+                                                },
+                                            ));
+                                            return;
+                                        }
                                         let result = match step.action {
                                             ComputerActionKind::File(
                                                 FilePatchAction::CreateSpreadsheetArtifact {
@@ -3219,6 +3346,9 @@ impl WorkerSession {
                                     });
                                 }
                                 ServiceToWorker::ComputerActionCancel(payload) => {
+                                    computer_use_broker
+                                        .staged_payloads
+                                        .discard_generation(&payload.cancel.execution_generation);
                                     // An action still waiting for its monitor has no
                                     // writer lease yet; it is cancelled where it waits.
                                     let requested = cold_start_waits
@@ -3984,6 +4114,16 @@ pub(super) fn reject_locked_central_request(
                 ),
             },
         ),
+        ServiceToWorker::StageComputerActionPayload(p) => {
+            WorkerToService::ComputerActionPayloadStaged(
+                desk_ipc_protocol::message::ComputerActionPayloadStagedIpc {
+                    request_id: p.request_id.clone(),
+                    connection_id: p.connection_id.clone(),
+                    staged: None,
+                    error_message: Some("remote access is locked".into()),
+                },
+            )
+        }
         ServiceToWorker::ComputerActionPlan(p) => {
             waits.discard(&p.plan.execution_generation);
             WorkerToService::ComputerActionCompleted(ComputerActionCompletedPayload {

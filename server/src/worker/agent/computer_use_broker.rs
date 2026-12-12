@@ -326,6 +326,7 @@ pub struct ComputerUseBroker {
     ui_identity_generation: AtomicU64,
     writer_lease: WriterLeaseCoordinator,
     browser_extension: Arc<BrowserExtensionBroker>,
+    pub(crate) staged_payloads: Arc<super::staged_payload_store::StagedPayloadStore>,
 }
 
 pub(crate) struct SemanticActionResult {
@@ -382,6 +383,7 @@ impl ComputerUseBroker {
             ui_identity_generation: AtomicU64::new(0),
             writer_lease: WriterLeaseCoordinator::new(),
             browser_extension: Arc::new(BrowserExtensionBroker::default()),
+            staged_payloads: Arc::new(super::staged_payload_store::StagedPayloadStore::default()),
         }
     }
 
@@ -2209,6 +2211,16 @@ impl ComputerUseBroker {
                 },
                 ComputerUseCapabilityReadiness {
                     capability: Capability::FileArtifactCreateConfirmed,
+                    adapter: ComputerUseAdapterRef {
+                        kind: ComputerUseAdapterKind::FileSystem,
+                        version: file_artifact_adapter_version.clone(),
+                    },
+                    supported: file_provider_supported,
+                    ready: file_provider_supported,
+                    reason: artifact_reason,
+                },
+                ComputerUseCapabilityReadiness {
+                    capability: Capability::SkillBundleMaterializeConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
                         version: file_artifact_adapter_version.clone(),
@@ -6024,7 +6036,7 @@ mod tests {
         let observed = desk_utils::datetime::parse_rfc3339(&readiness.observed_at).unwrap();
         let expires = desk_utils::datetime::parse_rfc3339(&readiness.expires_at).unwrap();
         assert_eq!((expires - observed).as_secs(), 60);
-        assert_eq!(readiness.capabilities.len(), 41);
+        assert_eq!(readiness.capabilities.len(), 42);
         assert!(readiness.capabilities.iter().all(|entry| {
             if matches!(
                 entry.capability,
@@ -6043,6 +6055,7 @@ mod tests {
                     | Capability::SpreadsheetFormulaWorkbookCreateConfirmed
                     | Capability::WordDocumentCreateConfirmed
                     | Capability::FileArtifactCreateConfirmed
+                    | Capability::SkillBundleMaterializeConfirmed
                     | Capability::CommunicationLocalDraftCreateConfirmed
                     | Capability::DocumentConvertConfirmed
             ) {
@@ -6100,6 +6113,7 @@ mod tests {
                     | Capability::SpreadsheetFormulaWorkbookCreateConfirmed
                     | Capability::WordDocumentCreateConfirmed
                     | Capability::FileArtifactCreateConfirmed
+                    | Capability::SkillBundleMaterializeConfirmed
                     | Capability::FilePatchConfirmed
                     | Capability::FileDeleteConfirmed
                     | Capability::CommunicationLocalDraftCreateConfirmed

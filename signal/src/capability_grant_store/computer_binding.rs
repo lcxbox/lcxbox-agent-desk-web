@@ -199,6 +199,33 @@ pub(super) fn validate_binding(
             return Err(invalid());
         }
     }
+    if payload.tool_name == desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE {
+        let [step] = plan.actions.as_slice() else {
+            return Err(invalid());
+        };
+        let desk_agent_protocol::computer_use::ComputerActionKind::File(
+            desk_agent_protocol::computer_use::FilePatchAction::MaterializeSkillBundle {
+                include_assets,
+                paths,
+                ..
+            },
+        ) = &step.action
+        else {
+            return Err(invalid());
+        };
+        let call = desk_diagnose_core::chat::ToolCall {
+            id: origin.tool_call_id.clone(),
+            name: payload.tool_name.clone(),
+            arguments_json: payload.canonical_input_json.clone(),
+        };
+        let mut args =
+            desk_diagnose_core::skill_materialize::SkillMaterializeArgs::parse_from_call(&call)
+                .map_err(|_| invalid())?;
+        args.paths.sort();
+        if *include_assets != args.include_assets || *paths != args.paths {
+            return Err(invalid());
+        }
+    }
     if desk_diagnose_core::application_batch::supports(&payload.tool_name) {
         let call = desk_diagnose_core::chat::ToolCall {
             id: origin.tool_call_id.clone(),

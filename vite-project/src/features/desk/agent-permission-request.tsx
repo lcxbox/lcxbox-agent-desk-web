@@ -11,12 +11,13 @@ import { AgentPermissionDisclosure } from './agent-permission-disclosure';
 import { BindingFingerprintNote, splitBindingFingerprints } from './agent-permission-fingerprints';
 import { CommandConfirmationCard, validCommandReview } from './ai-agent-command';
 import { LaunchConfirmationCard, validLaunchReview } from './ai-agent-launch';
+import { SkillMaterializeConfirmationCard, validSkillMaterializeReview } from './ai-agent-skill-materialize';
 import { TextFileConfirmationCard, validTextFileReview, fileApprovalBlocked } from './ai-agent-file-confirmation';
 import { CommandRestoreConfirmationCard, COMMAND_RESTORE_TOOL, validCommandRestoreReview } from './agent-command-changes';
 import { AgentInteractiveCommand, interactiveCommandItem, type InteractiveCommandContext } from './agent-interactive-command';
 import {
     defaultApprovedItemIds, hasNativeUiAuthority, needsApplicationScope, permissionDecisionItems, permissionDenyItems,
-    permissionItemApprovalBlocked, type PermissionItemEdit,
+    permissionItemApprovalBlocked, skillMaterializeApprovalBlocked, type PermissionItemEdit,
 } from './agent-permission-decision';
 
 function formatByteCount(value: number) {
@@ -184,6 +185,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                     const commandConfirmation = item.commandConfirmation;
                     const outputBlocked = outputApprovalBlocked(item);
                     const launchBlocked = item.toolName === 'launch_application' && !validLaunchReview(item.launchConfirmation);
+                    const skillMaterializeBlocked = skillMaterializeApprovalBlocked(item);
                     const approvalBlocked = permissionItemApprovalBlocked(item);
                     const edit = permissionEdits[request.requestId]?.[item.itemId]
                         ?? {};
@@ -222,6 +224,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                 {validOutputReview(item.waylandOutputConfirmation) && <OutputConfirmationCard value={item.waylandOutputConfirmation} />}
                                 {validCommandReview(commandConfirmation) && <CommandConfirmationCard value={commandConfirmation} />}
                                 {validLaunchReview(item.launchConfirmation) && <LaunchConfirmationCard value={item.launchConfirmation} />}
+                                {validSkillMaterializeReview(item.skillMaterializeConfirmation) && <SkillMaterializeConfirmationCard value={item.skillMaterializeConfirmation} />}
                                 {validTextFileReview(item.textFileConfirmation) && <TextFileConfirmationCard value={item.textFileConfirmation} />}
                                 {validCommandRestoreReview(item.restoreChangesConfirmation) && <CommandRestoreConfirmationCard value={item.restoreChangesConfirmation} />}
                                 {item.browserActionConfirmation && <BrowserActionConfirmationCard value={item.browserActionConfirmation} />}
@@ -248,7 +251,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                 {approvalBlocked && (
                                     <p className="mt-2 text-xs font-medium text-red-700 dark:text-red-300">
                                         {t(outputBlocked ? 'pages.aiAgent.outputConfirmMissing' : needsApplicationScope(item.toolName) && !hasNativeUiAuthority(item) ? 'pages.aiAgent.applicationUiScopeMissing' : fileApprovalBlocked(item) ? (item.toolName === COMMAND_RESTORE_TOOL ? 'pages.aiAgent.commandRestore.missing' : 'pages.aiAgent.fileConfirmMissing')
-                                            : launchBlocked ? 'pages.aiAgent.launchSummaryMissing' : 'pages.aiAgent.commandSummaryMissing')}
+                                            : launchBlocked ? 'pages.aiAgent.launchSummaryMissing' : skillMaterializeBlocked ? 'pages.aiAgent.skillMaterializeSummaryMissing' : 'pages.aiAgent.commandSummaryMissing')}
                                     </p>
                                 )}
                                 {!item.applicationScope && (scopes.shown.length > 0 || shownOperations.length > 0) && (

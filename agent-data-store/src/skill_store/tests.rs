@@ -2,6 +2,7 @@ use super::*;
 use crate::skill_package::parse_input;
 use desk_agent_protocol::ai_agent::skill::{SkillFileInput, SkillPackageInput};
 use sea_orm::{Database, DatabaseConnection, Schema, TransactionTrait};
+use std::collections::BTreeSet;
 
 async fn db() -> DatabaseConnection {
     let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -12,6 +13,10 @@ async fn db() -> DatabaseConnection {
     .await
     .unwrap();
     db
+}
+
+fn noop() -> &'static dyn assets::SkillAssetStoragePort<DatabaseConnection> {
+    &assets::NoopSkillAssetStoragePort
 }
 
 fn parsed(name: &str, body: &str) -> ParsedPackage {
@@ -26,6 +31,7 @@ fn parsed(name: &str, body: &str) -> ParsedPackage {
                 text: format!("ref of {name}"),
             }],
             archive_member: None,
+            retained_asset_paths: None,
         },
         None,
     )
@@ -44,7 +50,7 @@ fn manual() -> VersionSource {
 async fn create_update_and_delete_keep_versions_and_counters_consistent() {
     let db = db().await;
     let scope = personal_scope("7");
-    let created = create_on(&db, &scope, &package("notes", "v1"), &manual(), 1)
+    let created = create_on(&db, &scope, &package("notes", "v1"), &manual(), noop(), 1)
         .await
         .unwrap();
     assert_eq!(
@@ -52,10 +58,18 @@ async fn create_update_and_delete_keep_versions_and_counters_consistent() {
         (1, 1, true)
     );
     assert!(matches!(
-        create_on(&db, &scope, &package("notes", "again"), &manual(), 2).await,
+        create_on(
+            &db,
+            &scope,
+            &package("notes", "again"),
+            &manual(),
+            noop(),
+            2
+        )
+        .await,
         Err(SkillStoreError::NameTaken)
     ));
-    let edited = update_on(
+    let (edited, _) = update_on(
         &db,
         &scope,
         &created.skill_id,
@@ -65,6 +79,8 @@ async fn create_update_and_delete_keep_versions_and_counters_consistent() {
             &package("notes", "v2"),
             &VersionSource::manual(SkillOrigin::Edited, None),
         )),
+        None,
+        noop(),
         3,
     )
     .await
@@ -74,7 +90,18 @@ async fn create_update_and_delete_keep_versions_and_counters_consistent() {
         (2, SkillOrigin::Edited)
     );
     assert!(matches!(
-        update_on(&db, &scope, &created.skill_id, 1, Some(false), None, 4).await,
+        update_on(
+            &db,
+            &scope,
+            &created.skill_id,
+            1,
+            Some(false),
+            None,
+            None,
+            noop(),
+            4
+        )
+        .await,
         Err(SkillStoreError::Conflict)
     ));
     let detail = detail_on(&db, &scope, &created.skill_id).await.unwrap();
@@ -86,16 +113,26 @@ async fn create_update_and_delete_keep_versions_and_counters_consistent() {
         detail_on(&db, PLATFORM_SCOPE, &created.skill_id).await,
         Err(SkillStoreError::NotFound)
     ));
-    let disabled = update_on(&db, &scope, &created.skill_id, 2, Some(false), None, 5)
-        .await
-        .unwrap();
+    let (disabled, _) = update_on(
+        &db,
+        &scope,
+        &created.skill_id,
+        2,
+        Some(false),
+        None,
+        None,
+        noop(),
+        5,
+    )
+    .await
+    .unwrap();
     assert!(
         catalog_on(&db, std::slice::from_ref(&scope))
             .await
             .unwrap()
             .is_empty()
     );
-    delete_on(&db, &scope, &created.skill_id, disabled.revision)
+    delete_on(&db, &scope, &created.skill_id, disabled.revision, noop())
         .await
         .unwrap();
     let counter = scope::Entity::find()
@@ -110,9 +147,16 @@ async fn create_update_and_delete_keep_versions_and_counters_consistent() {
 #[tokio::test]
 async fn new_versions_cannot_rename_and_old_versions_are_pruned() {
     let db = db().await;
-    let created = create_on(&db, PLATFORM_SCOPE, &package("guide", "v1"), &manual(), 1)
-        .await
-        .unwrap();
+    let created = create_on(
+        &db,
+        PLATFORM_SCOPE,
+        &package("guide", "v1"),
+        &manual(),
+        noop(),
+        1,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         update_on(
             &db,
@@ -121,6 +165,8 @@ async fn new_versions_cannot_rename_and_old_versions_are_pruned() {
             1,
             None,
             Some((&package("renamed", "x"), &manual())),
+            None,
+            noop(),
             2
         )
         .await,
@@ -135,10 +181,13 @@ async fn new_versions_cannot_rename_and_old_versions_are_pruned() {
             revision,
             None,
             Some((&package("guide", &format!("v{i}")), &manual())),
+            None,
+            noop(),
             i,
         )
         .await
         .unwrap()
+        .0
         .revision;
     }
     let detail = detail_on(&db, PLATFORM_SCOPE, &created.skill_id)
@@ -159,12 +208,19 @@ async fn scope_limits_are_enforced() {
     let db = db().await;
     let scope = personal_scope("1");
     for i in 0..MAX_ENABLED_PER_SCOPE {
-        create_on(&db, &scope, &package(&format!("s{i}"), "x"), &manual(), 1)
-            .await
-            .unwrap();
+        create_on(
+            &db,
+            &scope,
+            &package(&format!("s{i}"), "x"),
+            &manual(),
+            noop(),
+            1,
+        )
+        .await
+        .unwrap();
     }
     assert!(matches!(
-        create_on(&db, &scope, &package("over", "x"), &manual(), 1).await,
+        create_on(&db, &scope, &package("over", "x"), &manual(), noop(), 1).await,
         Err(SkillStoreError::Limit(_))
     ));
 }
@@ -172,14 +228,22 @@ async fn scope_limits_are_enforced() {
 #[tokio::test]
 async fn catalog_lists_enabled_skills_of_requested_scopes_without_contents() {
     let db = db().await;
-    create_on(&db, PLATFORM_SCOPE, &package("shared", "p"), &manual(), 1)
-        .await
-        .unwrap();
+    create_on(
+        &db,
+        PLATFORM_SCOPE,
+        &package("shared", "p"),
+        &manual(),
+        noop(),
+        1,
+    )
+    .await
+    .unwrap();
     create_on(
         &db,
         &personal_scope("1"),
         &package("mine", "a"),
         &manual(),
+        noop(),
         1,
     )
     .await
@@ -189,6 +253,7 @@ async fn catalog_lists_enabled_skills_of_requested_scopes_without_contents() {
         &personal_scope("2"),
         &package("theirs", "b"),
         &manual(),
+        noop(),
         1,
     )
     .await
@@ -209,9 +274,16 @@ async fn catalog_lists_enabled_skills_of_requested_scopes_without_contents() {
     // Disabled / non-user-invocable skills are filtered out of invocable_skills_on.
     let mut non_invocable = package("hidden", "c");
     non_invocable.user_invocable = false;
-    create_on(&db, &personal_scope("1"), &non_invocable, &manual(), 1)
-        .await
-        .unwrap();
+    create_on(
+        &db,
+        &personal_scope("1"),
+        &non_invocable,
+        &manual(),
+        noop(),
+        1,
+    )
+    .await
+    .unwrap();
     let invocable = service::invocable_skills_on(
         &db,
         &[PLATFORM_SCOPE.into(), personal_scope("1")],
@@ -240,15 +312,23 @@ async fn account_cleanup_removes_only_that_accounts_personal_skills() {
         &personal_scope("1"),
         &package("mine", "a"),
         &manual(),
+        &assets::NoopSkillAssetStoragePort,
         1,
     )
     .await
     .unwrap();
-    create_on(&txn, PLATFORM_SCOPE, &package("shared", "p"), &manual(), 1)
-        .await
-        .unwrap();
+    create_on(
+        &txn,
+        PLATFORM_SCOPE,
+        &package("shared", "p"),
+        &manual(),
+        &assets::NoopSkillAssetStoragePort,
+        1,
+    )
+    .await
+    .unwrap();
     txn.commit().await.unwrap();
-    delete_personal_skills_on(&db, "1").await.unwrap();
+    delete_personal_skills_on(&db, "1", noop()).await.unwrap();
     assert!(list_on(&db, &personal_scope("1")).await.unwrap().is_empty());
     assert_eq!(list_on(&db, PLATFORM_SCOPE).await.unwrap().len(), 1);
     assert_eq!(version::Entity::find().all(&db).await.unwrap().len(), 1);
@@ -273,13 +353,15 @@ async fn saves_attach_a_live_scan_of_the_same_scope_only() {
             .unwrap()
             .is_none()
     );
-    let saved = save_manual_on(
+    let (saved, _) = save_manual_on(
         &db,
         &scope,
         &parsed("scanned", "x"),
         None,
         SkillOrigin::Imported,
         Some(&scan_id),
+        None,
+        noop(),
         200,
     )
     .await
@@ -304,6 +386,7 @@ mod service_tests {
             skill_md: Some(format!("---\nname: notes\ndescription: d\n---\n{body}")),
             files: vec![],
             archive_member: None,
+            retained_asset_paths: None,
         }
     }
 
@@ -311,7 +394,7 @@ mod service_tests {
     async fn uploads_preview_save_and_feed_the_request_catalog() {
         let db = db().await;
         let scope = personal_scope("5");
-        let (_, preview) = preview_on(&db, &scope, None, &input("one\n"))
+        let (_, preview) = preview_on(&db, &scope, None, &input("one\n"), noop())
             .await
             .unwrap();
         assert_eq!(preview.diff[0].change, SkillFileChange::Added);
@@ -322,12 +405,13 @@ mod service_tests {
                 package: input("one\n"),
                 scan_id: None,
             },
+            noop(),
             1,
         )
         .await
         .unwrap();
         let id = created.skill.skill_id.clone();
-        let (_, preview) = preview_on(&db, &scope, Some(&id), &input("two\n"))
+        let (_, preview) = preview_on(&db, &scope, Some(&id), &input("two\n"), noop())
             .await
             .unwrap();
         assert_eq!(preview.diff[0].change, SkillFileChange::Modified);
@@ -335,11 +419,11 @@ mod service_tests {
             skill_md: Some("---\nname: other\ndescription: d\n---\nx".into()),
             ..input("")
         };
-        let error = preview_on(&db, &scope, Some(&id), &renamed)
+        let error = preview_on(&db, &scope, Some(&id), &renamed, noop())
             .await
             .unwrap_err();
         assert_eq!(error.kind(), SkillErrorKind::Invalid);
-        let edited = update_from_input_on(
+        let (edited, _) = update_from_input_on(
             &db,
             &scope,
             &id,
@@ -350,6 +434,7 @@ mod service_tests {
                 origin: Some(SkillManualOrigin::Edited),
                 scan_id: None,
             },
+            noop(),
             2,
         )
         .await
@@ -366,6 +451,7 @@ mod service_tests {
                 origin: None,
                 scan_id: None,
             },
+            noop(),
             3,
         )
         .await
@@ -399,13 +485,15 @@ async fn a_retained_version_shows_its_content_scan_and_changes_to_current() {
     let scan_id = save_scan_on(&db, &scope, r#"{"verdict":"clean","findings":[]}"#, 1)
         .await
         .unwrap();
-    let created = save_manual_on(
+    let (created, _) = save_manual_on(
         &db,
         &scope,
         &parsed("notes", "old\n"),
         None,
         SkillOrigin::Imported,
         Some(&scan_id),
+        None,
+        noop(),
         2,
     )
     .await
@@ -417,11 +505,13 @@ async fn a_retained_version_shows_its_content_scan_and_changes_to_current() {
         1,
         None,
         Some((&package("notes", "new\n"), &manual())),
+        None,
+        noop(),
         3,
     )
     .await
     .unwrap();
-    let view = version_view_on(&db, &scope, &created.skill_id, 1)
+    let view = version_view_on(&db, &scope, &created.skill_id, 1, noop())
         .await
         .unwrap();
     assert!(view.skill_md.ends_with("old\n"));
@@ -433,7 +523,270 @@ async fn a_retained_version_shows_its_content_scan_and_changes_to_current() {
     let detail = detail_on(&db, &scope, &created.skill_id).await.unwrap();
     assert!(detail.versions.iter().any(|v| v.scan.is_some()));
     assert!(matches!(
-        version_view_on(&db, &scope, &created.skill_id, 7).await,
+        version_view_on(&db, &scope, &created.skill_id, 7, noop()).await,
         Err(SkillStoreError::NotFound)
     ));
+}
+
+#[derive(Default)]
+struct InMemoryAssetPort {
+    rows: std::sync::Mutex<Vec<(String, i64, String, assets::StoredSkillAssetBlob)>>,
+}
+
+impl InMemoryAssetPort {
+    fn key(skill_id: &str, sha256: &str) -> String {
+        format!("{skill_id}/{sha256}")
+    }
+
+    fn unreferenced_keys(
+        rows: &[(String, i64, String, assets::StoredSkillAssetBlob)],
+        candidate_keys: BTreeSet<String>,
+    ) -> Vec<String> {
+        let live: BTreeSet<String> = rows
+            .iter()
+            .map(|(sid, _, _, blob)| Self::key(sid, &blob.meta.sha256))
+            .collect();
+        candidate_keys.difference(&live).cloned().collect()
+    }
+}
+
+#[async_trait::async_trait]
+impl assets::SkillAssetStoragePort<DatabaseConnection> for InMemoryAssetPort {
+    async fn list_asset_metas_on(
+        &self,
+        _db: &DatabaseConnection,
+        skill_id: &str,
+        version: i64,
+    ) -> Result<Vec<assets::StoredSkillAssetMeta>, SkillStoreError> {
+        let guard = self.rows.lock().unwrap();
+        Ok(guard
+            .iter()
+            .filter(|(sid, ver, _, _)| sid == skill_id && *ver == version)
+            .map(|(_, _, _, blob)| blob.meta.clone())
+            .collect())
+    }
+
+    async fn load_assets_on(
+        &self,
+        _db: &DatabaseConnection,
+        skill_id: &str,
+        version: i64,
+    ) -> Result<Vec<assets::StoredSkillAssetBlob>, SkillStoreError> {
+        let guard = self.rows.lock().unwrap();
+        Ok(guard
+            .iter()
+            .filter(|(sid, ver, _, _)| sid == skill_id && *ver == version)
+            .map(|(_, _, _, blob)| blob.clone())
+            .collect())
+    }
+
+    async fn store_assets_on(
+        &self,
+        _db: &DatabaseConnection,
+        skill_id: &str,
+        version: i64,
+        assets_in: &[crate::skill_package::PackageAsset],
+        _now_ms: i64,
+    ) -> Result<(), SkillStoreError> {
+        let mut guard = self.rows.lock().unwrap();
+        for asset in assets_in {
+            guard.push((
+                skill_id.to_owned(),
+                version,
+                asset.path.clone(),
+                assets::StoredSkillAssetBlob {
+                    meta: assets::StoredSkillAssetMeta {
+                        path: asset.path.clone(),
+                        kind: asset.kind,
+                        media_type: asset.media_type.clone(),
+                        size_bytes: asset.bytes.len() as u64,
+                        sha256: asset.sha256.clone(),
+                    },
+                    bytes: asset.bytes.clone(),
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    async fn retain_assets_on(
+        &self,
+        _db: &DatabaseConnection,
+        skill_id: &str,
+        from_version: i64,
+        to_version: i64,
+        paths: &[String],
+        _now_ms: i64,
+    ) -> Result<Vec<assets::StoredSkillAssetMeta>, SkillStoreError> {
+        let mut guard = self.rows.lock().unwrap();
+        let source: Vec<_> = guard
+            .iter()
+            .filter(|(sid, ver, _, _)| sid == skill_id && *ver == from_version)
+            .map(|(_, _, path, blob)| (path.clone(), blob.clone()))
+            .collect();
+        let chosen = assets::select_retained_assets(
+            source
+                .iter()
+                .map(|(p, blob)| (p.as_str(), blob.bytes.len(), blob.clone())),
+            paths,
+        )?;
+        let metas: Vec<_> = chosen.iter().map(|b| b.meta.clone()).collect();
+        for blob in chosen {
+            guard.push((
+                skill_id.to_owned(),
+                to_version,
+                blob.meta.path.clone(),
+                blob,
+            ));
+        }
+        Ok(metas)
+    }
+
+    async fn delete_versions_lte_on(
+        &self,
+        _db: &DatabaseConnection,
+        skill_id: &str,
+        max_version: i64,
+    ) -> Result<Vec<String>, SkillStoreError> {
+        let mut guard = self.rows.lock().unwrap();
+        let mut removed = BTreeSet::new();
+        guard.retain(|(sid, ver, _, blob)| {
+            if sid == skill_id && *ver <= max_version {
+                removed.insert(Self::key(sid, &blob.meta.sha256));
+                false
+            } else {
+                true
+            }
+        });
+        Ok(Self::unreferenced_keys(&guard, removed))
+    }
+
+    async fn delete_skill_assets_on(
+        &self,
+        _db: &DatabaseConnection,
+        skill_ids: &[String],
+    ) -> Result<Vec<String>, SkillStoreError> {
+        let mut guard = self.rows.lock().unwrap();
+        let mut removed = BTreeSet::new();
+        guard.retain(|(sid, _, _, blob)| {
+            if skill_ids.iter().any(|target| target == sid) {
+                removed.insert(Self::key(sid, &blob.meta.sha256));
+                false
+            } else {
+                true
+            }
+        });
+        Ok(Self::unreferenced_keys(&guard, removed))
+    }
+}
+
+#[tokio::test]
+async fn binary_assets_retain_prune_and_report_unreferenced_cleanup_keys() {
+    use base64::Engine as _;
+    use std::io::Write as _;
+
+    let db = db().await;
+    let port = InMemoryAssetPort::default();
+    let scope = personal_scope("11");
+
+    let mut raw_zip = std::io::Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut raw_zip);
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("canvas-design/SKILL.md", opts).unwrap();
+        w.write_all(b"---\nname: canvas-design\ndescription: Design\n---\nUse font and pdf.")
+            .unwrap();
+        w.start_file("canvas-design/assets/Inter.ttf", opts)
+            .unwrap();
+        w.write_all(b"\x00\x01\x00\x00FONT").unwrap();
+        w.start_file("canvas-design/templates/theme.pdf", opts)
+            .unwrap();
+        w.write_all(b"%PDF-1.4\nbody").unwrap();
+        w.finish().unwrap();
+    }
+    let created = service::create_from_input_on(
+        &db,
+        &scope,
+        &desk_agent_protocol::ai_agent::skill::SkillCreate {
+            package: SkillPackageInput {
+                zip_base64: Some(
+                    base64::engine::general_purpose::STANDARD.encode(raw_zip.into_inner()),
+                ),
+                ..Default::default()
+            },
+            scan_id: None,
+        },
+        &port,
+        1,
+    )
+    .await
+    .unwrap();
+    let id = created.skill.skill_id.clone();
+    let detail = detail_on(&db, &scope, &id).await.unwrap();
+    assert_eq!(detail.assets.len(), 2);
+
+    // Online edit dropping theme.pdf and keeping assets/Inter.ttf updates diff & index cleanly.
+    let edit_input = SkillPackageInput {
+        skill_md: Some("---\nname: canvas-design\ndescription: Design\n---\nKeep font.".into()),
+        retained_asset_paths: Some(vec!["assets/Inter.ttf".into()]),
+        ..Default::default()
+    };
+    let (_, preview) = service::preview_on(&db, &scope, Some(&id), &edit_input, &port)
+        .await
+        .unwrap();
+    assert!(preview.diff.iter().any(|d| d.path == "templates/theme.pdf"));
+    assert!(!preview.diff.iter().any(|d| d.path == "assets/Inter.ttf"));
+
+    let (saved_v2, keys_v2) = service::update_from_input_on(
+        &db,
+        &scope,
+        &id,
+        &desk_agent_protocol::ai_agent::skill::SkillUpdate {
+            expected_revision: 1,
+            enabled: None,
+            package: Some(edit_input.clone()),
+            origin: Some(desk_agent_protocol::ai_agent::skill::SkillManualOrigin::Edited),
+            scan_id: None,
+        },
+        &port,
+        2,
+    )
+    .await
+    .unwrap();
+    assert!(keys_v2.is_empty());
+    assert_eq!(saved_v2.files.iter().filter(|f| f.is_binary).count(), 1);
+
+    // Push past RETAINED_VERSIONS = 10 to evict v1; only unreferenced theme.pdf key is returned.
+    let mut rev = saved_v2.skill.revision;
+    let mut evicted_keys = Vec::new();
+    for ts in 3..=12 {
+        let (s, k) = service::update_from_input_on(
+            &db,
+            &scope,
+            &id,
+            &desk_agent_protocol::ai_agent::skill::SkillUpdate {
+                expected_revision: rev,
+                enabled: None,
+                package: Some(edit_input.clone()),
+                origin: Some(desk_agent_protocol::ai_agent::skill::SkillManualOrigin::Edited),
+                scan_id: None,
+            },
+            &port,
+            ts,
+        )
+        .await
+        .unwrap();
+        rev = s.skill.revision;
+        evicted_keys.extend(k);
+    }
+    assert_eq!(evicted_keys.len(), 1);
+    let pdf_key = InMemoryAssetPort::key(&id, &crate::skill_package::sha256_hex(b"%PDF-1.4\nbody"));
+    assert_eq!(evicted_keys[0], pdf_key);
+
+    let deleted_keys = delete_on(&db, &scope, &id, rev, &port).await.unwrap();
+    let font_key = InMemoryAssetPort::key(
+        &id,
+        &crate::skill_package::sha256_hex(b"\x00\x01\x00\x00FONT"),
+    );
+    assert_eq!(deleted_keys, vec![font_key]);
 }

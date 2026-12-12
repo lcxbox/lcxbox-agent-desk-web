@@ -178,6 +178,7 @@ pub fn approve_for_test(
 
 pub fn requires_directory_scope(tool_name: &str) -> bool {
     crate::provider_preflight::ArtifactCallPreflight::supports(tool_name)
+        || tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::supports(tool_name)
         || matches!(
             tool_name,
@@ -265,7 +266,9 @@ pub fn validate_device_artifact_scope(
 ) -> Result<(), FileScopeError> {
     let expected_resources = if tool_name == crate::tool_names::CONVERT_DOCUMENT {
         2
-    } else if crate::provider_preflight::ArtifactCallPreflight::supports(tool_name) {
+    } else if crate::provider_preflight::ArtifactCallPreflight::supports(tool_name)
+        || tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+    {
         1
     } else if crate::provider_preflight::text_file::TextMutationPreflight::supports(tool_name)
         || matches!(

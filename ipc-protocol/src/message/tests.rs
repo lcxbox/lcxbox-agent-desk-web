@@ -1699,6 +1699,20 @@ fn service_to_worker_all_variants_round_trip() {
             connection_id: Some("c".to_string()),
             plan: sample_computer_action_plan(),
         }),
+        ServiceToWorker::StageComputerActionPayload(StageComputerActionPayloadIpc {
+            request_id: "r-stage".to_string(),
+            connection_id: None,
+            payload: desk_agent_protocol::computer_use::StageComputerActionPayload {
+                work_id: "w1".into(),
+                action_request_id: "a1".into(),
+                execution_generation: "g1".into(),
+                payload_sha256: "a".repeat(64),
+                total_bytes: 7,
+                chunk_index: 0,
+                total_chunks: 1,
+                chunk_b64: "cGF5bG9hZA==".into(),
+            },
+        }),
         ServiceToWorker::ComputerActionCancel(ComputerActionCancelPayload {
             request_id: "r-computer-cancel".to_string(),
             connection_id: Some("c".to_string()),

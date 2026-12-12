@@ -257,6 +257,7 @@ pub(crate) fn file_tool(tool: &str) -> bool {
         crate::tool_names::INSPECT_FILES
             | crate::tool_names::SEARCH_TEXT_FILES
             | crate::tool_names::READ_TEXT_FILE
+            | crate::tool_names::MATERIALIZE_SKILL_BUNDLE
             | UPDATE_TEXT_TOOL
             | DELETE_TEXT_TOOL
             | RESTORE_CHANGES_TOOL
@@ -506,6 +507,15 @@ impl UiReferenceState {
         });
         let first = files.next()?;
         files.next().is_none().then_some(first.as_str())
+    }
+
+    pub(crate) fn directory_alias_for_message(&self, message: &str) -> Option<&str> {
+        self.files
+            .receipts
+            .get(message)?
+            .iter()
+            .find(|id| id.starts_with('d'))
+            .map(String::as_str)
     }
 
     pub(crate) fn observe_file_directories(
@@ -813,6 +823,20 @@ impl UiReferenceState {
                 }
                 _ => {}
             }
+            return Ok(vec![id]);
+        }
+        if tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+            && completion.result == ComputerActionResultClass::Verified
+            && let Some(ComputerActionOutput::SkillBundleMaterialized(output)) = &completion.output
+            && output.validate().is_ok()
+        {
+            let id = self.ensure_handle(
+                true,
+                &call.device,
+                &call.directory,
+                Some(&output.subdirectory_name),
+            )?;
+            self.files.handles.get_mut(&id).unwrap().listing = Some(message.into());
             return Ok(vec![id]);
         }
         if crate::document_model_ids::copy_tool(tool)

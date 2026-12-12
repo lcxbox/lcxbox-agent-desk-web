@@ -511,6 +511,38 @@ fn validate_output(
             }
         }
         (
+            ComputerActionKind::File(FilePatchAction::MaterializeSkillBundle {
+                skill_name,
+                version,
+                bundle_sha256,
+                file_count,
+                asset_count,
+                total_bytes,
+                ..
+            }),
+            ComputerActionOutput::SkillBundleMaterialized(out),
+        ) => {
+            if !verified
+                || !completed
+                    .facts
+                    .first()
+                    .is_some_and(|f| f.changed && f.verified)
+                || out.validate().is_err()
+                || out.skill_name != *skill_name
+                || out.skill_version != *version
+                || out.bundle_sha256 != *bundle_sha256
+                || out.file_count != *file_count
+                || out.asset_count != *asset_count
+                || out.total_bytes != *total_bytes
+                || out.directory.object_kind
+                    != desk_agent_protocol::computer_use::ObjectKind::Directory
+                || !desk_utils::datetime::parse_rfc3339(&out.directory.expires_at)
+                    .is_ok_and(|ts| ts > jiff::Timestamp::now())
+            {
+                return Err(invalid());
+            }
+        }
+        (
             ComputerActionKind::DocumentConversion(action),
             ComputerActionOutput::DocumentArtifact(document),
         ) => {
@@ -602,5 +634,75 @@ mod wait_tests {
         }
         drop(foreground);
         assert!(receiver.await.is_err());
+    }
+
+    #[test]
+    fn skill_bundle_materialize_completion_validates_manifest_and_directory_output() {
+        use desk_agent_protocol::computer_use::{
+            ComputerActionStepFact, FilePatchAction, MaterializedSkillBundleOutput, ObjectKind,
+            ObjectRef,
+        };
+
+        let hash = "a".repeat(64);
+        let action = ComputerActionKind::File(FilePatchAction::MaterializeSkillBundle {
+            skill_id: "sk-1".into(),
+            skill_name: "brand-kit".into(),
+            version: 2,
+            include_assets: true,
+            paths: Vec::new(),
+            bundle_sha256: hash.clone(),
+            file_count: 3,
+            asset_count: 1,
+            total_bytes: 2048,
+        });
+        let future = desk_utils::datetime::rfc3339(
+            jiff::Timestamp::now() + jiff::SignedDuration::from_secs(300),
+        );
+        let ok = ComputerActionCompleted {
+            work_id: "1".into(),
+            action_request_id: "req".into(),
+            execution_generation: "gen".into(),
+            result: ComputerActionResultClass::Verified,
+            facts: vec![ComputerActionStepFact {
+                index: 0,
+                changed: true,
+                verified: true,
+                summary: "materialized".into(),
+            }],
+            message: None,
+            output: Some(ComputerActionOutput::SkillBundleMaterialized(
+                MaterializedSkillBundleOutput {
+                    directory: ObjectRef {
+                        token: "dir-tok".into(),
+                        snapshot_id: "dir-snap".into(),
+                        object_kind: ObjectKind::Directory,
+                        expires_at: future,
+                    },
+                    subdirectory_name: ".skill-bundles/brand-kit-v2-abc".into(),
+                    skill_name: "brand-kit".into(),
+                    skill_version: 2,
+                    bundle_sha256: hash.clone(),
+                    file_count: 3,
+                    asset_count: 1,
+                    total_bytes: 2048,
+                    sample_paths: vec!["SKILL.md".into()],
+                },
+            )),
+        };
+        validate_output(&action, "device", &ok).unwrap();
+
+        let mut mismatch = ok.clone();
+        if let Some(ComputerActionOutput::SkillBundleMaterialized(ref mut out)) = mismatch.output {
+            out.bundle_sha256 = "b".repeat(64);
+        }
+        assert!(validate_output(&action, "device", &mismatch).is_err());
+
+        let failed = ComputerActionCompleted {
+            result: ComputerActionResultClass::Failed,
+            facts: Vec::new(),
+            output: None,
+            ..ok
+        };
+        validate_output(&action, "device", &failed).unwrap();
     }
 }

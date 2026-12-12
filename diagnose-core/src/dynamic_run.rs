@@ -706,6 +706,10 @@ pub struct GrantRequestItem {
     /// Host-resolved identity and exact arguments frozen before owner approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_confirmation: Option<crate::application_launch::LaunchApprovalBinding>,
+    /// Host-resolved frozen skill metadata shown before materializing into a directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_materialize_confirmation:
+        Option<crate::skill_materialize::SkillMaterializeConfirmationBinding>,
     pub suggested_ttl_seconds: u32,
     pub suggested_max_uses: u32,
     pub reason: String,
@@ -777,6 +781,8 @@ impl GrantRequestItem {
                     .launch_confirmation
                     .as_ref()
                     .is_some_and(|binding| binding.subject().device_id != target.device_id)
+                || self.skill_materialize_confirmation.is_some()
+                    && self.tool_name != crate::tool_names::MATERIALIZE_SKILL_BUNDLE
             {
                 return Err(DynamicRunContractError::InvalidCanonicalPermissionInput);
             }
@@ -792,11 +798,34 @@ impl GrantRequestItem {
             if self.tool_name != "launch_application"
                 || self.expected_effect != CapabilityEffect::LaunchApplication
                 || self.command_confirmation.is_some()
+                || self.skill_materialize_confirmation.is_some()
                 || self.suggested_max_uses != 1
                 || binding.resource_scope() != self.resource_scope
                 || binding
                     .revalidate(binding.subject(), &request, binding.identity())
                     .is_err()
+            {
+                return Err(DynamicRunContractError::InvalidCanonicalPermissionInput);
+            }
+        }
+        if let Some(confirmation) = &self.skill_materialize_confirmation {
+            let canonical = self
+                .canonical_input_json
+                .as_deref()
+                .ok_or(DynamicRunContractError::InvalidCanonicalPermissionInput)?;
+            let call = crate::chat::ToolCall {
+                id: self.item_id.clone(),
+                name: self.tool_name.clone(),
+                arguments_json: canonical.to_owned(),
+            };
+            if self.tool_name != crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+                || self.expected_effect != CapabilityEffect::WriteArtifact
+                || self.command_confirmation.is_some()
+                || self.launch_confirmation.is_some()
+                || self.suggested_max_uses != 1
+                || self.resource_scope.len() != 1
+                || crate::skill_materialize::SkillMaterializeArgs::parse_from_call(&call).is_err()
+                || crate::skill_materialize::validate_confirmation(confirmation).is_err()
             {
                 return Err(DynamicRunContractError::InvalidCanonicalPermissionInput);
             }
@@ -1637,6 +1666,7 @@ mod tests {
                 command_confirmation: None,
                 selected_device_target: None,
                 launch_confirmation: None,
+                skill_materialize_confirmation: None,
                 item_id: "write-report".into(),
                 provider_id: "file.workspace".into(),
                 tool_name: "create_report".into(),

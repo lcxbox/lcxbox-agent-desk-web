@@ -122,6 +122,11 @@ pub(super) fn requester_reply(message: &WorkerToService) -> Option<(&str, Signal
             SignalingType::ComputerActionStateReported,
             false,
         ),
+        WorkerToService::ComputerActionPayloadStaged(p) if p.connection_id.is_none() => (
+            &p.request_id,
+            SignalingType::ComputerActionPayloadStaged,
+            p.error_message.is_some(),
+        ),
         WorkerToService::TerminalCommandsListed(p) if p.connection_id.is_none() => {
             (&p.request_id, SignalingType::TerminalCommandsListed, false)
         }

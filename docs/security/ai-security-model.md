@@ -276,6 +276,11 @@ This covers every surface that shows model text: the diagnosis answer, the Termi
 
 Resuming after approval keeps other actively authorized tools available so prerequisites, such as creating a file before executing it, can complete first. Exact-input grants still require the approved arguments; every dispatch still validates scope, expiry, and remaining uses.
 
+## Skill assets and workspace materialization
+
+Skill packages validate binary assets against a static allowlist (common images, fonts, and documents) using both filename extensions and magic-byte header checks; packages containing executables, shared libraries, WASM modules, installers, unsupported binaries, or disguised headers are rejected as a whole on import. Binary assets remain stored outside the model prompt context. Writing a skill package to a device (`materialize_skill_bundle`) is handled strictly through the sealed Computer Action file write pipeline: the central host stages bounded payload chunks under an explicit confirmation grant and sealed SHA-256 digest before dispatching the action, and the device worker verifies the assembled digest once, rejects path traversal or symlink escapes, writes non-executable files into a newly created unique subdirectory under the conversation-approved folder without overwriting existing files, and returns an opaque directory reference.
+
+
 
 ## AI Agent prompt caching
 

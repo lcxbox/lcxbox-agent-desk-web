@@ -365,6 +365,7 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
                 command_confirmation: None,
                 selected_device_target: None,
                 launch_confirmation: None,
+                skill_materialize_confirmation: None,
                 item_id: "launch".into(),
                 provider_id: grant.provider_id.clone(),
                 tool_name: grant.tool_name.clone(),

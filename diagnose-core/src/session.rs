@@ -40,7 +40,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 56;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 57;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -4771,6 +4771,7 @@ mod tests {
                 command_confirmation: None,
                 selected_device_target: None,
                 launch_confirmation: None,
+                skill_materialize_confirmation: None,
                 item_id: format!("item-{id}"),
                 provider_id: "file.artifact".into(),
                 tool_name: "create_text_artifact".into(),

@@ -450,6 +450,7 @@ pub struct StoredSkillContent {
     pub body: String,
     pub allowed_tools: Option<String>,
     pub resources: Vec<SkillResource>,
+    pub assets: Vec<SkillFileMeta>,
     /// Set for an AI-authored version.
     pub authored: Option<AuthoredNote>,
 }
@@ -619,6 +620,43 @@ impl SkillState {
                 SkillUse::Bundled(_) => None,
             })
             .collect()
+    }
+
+    /// `(skill_id, version)` pinned in the current input for `skill_ref`, if any.
+    pub(crate) fn pinned_version_for(
+        &self,
+        input_revision: u64,
+        requested: &str,
+    ) -> Option<(String, u64)> {
+        if input_revision != self.input_revision {
+            return None;
+        }
+        let requested_has_scope = requested.contains('/');
+        let mut bare_matches = self.uses.iter().filter_map(|skill_use| match skill_use {
+            SkillUse::Stored(stored) => {
+                if stored.skill_ref == requested {
+                    Some((0usize, stored.skill_id.clone(), stored.version))
+                } else if !requested_has_scope && bare_name(&stored.skill_ref) == requested {
+                    let priority = if stored.skill_ref.starts_with("platform/") {
+                        1
+                    } else {
+                        2
+                    };
+                    Some((priority, stored.skill_id.clone(), stored.version))
+                } else {
+                    None
+                }
+            }
+            SkillUse::Bundled(_) => None,
+        });
+        let first = bare_matches.next()?;
+        Some(
+            std::iter::once(first)
+                .chain(bare_matches)
+                .min_by_key(|(prio, _, _)| *prio)
+                .map(|(_, id, ver)| (id, ver))
+                .expect("non-empty iterator"),
+        )
     }
 
     /// The bundled issue-analysis package loaded in this input, the only skill
@@ -968,6 +1006,8 @@ impl SkillState {
                         kind: SkillResourceKind::Reference,
                         language: None,
                         size_bytes: resource.text.len() as u64,
+                        is_binary: false,
+                        media_type: None,
                     })
                     .collect::<Vec<_>>();
                 (
@@ -978,9 +1018,8 @@ impl SkillState {
             }
             SkillUse::Stored(stored) => {
                 let (body_len, files) = match catalog.content(&stored.skill_id, stored.version) {
-                    Some(content) => (
-                        content.body.len(),
-                        content
+                    Some(content) => {
+                        let mut combined = content
                             .resources
                             .iter()
                             .map(|r| SkillFileMeta {
@@ -988,9 +1027,14 @@ impl SkillState {
                                 kind: r.kind,
                                 language: r.language.clone(),
                                 size_bytes: r.text.len() as u64,
+                                is_binary: false,
+                                media_type: None,
                             })
-                            .collect::<Vec<_>>(),
-                    ),
+                            .chain(content.assets.iter().cloned())
+                            .collect::<Vec<_>>();
+                        combined.sort_by(|a, b| a.path.cmp(&b.path));
+                        (content.body.len(), combined)
+                    }
                     None => {
                         let entry = catalog
                             .entry(&stored.skill_id)
@@ -1003,6 +1047,34 @@ impl SkillState {
                         )
                     }
                 };
+                if let Some(path) = &args.resource {
+                    let file = files.iter().find(|f| f.path == *path).ok_or_else(invalid)?;
+                    if file.is_binary {
+                        let skill_ref = stored.skill_ref.clone();
+                        let version = stored.version;
+                        let root = SkillRoot {
+                            skill_id: stored.skill_id.clone(),
+                            scope: stored.scope,
+                            origin: stored.origin,
+                            version,
+                            name: bare_name(&stored.skill_ref).to_owned(),
+                        };
+                        if !stored.body_loaded && stored.loaded_resources.is_empty() {
+                            self.uses.remove(index);
+                        }
+                        return Ok((
+                            json!({
+                                "skill_ref": skill_ref,
+                                "revision": {"version": version},
+                                "resource": path,
+                                "status": "binary_asset_not_inline",
+                                "instruction": "Binary skill assets are never loaded into model context. Request a directory with request_directory and call materialize_skill_bundle to materialize this skill and its assets onto the device."
+                            })
+                            .to_string(),
+                            Some(root),
+                        ));
+                    }
+                }
                 let addition = match &args.resource {
                     Some(path) => {
                         let file = files.iter().find(|f| f.path == *path).ok_or_else(invalid)?;
@@ -1057,7 +1129,7 @@ impl SkillState {
         }
         let mut receipt = json!({"skill_ref": skill_ref, "revision": revision,
             "resource": args.resource, "status": "loaded",
-            "instruction": "The next model call contains the instruction or file. No tool authority was granted. Files are reference text; a script runs only after you write it unchanged with create_text_file and run it with exec_command, each with its normal approval."});
+            "instruction": "The next model call contains the instruction or file. No tool authority was granted. Single reference scripts may be written with create_text_file; multi-file scripts or static binary assets can be materialized into an approved directory via request_directory + materialize_skill_bundle and run with exec_command, each with its normal approval."});
         if args.resource.is_none() {
             let mut listed = Vec::new();
             let mut truncated = false;

@@ -417,6 +417,91 @@ async fn central_stop_preserves_identity_without_renewing_action_authority() {
     }
 }
 
+#[tokio::test]
+async fn stage_computer_action_payload_requires_authz_and_registers_central_reply() {
+    use desk_agent_protocol::authz::*;
+    let (mut ctx, mut output) = make_ctx_with_rx().await;
+    ctx.settings.write().await.ai_agent.enabled = true;
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    ctx.worker_mgr.install_active_for_test(sender).await;
+
+    let payload = desk_agent_protocol::computer_use::StageComputerActionPayload {
+        work_id: "w1".into(),
+        action_request_id: "act1".into(),
+        execution_generation: "gen1".into(),
+        payload_sha256: "a".repeat(64),
+        total_bytes: 7,
+        chunk_index: 0,
+        total_chunks: 1,
+        chunk_b64: "cGF5bG9hZA==".into(),
+    };
+    let model = SignalingModel::new(
+        "stage-req-1",
+        SignalingType::StageComputerActionPayload,
+        None,
+        None,
+        Some(serde_json::to_value(&payload).unwrap()),
+        None,
+    );
+
+    // Missing authz rejects immediately with ComputerActionPayloadStaged error.
+    route(&model, &ctx).await.unwrap();
+    let rejected: SignalingModel = serde_json::from_str(&output.try_recv().unwrap()).unwrap();
+    assert_eq!(
+        rejected.signaling_type,
+        SignalingType::ComputerActionPayloadStaged
+    );
+    assert_eq!(rejected.request_id, "stage-req-1");
+    assert_ne!(rejected.response_state.unwrap().error_code, 0);
+    assert!(receiver.try_recv().is_err());
+
+    // Authorized request forwards chunk to central worker and registers reply route.
+    let stamp = AuthorizationBlock {
+        file_recovery_registration: None,
+        version: AUTHORIZATION_BLOCK_VERSION,
+        scope: AgentScope {
+            granted: vec![desk_agent_protocol::Capability::SkillBundleMaterializeConfirmed],
+            expires_at: None,
+            policy_name: None,
+        },
+        orchestrator_grants: vec![],
+        max_risk: desk_agent_protocol::RiskLevel::Low,
+        actor: AuthzActor { user_id: Some(7) },
+        device: AuthzDevice {
+            device_id: Some(11),
+        },
+        request_id: "stage-req-1".into(),
+        session_id: None,
+        expires_at: Some(desk_utils::datetime::rfc3339(
+            jiff::Timestamp::now() + jiff::SignedDuration::from_secs(10),
+        )),
+        issuer: "manager".into(),
+        audience: "host-client".into(),
+        signature: None,
+        exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,
+    };
+    ctx.inbound_authz = Some(stamp);
+    route(&model, &ctx).await.unwrap();
+    let ServiceToWorker::StageComputerActionPayload(ipc) = receiver.try_recv().unwrap() else {
+        panic!("expected StageComputerActionPayload IPC")
+    };
+    assert_eq!(ipc.payload, payload);
+    assert!(ipc.connection_id.is_none());
+    assert_ne!(ipc.request_id, "stage-req-1");
+    assert_eq!(
+        ctx.worker_mgr
+            .reply_routes()
+            .for_reply(
+                &ipc.request_id,
+                SignalingType::ComputerActionPayloadStaged,
+                false
+            )
+            .unwrap()
+            .request_id,
+        "stage-req-1"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn turn_status_reaches_only_original_worker_even_while_remote_access_is_locked() {

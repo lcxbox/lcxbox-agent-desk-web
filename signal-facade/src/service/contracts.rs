@@ -58,7 +58,8 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::QueryComputerActionTurn
         | SignalingType::ManageScheduledTasks
         | SignalingType::RequestDocumentPreviewPage
-        | SignalingType::ManageFileRecovery => Request,
+        | SignalingType::ManageFileRecovery
+        | SignalingType::StageComputerActionPayload => Request,
 
         SignalingType::HeartbeatAcknowledged
         | SignalingType::ConnectionsFetched
@@ -98,7 +99,8 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::ComputerActionTurnStatus
         | SignalingType::ScheduledTasksManaged
         | SignalingType::DocumentPreviewPageUpdated
-        | SignalingType::FileRecoveryManaged => Response,
+        | SignalingType::FileRecoveryManaged
+        | SignalingType::ComputerActionPayloadStaged => Response,
 
         SignalingType::RevokeSupportCode
         | SignalingType::RevokeAccessGrant
@@ -171,6 +173,7 @@ pub fn response_type_for_request(t: SignalingType) -> Option<SignalingType> {
             SignalingType::ComputerActionStateReported
         }
         SignalingType::QueryComputerActionTurn => SignalingType::ComputerActionTurnStatus,
+        SignalingType::StageComputerActionPayload => SignalingType::ComputerActionPayloadStaged,
         SignalingType::AskAiAgent => SignalingType::AiAgentUpdated,
         SignalingType::GetAiAgentCapabilities => SignalingType::AiAgentCapabilitiesUpdated,
         SignalingType::UpdateAiAgentContext => SignalingType::AiAgentContextUpdated,
@@ -224,6 +227,7 @@ pub fn response_types_for_request(t: SignalingType) -> &'static [SignalingType] 
         SelectAiAgentSession => &[AiAgentSessionSelected],
         RequestDocumentPreviewPage => &[DocumentPreviewPageUpdated],
         QueryComputerActionTurn => &[ComputerActionTurnStatus],
+        StageComputerActionPayload => &[ComputerActionPayloadStaged],
         _ => &[],
     }
 }
@@ -391,6 +395,7 @@ pub fn is_control_authorizer_frame(t: SignalingType) -> bool {
             | SignalingType::RequestDocumentPreviewPage
             | SignalingType::ManageScheduledTasks
             | SignalingType::ManageFileRecovery
+            | SignalingType::StageComputerActionPayload
     )
 }
 

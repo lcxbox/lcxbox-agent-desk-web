@@ -528,6 +528,13 @@ pub enum SignalingType {
     #[wincode(tag = 652)]
     ComputerActionTurnStatus = 652,
 
+    /// Trusted host -> device edge: one staged binary payload chunk for a Computer Action.
+    #[wincode(tag = 653)]
+    StageComputerActionPayload = 653,
+    /// Device edge -> host: acknowledgement that one staged payload chunk was verified/stored.
+    #[wincode(tag = 654)]
+    ComputerActionPayloadStaged = 654,
+
     /// Error
     #[wincode(tag = -1)]
     Error = -1,

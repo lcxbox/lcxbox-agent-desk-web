@@ -454,6 +454,46 @@ pub fn build_permission_grants(
                     session.input_revision,
                 )?;
         }
+        if requested.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE {
+            let confirmation = requested
+                .skill_materialize_confirmation
+                .as_ref()
+                .ok_or_else(|| {
+                    internal("skill bundle metadata is missing; request permission again")
+                })?;
+            crate::skill_materialize::validate_confirmation(confirmation).map_err(|_| {
+                internal("skill bundle metadata is invalid; request permission again")
+            })?;
+            if *max_uses != 1 {
+                return Err(internal(
+                    "materialize_skill_bundle requires a single-use exact approval",
+                ));
+            }
+            let call = crate::chat::ToolCall {
+                id: requested.item_id.clone(),
+                name: requested.tool_name.clone(),
+                arguments_json: requested
+                    .canonical_input_json
+                    .clone()
+                    .ok_or_else(|| internal("materialize_skill_bundle requires exact input"))?,
+            };
+            let dir = crate::file_scope::select_device_directory(
+                session,
+                device_id,
+                &call,
+                context.now_unix_ms,
+            )
+            .map_err(|_| {
+                internal("approved artifact source or directory is unavailable; request permission again")
+            })?;
+            if crate::capability_grant::fresh_object_resource_scope(std::slice::from_ref(&dir))
+                != *resource_scope
+            {
+                return Err(internal(
+                    "approved artifact source or directory changed; prepare a current exact permission before execution",
+                ));
+            }
+        }
         let capability = provider
             .capabilities
             .iter()
@@ -872,6 +912,7 @@ pub fn build_permission_grants(
             (CapabilityGrantUsePolicy::Reusable, None)
         } else if risk_tier == desk_agent_protocol::capability_grant::CapabilityRiskTier::R3
             || exact_raw_input
+            || requested.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         {
             if *max_uses != 1 || requested.canonical_input_json.is_none() {
                 return Err(internal(

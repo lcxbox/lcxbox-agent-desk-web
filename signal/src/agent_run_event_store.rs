@@ -4605,6 +4605,7 @@ pub(crate) mod tests {
         let txn = crate::db::begin_write(&db, desk_agent_data_store::entity::agent_skill::Entity)
             .await
             .unwrap();
+        let assets_port = crate::agent_skills::assets::SignalSkillAssetPort::default();
         let saved = service::create_from_input_on(
             &txn,
             &crate::agent_skills::personal_scope(),
@@ -4617,6 +4618,7 @@ pub(crate) mod tests {
                 },
                 scan_id: None,
             },
+            &assets_port,
             10,
         )
         .await
@@ -4680,6 +4682,7 @@ pub(crate) mod tests {
                 package: None,
                 scan_id: None,
             },
+            &assets_port,
             20,
         )
         .await

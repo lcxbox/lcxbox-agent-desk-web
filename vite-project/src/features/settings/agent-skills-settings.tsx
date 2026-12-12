@@ -109,6 +109,10 @@ function SkillVersionHistory({ api, skillId, current, versions }: {
                 <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-3 text-xs">{selected.skillMd}</pre>
             </Disclosure>
             <SkillFileList files={selected.files} />
+            {!!selected.assets?.length && <section className="space-y-2">
+                <p className="text-sm font-medium">{t(`${prefix}assets`)}</p>
+                <SkillFileList files={selected.assets} />
+            </section>}
         </div>}
     </section>;
 }
@@ -171,6 +175,10 @@ function SkillDetailDialog({ api, skillId, onClose, onEdit, onUpload, onChanged,
                     <p className="text-sm font-medium">{t(`${prefix}files`)}</p>
                     <SkillFileList files={detail.files} />
                 </section>
+                {!!detail.assets?.length && <section className="space-y-2">
+                    <p className="text-sm font-medium">{t(`${prefix}assets`)}</p>
+                    <SkillFileList files={detail.assets} />
+                </section>}
                 <Disclosure title={<span className="text-sm font-medium">SKILL.md</span>}>
                     <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-3 text-xs">{detail.skillMd}</pre>
                 </Disclosure>

@@ -480,6 +480,7 @@ async fn run_permission_compaction_case(mutation: u8) {
             command_confirmation: None,
             selected_device_target: None,
             launch_confirmation: None,
+            skill_materialize_confirmation: None,
             item_id: "launch".into(),
             provider_id: grant.provider_id.clone(),
             tool_name: grant.tool_name.clone(),

@@ -74,6 +74,14 @@ pub(super) fn permission_resources(
         )
         .map(|preflight| Some(preflight.resource_scope().to_vec()));
     }
+    if call.name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE {
+        crate::skill_materialize::SkillMaterializeArgs::parse_from_call(call)?;
+        let dir = crate::file_scope::select_device_directory(session, &target.device_id, call, now)
+            .map_err(|_| crate::directory_tools::unavailable())?;
+        return Ok(Some(crate::capability_grant::fresh_object_resource_scope(
+            std::slice::from_ref(&dir),
+        )));
+    }
     if call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
         use crate::provider_preflight::text_file::TextMutationPreflight;
         return TextMutationPreflight::restore_changes(

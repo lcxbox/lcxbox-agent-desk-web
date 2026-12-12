@@ -480,6 +480,8 @@ pub enum Capability {
     DocumentPreview,
     #[serde(rename = "document.convert.confirmed")]
     DocumentConvertConfirmed,
+    #[serde(rename = "skill.bundle.materialize.confirmed")]
+    SkillBundleMaterializeConfirmed,
 }
 
 // ============================ Operation ============================

@@ -50,6 +50,7 @@ fn decision_fixture() -> (
                 readiness_revision: 7,
             }),
             launch_confirmation: None,
+            skill_materialize_confirmation: None,
             item_id: "inspect".into(),
             provider_id: "desktop.session".into(),
             tool_name: "inspect_desktop_session".into(),

@@ -852,8 +852,18 @@ pub(crate) fn project_result_message(
     if let Some(handoff) = handoff(&original) {
         value = json!({"handoff_result_id":message.message_id,"verification":handoff.verification,"send_authority":handoff.send_authority,"surface":handoff.surface,"business_effect":"draft_prepared","message_sent":false});
     }
+    if source == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+        && let Some(alias) =
+            references.and_then(|r| r.directory_alias_for_message(&message.message_id))
+        && let Some(out) = value
+            .pointer_mut("/output/value")
+            .and_then(Value::as_object_mut)
+    {
+        out.insert("directory_handle".into(), json!(alias));
+    }
     if supports(source)
         || created.is_some()
+        || source == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         || source == "prepare_outlook_draft"
         || source == crate::tool_names::INSPECT_FILES
         || source == "read_terminal_output"
@@ -958,6 +968,7 @@ fn project_file_nulls_and_times(source: &str, value: &mut Value) {
     if matches!(
         source,
         crate::tool_names::CREATE_TEXT_FILE
+            | crate::tool_names::MATERIALIZE_SKILL_BUNDLE
             | crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
             | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
             | crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL

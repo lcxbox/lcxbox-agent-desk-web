@@ -122,6 +122,21 @@ pub struct ComputerActionStateReportedPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
+pub struct StageComputerActionPayloadIpc {
+    pub request_id: String,
+    pub connection_id: Option<String>,
+    pub payload: desk_agent_protocol::computer_use::StageComputerActionPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
+pub struct ComputerActionPayloadStagedIpc {
+    pub request_id: String,
+    pub connection_id: Option<String>,
+    pub staged: Option<desk_agent_protocol::computer_use::ComputerActionPayloadStaged>,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
 pub struct ComputerUseReadinessPayload {
     pub readiness: desk_agent_protocol::computer_use::ComputerUseReadiness,
 }

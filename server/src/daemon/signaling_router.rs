@@ -268,6 +268,8 @@ pub fn classify(signaling_type: SignalingType) -> RouteOwnership {
         // Computer Use owns a dedicated daemon broker/lifecycle and typed IPC,
         // never the generic worker signaling path.
         SignalingType::DispatchComputerAction
+        | SignalingType::StageComputerActionPayload
+        | SignalingType::ComputerActionPayloadStaged
         | SignalingType::CancelComputerAction
         | SignalingType::QueryComputerActionState
         | SignalingType::ManageFileRecovery => RouteOwnership::Daemon,
@@ -1321,6 +1323,9 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         SignalingType::ResolveExecution => handle_resolve_exec_inbound(ctx, model).await,
         SignalingType::ControlExecution => handle_exec_control_inbound(ctx, model).await,
         SignalingType::ManageFileRecovery => file_recovery::handle(ctx, model).await,
+        SignalingType::StageComputerActionPayload => {
+            handle_stage_computer_action_payload_inbound(ctx, model).await
+        }
         SignalingType::DispatchComputerAction => handle_computer_action_inbound(ctx, model).await,
         SignalingType::CancelComputerAction => handle_computer_action_cancel_inbound(ctx, model).await,
         SignalingType::QueryComputerActionState => {
@@ -1335,6 +1340,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         SignalingType::ComputerActionStarted
         | SignalingType::ComputerActionCompleted
         | SignalingType::ComputerActionStateReported
+        | SignalingType::ComputerActionPayloadStaged
         | SignalingType::ComputerUseReadinessUpdated
         | SignalingType::FileRecoveryManaged
         | SignalingType::QueryComputerActionTurn => Ok(()),
@@ -1790,7 +1796,7 @@ fn allowed_for_tombstoned_connection(signaling_type: SignalingType) -> bool {
 }
 
 /// Register a central dispatch that the worker answers under a daemon-issued ID.
-fn register_central_reply(
+pub(super) fn register_central_reply(
     ctx: &RouterContext,
     model: &SignalingModel,
     terminal: SignalingType,

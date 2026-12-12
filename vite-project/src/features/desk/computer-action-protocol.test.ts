@@ -13,15 +13,19 @@ import {
     SIGNALING_TYPE_CODE_QUERY_COMPUTER_ACTION_STATE,
     SIGNALING_TYPE_CODE_QUERY_COMPUTER_ACTION_TURN,
     SIGNALING_TYPE_CODE_COMPUTER_ACTION_TURN_STATUS,
+    SIGNALING_TYPE_CODE_STAGE_COMPUTER_ACTION_PAYLOAD,
+    SIGNALING_TYPE_CODE_COMPUTER_ACTION_PAYLOAD_STAGED,
 } from './constants';
 
 describe('Computer Action signaling protocol', () => {
-    it('does not consume host turn messages as controller action replies', () => {
+    it('does not consume host turn or payload staging messages as controller action replies', () => {
         const types = [SIGNALING_TYPE_CODE_QUERY_COMPUTER_ACTION_TURN, SIGNALING_TYPE_CODE_COMPUTER_ACTION_TURN_STATUS];
         expect(types).toEqual([651, 652]);
+        const stageTypes = [SIGNALING_TYPE_CODE_STAGE_COMPUTER_ACTION_PAYLOAD, SIGNALING_TYPE_CODE_COMPUTER_ACTION_PAYLOAD_STAGED];
+        expect(stageTypes).toEqual([653, 654]);
         const previewTypes = [SIGNALING_TYPE_CODE_REQUEST_DOCUMENT_PREVIEW_PAGE, SIGNALING_TYPE_CODE_DOCUMENT_PREVIEW_PAGE_UPDATED];
         expect(previewTypes).toEqual([649, 650]);
-        expect(new Set([...types, ...previewTypes]).size).toBe(4);
+        expect(new Set([...types, ...stageTypes, ...previewTypes]).size).toBe(6);
 
     });
 

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -24,10 +25,12 @@ export function AgentSkillEditor({ api, detail, onClose, onSaved, onConflict }: 
     onSaved(skill: SkillSummary): void;
     onConflict(): void;
 }) {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const skill = detail.summary;
+    const storedAssets = detail.assets ?? [];
     const [skillMd, setSkillMd] = useState(detail.skillMd);
     const [files, setFiles] = useState<SkillFileInput[]>(() => detail.files.map(file => ({ path: file.path, text: file.text })));
+    const [retainedAssetPaths, setRetainedAssetPaths] = useState<string[]>(() => storedAssets.map(asset => asset.path));
     const [newPath, setNewPath] = useState('');
     const [scanChoice, setScan] = useState(false);
     const scanAvailable = useSkillScanAvailable(api);
@@ -41,6 +44,12 @@ export function AgentSkillEditor({ api, detail, onClose, onSaved, onConflict }: 
         setFiles(previous => previous.map((file, position) => position === index ? { ...file, text } : file));
         changed();
     };
+    const toggleAsset = (assetPath: string, retain: boolean) => {
+        setRetainedAssetPaths(previous => retain
+            ? (previous.includes(assetPath) ? previous : [...previous, assetPath])
+            : previous.filter(entry => entry !== assetPath));
+        changed();
+    };
     const path = newPath.trim();
     const addable = !!path && path !== 'SKILL.md' && !files.some(file => file.path === path);
 
@@ -48,7 +57,9 @@ export function AgentSkillEditor({ api, detail, onClose, onSaved, onConflict }: 
         if (busy) return;
         setBusy(true); setError(null);
         try {
-            const pkg: SkillPackageInput = { skillMd, files };
+            const pkg: SkillPackageInput = storedAssets.length > 0
+                ? { skillMd, files, retainedAssetPaths }
+                : { skillMd, files };
             setChecked({ preview: await api.preview({ package: pkg, aiScan: scan }, skill.skillId), pkg, scan });
         } catch (cause) { fail(cause); }
         finally { setBusy(false); }
@@ -87,6 +98,23 @@ export function AgentSkillEditor({ api, detail, onClose, onSaved, onConflict }: 
                     <Textarea id={`skill-edit-file-${index}`} rows={6} className="font-mono text-xs" disabled={busy} value={file.text}
                         onChange={event => setFile(index, event.target.value)} />
                 </div>)}
+                {storedAssets.length > 0 && <div className="space-y-2">
+                    <p className="text-sm font-medium">{t(`${prefix}retainedAssets`)}</p>
+                    <ul className="divide-y rounded-md border text-sm">
+                        {storedAssets.map(asset => {
+                            const kept = retainedAssetPaths.includes(asset.path);
+                            return <li key={asset.path} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                                <span className="min-w-0 flex-1 break-all font-mono text-xs">{asset.path}</span>
+                                <Badge variant="outline">{asset.mediaType ?? t(`${prefix}binaryAsset`)}</Badge>
+                                <span className="text-xs tabular-nums text-muted-foreground">
+                                    {t(`${prefix}bytes`, { value: new Intl.NumberFormat(i18n.language).format(asset.sizeBytes) })}
+                                </span>
+                                <Switch checked={kept} disabled={busy} aria-label={t(`${prefix}retainAsset`, { path: asset.path })}
+                                    onCheckedChange={value => toggleAsset(asset.path, value)} />
+                            </li>;
+                        })}
+                    </ul>
+                </div>}
                 <div className="flex gap-2">
                     <Input aria-label={t(`${prefix}newFilePath`)} placeholder="references/notes.md" value={newPath} disabled={busy}
                         onChange={event => setNewPath(event.target.value)} />

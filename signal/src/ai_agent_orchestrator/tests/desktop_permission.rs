@@ -1494,6 +1494,7 @@ async fn seed_command_history(db: &crate::config::connection::DatabaseConnection
             command_confirmation: Some(confirmation),
             selected_device_target: None,
             launch_confirmation: None,
+            skill_materialize_confirmation: None,
             item_id: "command".into(),
             provider_id: provider.wire.provider_id.clone(),
             tool_name: "exec_command".into(),

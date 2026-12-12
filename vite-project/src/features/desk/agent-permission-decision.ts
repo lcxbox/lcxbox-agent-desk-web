@@ -3,6 +3,7 @@ import { isReusableWebHost } from './agent-permission-labels';
 import { isOutputInput, outputApprovalBlocked } from './ai-agent-output-confirmation';
 import { validCommandReview } from './ai-agent-command';
 import { validLaunchReview } from './ai-agent-launch';
+import { validSkillMaterializeReview } from './ai-agent-skill-materialize';
 import { fileApprovalBlocked } from './ai-agent-file-confirmation';
 
 export type PermissionItemEdit = {
@@ -22,10 +23,16 @@ export function hasNativeUiAuthority(item: GrantRequestItemDto) {
         || Boolean(item.applicationScope);
 }
 
+export function skillMaterializeApprovalBlocked(item: GrantRequestItemDto) {
+    return item.toolName === 'materialize_skill_bundle'
+        && (!validSkillMaterializeReview(item.skillMaterializeConfirmation) || item.suggestedMaxUses !== 1);
+}
+
 /** True when the card cannot approve this item, so a submission denies it. */
 export function permissionItemApprovalBlocked(item: GrantRequestItemDto) {
     return (item.toolName === 'exec_command' && !validCommandReview(item.commandConfirmation))
         || (item.toolName === 'launch_application' && !validLaunchReview(item.launchConfirmation))
+        || skillMaterializeApprovalBlocked(item)
         || !hasNativeUiAuthority(item)
         || fileApprovalBlocked(item)
         || outputApprovalBlocked(item);

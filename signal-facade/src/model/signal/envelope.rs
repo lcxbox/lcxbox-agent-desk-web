@@ -58,6 +58,7 @@ fn data_is_private(signaling_type: SignalingType) -> bool {
             | SignalingType::AskAiAgent
             | SignalingType::ManageFileRecovery
             | SignalingType::FileRecoveryManaged
+            | SignalingType::StageComputerActionPayload
     )
 }
 

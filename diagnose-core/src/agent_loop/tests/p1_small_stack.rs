@@ -510,6 +510,7 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                                 command_confirmation: Some(confirmation),
                                 selected_device_target: None,
                                 launch_confirmation: None,
+                                skill_materialize_confirmation: None,
                                 suggested_ttl_seconds: 300,
                                 suggested_max_uses: 1,
                                 reason: "List files in ~/ai-check".into(),

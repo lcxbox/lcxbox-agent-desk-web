@@ -3536,6 +3536,9 @@ impl WorkerManager {
             ServiceToWorker::ComputerActionPlan(p) if p.connection_id.is_none() => {
                 Some(p.request_id.clone())
             }
+            ServiceToWorker::StageComputerActionPayload(p) if p.connection_id.is_none() => {
+                Some(p.request_id.clone())
+            }
             ServiceToWorker::ComputerActionCancel(p) if p.connection_id.is_none() => {
                 Some(p.request_id.clone())
             }
