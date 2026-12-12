@@ -3919,7 +3919,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         None,
-        "\n\nLink every observed, created or updated device file you cite, including each table row and list item from command output. Use Markdown [src/a.rs](device-file:///repo/src/a.rs), or [src/a.rs](device-file://devN/repo/src/a.rs) with the assigned device alias. Wrap destinations containing spaces in <...>. Shorten only the label. Copy the full absolute path into each link, preserving every directory even when the heading gives a common prefix. Check each link against the tool result. Never guess a missing path or device. Count file rows only, excluding headers and totals. Distinguish a partial listing from totals over all files.",
+        "\n\nLink every observed, created or updated device file you cite, including each table row and list item from command output. Use Markdown [src/a.rs](device-file:///repo/src/a.rs), or [src/a.rs](device-file://devN/repo/src/a.rs) with the assigned device alias. Wrap destinations containing spaces in <...>. Shorten only the label. Copy the full absolute path into each link, preserving every directory even when the heading gives a common prefix. Check each link against the tool result. Never guess a missing path or device.",
     ),
     (
         Some(FILE_OPS),
@@ -4819,7 +4819,6 @@ mod tests {
                 "preserving every directory even when the heading gives a common prefix",
                 "Check each link against the tool result",
                 "Never guess a missing path or device",
-                "excluding headers and totals",
             ] {
                 assert!(message.text.contains(rule), "{disclosed:?}: {rule}");
             }
