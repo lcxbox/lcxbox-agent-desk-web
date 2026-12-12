@@ -1,13 +1,19 @@
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
 import { DiffView } from '@/components/ui/diff-view';
-import type { SkillFileDiff, SkillFileMeta, SkillPreview, SkillScanResult } from '@/services/types';
+import type {
+    SkillFileDiff, SkillFileMeta, SkillPreview, SkillScanResult, SkillWarning,
+} from '@/services/types';
 
 const prefix = 'pages.agentSkills.';
 
 /** A requested scan that found something or could not finish needs an explicit "save anyway". */
 export function scanNeedsConfirmation(scan: SkillScanResult | null | undefined): boolean {
     return scan?.verdict === 'suspicious' || scan?.verdict === 'failed';
+}
+
+export function warningsNeedConfirmation(warnings: SkillWarning[]): boolean {
+    return warnings.some(warning => warning.kind === 'possible_credential_example');
 }
 
 export function SkillFileList({ files }: { files: SkillFileMeta[] }) {
@@ -59,7 +65,13 @@ export function SkillPreviewReport({ preview, scanRequested, showChanges }: { pr
                     {t(`${prefix}skippedFile`, { path: file.path, reason: t(`${prefix}skip.${file.reason}`) })}
                 </li>)}
             </ul>}
-            {preview.warnings.map(warning => <p key={warning} className="text-sm text-amber-700 dark:text-amber-400">{t(`${prefix}warning.${warning}`)}</p>)}
+            {preview.warnings.map(warning => <p key={warning.kind === 'possible_credential_example' ? `${warning.kind}:${warning.paths.join(',')}` : warning.kind}
+                role={warning.kind === 'possible_credential_example' ? 'alert' : undefined}
+                className="text-sm text-amber-700 dark:text-amber-400">
+                {warning.kind === 'possible_credential_example'
+                    ? t(`${prefix}warning.possible_credential_example`, { paths: warning.paths.join(', ') })
+                    : t(`${prefix}warning.long_body`)}
+            </p>)}
         </section>
         {showChanges && <section className="space-y-3" aria-label={t(`${prefix}changes`)}>
             <p className="text-sm font-medium">{t(`${prefix}changes`)}</p>

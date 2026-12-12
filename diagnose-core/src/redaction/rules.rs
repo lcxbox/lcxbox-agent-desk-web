@@ -170,12 +170,21 @@ pub(super) fn normalized_field(name: &str) -> Option<String> {
     )
 }
 
+/// Severity of credential-like content found in a skill package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CredentialSeverity {
+    Clean,
+    PlaceholderOnly,
+    Confirmed,
+}
+
 /// A format rule replaces the whole match (`group == 0`) or only one capture
 /// group, keeping a non-secret prefix such as `Bearer `.
 struct FormatRule {
     kind: &'static str,
     re: Regex,
     group: usize,
+    high_confidence: bool,
 }
 
 struct Rules {
@@ -186,11 +195,12 @@ struct Rules {
 }
 
 static RULES: LazyLock<Rules> = LazyLock::new(|| {
-    let rule = |kind, source: &str, group| FormatRule {
+    let rule = |kind, source: &str, group, high_confidence| FormatRule {
         kind,
         re: Regex::new(source)
             .unwrap_or_else(|error| panic!("redaction pattern `{kind}` is invalid: {error}")),
         group,
+        high_confidence,
     };
     // A line break inside a PEM body may be literal or still escaped.
     const BREAK: &str = r"[ \t]*(?:\r?\n|\\r\\n|\\n)[ \t]*";
@@ -205,12 +215,14 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
                     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:{BREAK}(?:Proc-Type|DEK-Info):[^\r\n\\]*)*(?:[A-Za-z0-9+/=]+|{BREAK})*(?:-----END [A-Z0-9 ]*PRIVATE KEY-----)?"
                 ),
                 0,
+                true,
             ),
             // The tail of a key whose BEGIN line is in another fragment.
             rule(
                 "private_key",
                 &format!(r"(?:[A-Za-z0-9+/=]+{BREAK})*-----END [A-Z0-9 ]*PRIVATE KEY-----"),
                 0,
+                true,
             ),
             // Base64-encoded private keys (kubeconfig `client-key-data`, ...).
             // Only private-key headers match, never public certificates.
@@ -218,35 +230,45 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
                 "private_key",
                 r"(?:LS0tLS1CRUdJTiBQUklWQVRFIEtFWS0tLS0t|LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBLRVktLS0t|LS0tLS1CRUdJTiBFQyBQUklWQVRFIEtFWS0tLS0t|LS0tLS1CRUdJTiBEU0EgUFJJVkFURSBLRVktLS0t|LS0tLS1CRUdJTiBPUEVOU1NIIFBSSVZBVEUgS0VZLS0t|LS0tLS1CRUdJTiBFTkNSWVBURUQgUFJJVkFURSBLRVktLS0t)[A-Za-z0-9+/=]*",
                 0,
+                true,
             ),
-            rule("aws_access_key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", 0),
-            rule("gcp_api_key", r"\bAIza[0-9A-Za-z_\-]{35}\b", 0),
-            rule("google_oauth_token", r"\bya29\.[0-9A-Za-z_\-]{20,}", 0),
+            rule("aws_access_key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", 0, true),
+            rule("gcp_api_key", r"\bAIza[0-9A-Za-z_\-]{35}\b", 0, true),
+            rule("google_oauth_token", r"\bya29\.[0-9A-Za-z_\-]{20,}", 0, true),
             rule(
                 "github_token",
                 r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})",
                 0,
+                true,
             ),
-            rule("gitlab_token", r"\bglpat-[A-Za-z0-9_\-]{20,}", 0),
-            rule("slack_token", r"\bxox[baprs]-[A-Za-z0-9\-]{10,}", 0),
-            rule("stripe_key", r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}", 0),
-            rule("api_key", r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}", 0),
-            rule("manager_api_token", r"\bladm_[0-9a-f]{32}\b", 0),
-            rule("bearer", r"(?i)\bbearer\s+([A-Za-z0-9\-._~+/=]{8,})", 1),
+            rule("gitlab_token", r"\bglpat-[A-Za-z0-9_\-]{20,}", 0, true),
+            rule("slack_token", r"\bxox[baprs]-[A-Za-z0-9\-]{10,}", 0, true),
+            rule(
+                "stripe_key",
+                r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}",
+                0,
+                true,
+            ),
+            rule("api_key", r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_\-]{20,}", 0, true),
+            rule("manager_api_token", r"\bladm_[0-9a-f]{32}\b", 0, true),
+            rule("bearer", r"(?i)\bbearer\s+([A-Za-z0-9\-._~+/=]{8,})", 1, false),
             rule(
                 "jwt",
                 r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}",
                 0,
+                true,
             ),
             rule(
                 "cookie",
                 r#"(?i)\b(?:set-)?cookie:[ \t]*([^\s"\\<][^\r\n"\\]*)"#,
                 1,
+                false,
             ),
             rule(
                 "url_password",
                 r#"\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@<>"'\\]+:([^\s/@<>"'\\]+)@"#,
                 1,
+                false,
             ),
         ],
         full_only: vec![
@@ -255,11 +277,13 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
                 "windows_user_dir",
                 r#"(?i)[A-Z]:\\Users\\([^\\/:*?"<>|\r\n]+)"#,
                 1,
+                false,
             ),
             rule(
                 "ssh_key_path",
                 r"(?i)[\w./\\~-]*[\\/]\.ssh[\\/]id_[a-z0-9_]+",
                 0,
+                false,
             ),
         ],
         // A field name (bare, single- or double-quoted) and its separator; the
@@ -418,6 +442,187 @@ pub(super) fn segment_hits(
     for (start, end, kind) in custom.pattern_hits(text) {
         push(start, end, kind);
     }
+}
+
+pub(super) fn classify_plain_text(text: &str, formats_only: bool) -> CredentialSeverity {
+    let mut severity = CredentialSeverity::Clean;
+    for rule in &RULES.format {
+        for captures in rule.re.captures_iter(text) {
+            let Some(target) = captures.get(rule.group) else {
+                continue;
+            };
+            let matched = target.as_str();
+            if is_placeholder(matched) {
+                continue;
+            }
+            if rule.high_confidence {
+                return CredentialSeverity::Confirmed;
+            }
+            severity = severity.max(classify_value(matched));
+            if severity == CredentialSeverity::Confirmed {
+                return CredentialSeverity::Confirmed;
+            }
+        }
+    }
+    if formats_only {
+        return severity;
+    }
+    for (names, env) in [(&RULES.env, true), (&RULES.assignment, false)] {
+        for captures in names.captures_iter(text) {
+            let (Some(whole), Some(name)) = (
+                captures.get(0),
+                (1..=3).find_map(|index| captures.get(index)),
+            ) else {
+                continue;
+            };
+            if opens_placeholder(text, whole.start()) {
+                continue;
+            }
+            let Some((start, end)) = value_span(text, whole.end(), env) else {
+                continue;
+            };
+            if credential_field(name.as_str(), Group::Secrets).is_none() && !env {
+                continue;
+            }
+            let value = &text[start..end];
+            if value.is_empty() || is_placeholder(value) {
+                continue;
+            }
+            severity = severity.max(classify_value(value));
+            if severity == CredentialSeverity::Confirmed {
+                return CredentialSeverity::Confirmed;
+            }
+        }
+    }
+    severity
+}
+
+pub(super) fn classify_value(value: &str) -> CredentialSeverity {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || is_placeholder(trimmed) {
+        return CredentialSeverity::Clean;
+    }
+    if RULES
+        .format
+        .iter()
+        .any(|rule| rule.high_confidence && rule.re.is_match(trimmed))
+    {
+        return CredentialSeverity::Confirmed;
+    }
+    if is_likely_placeholder(trimmed) {
+        CredentialSeverity::PlaceholderOnly
+    } else {
+        CredentialSeverity::Confirmed
+    }
+}
+
+fn is_likely_placeholder(value: &str) -> bool {
+    let trimmed = value.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.starts_with('$')
+        || (trimmed.starts_with('<') && trimmed.ends_with('>'))
+        || (trimmed.starts_with("{{") && trimmed.ends_with("}}"))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || (trimmed.starts_with('%') && trimmed.ends_with('%') && trimmed.len() >= 3)
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("process.env.")
+        || lower.starts_with("os.environ")
+        || lower.starts_with("os.getenv")
+        || lower.starts_with("env.")
+    {
+        return true;
+    }
+    if matches!(
+        lower.as_str(),
+        "secret"
+            | "password"
+            | "passwd"
+            | "pass"
+            | "pwd"
+            | "token"
+            | "api_key"
+            | "api-key"
+            | "apikey"
+            | "auth"
+            | "changeme"
+            | "change_me"
+            | "change-me"
+            | "placeholder"
+            | "example"
+            | "sample"
+            | "dummy"
+            | "fake"
+            | "mock"
+            | "test"
+            | "todo"
+            | "redacted"
+            | "none"
+            | "null"
+            | "empty"
+            | "secret123"
+            | "pass123"
+            | "password123"
+            | "admin"
+            | "root"
+            | "foo"
+            | "bar"
+            | "baz"
+            | "foobar"
+            | "abc123"
+            | "123456"
+            | "12345678"
+            | "000000"
+            | "111111"
+            | "localhost"
+    ) {
+        return true;
+    }
+    const MARKERS: &[&str] = &[
+        "your-",
+        "your_",
+        "your ",
+        "my-",
+        "my_",
+        "example",
+        "placeholder",
+        "changeme",
+        "change-me",
+        "change_me",
+        "replace-me",
+        "replace_me",
+        "replace-with",
+        "replace_with",
+        "insert-",
+        "insert_",
+        "dummy",
+        "sample",
+        "mock",
+        "fake",
+        "test-",
+        "test_",
+        "-here",
+        "_here",
+        "redacted",
+    ];
+    if MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return true;
+    }
+    // Repeated mask characters such as `xxx`, `***`, `---`, `...` or `xxx-yyy`.
+    if let Some(first) = lower.bytes().next()
+        && matches!(first, b'x' | b'*' | b'-' | b'.' | b'_')
+        && lower.len() >= 3
+        && lower
+            .bytes()
+            .all(|byte| byte == first || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return true;
+    }
+    false
 }
 
 fn apply(text: &mut Cow<'_, str>, rule: &FormatRule, kinds: &mut Vec<&'static str>) {

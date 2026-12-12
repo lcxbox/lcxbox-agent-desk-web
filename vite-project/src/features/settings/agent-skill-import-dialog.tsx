@@ -1,66 +1,158 @@
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import type { SkillPackageInput, SkillPreview, SkillSummary } from '@/services/types';
+import type {
+    SkillArchiveEntry, SkillPackageInput, SkillPreview, SkillSummary,
+} from '@/services/types';
 import { fileBase64, isSkillConflict, skillErrorText, useSkillScanAvailable, type SkillApi } from './agent-skills-api';
-import { scanNeedsConfirmation, SkillPreviewReport } from './agent-skill-review';
+import { scanNeedsConfirmation, SkillPreviewReport, warningsNeedConfirmation } from './agent-skill-review';
 
 const prefix = 'pages.agentSkills.';
 
+type ArchiveState = { zipBase64: string; entries: SkillArchiveEntry[] };
+type CheckedItem = { key: string; preview: SkillPreview; pkg: SkillPackageInput; scan: boolean };
+
 /**
- * Imports a new skill, or uploads a new version of `base`. The package is
- * always validated (and optionally AI-scanned) by the preview endpoint first,
- * and only the previewed package is saved.
+ * Imports one or more skills from a `.zip`/`.skill` archive or pasted `SKILL.md`,
+ * or uploads a new version of `base`. Packages are always validated (and
+ * optionally AI-scanned) by the preview endpoint before saving.
  */
 export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict }: {
     api: SkillApi;
     base?: SkillSummary;
     onClose(): void;
-    onSaved(skill: SkillSummary): void;
+    onSaved(skills: SkillSummary | SkillSummary[], keepOpen?: boolean): void;
     onConflict(): void;
 }) {
     const { t } = useTranslation();
     const [mode, setMode] = useState<'zip' | 'text'>('zip');
     const [file, setFile] = useState<File | null>(null);
+    const [archive, setArchive] = useState<ArchiveState | null>(null);
+    const [inspecting, setInspecting] = useState(false);
+    const [selectedRoots, setSelectedRoots] = useState<string[]>([]);
     const [skillMd, setSkillMd] = useState('');
     const [scanChoice, setScan] = useState(true);
     const scanAvailable = useSkillScanAvailable(api);
     const scan = scanChoice && scanAvailable;
-    const [checked, setChecked] = useState<{ preview: SkillPreview; pkg: SkillPackageInput; scan: boolean } | null>(null);
+    const [checked, setChecked] = useState<CheckedItem[] | null>(null);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<{ text: string; conflict: boolean } | null>(null);
     const fileInput = useRef<HTMLInputElement>(null);
-    const ready = mode === 'zip' ? !!file : !!skillMd.trim();
+    const inspectEpoch = useRef(0);
+
+    const ready = mode === 'zip'
+        ? !!archive && !inspecting && selectedRoots.length > 0
+        : !!skillMd.trim();
     const edit = () => { setChecked(null); setError(null); };
     const fail = (cause: unknown) => setError({ text: skillErrorText(t, cause), conflict: isSkillConflict(cause) });
+
+    const pickArchive = async (next: File | null) => {
+        const token = ++inspectEpoch.current;
+        setFile(next);
+        setArchive(null);
+        setSelectedRoots([]);
+        edit();
+        if (!next) return;
+        setInspecting(true);
+        try {
+            const zipBase64 = await fileBase64(next);
+            const result = await api.inspectArchive({ zipBase64 });
+            if (token !== inspectEpoch.current) return;
+            setArchive({ zipBase64, entries: result.entries });
+            if (result.entries.length === 1) {
+                setSelectedRoots([result.entries[0].memberRoot]);
+            } else if (base) {
+                const matched = result.entries.find(entry => entry.name === base.name) ?? result.entries[0];
+                setSelectedRoots(matched ? [matched.memberRoot] : []);
+            } else {
+                setSelectedRoots(result.entries.map(entry => entry.memberRoot));
+            }
+        } catch (cause) {
+            if (token === inspectEpoch.current) fail(cause);
+        } finally {
+            if (token === inspectEpoch.current) setInspecting(false);
+        }
+    };
+
+    const toggleMember = (memberRoot: string, nextChecked: boolean) => {
+        edit();
+        if (base) {
+            setSelectedRoots([memberRoot]);
+            return;
+        }
+        setSelectedRoots(previous => nextChecked
+            ? (previous.includes(memberRoot) ? previous : [...previous, memberRoot])
+            : previous.filter(root => root !== memberRoot));
+    };
 
     const check = async () => {
         if (busy || !ready) return;
         setBusy(true); setError(null);
         try {
-            const pkg: SkillPackageInput = mode === 'zip' && file ? { zipBase64: await fileBase64(file) } : { skillMd };
-            const preview = await api.preview({ package: pkg, aiScan: scan }, base?.skillId);
-            setChecked({ preview, pkg, scan });
+            if (mode === 'text') {
+                const pkg: SkillPackageInput = { skillMd };
+                const preview = await api.preview({ package: pkg, aiScan: scan }, base?.skillId);
+                setChecked([{ key: preview.name, preview, pkg, scan }]);
+            } else if (archive) {
+                const ordered = archive.entries.filter(entry => selectedRoots.includes(entry.memberRoot));
+                const results: CheckedItem[] = [];
+                for (const entry of ordered) {
+                    const pkg: SkillPackageInput = archive.entries.length > 1 || entry.memberRoot !== ''
+                        ? { zipBase64: archive.zipBase64, archiveMember: entry.memberRoot }
+                        : { zipBase64: archive.zipBase64 };
+                    const preview = await api.preview({ package: pkg, aiScan: scan }, base?.skillId);
+                    results.push({ key: entry.memberRoot || entry.name, preview, pkg, scan });
+                }
+                setChecked(results);
+            }
         } catch (cause) { fail(cause); }
         finally { setBusy(false); }
     };
+
     const save = async () => {
-        if (busy || !checked) return;
+        if (busy || !checked?.length) return;
         setBusy(true); setError(null);
-        try {
-            const scanId = checked.preview.scanId ?? undefined;
-            const saved = base
-                ? await api.update(base.skillId, { expectedRevision: base.revision, package: checked.pkg, origin: 'imported', scanId })
-                : await api.create({ package: checked.pkg, scanId });
-            onSaved(saved.skill);
-        } catch (cause) { fail(cause); setBusy(false); }
+        if (base) {
+            try {
+                const item = checked[0];
+                const scanId = item.preview.scanId ?? undefined;
+                const saved = await api.update(base.skillId, {
+                    expectedRevision: base.revision, package: item.pkg, origin: 'imported', scanId,
+                });
+                onSaved(saved.skill);
+            } catch (cause) { fail(cause); setBusy(false); }
+            return;
+        }
+        const savedSkills: SkillSummary[] = [];
+        for (let index = 0; index < checked.length; index++) {
+            const item = checked[index];
+            try {
+                const saved = await api.create({ package: item.pkg, scanId: item.preview.scanId ?? undefined });
+                savedSkills.push(saved.skill);
+            } catch (cause) {
+                if (savedSkills.length > 0) {
+                    onSaved(savedSkills, true);
+                }
+                setChecked(checked.slice(index));
+                fail(cause);
+                setBusy(false);
+                return;
+            }
+        }
+        onSaved(savedSkills);
     };
-    const confirm = checked?.scan && scanNeedsConfirmation(checked.preview.scan);
+
+    const confirm = checked?.some(item => (item.scan && scanNeedsConfirmation(item.preview.scan))
+        || warningsNeedConfirmation(item.preview.warnings));
+    const entries = archive?.entries ?? [];
+    const allSelected = entries.length > 0 && selectedRoots.length === entries.length;
 
     return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
         <DialogContent aria-describedby={undefined} className="max-h-[90vh] max-w-2xl overflow-y-auto">
@@ -72,11 +164,43 @@ export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict
                     <TabsTrigger value="zip" disabled={busy}>{t(`${prefix}zipTab`)}</TabsTrigger>
                     <TabsTrigger value="text" disabled={busy}>{t(`${prefix}textTab`)}</TabsTrigger>
                 </TabsList>
-                <TabsContent value="zip" className="flex items-center gap-3">
-                    <Button type="button" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()}>{t(`${prefix}chooseZip`)}</Button>
-                    <span className="min-w-0 truncate text-sm text-muted-foreground">{file?.name}</span>
-                    <input ref={fileInput} type="file" accept=".zip,application/zip" className="hidden" data-testid="skill-zip-input"
-                        onChange={event => { setFile(event.target.files?.[0] ?? null); edit(); event.target.value = ''; }} />
+                <TabsContent value="zip" className="space-y-3">
+                    <div className="flex items-center gap-3">
+                        <Button type="button" variant="outline" disabled={busy || inspecting} onClick={() => fileInput.current?.click()}>
+                            {t(`${prefix}chooseZip`)}
+                        </Button>
+                        <span className="min-w-0 truncate text-sm text-muted-foreground">{file?.name}</span>
+                        <input ref={fileInput} type="file" accept=".zip,.skill,application/zip" className="hidden" data-testid="skill-zip-input"
+                            onChange={event => { void pickArchive(event.target.files?.[0] ?? null); event.target.value = ''; }} />
+                    </div>
+                    {entries.length > 1 && <section aria-label={t(`${prefix}archiveSkills`)} className="space-y-2 rounded-md border p-3">
+                        <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-medium">{t(`${prefix}archiveSkillsCount`, { count: entries.length })}</span>
+                            {!base && <Button type="button" variant="ghost" size="sm" disabled={busy}
+                                onClick={() => { edit(); setSelectedRoots(allSelected ? [] : entries.map(entry => entry.memberRoot)); }}>
+                                {t(allSelected ? `${prefix}deselectAll` : `${prefix}selectAll`)}
+                            </Button>}
+                        </div>
+                        <ul className="divide-y text-sm">
+                            {entries.map(entry => {
+                                const isChecked = selectedRoots.includes(entry.memberRoot);
+                                const id = `skill-member-${entry.memberRoot || entry.name}`;
+                                return <li key={entry.memberRoot || entry.name} className="flex items-start gap-2.5 py-2 first:pt-0 last:pb-0">
+                                    <Checkbox id={id} checked={isChecked} disabled={busy}
+                                        aria-label={entry.name}
+                                        onCheckedChange={value => toggleMember(entry.memberRoot, value === true)} />
+                                    <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="font-mono text-xs font-medium">{entry.name}</span>
+                                            {entry.memberRoot && <Badge variant="outline" className="font-mono text-[11px]">{entry.memberRoot}</Badge>}
+                                            <span className="text-xs text-muted-foreground">{t(`${prefix}archiveFilesCount`, { count: entry.fileCount })}</span>
+                                        </div>
+                                        <p className="line-clamp-2 text-xs text-muted-foreground">{entry.description}</p>
+                                    </label>
+                                </li>;
+                            })}
+                        </ul>
+                    </section>}
                 </TabsContent>
                 <TabsContent value="text">
                     <Textarea aria-label="SKILL.md" rows={12} className="font-mono text-xs" disabled={busy} value={skillMd}
@@ -88,7 +212,15 @@ export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict
                 <Label htmlFor="skill-import-scan">{t(`${prefix}aiScan`)}</Label>
                 {!scanAvailable && <span id="skill-import-scan-unavailable" className="text-xs text-muted-foreground">{t(`${prefix}scanUnavailableReason`)}</span>}
             </div>
-            {checked && <SkillPreviewReport preview={checked.preview} scanRequested={checked.scan} showChanges={!!base} />}
+            {checked && <div className="space-y-4">
+                {checked.map(item => <div key={item.key} className={checked.length > 1 ? 'space-y-3 rounded-md border p-3' : undefined}>
+                    {checked.length > 1 && <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-medium">{item.preview.name}</span>
+                        {item.pkg.archiveMember && <Badge variant="outline" className="font-mono text-xs">{item.pkg.archiveMember}</Badge>}
+                    </div>}
+                    <SkillPreviewReport preview={item.preview} scanRequested={item.scan} showChanges={!!base} />
+                </div>)}
+            </div>}
             {error && <div role="alert" className="space-y-2 text-sm text-destructive">
                 <p>{error.text}</p>
                 {error.conflict && <Button variant="outline" size="sm" onClick={onConflict}>{t(`${prefix}reload`)}</Button>}

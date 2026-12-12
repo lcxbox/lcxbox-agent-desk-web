@@ -8,7 +8,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import type { SkillDetail, SkillFileInput, SkillPackageInput, SkillPreview, SkillSummary } from '@/services/types';
 import { isSkillConflict, skillErrorText, useSkillScanAvailable, type SkillApi } from './agent-skills-api';
-import { scanNeedsConfirmation, SkillPreviewReport } from './agent-skill-review';
+import { scanNeedsConfirmation, SkillPreviewReport, warningsNeedConfirmation } from './agent-skill-review';
 
 const prefix = 'pages.agentSkills.';
 
@@ -64,7 +64,8 @@ export function AgentSkillEditor({ api, detail, onClose, onSaved, onConflict }: 
             onSaved(saved.skill);
         } catch (cause) { fail(cause); setBusy(false); }
     };
-    const confirm = checked?.scan && scanNeedsConfirmation(checked.preview.scan);
+    const confirm = checked && ((checked.scan && scanNeedsConfirmation(checked.preview.scan))
+        || warningsNeedConfirmation(checked.preview.warnings));
 
     return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
         <DialogContent aria-describedby={undefined} className="max-h-[90vh] max-w-3xl overflow-y-auto">

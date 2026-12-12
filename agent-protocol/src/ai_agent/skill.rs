@@ -41,6 +41,19 @@ pub struct SkillFileInput {
     pub text: String,
 }
 
+/// Execution context declared by a skill package.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillExecutionContext {
+    #[default]
+    Inline,
+    Fork,
+}
+
+fn default_user_invocable() -> bool {
+    true
+}
+
 /// One package upload: exactly one of `zip_base64` or `skill_md`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -51,6 +64,31 @@ pub struct SkillPackageInput {
     pub skill_md: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SkillFileInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_member: Option<String>,
+}
+
+/// Request to inspect all valid skill packages inside a `.zip` or `.skill` archive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SkillArchiveInspectRequest {
+    pub zip_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillArchiveEntry {
+    pub member_root: String,
+    pub name: String,
+    pub description: String,
+    pub file_count: u64,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillArchiveInspection {
+    pub entries: Vec<SkillArchiveEntry>,
 }
 
 /// A manual save of a new version.
@@ -141,11 +179,13 @@ pub struct SkillSkippedFile {
     pub reason: SkillSkipReason,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SkillWarning {
     /// The body is longer than the 500 lines the open standard recommends.
     LongBody,
+    /// Credential-like examples or placeholders were found and require user review before saving.
+    PossibleCredentialExample { paths: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -228,9 +268,19 @@ pub struct SkillDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub metadata: BTreeMap<String, String>,
+    pub metadata: BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_tools: Option<String>,
+    #[serde(default)]
+    pub disable_model_invocation: bool,
+    #[serde(default = "default_user_invocable")]
+    pub user_invocable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_to_use: Option<String>,
+    #[serde(default)]
+    pub execution_context: SkillExecutionContext,
     /// The canonical `SKILL.md` of the current version, as edited online.
     pub skill_md: String,
     pub files: Vec<SkillFileView>,

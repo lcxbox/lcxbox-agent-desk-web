@@ -25,6 +25,7 @@ fn parsed(name: &str, body: &str) -> ParsedPackage {
                 path: "references/a.md".into(),
                 text: format!("ref of {name}"),
             }],
+            archive_member: None,
         },
         None,
     )
@@ -278,6 +279,7 @@ mod service_tests {
             zip_base64: None,
             skill_md: Some(format!("---\nname: notes\ndescription: d\n---\n{body}")),
             files: vec![],
+            archive_member: None,
         }
     }
 

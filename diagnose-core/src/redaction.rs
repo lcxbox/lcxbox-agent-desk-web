@@ -58,12 +58,18 @@ mod scanner;
 pub mod user_secrets;
 
 pub use custom::{CustomMatcher, CustomRule, CustomRules, RuleError, RuleErrorReason};
-pub use rules::{PrivateKeyLine, private_key_line};
+pub use rules::{CredentialSeverity, PrivateKeyLine, private_key_line};
 pub use scanner::{JsonRecord, JsonRecordSkip, json_record};
 pub use user_secrets::{
     ExtractError, KnownSecrets, SecretSlot, UserSecrets, extract_user_secrets, is_secret_ref,
     secret_placeholder, secret_refs,
 };
+
+/// Classify credential-like content for Agent Skill packages using `Group::Secrets`
+/// only, distinguishing likely documentation placeholders from confirmed credentials.
+pub fn classify_credentials(text: &str) -> CredentialSeverity {
+    scanner::classify(text)
+}
 
 /// Replace recognizable credentials in model-visible text with
 /// `<redacted:kind>` placeholders: the built-in rules first, then the
@@ -231,6 +237,49 @@ mod tests {
         assert!(!out.text.contains("BBB"));
         assert!(!out.text.contains("CCC"));
         assert_eq!(out.kinds.len(), 3);
+    }
+
+    #[test]
+    fn skill_credential_classifier_distinguishes_placeholders_and_paths_from_secrets() {
+        assert_eq!(
+            classify_credentials(r"Use C:\Users\alice\docs and ~/.ssh/id_rsa locally"),
+            CredentialSeverity::Clean
+        );
+        assert_eq!(
+            classify_credentials("password=<your-password>"),
+            CredentialSeverity::Clean
+        );
+        for doc in [
+            "Authorization: Bearer your-api-token-here",
+            "API_KEY=your_api_key",
+            "API_KEY=${MY_API_KEY}",
+            r#"password="<your-password>""#,
+            "postgres://user:password@localhost:5432/db",
+            "api_token=xxx",
+            r#"{"api_key":"example-api-key"}"#,
+        ] {
+            assert_eq!(
+                classify_credentials(doc),
+                CredentialSeverity::PlaceholderOnly,
+                "expected placeholder classification for `{doc}`"
+            );
+        }
+        let gcp = format!("AIza{}", "a".repeat(35));
+        for real in [
+            gcp.as_str(),
+            "AKIAIOSFODNN7EXAMPLE",
+            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKC\n-----END RSA PRIVATE KEY-----",
+            "Password=SuperSecret123",
+            "Authorization: Bearer a8f9c2e1b4d7091a",
+            r#"{"api_key":"alpha beta"}"#,
+        ] {
+            assert_eq!(
+                classify_credentials(real),
+                CredentialSeverity::Confirmed,
+                "expected confirmed classification for `{real}`"
+            );
+        }
     }
 
     #[test]

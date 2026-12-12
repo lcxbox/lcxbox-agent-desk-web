@@ -32,6 +32,14 @@ pub struct Model {
     pub metadata_json: String,
     #[sea_orm(column_type = "Text")]
     pub allowed_tools: Option<String>,
+    pub disable_model_invocation: bool,
+    pub user_invocable: bool,
+    #[sea_orm(column_type = "Text")]
+    pub argument_hint: Option<String>,
+    #[sea_orm(column_type = "Text")]
+    pub when_to_use: Option<String>,
+    /// `inline` or `fork`.
+    pub execution_context: String,
     #[sea_orm(column_type = "Text")]
     pub body: String,
     /// Path, kind, language and size of each file, read by the catalog.

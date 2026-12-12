@@ -17258,6 +17258,67 @@ export type RestResponseServiceOperationStatus = {
     success: boolean;
 };
 
+export type SkillArchiveEntry = {
+    /**
+     * @type string
+    */
+    description: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    fileCount: number;
+    /**
+     * @type string
+    */
+    memberRoot: string;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    sizeBytes: number;
+};
+
+export type RestResponseSkillArchiveInspection = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type array
+        */
+        entries: SkillArchiveEntry[];
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export const skillExecutionContextEnum = {
+    inline: "inline",
+    fork: "fork"
+} as const;
+
+export type SkillExecutionContextEnumKey = (typeof skillExecutionContextEnum)[keyof typeof skillExecutionContextEnum];
+
+/**
+ * @description Execution context declared by a skill package.
+*/
+export type SkillExecutionContext = SkillExecutionContextEnumKey;
+
 export const skillOriginEnum = {
     imported: "imported",
     edited: "edited",
@@ -17413,7 +17474,20 @@ export type RestResponseSkillDetail = {
         /**
          * @type string,null
         */
+        argumentHint?: string | null;
+        /**
+         * @type string,null
+        */
         compatibility?: string | null;
+        /**
+         * @type boolean | undefined
+        */
+        disableModelInvocation?: boolean;
+        /**
+         * @description Execution context declared by a skill package.
+         * @type string | undefined
+        */
+        executionContext?: SkillExecutionContext;
         /**
          * @type array
         */
@@ -17426,7 +17500,7 @@ export type RestResponseSkillDetail = {
          * @type object | undefined
         */
         metadata?: {
-            [key: string]: string;
+            [key: string]: any;
         };
         /**
          * @description The canonical `SKILL.md` of the current version, as edited online.
@@ -17438,9 +17512,17 @@ export type RestResponseSkillDetail = {
         */
         summary: SkillSummary;
         /**
+         * @type boolean | undefined
+        */
+        userInvocable?: boolean;
+        /**
          * @type array
         */
         versions: SkillVersionInfo[];
+        /**
+         * @type string,null
+        */
+        whenToUse?: string | null;
     };
     /**
      * @type string,null
@@ -17474,13 +17556,33 @@ export type SkillSkippedFile = {
     reason: SkillSkipReason;
 };
 
-export const skillWarningEnum = {
+export const skillWarningKindEnum = {
     long_body: "long_body"
 } as const;
 
-export type SkillWarningEnumKey = (typeof skillWarningEnum)[keyof typeof skillWarningEnum];
+export type SkillWarningKindEnumKey = (typeof skillWarningKindEnum)[keyof typeof skillWarningKindEnum];
 
-export type SkillWarning = SkillWarningEnumKey;
+export const skillWarningKindEnum2 = {
+    possible_credential_example: "possible_credential_example"
+} as const;
+
+export type SkillWarningKindEnum2Key = (typeof skillWarningKindEnum2)[keyof typeof skillWarningKindEnum2];
+
+export type SkillWarning = ({
+    /**
+     * @type string
+    */
+    kind: SkillWarningKindEnumKey;
+} | {
+    /**
+     * @type string
+    */
+    kind: SkillWarningKindEnum2Key;
+    /**
+     * @type array
+    */
+    paths: string[];
+});
 
 export type RestResponseSkillPreview = {
     /**
@@ -20721,9 +20823,30 @@ export type SignalingModel = {
 };
 
 /**
+ * @description Request to inspect all valid skill packages inside a `.zip` or `.skill` archive.
+*/
+export type SkillArchiveInspectRequest = {
+    /**
+     * @type string
+    */
+    zipBase64: string;
+};
+
+export type SkillArchiveInspection = {
+    /**
+     * @type array
+    */
+    entries: SkillArchiveEntry[];
+};
+
+/**
  * @description One package upload: exactly one of `zip_base64` or `skill_md`.
 */
 export type SkillPackageInput = {
+    /**
+     * @type string,null
+    */
+    archiveMember?: string | null;
     /**
      * @type array | undefined
     */
@@ -20759,7 +20882,20 @@ export type SkillDetail = {
     /**
      * @type string,null
     */
+    argumentHint?: string | null;
+    /**
+     * @type string,null
+    */
     compatibility?: string | null;
+    /**
+     * @type boolean | undefined
+    */
+    disableModelInvocation?: boolean;
+    /**
+     * @description Execution context declared by a skill package.
+     * @type string | undefined
+    */
+    executionContext?: SkillExecutionContext;
     /**
      * @type array
     */
@@ -20772,7 +20908,7 @@ export type SkillDetail = {
      * @type object | undefined
     */
     metadata?: {
-        [key: string]: string;
+        [key: string]: any;
     };
     /**
      * @description The canonical `SKILL.md` of the current version, as edited online.
@@ -20784,9 +20920,17 @@ export type SkillDetail = {
     */
     summary: SkillSummary;
     /**
+     * @type boolean | undefined
+    */
+    userInvocable?: boolean;
+    /**
      * @type array
     */
     versions: SkillVersionInfo[];
+    /**
+     * @type string,null
+    */
+    whenToUse?: string | null;
 };
 
 export const skillManualOriginEnum = {
@@ -21858,6 +22002,18 @@ export type CreatePlatformSkillMutationResponse = CreatePlatformSkill200;
 export type CreatePlatformSkillMutation = {
     Response: CreatePlatformSkill200;
     Request: CreatePlatformSkillMutationRequest;
+    Errors: any;
+};
+
+export type InspectPlatformSkillArchive200 = RestResponseSkillArchiveInspection;
+
+export type InspectPlatformSkillArchiveMutationRequest = SkillArchiveInspectRequest;
+
+export type InspectPlatformSkillArchiveMutationResponse = InspectPlatformSkillArchive200;
+
+export type InspectPlatformSkillArchiveMutation = {
+    Response: InspectPlatformSkillArchive200;
+    Request: InspectPlatformSkillArchiveMutationRequest;
     Errors: any;
 };
 
@@ -25363,6 +25519,18 @@ export type CreateMySkillMutationResponse = CreateMySkill200;
 export type CreateMySkillMutation = {
     Response: CreateMySkill200;
     Request: CreateMySkillMutationRequest;
+    Errors: any;
+};
+
+export type InspectMySkillArchive200 = RestResponseSkillArchiveInspection;
+
+export type InspectMySkillArchiveMutationRequest = SkillArchiveInspectRequest;
+
+export type InspectMySkillArchiveMutationResponse = InspectMySkillArchive200;
+
+export type InspectMySkillArchiveMutation = {
+    Response: InspectMySkillArchive200;
+    Request: InspectMySkillArchiveMutationRequest;
     Errors: any;
 };
 

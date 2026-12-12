@@ -196,6 +196,16 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
             .map(|(_, old)| old.metadata.clone())
             .unwrap_or_default(),
         allowed_tools: draft.allowed_tools.clone(),
+        disable_model_invocation: base
+            .as_ref()
+            .is_some_and(|(_, old)| old.disable_model_invocation),
+        user_invocable: base.as_ref().is_none_or(|(_, old)| old.user_invocable),
+        argument_hint: base.as_ref().and_then(|(_, old)| old.argument_hint.clone()),
+        when_to_use: base.as_ref().and_then(|(_, old)| old.when_to_use.clone()),
+        execution_context: base
+            .as_ref()
+            .map(|(_, old)| old.execution_context)
+            .unwrap_or_default(),
         body: draft.body.clone(),
         resources: Vec::new(),
     }
@@ -205,6 +215,7 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
             zip_base64: None,
             skill_md: Some(rendered),
             files: draft.files.clone(),
+            archive_member: None,
         },
         Some(&draft.name),
     )
@@ -467,6 +478,7 @@ fn canonical_input(package: &SkillPackage) -> SkillPackageInput {
                 text: r.text.clone(),
             })
             .collect(),
+        archive_member: None,
     }
 }
 

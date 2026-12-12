@@ -39,6 +39,8 @@ export type { GetPlatformSkillScanSuspenseQueryKey } from "./agentSkillsControll
 export type { GetPlatformSkillSuspenseQueryKey } from "./agentSkillsController/useGetPlatformSkillSuspense.ts";
 export type { GetPlatformSkillVersionQueryKey } from "./agentSkillsController/useGetPlatformSkillVersion.ts";
 export type { GetPlatformSkillVersionSuspenseQueryKey } from "./agentSkillsController/useGetPlatformSkillVersionSuspense.ts";
+export type { InspectMySkillArchiveMutationKey } from "./agentSkillsController/useInspectMySkillArchive.ts";
+export type { InspectPlatformSkillArchiveMutationKey } from "./agentSkillsController/useInspectPlatformSkillArchive.ts";
 export type { ListBundledSkillsQueryKey } from "./agentSkillsController/useListBundledSkills.ts";
 export type { ListBundledSkillsSuspenseQueryKey } from "./agentSkillsController/useListBundledSkillsSuspense.ts";
 export type { ListMySkillsQueryKey } from "./agentSkillsController/useListMySkills.ts";
@@ -452,6 +454,12 @@ export { useGetPlatformSkillVersion } from "./agentSkillsController/useGetPlatfo
 export { getPlatformSkillVersionSuspenseQueryKey } from "./agentSkillsController/useGetPlatformSkillVersionSuspense.ts";
 export { getPlatformSkillVersionSuspenseQueryOptions } from "./agentSkillsController/useGetPlatformSkillVersionSuspense.ts";
 export { useGetPlatformSkillVersionSuspense } from "./agentSkillsController/useGetPlatformSkillVersionSuspense.ts";
+export { inspectMySkillArchiveMutationKey } from "./agentSkillsController/useInspectMySkillArchive.ts";
+export { inspectMySkillArchiveMutationOptions } from "./agentSkillsController/useInspectMySkillArchive.ts";
+export { useInspectMySkillArchive } from "./agentSkillsController/useInspectMySkillArchive.ts";
+export { inspectPlatformSkillArchiveMutationKey } from "./agentSkillsController/useInspectPlatformSkillArchive.ts";
+export { inspectPlatformSkillArchiveMutationOptions } from "./agentSkillsController/useInspectPlatformSkillArchive.ts";
+export { useInspectPlatformSkillArchive } from "./agentSkillsController/useInspectPlatformSkillArchive.ts";
 export { listBundledSkillsQueryKey } from "./agentSkillsController/useListBundledSkills.ts";
 export { listBundledSkillsQueryOptions } from "./agentSkillsController/useListBundledSkills.ts";
 export { useListBundledSkills } from "./agentSkillsController/useListBundledSkills.ts";
