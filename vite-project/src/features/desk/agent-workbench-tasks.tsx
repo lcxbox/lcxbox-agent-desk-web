@@ -12,6 +12,9 @@ import { cancelAiAgentMainRequest, getAiAgentSession, listAiAgentWorkbenchTasks,
 import type { AiAgentWorkbenchDelivery, AiAgentWorkbenchTask } from '@/services/types';
 import { AgentConversationTabs, AgentSubagentApprovalNotice, AgentSubagents } from './agent-subagents';
 import { AgentTranscript } from './agent-transcript';
+import { deriveDefaultDeviceRef } from './agent-device-files';
+import { AgentFilePreviewHost, useAgentFilePreview } from './agent-file-preview';
+import { useListConnections } from '@/services/hooks/connectionController/useListConnections';
 import { queueFailureReason } from './agent-failed-requests';
 import { projectPersistedSnapshot, type PersistedSnapshot } from './use-ai-agent-chat';
 import { useAiAgentSubagents } from './use-ai-agent-subagents';
@@ -146,6 +149,7 @@ function WorkbenchExecution({ workbench, task, subagent, permission, active, ref
     const { t } = useTranslation();
     const session = task.executionSessionId ?? undefined;
     const [confirming, setConfirming] = useState(false);
+    const connections = useListConnections({ query: { enabled: active && Boolean(session) } });
     const stopId = useRef<{ input: number; control: number; id: string } | undefined>(undefined);
     const snapshot = useQuery({
         queryKey: ['ai-agent-workbench-execution', session],
@@ -196,6 +200,13 @@ function WorkbenchExecution({ workbench, task, subagent, permission, active, ref
     });
     const native = snapshot.data;
     const projection = native && projectPersistedSnapshot(native);
+    const defaultDeviceRef = deriveDefaultDeviceRef({ deviceAliases: native?.deviceAliases });
+    const filePreview = useAgentFilePreview({
+        resolveTarget: useCallback((deviceRef: string) => {
+            const connectionId = connections.data?.data?.find(item => item.device_id === deviceRef)?.connection_id;
+            return connectionId ? { connectionId } : null;
+        }, [connections.data]),
+    });
     const canStop = task.receipt.state === 'queued'
         || (!!native && !native.mainStopped && (native.active || native.decisionPause?.ownerQuestion
             || agents.subagents.some(subagent => subagent.unfinished_tasks > 0)
@@ -223,11 +234,18 @@ function WorkbenchExecution({ workbench, task, subagent, permission, active, ref
         {session && native?.decisionPause?.ownerQuestion && <AgentOwnerQuestion key={native.decisionPause.ownerQuestion.waitId} session={session} wait={native.decisionPause.ownerQuestion} refresh={refreshExecution} />}
         <AgentSubagentApprovalNotice agents={agents} />
         <AgentConversationTabs agents={agents} />
+        <AgentFilePreviewHost {...filePreview.hostProps} />
         {agents.selected ? <div className="flex min-h-[32rem] max-h-[75vh] flex-col overflow-hidden rounded-md border p-3">
             <AgentSubagents agents={agents} connected={active} canDecide
+                defaultDeviceRef={defaultDeviceRef}
+                onOpenDeviceFile={filePreview.openDeviceFile}
                 focusPermissionId={agents.selected.subagent_id === subagent ? permission : undefined} />
         </div> : native && projection && <AgentTranscript sessionId={session} messages={projection.messages}
             tools={projection.tools} running={native.active} evidence={native.visualEvidence ?? []}
-            notices={native.contextNotices ?? []} />}
+            notices={native.contextNotices ?? []}
+            deviceAliases={native.deviceAliases}
+            fileScope={native.fileScope}
+            defaultDeviceRef={defaultDeviceRef}
+            onOpenDeviceFile={filePreview.openDeviceFile} />}
     </section>;
 }

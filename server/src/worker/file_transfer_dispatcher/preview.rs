@@ -47,13 +47,14 @@ impl FileTransferDispatcher {
         let (file, size) = match open_regular(&path).await {
             Ok(file) => file,
             Err(e) => {
-                self.fail_transfer(
-                    conn,
-                    &req.transfer_id,
-                    DeskErrorCode::SYSTEM_ERROR,
-                    e.to_string(),
-                )
-                .await;
+                let code = match e.kind() {
+                    ErrorKind::NotFound | ErrorKind::InvalidInput => {
+                        DeskErrorCode::FILE_PATH_NOT_FOUND
+                    }
+                    _ => DeskErrorCode::SYSTEM_ERROR,
+                };
+                self.fail_transfer(conn, &req.transfer_id, code, e.to_string())
+                    .await;
                 return;
             }
         };

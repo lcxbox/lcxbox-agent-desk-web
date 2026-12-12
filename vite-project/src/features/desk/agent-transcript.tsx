@@ -3,10 +3,13 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type ComponentPro
 import { matchesAgentMessage, type AgentMessageFocus } from './agent-message-history';
 import { useTranslation } from 'react-i18next';
 import { MarkdownContent } from '@/components/markdown-content';
+import type { DeviceFileLinkTarget } from '@/components/markdown-device-file-links';
 import { SecretText } from '@/components/secret-placeholder';
 import { Button } from '@/components/ui/button';
 import { formatBytes } from '@/lib/utils';
 import { agentCitations } from './agent-data-api';
+import { extractKnownDeviceFiles } from './agent-device-files';
+import type { AgentFileScopeView } from './agent-file-scope';
 import type { ContextNoticeDto } from '@/services/types';
 import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
 import { AgentImages } from './agent-images';
@@ -21,7 +24,24 @@ const EMPTY_NOTICES: ContextNoticeDto[] = [];
 
 /** Main and delegated sessions share presentation, never their input authority. */
 /** Memoized: typing in the composer re-renders the page, not the transcript. */
-export const AgentTranscript = memo(function AgentTranscript({ sessionId, messages, tools, running, evidence = [], notices = [], displayNameForTool, exportBackup, viewChanges, focus: requestedFocus, readOnly = false, revealSource }: {
+export const AgentTranscript = memo(function AgentTranscript({
+    sessionId,
+    messages,
+    tools,
+    running,
+    evidence = [],
+    notices = [],
+    displayNameForTool,
+    exportBackup,
+    viewChanges,
+    focus: requestedFocus,
+    readOnly = false,
+    revealSource,
+    deviceAliases,
+    fileScope,
+    defaultDeviceRef,
+    onOpenDeviceFile,
+}: {
     focus?: AgentMessageFocus; readOnly?: boolean;
     /** Loads earlier history until a summarized source is present. */
     revealSource?: (messageId: string) => Promise<boolean>;
@@ -30,8 +50,19 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
     exportBackup?: (id: string) => Promise<void>;
     /** Opens a device backup record of this session. */
     viewChanges?: (id: string) => void;
+    deviceAliases?: Readonly<Record<string, string>>;
+    fileScope?: AgentFileScopeView;
+    defaultDeviceRef?: string | null;
+    onOpenDeviceFile?: (target: DeviceFileLinkTarget) => void;
 }) {
     const { t } = useTranslation();
+    const interactiveDeviceFiles = !readOnly && Boolean(onOpenDeviceFile);
+    const knownDeviceFiles = useMemo(
+        () => (interactiveDeviceFiles
+            ? extractKnownDeviceFiles({ fileScope, tools, defaultDeviceRef })
+            : undefined),
+        [interactiveDeviceFiles, fileScope, tools, defaultDeviceRef],
+    );
     // A summary source jump temporarily takes over the requested focus.
     const [sourceFocus, setSourceFocus] = useState<AgentMessageFocus>();
     const [selectedUploadId, setSelectedUploadId] = useState<string | null>(null);
@@ -110,7 +141,14 @@ export const AgentTranscript = memo(function AgentTranscript({ sessionId, messag
                 <AgentCommandResult text={message.text} tool={message.toolCallId ? toolByCallId.get(message.toolCallId) : undefined} onLocateCall={message.toolCallId ? () => { const target = document.getElementById(callElementId(message.toolCallId!)); target?.scrollIntoView({ block: 'center', behavior: 'smooth' }); target?.focus({ preventScroll: true }); } : undefined} onExportBackup={exportBackup} onViewChanges={viewChanges} />
                 <AgentResultAttachments sessionId={sessionId} text={message.text} />
             </> : message.role === 'assistant'
-                ? <><AgentReasoning text={message.reasoning} />{message.text && <MarkdownContent disableLinks agentSources={agentCitations(message)}>{message.text}</MarkdownContent>}
+                ? <><AgentReasoning text={message.reasoning} />{message.text && <MarkdownContent
+                    disableLinks
+                    agentSources={agentCitations(message)}
+                    deviceAliases={interactiveDeviceFiles ? deviceAliases : undefined}
+                    defaultDeviceRef={interactiveDeviceFiles ? defaultDeviceRef : undefined}
+                    knownDeviceFiles={knownDeviceFiles}
+                    onOpenDeviceFile={interactiveDeviceFiles ? onOpenDeviceFile : undefined}
+                >{message.text}</MarkdownContent>}
                     {message.citationsIncomplete && <p className="text-xs text-muted-foreground">{t('pages.aiAgent.memory.citationsIncomplete')}</p>}</>
                 : <><p className="whitespace-pre-wrap">{message.id === focusedId && focus?.parts
                     ? <><SecretText text={focus.parts.before} /><mark className="bg-primary/20 text-foreground"><SecretText text={focus.parts.match} /></mark><SecretText text={focus.parts.after} /></> : <SecretText text={message.text} />}</p>

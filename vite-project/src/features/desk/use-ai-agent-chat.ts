@@ -330,6 +330,8 @@ export type AiAgentApprovalModelReadiness = {
     reason?: string | null;
 };
 
+const EMPTY_DEVICE_ALIASES: Record<string, string> = {};
+
 export type PersistedSnapshot = {
     temporaryConversation?: boolean | null;
     controlRevision: number;
@@ -338,6 +340,7 @@ export type PersistedSnapshot = {
     actionPermissionReasons?: Record<string, string>;
     requestId?: string;
     fileScope?: AgentFileScopeView;
+    deviceAliases?: Record<string, string>;
     terminalError?: { message: string; error_code?: number | null } | null;
     goal?: AiAgentGoal | null;
     pendingGoalOpenRequest?: AiAgentGoalOpenRequest | null;
@@ -585,6 +588,7 @@ export function useAiAgentChat({
     }, [deliveryState]);
     const [attachments, setAttachments] = useState<AiAgentContextAttachment[]>([]);
     const [fileScope, setFileScope] = useState<AgentFileScopeView>({ revision: 0, directories: [] });
+    const [deviceAliases, setDeviceAliases] = useState<Record<string, string>>(EMPTY_DEVICE_ALIASES);
     const directorySelectors = useRef<{ conversationId: string; clientRequestId: string } | null>(null);
     const [hydrating, setHydrating] = useState(false);
     const [historyRestoreFailed, setHistoryRestoreFailed] = useState(false);
@@ -1045,6 +1049,7 @@ export function useAiAgentChat({
 
             setAttachments(projected.attachments);
             setFileScope(snapshot.fileScope ?? { revision: 0, directories: [] });
+            setDeviceAliases(snapshot.deviceAliases ?? EMPTY_DEVICE_ALIASES);
             setTaskStatusProjection(projected.taskStatusProjection);
             setGoal(snapshot.goal ?? null);
             setPendingGoalOpenRequest(snapshot.pendingGoalOpenRequest ?? null);
@@ -1323,6 +1328,7 @@ export function useAiAgentChat({
         setHistoryRestoreFailed(false);
         setAttachments([]);
         setFileScope({ revision: 0, directories: [] });
+        setDeviceAliases(EMPTY_DEVICE_ALIASES);
         setDirectoryError(null);
         directorySelectors.current = null;
         setVisualEvidence([]);
@@ -1435,6 +1441,7 @@ export function useAiAgentChat({
             setHistoryRestoreFailed(false);
             setAttachments([]);
             setFileScope({ revision: 0, directories: [] });
+            setDeviceAliases(EMPTY_DEVICE_ALIASES);
             setDirectoryError(null);
             directorySelectors.current = null;
             setVisualEvidence([]);
@@ -2443,6 +2450,7 @@ export function useAiAgentChat({
         setHistoryRestoreFailed(false);
         setAttachments([]);
         setFileScope({ revision: 0, directories: [] });
+        setDeviceAliases(EMPTY_DEVICE_ALIASES);
         setDirectoryError(null);
         directorySelectors.current = null;
         setVisualEvidence([]);
@@ -2593,6 +2601,7 @@ export function useAiAgentChat({
         historyRestoreFailed,
         attachments,
         fileScope,
+        deviceAliases,
         updateDirectory,
         visualEvidence,
         documentPreviews,

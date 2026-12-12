@@ -5,9 +5,10 @@ import { AgentTranscript } from './agent-transcript';
 import type { AiAgentMessage } from './use-ai-agent-chat';
 import { listAgentAttachments } from '@/services/clients';
 
-const { renders, markdownRenders } = vi.hoisted(() => ({
+const { renders, markdownRenders, markdownProps } = vi.hoisted(() => ({
     renders: { count: 0 },
     markdownRenders: new Map<string, number>(),
+    markdownProps: [] as Record<string, unknown>[],
 }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
@@ -16,8 +17,9 @@ vi.mock('@/services/clients', () => ({
     listAgentAttachments: vi.fn(), readAgentAttachment: vi.fn(),
 }));
 vi.mock('react-markdown', () => ({
-    default: ({ children }: { children: string }) => {
+    default: ({ children, ...rest }: { children: string; [key: string]: unknown }) => {
         markdownRenders.set(children, (markdownRenders.get(children) ?? 0) + 1);
+        markdownProps.push(rest);
         return <div>{children}</div>;
     },
 }));
@@ -30,7 +32,7 @@ vi.mock('./agent-images', () => ({
         return messages.map(renderMessage);
     },
 }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); markdownRenders.clear(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); markdownRenders.clear(); markdownProps.length = 0; });
 
 const first = [{ id: 'm1', role: 'assistant', text: 'hello' }] as unknown as AiAgentMessage[];
 const second = [...first, { id: 'm2', role: 'assistant', text: 'again' }] as unknown as AiAgentMessage[];
@@ -163,5 +165,60 @@ describe('agent transcript', () => {
         expect(earlierButton.compareDocumentPosition(firstMsg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(firstMsg.compareDocumentPosition(inlineNotice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(inlineNotice.compareDocumentPosition(secondMsg) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('forwards device-file props in live mode and omits them when readOnly', () => {
+        const msgs = [{ id: 'm1', role: 'assistant', text: 'See /srv/app/a.log' }] as unknown as AiAgentMessage[];
+        const onOpenDeviceFile = vi.fn();
+        const fileScope = {
+            revision: 1,
+            directories: [{
+                requestId: 'd1',
+                deviceRef: 'dev-a',
+                path: '/srv/app',
+                canonicalPath: '/srv/app',
+                mode: 'read_only' as const,
+                state: 'approved' as const,
+                createdAt: '2026-12-11T00:00:00Z',
+            }],
+        };
+        const readTool = [{
+            callId: 'c1',
+            name: 'read_text_file',
+            status: 'completed' as const,
+            argumentsJson: JSON.stringify({ directory_request_id: 'd1', relative_path: 'a.log' }),
+            output: JSON.stringify({ ReadContext: { FileContentRead: { display_name: 'a.log', content: 'ok' } } }),
+        }];
+
+        render(
+            <AgentTranscript
+                sessionId="session-1"
+                messages={msgs}
+                tools={readTool}
+                running={false}
+                deviceAliases={{ dev1: 'dev-a' }}
+                fileScope={fileScope}
+                defaultDeviceRef="dev-a"
+                onOpenDeviceFile={onOpenDeviceFile}
+            />,
+        );
+        const livePlugins = markdownProps.at(-1)?.remarkPlugins as [unknown, Record<string, unknown>][];
+        expect(livePlugins?.some(entry => Array.isArray(entry) && Array.isArray(entry[1]?.knownDeviceFiles) && entry[1].knownDeviceFiles.length === 1)).toBe(true);
+
+        render(
+            <AgentTranscript
+                sessionId="session-1"
+                messages={msgs}
+                tools={readTool}
+                running={false}
+                readOnly
+                deviceAliases={{ dev1: 'dev-a' }}
+                fileScope={fileScope}
+                defaultDeviceRef="dev-a"
+                onOpenDeviceFile={onOpenDeviceFile}
+            />,
+        );
+        const readOnlyPlugins = markdownProps.at(-1)?.remarkPlugins as [unknown, Record<string, unknown>][];
+        expect(readOnlyPlugins?.some(entry => Array.isArray(entry) && 'knownDeviceFiles' in (entry[1] ?? {}))).toBe(false);
     });
 });
