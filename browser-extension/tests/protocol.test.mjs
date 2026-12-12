@@ -18,8 +18,8 @@ function openCommand() {
         action: {
             action: "open_page",
             target: {
-                url: "https://mail.google.com/mail/u/0/",
-                origin: { kind: "https", host_ascii: "mail.google.com", port: 443 }
+                url: "https://app.example.test/workspace/0/",
+                origin: { kind: "https", host_ascii: "app.example.test", port: 443 }
             }
         }
     };
@@ -81,14 +81,14 @@ test("rejects arbitrary script and unknown fields", () => {
 
 test("rejects credentials and a mismatched origin", () => {
     const command = openCommand();
-    command.action.target.url = "https://user:secret@mail.google.com/mail";
+    command.action.target.url = "https://user:secret@app.example.test/workspace";
     assert.throws(() => parseHostCommand(command), /invalid_navigation_target/u);
-    command.action.target.url = "https://mail.google.com/mail";
-    command.action.target.origin.host_ascii = "example.com";
+    command.action.target.url = "https://app.example.test/workspace";
+    command.action.target.origin.host_ascii = "other.example.test";
     assert.throws(() => parseHostCommand(command), /origin_mismatch/u);
 });
 
-test("accepts only closed activation classes", () => {
+test("accepts generic activate_element without activation_class", () => {
     const command = {
         schema_version: 1,
         type: "request",
@@ -105,126 +105,67 @@ test("accepts only closed activation classes", () => {
                 page_incarnation: "document-1",
                 document_revision: 2,
                 element_id: "button-1"
-            },
-            activation_class: { kind: "write_external_draft" }
+            }
         }
     };
     assert.deepEqual(parseHostCommand(command), command);
-    command.action.activation_class = { kind: "send_external", payload_sha256: "bad" };
-    assert.throws(() => parseHostCommand(command), /invalid_activation_class/u);
-    command.action.activation_class = { kind: "write_external_draft", script: "click()" };
-    assert.throws(() => parseHostCommand(command), /invalid_activation_class/u);
+    command.action.activation_class = { kind: "send_external" };
+    assert.throws(() => parseHostCommand(command), /unsupported_action/u);
 });
 
-function slackExactSendAction() {
-    const page = {
-        page_id: "tab-7",
+test("accepts fill_form with optional boolean commit_enter", () => {
+    const ref = {
+        page_id: "tab-1",
         page_incarnation: "document-1",
-        origin: { kind: "https", host_ascii: "app.slack.com", port: 443 },
         document_revision: 2,
-        url_sha256: "a".repeat(64)
+        element_id: "field-1"
     };
-    const composer = {
-        page_id: page.page_id,
-        page_incarnation: page.page_incarnation,
-        document_revision: page.document_revision,
-        element_id: "composer-1",
-        role: "textbox",
-        accessible_name: "Message #review",
-        value: "Approved body",
-        element_revision: 1
-    };
-    return {
-        action: "activate_element",
-        page,
-        element: {
-            ...composer,
-            element_id: "send-1",
-            role: "button",
-            accessible_name: "Send message",
-            value: null
-        },
-        activation_class: {
-            kind: "send_external",
-            payload_sha256: "b".repeat(64),
-            snapshot_id: "snapshot-1",
-            idempotency_key: `send:v1:${"b".repeat(64)}`,
-            site: "slack_web",
-            fields: [{ element: composer, value: "Approved body" }],
-            attachment_file_names: []
-        }
-    };
-}
-
-test("accepts only the complete closed exact-send activation", () => {
-    const command = {
+    const base = {
         schema_version: 1,
         type: "request",
-        request_id: "request-send",
-        action: slackExactSendAction()
+        request_id: "request-fill",
+        action: {
+            action: "fill_form",
+            page: { page_id: "tab-1", page_incarnation: "document-1", document_revision: 2 },
+            fields: [{ element: ref, value: "alice@example.test", commit_enter: true }]
+        }
     };
-    assert.deepEqual(parseHostCommand(command), command);
+    assert.deepEqual(parseHostCommand(base), base);
+    const minimal = structuredClone(base);
+    delete minimal.action.fields[0].commit_enter;
+    assert.deepEqual(parseHostCommand(minimal), minimal);
 
-    const missingSnapshot = structuredClone(command);
-    delete missingSnapshot.action.activation_class.snapshot_id;
-    assert.throws(() => parseHostCommand(missingSnapshot), /invalid_activation_class/u);
-
-    const extraAttachment = structuredClone(command);
-    extraAttachment.action.activation_class.attachment_file_names = ["unsafe.txt"];
-    assert.throws(() => parseHostCommand(extraAttachment), /invalid_activation_class/u);
-
-    const mismatchedIdempotencyKey = structuredClone(command);
-    mismatchedIdempotencyKey.action.activation_class.idempotency_key = `send:v1:${"c".repeat(64)}`;
-    assert.throws(() => parseHostCommand(mismatchedIdempotencyKey), /invalid_activation_class/u);
+    const badCommit = structuredClone(base);
+    badCommit.action.fields[0].commit_enter = "yes";
+    assert.throws(() => parseHostCommand(badCommit), /invalid_form_fields/u);
 });
 
-test("exact send reuses one stored receipt without dispatching a second click", async () => {
-    const stored = {};
-    let sendDispatches = 0;
-    const action = slackExactSendAction();
-    const receipt = {
-        schema_version: 4,
-        snapshot_id: action.activation_class.snapshot_id,
-        snapshot_sha256: action.activation_class.payload_sha256,
-        idempotency_key: action.activation_class.idempotency_key,
-        outcome: "sent",
-        provider_receipt_id: "slack-ui-receipt",
-        evidence: "provider_ui_acknowledgement",
-        observed_at_unix_ms: 42
-    };
-    globalThis.chrome = extensionChrome({
-        storage: {
-            ...extensionChrome().storage,
-            local: {
-                get: async () => ({ exactSendReceipts: stored }),
-                set: async ({ exactSendReceipts }) => {
-                    Object.assign(stored, exactSendReceipts);
-                }
-            }
-        },
-        tabs: {
-            ...extensionChrome().tabs,
-            get: async () => ({ id: 7, url: "https://app.slack.com/client/workspace/review" }),
-            sendMessage: async (_tabId, message) => {
-                if (message.action.action === "describe_page") {
-                    return { ok: true, result: { page: { ...action.page, page_id: null } } };
-                }
-                sendDispatches += 1;
-                return {
-                    ok: true,
-                    result: { page: { ...action.page, page_id: null }, send_receipt: receipt }
-                };
-            }
+test("upload_file enforces the 16 MiB size cap", () => {
+    const limit = 16 * 1024 * 1024;
+    const base = {
+        schema_version: 1,
+        type: "request",
+        request_id: "request-upload",
+        action: {
+            action: "upload_file",
+            page: { page_id: "tab-1", page_incarnation: "document-1", document_revision: 2 },
+            element: {
+                page_id: "tab-1",
+                page_incarnation: "document-1",
+                document_revision: 2,
+                element_id: "file-1"
+            },
+            file_name: "report.pdf",
+            media_type: "application/pdf",
+            size_bytes: limit,
+            digest_sha256: "a".repeat(64),
+            bytes_base64: "AAAA"
         }
-    });
-    const workerUrl = new URL("../src/service-worker.js?exact-send-idempotency-test", import.meta.url);
-    const { execute } = await import(workerUrl);
-
-    assert.deepEqual((await execute(action)).send_receipt, receipt);
-    assert.deepEqual((await execute(action)).send_receipt, receipt);
-    assert.equal(sendDispatches, 1);
-    await new Promise(resolve => setImmediate(resolve));
-    delete globalThis.chrome;
+    };
+    assert.deepEqual(parseHostCommand(base), base);
+    const oversized = structuredClone(base);
+    oversized.action.size_bytes = limit + 1;
+    assert.throws(() => parseHostCommand(oversized), /invalid_upload/u);
 });
 
 test("manifest keeps tab access user-scoped and excludes privileged browser surfaces", async () => {
@@ -236,6 +177,7 @@ test("manifest keeps tab access user-scoped and excludes privileged browser surf
         assert.equal(manifest.permissions.includes(forbidden), false);
     }
     assert.equal(manifest.host_permissions.includes("<all_urls>"), false);
+    assert.deepEqual([...manifest.host_permissions].sort(), ["http://127.0.0.1/*", "http://localhost/*"]);
     assert.deepEqual(manifest.optional_host_permissions, ["https://*/*", "http://*/*"]);
 });
 
@@ -335,7 +277,7 @@ test("open retries only the read-only descriptor on one newly created tab", asyn
             get: async () => ({
                 id: 9,
                 status: "complete",
-                url: "https://mail.google.com/mail/u/0/#inbox"
+                url: "https://app.example.test/workspace/0/#inbox"
             }),
             sendMessage: async (_tabId, message) => {
                 messageAttempts += 1;
@@ -348,8 +290,8 @@ test("open retries only the read-only descriptor on one newly created tab", asyn
                     result: {
                         page: {
                             page_id: null,
-                            page_incarnation: "gmail-document",
-                            origin: { kind: "https", host_ascii: "mail.google.com", port: 443 },
+                            page_incarnation: "example-document",
+                            origin: { kind: "https", host_ascii: "app.example.test", port: 443 },
                             document_revision: 1,
                             url_sha256: "c".repeat(64)
                         }
@@ -381,7 +323,7 @@ test("descriptor retry shares one deadline across message and injection fallback
     globalThis.chrome = extensionChrome({
         tabs: {
             ...extensionChrome().tabs,
-            get: async () => ({ id: 12, status: "loading", url: "https://app.slack.com/" }),
+            get: async () => ({ id: 12, status: "loading", url: "https://chat.example.test/" }),
             sendMessage: async () => {
                 messageAttempts += 1;
                 return new Promise(() => {});
@@ -439,15 +381,15 @@ test("open_page reuses the exact existing target after an unknown prior open", a
             query: async () => [{
                 id: 22,
                 status: "complete",
-                url: "https://mail.google.com/mail/u/0/#inbox"
+                url: "https://app.example.test/workspace/0/#inbox"
             }],
             sendMessage: async () => ({
                 ok: true,
                 result: {
                     page: {
                         page_id: null,
-                        page_incarnation: "gmail-document",
-                        origin: { kind: "https", host_ascii: "mail.google.com", port: 443 },
+                        page_incarnation: "example-document",
+                        origin: { kind: "https", host_ascii: "app.example.test", port: 443 },
                         document_revision: 1,
                         url_sha256: "c".repeat(64)
                     }
@@ -468,7 +410,7 @@ test("open_page reuses the exact existing target after an unknown prior open", a
 
 test("open_page reuses the remembered tab after an exact target redirects", async () => {
     let createdTabs = 0;
-    const target = "https://lcxl-remote.slack.com/";
+    const target = "https://portal.example.test/";
     globalThis.chrome = extensionChrome({
         storage: {
             ...extensionChrome().storage,
@@ -479,7 +421,7 @@ test("open_page reuses the remembered tab after an exact target redirects", asyn
                             tabId: 31,
                             requestId: "request-1",
                             phase: "confirmed",
-                            finalUrl: "https://app.slack.com/client/workspace/channel"
+                            finalUrl: "https://chat.example.test/client/workspace/channel"
                         }
                     }
                 }),
@@ -495,7 +437,7 @@ test("open_page reuses the remembered tab after an exact target redirects", asyn
             get: async () => ({
                 id: 31,
                 status: "complete",
-                url: "https://app.slack.com/client/workspace/channel"
+                url: "https://chat.example.test/client/workspace/channel"
             }),
             query: async () => [],
             sendMessage: async () => ({
@@ -503,8 +445,8 @@ test("open_page reuses the remembered tab after an exact target redirects", asyn
                 result: {
                     page: {
                         page_id: null,
-                        page_incarnation: "slack-document",
-                        origin: { kind: "https", host_ascii: "app.slack.com", port: 443 },
+                        page_incarnation: "chat-document",
+                        origin: { kind: "https", host_ascii: "chat.example.test", port: 443 },
                         document_revision: 1,
                         url_sha256: "d".repeat(64)
                     }
@@ -517,7 +459,7 @@ test("open_page reuses the remembered tab after an exact target redirects", asyn
     const action = openCommand().action;
     action.target = {
         url: target,
-        origin: { kind: "https", host_ascii: "lcxl-remote.slack.com", port: 443 }
+        origin: { kind: "https", host_ascii: "portal.example.test", port: 443 }
     };
 
     const result = await execute(action, () => {}, "request-1");
@@ -678,16 +620,20 @@ test("a tab navigated by the user fails stale before its new origin permission i
     assert.equal(permissionChecks, 0);
 });
 
-test("signed-in account change invalidates a page even when URL and document revision stay unchanged", async () => {
+test("page URL hash change invalidates samePageObservation while preserving sameReadScope", async () => {
     globalThis.chrome = extensionChrome();
     try {
-        const { samePageObservation } = await import("../src/service-worker.js?account-binding-test");
-        const page = { page_id: "tab-7", page_incarnation: "same-document", document_revision: 2,
-            url_sha256: "a".repeat(64), origin: { kind: "https", host_ascii: "mail.google.com", port: 443 },
-            account_id: "gmail-web:owner@example.test" };
+        const { samePageObservation } = await import("../src/service-worker.js?url-binding-test");
+        const page = {
+            page_id: "tab-7",
+            page_incarnation: "same-document",
+            document_revision: 2,
+            url_sha256: "a".repeat(64),
+            origin: { kind: "https", host_ascii: "app.example.test", port: 443 }
+        };
         assert.equal(samePageObservation(page, { ...page }), true);
-        assert.equal(samePageObservation(page, { ...page, account_id: "gmail-web:other@example.test" }), false);
-        assert.equal(samePageObservation(page, { ...page, account_id: null }), false);
+        assert.equal(samePageObservation(page, { ...page, url_sha256: "b".repeat(64) }), false);
+        assert.equal(samePageObservation(page, { ...page, document_revision: 3 }), false);
     } finally {
         await new Promise(resolve => setImmediate(resolve));
         delete globalThis.chrome;
@@ -782,10 +728,10 @@ test("HTTP targets support LAN hosts while preserving origin boundaries", () => 
 function recoveryPage(overrides = {}) {
     return { page_id: 'tab-7', page_incarnation: 'old-document', document_revision: 1,
         origin: { kind: 'https', host_ascii: 'example.com', port: 443 },
-        url_sha256: 'a'.repeat(64), account_id: null, ...overrides };
+        url_sha256: 'a'.repeat(64), ...overrides };
 }
 
-test('snapshot refreshes navigation within the approved tab origin and account', async () => {
+test('snapshot refreshes navigation within the approved tab origin', async () => {
     const old = recoveryPage();
     const current = recoveryPage({ page_incarnation: 'new-document', document_revision: 2, url_sha256: 'b'.repeat(64) });
     const actions = [];
@@ -805,16 +751,15 @@ test('snapshot refreshes navigation within the approved tab origin and account',
     } finally { delete globalThis.chrome; }
 });
 
-test('snapshot refuses cross-origin and cross-account refresh', async () => {
-    for (const current of [recoveryPage({origin:{kind:'https', host_ascii:'private.example',port:443}}), recoveryPage({account_id:'other-account'})]) {
-        let snapshots = 0;
-        globalThis.chrome = extensionChrome({tabs:{...extensionChrome().tabs,
-            sendMessage: async (_id,{action}) => { if(action.action === 'take_snapshot') snapshots++; return {ok:true,result:{page:current}}; }
-        }});
-        const { execute } = await import('../src/service-worker.js?scope-refresh');
-        await assert.rejects(() => execute({action:'take_snapshot',page:recoveryPage(),max_elements:60}), /page_scope_changed/);
-        assert.equal(snapshots,0);
-    }
+test('snapshot refuses cross-origin refresh', async () => {
+    const current = recoveryPage({ origin: { kind: 'https', host_ascii: 'private.example', port: 443 } });
+    let snapshots = 0;
+    globalThis.chrome = extensionChrome({tabs:{...extensionChrome().tabs,
+        sendMessage: async (_id,{action}) => { if(action.action === 'take_snapshot') snapshots++; return {ok:true,result:{page:current}}; }
+    }});
+    const { execute } = await import('../src/service-worker.js?scope-refresh');
+    await assert.rejects(() => execute({action:'take_snapshot',page:recoveryPage(),max_elements:60}), /page_scope_changed/);
+    assert.equal(snapshots,0);
     delete globalThis.chrome;
 });
 
@@ -835,14 +780,14 @@ test('lost click response never injects and replays the mutation', async () => {
 });
 
 function rememberedChrome({ entry, tabUrl, permitted = true, onCreate = () => {} }) {
-    const target = "https://lcxl-remote.slack.com/";
+    const target = "https://portal.example.test/";
     let stored = { openedTargetTabs: { [target]: entry } };
     return {
         target,
         stored: () => stored,
         chrome: extensionChrome({
             permissions: {
-                contains: async ({ origins }) => permitted || origins[0] === "https://lcxl-remote.slack.com/*"
+                contains: async ({ origins }) => permitted || origins[0] === "https://portal.example.test/*"
             },
             storage: {
                 ...extensionChrome().storage,
@@ -860,7 +805,7 @@ function rememberedChrome({ entry, tabUrl, permitted = true, onCreate = () => {}
                 get: async (id) => ({
                     id,
                     status: "complete",
-                    url: id === 31 ? tabUrl : "https://lcxl-remote.slack.com/"
+                    url: id === 31 ? tabUrl : "https://portal.example.test/"
                 }),
                 query: async () => [],
                 sendMessage: async () => ({
@@ -869,7 +814,7 @@ function rememberedChrome({ entry, tabUrl, permitted = true, onCreate = () => {}
                         page: {
                             page_id: null,
                             page_incarnation: "document",
-                            origin: { kind: "https", host_ascii: "app.slack.com", port: 443 },
+                            origin: { kind: "https", host_ascii: "chat.example.test", port: 443 },
                             document_revision: 1,
                             url_sha256: "d".repeat(64)
                         }
@@ -880,11 +825,11 @@ function rememberedChrome({ entry, tabUrl, permitted = true, onCreate = () => {}
     };
 }
 
-function slackAction(target) {
+function redirectTargetAction(target) {
     const action = openCommand().action;
     action.target = {
         url: target,
-        origin: { kind: "https", host_ascii: "lcxl-remote.slack.com", port: 443 }
+        origin: { kind: "https", host_ascii: "portal.example.test", port: 443 }
     };
     return action;
 }
@@ -896,15 +841,15 @@ test("a remembered tab is never adopted by a different request", async () => {
             tabId: 31,
             requestId: "request-1",
             phase: "confirmed",
-            finalUrl: "https://app.slack.com/client/workspace/channel"
+            finalUrl: "https://chat.example.test/client/workspace/channel"
         },
-        tabUrl: "https://app.slack.com/client/workspace/channel",
+        tabUrl: "https://chat.example.test/client/workspace/channel",
         onCreate: () => { createdTabs += 1; }
     });
     globalThis.chrome = fixture.chrome;
     const { execute } = await import(new URL("../src/service-worker.js?other-request-test", import.meta.url));
 
-    const result = await execute(slackAction(fixture.target), () => {}, "request-2");
+    const result = await execute(redirectTargetAction(fixture.target), () => {}, "request-2");
 
     assert.equal(createdTabs, 1);
     assert.equal(result.page.page_id, "tab-40");
@@ -921,7 +866,7 @@ test("a remembered tab the user navigated elsewhere is outcome unknown, not a ne
             tabId: 31,
             requestId: "request-1",
             phase: "confirmed",
-            finalUrl: "https://app.slack.com/client/workspace/channel"
+            finalUrl: "https://chat.example.test/client/workspace/channel"
         }
     ]) {
         let createdTabs = 0;
@@ -934,7 +879,7 @@ test("a remembered tab the user navigated elsewhere is outcome unknown, not a ne
         const { execute } = await import(new URL(`../src/service-worker.js?navigated-${entry.phase}`, import.meta.url));
 
         await assert.rejects(
-            () => execute(slackAction(fixture.target), () => {}, "request-1"),
+            () => execute(redirectTargetAction(fixture.target), () => {}, "request-1"),
             /open_page_outcome_unknown/u
         );
         assert.equal(createdTabs, 0);
@@ -949,19 +894,19 @@ test("an interrupted open of the same request resumes on its still-loading targe
     let createdTabs = 0;
     const fixture = rememberedChrome({
         entry: { tabId: 31, requestId: "request-1", phase: "pending" },
-        tabUrl: "https://lcxl-remote.slack.com/",
+        tabUrl: "https://portal.example.test/",
         onCreate: () => { createdTabs += 1; }
     });
     globalThis.chrome = fixture.chrome;
     const { execute } = await import(new URL("../src/service-worker.js?pending-same-request", import.meta.url));
 
-    const result = await execute(slackAction(fixture.target), () => {}, "request-1");
+    const result = await execute(redirectTargetAction(fixture.target), () => {}, "request-1");
 
     assert.equal(createdTabs, 0);
     assert.equal(result.page.page_id, "tab-31");
     const confirmed = fixture.stored().openedTargetTabs[fixture.target];
     assert.equal(confirmed.phase, "confirmed");
-    assert.equal(confirmed.finalUrl, "https://lcxl-remote.slack.com/");
+    assert.equal(confirmed.finalUrl, "https://portal.example.test/");
     await new Promise(resolve => setImmediate(resolve));
     delete globalThis.chrome;
 });
@@ -972,16 +917,16 @@ test("reusing a remembered tab rechecks host permission for its current origin",
             tabId: 31,
             requestId: "request-1",
             phase: "confirmed",
-            finalUrl: "https://app.slack.com/client/workspace/channel"
+            finalUrl: "https://chat.example.test/client/workspace/channel"
         },
-        tabUrl: "https://app.slack.com/client/workspace/channel",
+        tabUrl: "https://chat.example.test/client/workspace/channel",
         permitted: false
     });
     globalThis.chrome = fixture.chrome;
     const { execute } = await import(new URL("../src/service-worker.js?revoked-remembered", import.meta.url));
 
     await assert.rejects(
-        () => execute(slackAction(fixture.target), () => {}, "request-1"),
+        () => execute(redirectTargetAction(fixture.target), () => {}, "request-1"),
         /host_permission_revoked/u
     );
     await new Promise(resolve => setImmediate(resolve));
@@ -994,9 +939,9 @@ test("closing a remembered tab forgets it", async () => {
             tabId: 31,
             requestId: "request-1",
             phase: "confirmed",
-            finalUrl: "https://app.slack.com/client/workspace/channel"
+            finalUrl: "https://chat.example.test/client/workspace/channel"
         },
-        tabUrl: "https://app.slack.com/client/workspace/channel"
+        tabUrl: "https://chat.example.test/client/workspace/channel"
     });
     globalThis.chrome = fixture.chrome;
     const { forgetRememberedTab } = await import(new URL("../src/service-worker.js?forget-remembered", import.meta.url));

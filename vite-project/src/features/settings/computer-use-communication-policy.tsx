@@ -13,7 +13,7 @@ import type { ComputerUseCommunicationPolicy } from '@/services/types';
 // only to say whether these switches can take effect.
 const groups = [
     { name: 'browser', flags: ['browser_semantic'] },
-    { name: 'messages', flags: ['communication_handoff', 'communication_send'] },
+    { name: 'messages', flags: ['communication_handoff'] },
 ] as const;
 
 export function ComputerUseCommunicationPolicySettings() {
@@ -40,7 +40,6 @@ export function ComputerUseCommunicationPolicySettings() {
                     expected_revision: policy.revision,
                     browser_semantic: policy.browser_semantic,
                     communication_handoff: policy.communication_handoff,
-                    communication_send: policy.communication_send,
                 })
                 : await queryComputerUseCommunicationPolicy();
             if (!response.data) throw new Error('Missing local communication policy');
@@ -88,8 +87,6 @@ export function ComputerUseCommunicationPolicySettings() {
                             </div>)}
                         </div>
                     </fieldset>)}
-                    <p className="text-sm text-muted-foreground">{t(policy.enabled && policy.browser_semantic && policy.communication_send
-                        ? 'pages.communicationPolicy.sendEnabled' : 'pages.communicationPolicy.sendDisabled')}</p>
                     <Button type="submit" disabled={busy}>{t('pages.communicationPolicy.save')}</Button>
                 </form>}
                 {status && <p role="status" className="text-sm">{t(`pages.communicationPolicy.${status}`)}</p>}

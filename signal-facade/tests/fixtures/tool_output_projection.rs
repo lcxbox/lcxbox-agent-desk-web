@@ -1,4 +1,4 @@
-use desk_agent_protocol::{communication::*, data_lineage::DestinationIdentity};
+use desk_agent_protocol::{browser_control::*, data_lineage::DestinationIdentity};
 use desk_diagnose_core::{
     chat::{ChatMessage, ToolCallRef},
     prompt::ResponseFormatSpec,
@@ -18,20 +18,49 @@ pub fn request() -> ModelRequest {
         },
     )
     .unwrap();
-    let receipt = SendReceipt {
-        schema_version: COMMUNICATION_SCHEMA_VERSION,
-        snapshot_id: "private-snapshot-marker".into(),
-        snapshot_sha256: "a".repeat(64),
-        idempotency_key: "private-idempotency-marker".into(),
-        outcome: SendOutcome::OutcomeUnknown,
-        provider_receipt_id: None,
-        evidence: SendReceiptEvidence::ReceiptNotObservedAfterActivation,
+    let page = BrowserPageRef {
+        schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+        adapter: BrowserAdapterRef {
+            engine: BrowserEngineKind::ChromeExtension,
+            device_id: "device".into(),
+            os_session_id: "session".into(),
+            browser_major_version: 151,
+            browser_version: "151.0".into(),
+            adapter_id: "chrome-extension".into(),
+            adapter_version: "1".into(),
+            profile_incarnation: "profile".into(),
+            connection_revision: 7,
+        },
+        page_id: "page-1".into(),
+        page_incarnation: "incarnation-1".into(),
+        origin: BrowserOrigin {
+            kind: BrowserOriginKind::Https,
+            host_ascii: "example.test".into(),
+            port: 443,
+        },
+        document_revision: 1,
+        url_sha256: "a".repeat(64),
         observed_at_unix_ms: 42,
     };
-    receipt.validate().unwrap();
+    let result = BrowserActionResult {
+        schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+        call_id: "call-0".into(),
+        outcome: BrowserActionOutcome::FileUploaded,
+        page: page.clone(),
+        snapshot: Some(BrowserSemanticSnapshot {
+            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+            page,
+            elements: Vec::new(),
+            truncated: false,
+            captured_at_unix_ms: 42,
+        }),
+        form_readback: Vec::new(),
+        completed_at_unix_ms: 42,
+    };
+    result.validate().unwrap();
     let mut messages = vec![owner.clone()];
     for (i, tool, value) in [
-        (0, "send_gmail_message", json!(receipt)),
+        (0, "browser_upload_file", json!(result)),
         (
             1,
             "search_conversations",
@@ -71,8 +100,7 @@ pub fn request() -> ModelRequest {
 pub fn assert_wire(body: &Value) {
     let body = body.to_string();
     for marker in [
-        "outcome_unknown",
-        "receipt_not_observed_after_activation",
+        "file_uploaded",
         "business-marker",
         "cv1",
         "src_compact",
@@ -84,8 +112,8 @@ pub fn assert_wire(body: &Value) {
         assert!(body.contains(marker), "missing {marker}");
     }
     for marker in [
-        "private-snapshot-marker",
-        "private-idempotency-marker",
+        "url_sha256",
+        "schema_version",
         "private-conversation-marker",
         "private-source-hash-marker",
         "private-message-marker",

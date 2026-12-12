@@ -137,13 +137,13 @@ describe('shared permission review', () => {
     it('submits narrowed scope and explicit denial for missing action reviews', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
         const value = request([item(), item({ itemId: 'command', toolName: 'exec_command' }),
-            item({ itemId: 'file', toolName: 'delete_text_file' }), item({ itemId: 'send', expectedEffect: 'send_external' })]);
+            item({ itemId: 'file', toolName: 'delete_text_file' }), item({ itemId: 'output', toolName: 'execute_wayland_output_input', expectedEffect: 'input_fallback' })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         fireEvent.click(screen.getByRole('checkbox', { name: 'target:b' }));
         fireEvent.click(submit());
         expect(onDecide).toHaveBeenCalledWith(value, [
             { itemId: 'read', decision: 'approve', resource_scope: ['target:a'], operation_scope: ['observe'], export_destinations: [], ttl_seconds: 300, max_uses: 2 },
-            { itemId: 'command', decision: 'deny' }, { itemId: 'file', decision: 'deny' }, { itemId: 'send', decision: 'deny' },
+            { itemId: 'command', decision: 'deny' }, { itemId: 'file', decision: 'deny' }, { itemId: 'output', decision: 'deny' },
         ]);
     });
     it('discloses and selects action reads while allowing explicit read denial', () => {
@@ -162,19 +162,32 @@ describe('shared permission review', () => {
         fireEvent.click(submit());
         expect(onDecide.mock.calls[1][1][2]).toEqual({ itemId: 'included-inspect_desktop_ui', decision: 'deny' });
     });
-    it('shows the exact external message and limits its approval to one use', () => {
+    it('shows bounded browser action confirmation without exposing form values', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
-        const value = request([item({ itemId: 'send', expectedEffect: 'send_external',
-            externalSendConfirmation: { accountId: 'reviewed-account', destination: 'reviewed-recipient',
-                channel: 'email', bodyPlainText: 'Exact message for review', bodySizeBytes: 24,
-                oneShot: true, attachments: [], subject: 'Reviewed subject' },
+        const value = request([item({
+            itemId: 'upload',
+            toolName: 'browser_upload_file',
+            providerId: 'browser.control',
+            expectedEffect: 'export_data',
+            browserActionConfirmation: {
+                origin: 'https://mail.example.com',
+                action: 'upload_file',
+                targetUrl: 'https://mail.example.com/compose',
+                elements: [{ role: 'file_input', accessibleName: 'Attach files' }],
+                omittedElementCount: 2,
+                fileName: 'report.pdf',
+                fileSizeBytes: 2048,
+            },
         })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
-        expect(screen.getByText('reviewed-account')).toBeInTheDocument();
-        expect(screen.getByText('reviewed-recipient')).toBeInTheDocument();
-        expect(screen.getByText('Exact message for review')).toBeInTheDocument();
+        const card = screen.getByTestId('browser-action-confirmation');
+        expect(card).toHaveTextContent('https://mail.example.com');
+        expect(card).toHaveTextContent('https://mail.example.com/compose');
+        expect(card).toHaveTextContent('file_input · Attach files');
+        expect(card).toHaveTextContent('report.pdf · 2.0 KiB');
+        expect(card).toHaveTextContent('pages.aiAgent.browserActionConfirmation.omittedElements');
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ itemId: 'send', decision: 'approve', max_uses: 1 });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ itemId: 'upload', decision: 'approve', max_uses: 2 });
     });
     it.each(['disabled', 'busy', 'waitingForTurn'] as const)('blocks both approval and denial when %s', flag => {
         const onDecide = vi.fn().mockResolvedValue(true);

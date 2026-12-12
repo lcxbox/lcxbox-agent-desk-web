@@ -5520,7 +5520,7 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
                     "page_id":"fixture-tab","page_incarnation":"fixture-page",
                     "origin":navigation.origin,"document_revision":1,
                     "url_sha256":format!("{:x}", Sha256::digest(navigation.url.as_bytes())),
-                    "observed_at_unix_ms":now,"account_id":null
+                    "observed_at_unix_ms":now
                 })).unwrap();
                     opened = Some(page.clone());
                     (BrowserActionOutcome::PageOpened, page, None)
@@ -5553,7 +5553,6 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
                 page,
                 snapshot,
                 form_readback: vec![],
-                send_receipt: None,
                 completed_at_unix_ms: now,
             })
         };

@@ -1,11 +1,11 @@
 import { permissionToolLabel, permissionEffectLabel, permissionResourceLabel, permissionOperationLabel, permissionReasonLabel, isReusableWebHost, distinctOperationScopes } from './agent-permission-labels';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Check, X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import type { PermissionDecisionBody, PermissionRequestDto } from '@/services/types';
+import type { BrowserActionConfirmationDto, PermissionDecisionBody, PermissionRequestDto } from '@/services/types';
 import { OutputConfirmationCard, validOutputReview, isOutputInput, outputApprovalBlocked } from './ai-agent-output-confirmation';
 import { AgentPermissionDisclosure } from './agent-permission-disclosure';
 import { BindingFingerprintNote, splitBindingFingerprints } from './agent-permission-fingerprints';
@@ -23,6 +23,55 @@ function formatByteCount(value: number) {
     if (value < 1024) return `${value} B`;
     if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`;
     return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+function BrowserActionConfirmationCard({ value }: { value: BrowserActionConfirmationDto }) {
+    const { t } = useTranslation();
+    const actionLabel = t(`pages.aiAgent.browserActionConfirmation.action.${value.action}`, { defaultValue: value.action });
+    return (
+        <div data-testid="browser-action-confirmation" className="mt-3 space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
+            <p className="font-semibold">{t('pages.aiAgent.browserActionConfirmation.title')}</p>
+            <dl className="grid gap-x-3 gap-y-1 sm:grid-cols-[max-content_1fr]">
+                <dt className="font-medium">{t('pages.aiAgent.browserActionConfirmation.origin')}</dt>
+                <dd className="break-all">{value.origin}</dd>
+                <dt className="font-medium">{t('pages.aiAgent.browserActionConfirmation.actionLabel')}</dt>
+                <dd>{actionLabel}</dd>
+                {value.targetUrl != null && (
+                    <>
+                        <dt className="font-medium">{t('pages.aiAgent.browserActionConfirmation.targetUrl')}</dt>
+                        <dd className="break-all">{value.targetUrl}</dd>
+                    </>
+                )}
+                {value.fileName != null && (
+                    <>
+                        <dt className="font-medium">{t('pages.aiAgent.browserActionConfirmation.file')}</dt>
+                        <dd className="break-all">
+                            {value.fileSizeBytes != null
+                                ? `${value.fileName} · ${formatByteCount(value.fileSizeBytes)}`
+                                : value.fileName}
+                        </dd>
+                    </>
+                )}
+            </dl>
+            {value.elements.length > 0 && (
+                <div>
+                    <p className="font-medium">{t('pages.aiAgent.browserActionConfirmation.elements')}</p>
+                    <ul className="list-disc pl-5">
+                        {value.elements.map((element, index) => (
+                            <li key={`${element.role}:${element.accessibleName}:${index}`} className="break-words">
+                                {element.role}{element.accessibleName ? ` · ${element.accessibleName}` : ''}
+                            </li>
+                        ))}
+                    </ul>
+                    {value.omittedElementCount > 0 && (
+                        <p className="mt-1 text-muted-foreground">
+                            {t('pages.aiAgent.browserActionConfirmation.omittedElements', { count: value.omittedElementCount })}
+                        </p>
+                    )}
+                </div>
+            )}
+        </div>
+    );
 }
 
 export function AgentPermissionRequest({ request, canDecide, disabled = false, busy = false, waitingForTurn = false, interactive, onDecide }: {
@@ -131,12 +180,9 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                     const selected = permissionSelections[request.requestId]
                         ?? defaultItemIds;
                     const approved = selected.includes(item.itemId);
-                    const isExternalSend = item.expectedEffect === 'send_external';
                     const reusableWebHost = isReusableWebHost(item);
-                    const sendConfirmation = item.externalSendConfirmation;
                     const commandConfirmation = item.commandConfirmation;
                     const outputBlocked = outputApprovalBlocked(item);
-                    const commandBlocked = item.toolName === 'exec_command' && !validCommandReview(commandConfirmation);
                     const launchBlocked = item.toolName === 'launch_application' && !validLaunchReview(item.launchConfirmation);
                     const approvalBlocked = permissionItemApprovalBlocked(item);
                     const edit = permissionEdits[request.requestId]?.[item.itemId]
@@ -178,44 +224,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                 {validLaunchReview(item.launchConfirmation) && <LaunchConfirmationCard value={item.launchConfirmation} />}
                                 {validTextFileReview(item.textFileConfirmation) && <TextFileConfirmationCard value={item.textFileConfirmation} />}
                                 {validCommandRestoreReview(item.restoreChangesConfirmation) && <CommandRestoreConfirmationCard value={item.restoreChangesConfirmation} />}
-                                {sendConfirmation && (
-                                    <div data-testid="external-send-confirmation" className="mt-3 space-y-2 rounded-md border border-red-500/50 bg-red-500/5 p-3 text-xs">
-                                        <p className="flex items-center gap-2 font-semibold text-red-700 dark:text-red-300">
-                                            <AlertTriangle className="h-4 w-4" />
-                                            {t('pages.aiAgent.externalSendConfirmationTitle')}
-                                        </p>
-                                        <p>{t('pages.aiAgent.externalSendOneShotWarning')}</p>
-                                        <dl className="grid gap-x-3 gap-y-1 sm:grid-cols-[max-content_1fr]">
-                                            <dt className="font-medium">{t('pages.aiAgent.externalSendAccount')}</dt>
-                                            <dd className="break-all">{sendConfirmation.accountId}</dd>
-                                            <dt className="font-medium">{t('pages.aiAgent.externalSendDestination')}</dt>
-                                            <dd className="break-all">{sendConfirmation.destination}</dd>
-                                            {sendConfirmation.subject != null && (
-                                                <>
-                                                    <dt className="font-medium">{t('pages.aiAgent.externalSendSubject')}</dt>
-                                                    <dd className="break-words">{sendConfirmation.subject}</dd>
-                                                </>
-                                            )}
-                                            <dt className="font-medium">{t('pages.aiAgent.externalSendBody')}</dt>
-                                            <dd>{formatByteCount(sendConfirmation.bodySizeBytes)}</dd>
-                                        </dl>
-                                        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-background p-2">
-                                            {sendConfirmation.bodyPlainText}
-                                        </pre>
-                                        {sendConfirmation.attachments.length > 0 && (
-                                            <div>
-                                                <p className="font-medium">{t('pages.aiAgent.externalSendAttachments')}</p>
-                                                <ul className="list-disc pl-5">
-                                                    {sendConfirmation.attachments.map((attachment) => (
-                                                        <li key={`${attachment.fileName}:${attachment.sizeBytes}`} className="break-all">
-                                                            {attachment.fileName} · {formatByteCount(attachment.sizeBytes)}
-                                                        </li>
-                                                    ))}
-                                                </ul>
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
+                                {item.browserActionConfirmation && <BrowserActionConfirmationCard value={item.browserActionConfirmation} />}
                                 {decidedItem && <div className="mt-2 space-y-1 text-xs">
                                     <p className={decidedItem.approved ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}>
                                         {t(`pages.aiAgent.permissionItemOutcome.${decidedItem.outcome}`)} · {t(`pages.aiAgent.permissionDecisionSource.${decidedItem.source}`)}
@@ -239,7 +248,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                 {approvalBlocked && (
                                     <p className="mt-2 text-xs font-medium text-red-700 dark:text-red-300">
                                         {t(outputBlocked ? 'pages.aiAgent.outputConfirmMissing' : needsApplicationScope(item.toolName) && !hasNativeUiAuthority(item) ? 'pages.aiAgent.applicationUiScopeMissing' : fileApprovalBlocked(item) ? (item.toolName === COMMAND_RESTORE_TOOL ? 'pages.aiAgent.commandRestore.missing' : 'pages.aiAgent.fileConfirmMissing')
-                                            : launchBlocked ? 'pages.aiAgent.launchSummaryMissing' : commandBlocked ? 'pages.aiAgent.commandSummaryMissing' : 'pages.aiAgent.externalSendSummaryMissing')}
+                                            : launchBlocked ? 'pages.aiAgent.launchSummaryMissing' : 'pages.aiAgent.commandSummaryMissing')}
                                     </p>
                                 )}
                                 {!item.applicationScope && (scopes.shown.length > 0 || shownOperations.length > 0) && (
@@ -356,8 +365,8 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                                     type="number"
                                                     min={1}
                                                     max={item.suggestedMaxUses}
-                                                    value={isExternalSend || isOutputInput(item) ? 1 : (edit.maxUses ?? item.suggestedMaxUses)}
-                                                    disabled={isExternalSend || isOutputInput(item)}
+                                                    value={isOutputInput(item) ? 1 : (edit.maxUses ?? item.suggestedMaxUses)}
+                                                    disabled={isOutputInput(item)}
                                                     onChange={(event) => updatePermissionItemEdit(
                                                         request.requestId,
                                                         item.itemId,

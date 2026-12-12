@@ -13,10 +13,7 @@ use url::Url;
 use utoipa::ToSchema;
 use wincode::{SchemaRead, SchemaWrite};
 
-use crate::{
-    computer_use::{ObjectKind, ObjectRef},
-    data_lineage::ContentRef,
-};
+use crate::computer_use::{ObjectKind, ObjectRef};
 
 pub const BROWSER_CONTROL_SCHEMA_VERSION: u16 = 1;
 pub const MAX_BROWSER_ID_BYTES: usize = 256;
@@ -28,7 +25,7 @@ pub const MAX_BROWSER_URL_BYTES: usize = 4096;
 pub const MAX_BROWSER_FORM_FIELDS: usize = 64;
 pub const MAX_BROWSER_FORM_VALUE_BYTES: usize = 64 * 1024;
 pub const MAX_BROWSER_FORM_TOTAL_BYTES: usize = 256 * 1024;
-pub const MAX_BROWSER_FILE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_BROWSER_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_BROWSER_WAIT_MS: u32 = 30_000;
 
 #[derive(
@@ -283,27 +280,6 @@ pub struct BrowserPageRef {
     pub document_revision: u64,
     pub url_sha256: String,
     pub observed_at_unix_ms: u64,
-    /// Site-observed signed-in account; absent when it cannot be identified.
-    pub account_id: Option<String>,
-}
-
-/// Stable Slack account observation shared by page and communication validation.
-pub fn is_valid_slack_web_account_id(account: &str) -> bool {
-    let mut parts = account.split(':');
-    let valid_id = |value: Option<&str>, prefix: u8| {
-        value.is_some_and(|value| {
-            let bytes = value.as_bytes();
-            (2..=64).contains(&bytes.len())
-                && bytes[0] == prefix
-                && bytes[1..]
-                    .iter()
-                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-        })
-    };
-    parts.next() == Some("slack-web")
-        && valid_id(parts.next(), b'T')
-        && valid_id(parts.next(), b'U')
-        && parts.next().is_none()
 }
 
 impl BrowserPageRef {
@@ -317,20 +293,6 @@ impl BrowserPageRef {
             MAX_BROWSER_ID_BYTES,
         )?;
         self.origin.validate()?;
-        if let Some(account) = &self.account_id {
-            validate_id("page.account_id", account, 320)?;
-            if self.adapter.engine != BrowserEngineKind::ChromeExtension
-                || self.origin.kind != BrowserOriginKind::Https
-                || self.origin.port != 443
-                || !match self.origin.host_ascii.as_str() {
-                    "mail.google.com" => account.starts_with("gmail-web:"),
-                    "app.slack.com" => is_valid_slack_web_account_id(account),
-                    _ => false,
-                }
-            {
-                return Err(BrowserControlContractError::InvalidText("page.account_id"));
-            }
-        }
         if self.document_revision == 0 {
             return Err(BrowserControlContractError::InvalidRevision);
         }
@@ -490,105 +452,6 @@ pub enum BrowserWaitState {
 }
 
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum BrowserMutationClass {
-    /// A reviewed site adapter proved that the form operation only creates or
-    /// changes an external draft. ExportData authorization is still separate.
-    WriteExternalDraft,
-    /// Generic browser input with unknown business effect. It must use the R3
-    /// InputFallback policy and cannot be silently narrowed by the model.
-    InputFallback,
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum BrowserReviewedSendSite {
-    GmailWeb,
-    SlackWeb,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum BrowserActivationClass {
-    WriteExternalDraft,
-    InputFallback,
-    /// Constructed only by a reviewed site adapter after exact semantic
-    /// read-back. The digest is the immutable SendPayloadSnapshot authority.
-    SendExternal {
-        payload_sha256: String,
-        snapshot_id: String,
-        idempotency_key: String,
-        site: BrowserReviewedSendSite,
-        /// Exact owner-approved values which the extension must re-read before
-        /// activation. No other page text may be returned.
-        fields: Vec<BrowserFormField>,
-        attachment_file_names: Vec<String>,
-    },
-}
-
-impl BrowserActivationClass {
-    fn validate(&self) -> Result<(), BrowserControlContractError> {
-        if let Self::SendExternal {
-            payload_sha256,
-            snapshot_id,
-            idempotency_key,
-            fields,
-            attachment_file_names,
-            ..
-        } = self
-        {
-            validate_sha256(payload_sha256)?;
-            validate_id("send.snapshot_id", snapshot_id, MAX_BROWSER_ID_BYTES)?;
-            validate_id(
-                "send.idempotency_key",
-                idempotency_key,
-                MAX_BROWSER_ID_BYTES,
-            )?;
-            if idempotency_key != &format!("send:v1:{payload_sha256}") {
-                return Err(BrowserControlContractError::InvalidDigest);
-            }
-            if fields.is_empty() || fields.len() > 3 {
-                return Err(BrowserControlContractError::InvalidForm);
-            }
-            let page_id = fields[0].element.page_id.as_str();
-            let page_incarnation = fields[0].element.page_incarnation.as_str();
-            let document_revision = fields[0].element.document_revision;
-            let mut element_ids = BTreeSet::new();
-            for field in fields {
-                if field.element.page_id != page_id
-                    || field.element.page_incarnation != page_incarnation
-                    || field.element.document_revision != document_revision
-                    || !element_ids.insert(field.element.element_id.as_str())
-                {
-                    return Err(BrowserControlContractError::InvalidForm);
-                }
-                validate_text(
-                    "send.field.value",
-                    &field.value,
-                    MAX_BROWSER_FORM_VALUE_BYTES,
-                )?;
-            }
-            if attachment_file_names.len() > 1 {
-                return Err(BrowserControlContractError::InvalidUpload);
-            }
-            for file_name in attachment_file_names {
-                validate_text("send.attachment_file_name", file_name, 200)?;
-                if file_name.contains(['/', '\\']) {
-                    return Err(BrowserControlContractError::InvalidUpload);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 #[serde(deny_unknown_fields)]
@@ -597,25 +460,21 @@ pub struct BrowserFormField {
     /// Bounded transient value carried to the edge. Implementations must not
     /// persist it in readiness, inventory, or audit projections.
     pub value: String,
+    #[serde(default)]
+    pub commit_enter: bool,
 }
 
-/// How the edge proved one authorized form value after a mutation. The
-/// committed-text variant covers tokenizing controls (for example an email
-/// recipient combobox) whose input is replaced by a chip after commit.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum BrowserFormReadbackKind {
     ControlValue,
-    CommittedText,
 }
 
 /// Bounded evidence for one field from the exact authorized FillForm request.
-/// `value` can only be copied from the authorized request after the raw edge
-/// snapshot proves an exact match; arbitrary page text never enters this
-/// contract. `container_element_id` is the nearest form ancestor when present
-/// and lets reviewed site adapters bind tokenized values to sibling controls.
+/// `value` reflects the control value observed immediately after fill (which
+/// may be empty when `commit_enter` clears a tokenizing input).
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
@@ -625,7 +484,6 @@ pub struct BrowserFormFieldReadback {
     pub request_role: BrowserElementRole,
     pub request_accessible_name: String,
     pub source_element_id: String,
-    pub container_element_id: Option<String>,
     pub kind: BrowserFormReadbackKind,
     pub value: String,
 }
@@ -647,32 +505,26 @@ impl BrowserFormFieldReadback {
             &self.source_element_id,
             MAX_BROWSER_ID_BYTES,
         )?;
-        if let Some(container_element_id) = &self.container_element_id {
-            validate_id(
-                "form_readback.container_element_id",
-                container_element_id,
-                MAX_BROWSER_ID_BYTES,
-            )?;
+        if self.value.len() > MAX_BROWSER_FORM_VALUE_BYTES {
+            return Err(BrowserControlContractError::OversizedField(
+                "form_readback.value",
+            ));
         }
-        validate_text(
-            "form_readback.value",
-            &self.value,
-            MAX_BROWSER_FORM_VALUE_BYTES,
-        )?;
-        match self.kind {
-            BrowserFormReadbackKind::ControlValue
-                if self.source_element_id == self.request_element_id =>
-            {
-                Ok(())
-            }
-            BrowserFormReadbackKind::CommittedText
-                if self.request_role == BrowserElementRole::Combobox
-                    && self.source_element_id != self.request_element_id
-                    && self.container_element_id.is_some() =>
-            {
-                Ok(())
-            }
-            _ => Err(BrowserControlContractError::InvalidForm),
+        if self
+            .value
+            .chars()
+            .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        {
+            return Err(BrowserControlContractError::InvalidText(
+                "form_readback.value",
+            ));
+        }
+        if self.kind == BrowserFormReadbackKind::ControlValue
+            && self.source_element_id == self.request_element_id
+        {
+            Ok(())
+        } else {
+            Err(BrowserControlContractError::InvalidForm)
         }
     }
 }
@@ -702,39 +554,19 @@ pub enum BrowserAction {
     FillForm {
         page: BrowserPageRef,
         fields: Vec<BrowserFormField>,
-        mutation_class: BrowserMutationClass,
-    },
-    /// One reviewed draft mutation that fills the exact requested fields and
-    /// uploads one exact edge-issued immutable artifact under the same writer
-    /// lease. The adapter must read the fields and visible attachment name
-    /// back before reporting success.
-    FillFormAndUpload {
-        page: BrowserPageRef,
-        fields: Vec<BrowserFormField>,
-        upload_element: BrowserElementRef,
-        file: ObjectRef,
-        content: ContentRef,
-        file_name: String,
-        media_type: String,
-        size_bytes: u64,
-        digest_sha256: String,
-        mutation_class: BrowserMutationClass,
     },
     UploadFile {
         page: BrowserPageRef,
         element: BrowserElementRef,
         file: ObjectRef,
-        content: ContentRef,
         file_name: String,
         media_type: String,
         size_bytes: u64,
-        digest_sha256: String,
-        mutation_class: BrowserMutationClass,
+        digest_sha256: Option<String>,
     },
     ActivateElement {
         page: BrowserPageRef,
         element: BrowserElementRef,
-        activation_class: BrowserActivationClass,
     },
 }
 
@@ -765,7 +597,7 @@ impl BrowserAction {
                 }
                 Ok(())
             }
-            Self::FillForm { page, fields, .. } | Self::FillFormAndUpload { page, fields, .. } => {
+            Self::FillForm { page, fields } => {
                 page.validate()?;
                 if fields.is_empty() || fields.len() > MAX_BROWSER_FORM_FIELDS {
                     return Err(BrowserControlContractError::InvalidForm);
@@ -785,64 +617,26 @@ impl BrowserAction {
                 if total_bytes > MAX_BROWSER_FORM_TOTAL_BYTES {
                     return Err(BrowserControlContractError::InvalidForm);
                 }
-                if let Self::FillFormAndUpload {
-                    upload_element,
-                    file,
-                    content,
-                    file_name,
-                    media_type,
-                    size_bytes,
-                    digest_sha256,
-                    ..
-                } = self
-                {
-                    validate_upload(
-                        page,
-                        upload_element,
-                        file,
-                        content,
-                        file_name,
-                        media_type,
-                        *size_bytes,
-                        digest_sha256,
-                    )?;
-                }
                 Ok(())
             }
             Self::UploadFile {
                 page,
                 element,
                 file,
-                content,
                 file_name,
                 media_type,
                 size_bytes,
                 digest_sha256,
-                ..
             } => validate_upload(
                 page,
                 element,
                 file,
-                content,
                 file_name,
                 media_type,
                 *size_bytes,
-                digest_sha256,
+                digest_sha256.as_deref(),
             ),
-            Self::ActivateElement {
-                page,
-                element,
-                activation_class,
-            } => {
-                element.validate_for_page(page)?;
-                activation_class.validate()?;
-                if let BrowserActivationClass::SendExternal { fields, .. } = activation_class {
-                    for field in fields {
-                        field.element.validate_for_page(page)?;
-                    }
-                }
-                Ok(())
-            }
+            Self::ActivateElement { page, element } => element.validate_for_page(page),
         }
     }
 }
@@ -867,10 +661,8 @@ pub enum BrowserActionOutcome {
     SnapshotCaptured,
     WaitSatisfied,
     FormFilled,
-    FormFilledWithFile,
     FileUploaded,
     ElementActivated,
-    ExternalSend,
 }
 
 /// Edge-projected result. Raw MCP text, page titles, arbitrary tab inventory,
@@ -888,12 +680,8 @@ pub struct BrowserActionResult {
     pub outcome: BrowserActionOutcome,
     pub page: BrowserPageRef,
     pub snapshot: Option<BrowserSemanticSnapshot>,
-    /// Present only for FormFilled. Each item is exact, request-bounded edge
-    /// evidence and never a projection of arbitrary page text.
+    /// Present only for FormFilled.
     pub form_readback: Vec<BrowserFormFieldReadback>,
-    /// Present only for the reviewed exact-send action. Generic browser
-    /// activation can never synthesize this receipt.
-    pub send_receipt: Option<crate::communication::SendReceipt>,
     pub completed_at_unix_ms: u64,
 }
 
@@ -910,24 +698,17 @@ impl BrowserActionResult {
             BrowserActionOutcome::SnapshotCaptured
                 | BrowserActionOutcome::WaitSatisfied
                 | BrowserActionOutcome::FormFilled
-                | BrowserActionOutcome::FormFilledWithFile
                 | BrowserActionOutcome::FileUploaded
                 | BrowserActionOutcome::ElementActivated
         );
-        let permits_snapshot = requires_snapshot
-            || matches!(
-                self.outcome,
-                BrowserActionOutcome::PageOpened | BrowserActionOutcome::ExternalSend
-            );
+        let permits_snapshot =
+            requires_snapshot || matches!(self.outcome, BrowserActionOutcome::PageOpened);
         if requires_snapshot && self.snapshot.is_none()
             || !permits_snapshot && self.snapshot.is_some()
         {
             return Err(BrowserControlContractError::InvalidActionResult);
         }
-        if matches!(
-            self.outcome,
-            BrowserActionOutcome::FormFilled | BrowserActionOutcome::FormFilledWithFile
-        ) {
+        if matches!(self.outcome, BrowserActionOutcome::FormFilled) {
             if self.form_readback.is_empty() || self.form_readback.len() > MAX_BROWSER_FORM_FIELDS {
                 return Err(BrowserControlContractError::InvalidActionResult);
             }
@@ -950,18 +731,6 @@ impl BrowserActionResult {
             }
         } else if !self.form_readback.is_empty() {
             return Err(BrowserControlContractError::InvalidActionResult);
-        }
-        match (&self.outcome, &self.send_receipt) {
-            (BrowserActionOutcome::ExternalSend, Some(receipt)) => {
-                receipt
-                    .validate()
-                    .map_err(|_| BrowserControlContractError::InvalidActionResult)?;
-            }
-            (BrowserActionOutcome::ExternalSend, None) => {
-                return Err(BrowserControlContractError::InvalidActionResult);
-            }
-            (_, Some(_)) => return Err(BrowserControlContractError::InvalidActionResult),
-            (_, None) => {}
         }
         if let Some(snapshot) = &self.snapshot {
             snapshot.validate()?;
@@ -1145,11 +914,10 @@ fn validate_upload(
     page: &BrowserPageRef,
     element: &BrowserElementRef,
     file: &ObjectRef,
-    content: &ContentRef,
     file_name: &str,
     media_type: &str,
     size_bytes: u64,
-    digest_sha256: &str,
+    digest_sha256: Option<&str>,
 ) -> Result<(), BrowserControlContractError> {
     element.validate_for_page(page)?;
     if file.object_kind != ObjectKind::File
@@ -1161,29 +929,13 @@ fn validate_upload(
     }
     validate_safe_leaf_name(file_name)?;
     validate_id("upload.media_type", media_type, MAX_BROWSER_ID_BYTES)?;
-    validate_sha256(digest_sha256)?;
+    if let Some(digest) = digest_sha256 {
+        validate_sha256(digest)?;
+    }
     if size_bytes == 0 || size_bytes > MAX_BROWSER_FILE_BYTES {
         return Err(BrowserControlContractError::InvalidUpload);
     }
-    content
-        .validate()
-        .map_err(|_| BrowserControlContractError::InvalidUpload)?;
-    match content {
-        ContentRef::Artifact {
-            artifact_id,
-            sha256,
-            size_bytes: content_size,
-            media_type: content_media_type,
-            ..
-        } if artifact_id == &file.token
-            && sha256 == digest_sha256
-            && *content_size == size_bytes
-            && content_media_type == media_type =>
-        {
-            Ok(())
-        }
-        _ => Err(BrowserControlContractError::InvalidUpload),
-    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1206,14 +958,13 @@ mod tests {
 
     fn page() -> BrowserPageRef {
         BrowserPageRef {
-            account_id: None,
             schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
             adapter: adapter(),
             page_id: "page-1".into(),
             page_incarnation: "page-incarnation-1".into(),
             origin: BrowserOrigin {
                 kind: BrowserOriginKind::Https,
-                host_ascii: "mail.google.com".into(),
+                host_ascii: "app.example.test".into(),
                 port: 443,
             },
             document_revision: 4,
@@ -1357,45 +1108,6 @@ mod tests {
     }
 
     #[test]
-    fn account_observations_are_bounded_and_specific_to_extension_gmail_pages() {
-        let mut page = page();
-        page.adapter.engine = BrowserEngineKind::ChromeExtension;
-        page.account_id = Some("gmail-web:owner@example.test".into());
-        page.validate().unwrap();
-        for mismatch in 0..4 {
-            let mut changed = page.clone();
-            match mismatch {
-                0 => changed.origin.port = 80,
-                1 => changed.origin.host_ascii = "app.slack.com".into(),
-                2 => changed.account_id = Some("gmail-web:".to_owned() + &"a".repeat(321)),
-                _ => changed.account_id = Some("other-account".into()),
-            }
-            assert!(changed.validate().is_err());
-        }
-    }
-
-    #[test]
-    fn slack_account_observations_require_the_matching_site_and_bounded_identity() {
-        let mut page = page();
-        page.adapter.engine = BrowserEngineKind::ChromeExtension;
-        page.origin.host_ascii = "app.slack.com".into();
-        page.account_id = Some("slack-web:T123:U456".into());
-        page.validate().unwrap();
-        for account in [
-            "slack-web:T:U",
-            "slack-web:t123:U456",
-            "slack-web:T123:U456:extra",
-            "gmail-web:a@example.test",
-        ] {
-            let mut invalid = page.clone();
-            invalid.account_id = Some(account.into());
-            assert!(invalid.validate().is_err());
-        }
-        page.origin.host_ascii = "mail.google.com".into();
-        assert!(page.validate().is_err());
-    }
-
-    #[test]
     fn element_refs_are_bound_to_page_and_document_revision() {
         let page = page();
         let element = BrowserElementRef {
@@ -1421,7 +1133,7 @@ mod tests {
     #[test]
     fn navigation_is_bound_to_canonical_origin_and_rejects_fragments() {
         BrowserNavigationTarget {
-            url: "https://mail.google.com/mail/u/0/#inbox".into(),
+            url: "https://app.example.test/mail/u/0/#inbox".into(),
             origin: page().origin,
         }
         .validate()
@@ -1429,10 +1141,10 @@ mod tests {
 
         assert_eq!(
             BrowserNavigationTarget {
-                url: "https://example.com/compose".into(),
+                url: "https://other.example.test/compose".into(),
                 origin: BrowserOrigin {
                     kind: BrowserOriginKind::Https,
-                    host_ascii: "mail.google.com".into(),
+                    host_ascii: "app.example.test".into(),
                     port: 443,
                 },
             }
@@ -1442,9 +1154,9 @@ mod tests {
     }
 
     #[test]
-    fn generic_activate_cannot_smuggle_send_authority() {
+    fn generic_activate_and_fill_commit_enter_validate_cleanly() {
         let request_page = page();
-        let element = BrowserElementRef {
+        let button = BrowserElementRef {
             page_id: request_page.page_id.clone(),
             page_incarnation: request_page.page_incarnation.clone(),
             document_revision: request_page.document_revision,
@@ -1459,85 +1171,59 @@ mod tests {
             call_id: "call-1".into(),
             action: BrowserAction::ActivateElement {
                 page: request_page.clone(),
-                element: element.clone(),
-                activation_class: BrowserActivationClass::InputFallback,
+                element: button,
             },
         }
         .validate()
         .unwrap();
 
-        let invalid_send = BrowserAction::ActivateElement {
-            page: request_page,
-            element,
-            activation_class: BrowserActivationClass::SendExternal {
-                payload_sha256: "not-a-digest".into(),
-                snapshot_id: "snapshot-1".into(),
-                idempotency_key: "send:v1:invalid".into(),
-                site: BrowserReviewedSendSite::GmailWeb,
-                fields: vec![BrowserFormField {
-                    element: BrowserElementRef {
-                        page_id: "page-1".into(),
-                        page_incarnation: "document-1".into(),
-                        document_revision: 1,
-                        element_id: "field-1".into(),
-                        role: BrowserElementRole::Textbox,
-                        accessible_name: "Body".into(),
-                        value: None,
-                        element_revision: 1,
-                    },
-                    value: "body".into(),
-                }],
-                attachment_file_names: Vec::new(),
-            },
-        };
-        assert_eq!(
-            invalid_send.validate(),
-            Err(BrowserControlContractError::InvalidDigest)
-        );
-
-        let page = page();
-        let element = BrowserElementRef {
-            page_id: page.page_id.clone(),
-            page_incarnation: page.page_incarnation.clone(),
-            document_revision: page.document_revision,
-            element_id: "send-1".into(),
-            role: BrowserElementRole::Button,
-            accessible_name: "Send".into(),
+        let field_ref = BrowserElementRef {
+            page_id: request_page.page_id.clone(),
+            page_incarnation: request_page.page_incarnation.clone(),
+            document_revision: request_page.document_revision,
+            element_id: "to".into(),
+            role: BrowserElementRole::Textbox,
+            accessible_name: "To".into(),
             value: None,
             element_revision: 1,
         };
-        let invalid_idempotency_key = BrowserAction::ActivateElement {
-            page,
-            element,
-            activation_class: BrowserActivationClass::SendExternal {
-                payload_sha256: "a".repeat(64),
-                snapshot_id: "snapshot-1".into(),
-                idempotency_key: format!("send:v1:{}", "b".repeat(64)),
-                site: BrowserReviewedSendSite::SlackWeb,
-                fields: vec![BrowserFormField {
-                    element: BrowserElementRef {
-                        page_id: "page-1".into(),
-                        page_incarnation: "document-1".into(),
-                        document_revision: 1,
-                        element_id: "field-1".into(),
-                        role: BrowserElementRole::Textbox,
-                        accessible_name: "Message".into(),
-                        value: None,
-                        element_revision: 1,
-                    },
-                    value: "body".into(),
-                }],
-                attachment_file_names: Vec::new(),
-            },
+        let fill = BrowserAction::FillForm {
+            page: request_page.clone(),
+            fields: vec![BrowserFormField {
+                element: field_ref,
+                value: "alice@example.test".into(),
+                commit_enter: true,
+            }],
         };
-        assert_eq!(
-            invalid_idempotency_key.validate(),
-            Err(BrowserControlContractError::InvalidDigest)
-        );
+        fill.validate().unwrap();
+
+        let empty_readback = BrowserActionResult {
+            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+            call_id: "call-fill".into(),
+            outcome: BrowserActionOutcome::FormFilled,
+            page: request_page.clone(),
+            snapshot: Some(BrowserSemanticSnapshot {
+                schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+                page: request_page,
+                elements: vec![],
+                truncated: false,
+                captured_at_unix_ms: 42,
+            }),
+            form_readback: vec![BrowserFormFieldReadback {
+                request_element_id: "to".into(),
+                request_role: BrowserElementRole::Textbox,
+                request_accessible_name: "To".into(),
+                source_element_id: "to".into(),
+                kind: BrowserFormReadbackKind::ControlValue,
+                value: String::new(),
+            }],
+            completed_at_unix_ms: 43,
+        };
+        empty_readback.validate().unwrap();
     }
 
     #[test]
-    fn upload_accepts_only_the_same_edge_artifact_identity_and_digest() {
+    fn upload_accepts_optional_digest_and_enforces_16_mib_cap() {
         let page = page();
         let element = BrowserElementRef {
             page_id: page.page_id.clone(),
@@ -1550,40 +1236,33 @@ mod tests {
             element_revision: 1,
         };
         let file = ObjectRef {
-            token: "artifact-token-1".into(),
+            token: "listing-token-1".into(),
             snapshot_id: "worker-1:7".into(),
             object_kind: ObjectKind::File,
             expires_at: "2026-08-29T06:00:00Z".into(),
         };
         let action = BrowserAction::UploadFile {
-            page,
-            element,
+            page: page.clone(),
+            element: element.clone(),
             file: file.clone(),
-            content: ContentRef::Artifact {
-                artifact_id: file.token.clone(),
-                sha256: "b".repeat(64),
-                size_bytes: 42,
-                media_type: "application/test".into(),
-            },
             file_name: "report.docx".into(),
             media_type: "application/test".into(),
-            size_bytes: 42,
-            digest_sha256: "b".repeat(64),
-            mutation_class: BrowserMutationClass::WriteExternalDraft,
+            size_bytes: MAX_BROWSER_FILE_BYTES,
+            digest_sha256: None,
         };
         action.validate().unwrap();
 
-        let mut mismatched = action;
-        if let BrowserAction::UploadFile { content, .. } = &mut mismatched {
-            *content = ContentRef::Artifact {
-                artifact_id: "different-artifact".into(),
-                sha256: "b".repeat(64),
-                size_bytes: 42,
-                media_type: "application/test".into(),
-            };
-        }
+        let oversized = BrowserAction::UploadFile {
+            page,
+            element,
+            file,
+            file_name: "report.docx".into(),
+            media_type: "application/test".into(),
+            size_bytes: MAX_BROWSER_FILE_BYTES + 1,
+            digest_sha256: Some("b".repeat(64)),
+        };
         assert_eq!(
-            mismatched.validate(),
+            oversized.validate(),
             Err(BrowserControlContractError::InvalidUpload)
         );
     }
@@ -1604,7 +1283,6 @@ mod tests {
                 captured_at_unix_ms: 42,
             }),
             form_readback: Vec::new(),
-            send_receipt: None,
             completed_at_unix_ms: 43,
         };
         result.validate().unwrap();

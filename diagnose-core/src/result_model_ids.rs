@@ -276,9 +276,6 @@ pub(crate) fn supports(tool: &str) -> bool {
         tool,
         crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
             | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
-            | "prepare_gmail_draft"
-            | "send_gmail_message"
-            | "send_slack_message"
             | "create_word_report"
     ) || crate::provider_preflight::text_file::selection::supports(tool)
         || tool == crate::tool_names::READ_TEXT_FILE
@@ -290,71 +287,74 @@ pub(crate) fn input_envelope_ids(
     value: &Value,
     history: &[ChatMessage],
 ) -> Result<Vec<String>, AgentError> {
-    if tool == "prepare_gmail_draft"
-        && let Some(expected) = value.pointer("/attachment/artifact")
-    {
-        let id = value
-            .pointer("/attachment/source_message_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid("missing original creation receipt"))?;
-        let message = history
-            .iter()
-            .find(|m| m.message_id == id)
-            .ok_or_else(|| invalid("creation receipt unavailable"))?;
-        let call = verified_call(
-            history,
-            message,
-            1,
-            crate::ai_agent::ai_agent_provider_registry_ref(),
-        )
-        .ok_or_else(|| invalid("invalid creation receipt"))?;
-        let source = message.trusted_tool_result();
-        let observed = serde_json::from_str(&source.text)
-            .ok()
-            .and_then(|completion| created_artifact(&call.name, completion));
-        if !crate::file_handles::creation_tool(&call.name)
-            || !observed.is_some_and(|a| json!(a) == *expected)
-        {
-            return Err(invalid("attachment differs from verified creation"));
-        }
-        return Ok(vec![
-            source.data_envelope.as_ref().unwrap().envelope_id.clone(),
-        ]);
-    }
-    if !matches!(tool, "send_gmail_message" | "send_slack_message") {
+    if tool != "browser_upload_file" {
         return Ok(Vec::new());
     }
-    let Some(expected) = value.get("handoff") else {
+    let Some(id) = value.get("source_message_id").and_then(Value::as_str) else {
         return Ok(Vec::new());
     };
-    let results = verified_results(history, 1);
-    let (source, selected) = unique_result(&results, |call, value| {
-        matches!(
-            call.name.as_str(),
-            "prepare_gmail_draft" | "prepare_slack_message"
-        ) && handoff(value).is_some_and(|h| json!(h) == *expected)
-    })?;
-    let mut ids = history
-        .iter()
-        .filter(|message| message.tool_call_id.as_deref() == Some(&source.id))
-        .filter_map(|message| {
-            let result = message.trusted_tool_result();
-            if serde_json::from_str::<Value>(&result.text).ok().as_ref() != Some(&selected) {
-                return None;
-            }
-            let envelope = result.data_envelope.as_ref()?;
-            if envelope.validate().is_err() || envelope.provenance.source_tool_name != source.name {
-                return None;
-            }
-            Some(envelope.envelope_id.clone())
-        })
-        .collect::<Vec<_>>();
-    ids.sort();
-    ids.dedup();
-    if ids.is_empty() {
-        return Err(invalid("source lineage is unavailable"));
+    let Some(message) = history.iter().find(|m| m.message_id == id) else {
+        return Err(invalid("source receipt is unavailable"));
+    };
+    let Some(call) = verified_call(
+        history,
+        message,
+        1,
+        crate::ai_agent::ai_agent_provider_registry_ref(),
+    ) else {
+        return Err(invalid("invalid upload source receipt"));
+    };
+    let source = message.trusted_tool_result();
+    let matches = if crate::file_handles::creation_tool(&call.name) {
+        serde_json::from_str::<ComputerActionCompleted>(&source.text)
+            .ok()
+            .and_then(|completion| created_artifact(&call.name, completion))
+            .is_some_and(|artifact| {
+                value
+                    .get("file")
+                    .is_some_and(|v| json!(artifact.file) == *v)
+                    && value.get("file_name").and_then(Value::as_str)
+                        == Some(artifact.file_name.as_str())
+                    && value.get("media_type").and_then(Value::as_str)
+                        == Some(artifact.media_type.as_str())
+                    && value.get("size_bytes").and_then(Value::as_u64) == Some(artifact.size_bytes)
+                    && value.get("digest_sha256").and_then(Value::as_str)
+                        == Some(artifact.digest_sha256.as_str())
+            })
+    } else if call.name == crate::tool_names::INSPECT_FILES {
+        serde_json::from_str::<desk_agent_protocol::OperationOutput>(&source.text)
+            .ok()
+            .and_then(|out| match out {
+                desk_agent_protocol::OperationOutput::ReadContext(
+                    desk_agent_protocol::ReadContextOutput::FileMetadataInspect(list),
+                ) => Some(list),
+                _ => None,
+            })
+            .is_some_and(|list| {
+                let expected_name = value.get("file_name").and_then(Value::as_str);
+                let expected_size = value.get("size_bytes").and_then(Value::as_u64);
+                let expected_file = value.get("file").and_then(|v| {
+                    serde_json::from_value::<desk_agent_protocol::computer_use::ObjectRef>(
+                        v.clone(),
+                    )
+                    .ok()
+                });
+                list.directory_entries.iter().any(|entry| {
+                    !entry.is_directory
+                        && entry.exact_name.as_deref() == expected_name
+                        && entry.byte_len == expected_size
+                        && entry.object_ref.as_ref() == expected_file.as_ref()
+                })
+            })
+    } else {
+        false
+    };
+    if !matches {
+        return Err(invalid("upload differs from verified source receipt"));
     }
-    Ok(ids)
+    Ok(vec![
+        source.data_envelope.as_ref().unwrap().envelope_id.clone(),
+    ])
 }
 
 fn visit_file_selectors(
@@ -481,72 +481,6 @@ pub(crate) fn resolve(
         }
         object.insert("expected_sha256".into(), json!(evidence.sha256()));
     }
-    if tool == "prepare_gmail_draft" {
-        let labels = object
-            .get("attachment")
-            .and_then(|attachment| attachment.pointer("/artifact/file_name"))
-            .map_or_else(|| json!([]), |name| json!([name]));
-        if let Some(draft) = object.get_mut("draft").and_then(Value::as_object_mut) {
-            draft.entry("attachment_labels").or_insert(labels);
-        }
-    }
-    if matches!(tool, "send_gmail_message" | "send_slack_message")
-        && let Some(id) = object.remove("handoff_result_id")
-    {
-        if object.contains_key("handoff")
-            || object.contains_key("draft")
-            || object.contains_key("body_plain_text")
-        {
-            return Err(invalid(
-                "choose handoff_result_id without repeating handoff or message content",
-            ));
-        }
-        let id = id
-            .as_str()
-            .ok_or_else(|| invalid("handoff_result_id must be a string"))?;
-        let prepare = if tool == "send_gmail_message" {
-            "prepare_gmail_draft"
-        } else {
-            "prepare_slack_message"
-        };
-        let (source, result) = unique_result(&results, |call, value| {
-            call.name == prepare
-                && selected_call(&source_locators, id) == Some(call.id.as_str())
-                && handoff(value).is_some()
-        })?;
-        let handoff = handoff(&result).expect("selected typed handoff");
-        let mut original: Value = serde_json::from_str(&source.arguments_json)
-            .map_err(|_| invalid("original preparation input is unavailable"))?;
-        crate::model_input::fill_versions(prepare, &mut original);
-        if tool == "send_gmail_message" {
-            let mut draft = original
-                .get("draft")
-                .cloned()
-                .ok_or_else(|| invalid("original draft is unavailable"))?;
-            let snapshot = handoff
-                .send_payload_snapshot
-                .as_ref()
-                .ok_or_else(|| invalid("handoff only permits manual sending"))?;
-            draft["attachment_labels"] = json!(
-                snapshot
-                    .payload
-                    .attachments
-                    .iter()
-                    .map(|artifact| artifact.file_name.clone())
-                    .collect::<Vec<_>>()
-            );
-            object.insert("draft".into(), draft);
-        } else {
-            object.insert(
-                "body_plain_text".into(),
-                original
-                    .get("body_plain_text")
-                    .cloned()
-                    .ok_or_else(|| invalid("original message is unavailable"))?,
-            );
-        }
-        object.insert("handoff".into(), json!(handoff));
-    }
     Ok(())
 }
 
@@ -597,29 +531,6 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value, locators: &[Resul
         object.insert("file_version_id".into(), json!(id));
         object.remove("expected_sha256");
     }
-    if tool == "prepare_gmail_draft"
-        && let Some(attachment) = object.get_mut("attachment").and_then(Value::as_object_mut)
-    {
-        attachment.remove("artifact");
-    }
-    if matches!(tool, "send_gmail_message" | "send_slack_message")
-        && let Some(handoff) = object.remove("handoff")
-    {
-        let id = serde_json::from_value::<CommunicationDraftHandoff>(handoff)
-            .ok()
-            .and_then(|handoff| {
-                let mut sources = locators
-                    .iter()
-                    .filter(|source| source.handoff_id.as_deref() == Some(&handoff.handoff_id));
-                let first = sources.next()?;
-                sources
-                    .all(|source| source.message_id == first.message_id)
-                    .then_some(first.message_id.as_str())
-            });
-        object.remove("draft");
-        object.remove("body_plain_text");
-        object.insert("handoff_result_id".into(), json!(id));
-    }
     let _ = visit_file_selectors(value, &mut |id| {
         if let Some(call) = id.as_str() {
             if let Some(native) = message_id(locators, call) {
@@ -639,8 +550,6 @@ pub(crate) fn preserves_explicit_evidence(tool: &str, original: &Value, resolved
         crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
         | crate::provider_preflight::text_file::DELETE_TEXT_TOOL => &["expected_sha256"],
         crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL => &["record"],
-        "send_gmail_message" => &["handoff", "draft"],
-        "send_slack_message" => &["handoff", "body_plain_text"],
         "create_word_report" => &["web_sources"],
         _ => &[],
     };
@@ -648,26 +557,7 @@ pub(crate) fn preserves_explicit_evidence(tool: &str, original: &Value, resolved
         original
             .get(*field)
             .is_none_or(|value| resolved.get(*field) == Some(value))
-    }) && (tool != "prepare_gmail_draft"
-        || original
-            .pointer("/attachment/artifact")
-            .is_none_or(|value| resolved.pointer("/attachment/artifact") == Some(value)))
-}
-
-fn replace_fields(schema: &mut Value, removed: &[&str], field: &str) {
-    let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
-        return;
-    };
-    for name in removed {
-        properties.remove(*name);
-    }
-    properties.insert(field.into(), json!({"type":"string","minLength":1,"maxLength":32,"description":"Short ID of a verified result in this conversation."}));
-    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
-        required.retain(|value| !removed.iter().any(|name| value == name));
-        if !required.contains(&json!(field)) {
-            required.push(json!(field));
-        }
-    }
+    })
 }
 
 pub(crate) fn project_tool(tool: &mut ToolSpec) {
@@ -698,21 +588,6 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
             {
                 required.retain(|key| key != "record");
             }
-        }
-        "prepare_gmail_draft" => {
-            if let Some(attachment) = tool.parameters_schema.pointer_mut("/properties/attachment") {
-                replace_fields(attachment, &["artifact", "source_message_id"], "file");
-                attachment["properties"]["file"]["pattern"] = json!("^f[1-9][0-9]*$");
-            }
-        }
-        "send_gmail_message" | "send_slack_message" => {
-            replace_fields(
-                &mut tool.parameters_schema,
-                &["handoff", "draft", "body_plain_text"],
-                "handoff_result_id",
-            );
-            tool.description = tool.description.replace("copy the complete handoff output and the owner's original draft verbatim", "use handoff_result_id from the verified preparation result; the server restores the exact original draft").replace("copy the complete handoff and the original body_plain_text verbatim", "use handoff_result_id from the verified preparation result; the server restores the exact original message");
-            tool.description = tool.description.replace("copy the complete handoff output and owner-provided body verbatim", "use handoff_result_id from the verified preparation result; the server restores the exact original message");
         }
         _ => {}
     }
@@ -936,29 +811,6 @@ pub(crate) fn project_result_message(
         message.replace_identifiers(value.to_string());
         return;
     }
-    // SendReceipt IDs are provider UI correlation hashes, not remote message IDs.
-    for path in [
-        "",
-        "/send_receipt",
-        "/output/value",
-        "/output/value/send_receipt",
-    ] {
-        if let Some(receipt) = value.pointer_mut(path).and_then(Value::as_object_mut)
-            && receipt.contains_key("idempotency_key")
-            && receipt.contains_key("outcome")
-            && receipt.contains_key("evidence")
-        {
-            for field in [
-                "schema_version",
-                "snapshot_id",
-                "snapshot_sha256",
-                "idempotency_key",
-                "provider_receipt_id",
-            ] {
-                receipt.remove(field);
-            }
-        }
-    }
     if crate::document_model_ids::copy_tool(source)
         && let Some(artifact) = value
             .pointer_mut("/output/value")
@@ -1003,7 +855,6 @@ pub(crate) fn project_result_message(
     if supports(source)
         || created.is_some()
         || source == "prepare_outlook_draft"
-        || source == "prepare_slack_message"
         || source == crate::tool_names::INSPECT_FILES
         || source == "read_terminal_output"
         || source == crate::tool_names::INSPECT_SPREADSHEETS

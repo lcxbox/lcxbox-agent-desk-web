@@ -355,7 +355,6 @@ fn application_policy_publication_and_exact_ack_round_trip() {
         enabled: true,
         browser_semantic: true,
         communication_handoff: false,
-        communication_send: true,
         observe: false,
         office_semantic: false,
         iwork_semantic: false,

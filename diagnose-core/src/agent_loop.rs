@@ -2592,6 +2592,7 @@ pub(crate) fn verified_browser_result(message: &ChatMessage) -> Option<BrowserAc
             | "browser_take_snapshot"
             | "browser_wait_for"
             | "browser_fill_form"
+            | "browser_upload_file"
             | "browser_activate_element"
     ) {
         return None;
@@ -3081,11 +3082,8 @@ fn validate_browser_permission_references(
                 | "browser_take_snapshot"
                 | "browser_wait_for"
                 | "browser_fill_form"
+                | "browser_upload_file"
                 | "browser_activate_element"
-                | "prepare_gmail_draft"
-                | "prepare_slack_message"
-                | "send_gmail_message"
-                | "send_slack_message"
         ) {
             continue;
         }
@@ -3526,9 +3524,9 @@ pub(crate) fn bind_tool_input_envelopes(
     }
     let mut artifact_ids = HashSet::new();
     let mut preview_ids = HashSet::new();
-    // Gmail binds the exact creation envelope below. A matching artifact ID in
-    // a different result cannot add a source to this attachment.
-    if session.surface != AgentSessionSurface::AiAgent || call.name != "prepare_gmail_draft" {
+    // Browser upload binds the exact verified source receipt below. A matching
+    // identity in another result cannot widen its provenance.
+    if session.surface != AgentSessionSurface::AiAgent || call.name != "browser_upload_file" {
         collect_identity_values(&arguments, &mut artifact_ids, &mut preview_ids);
     }
     let mut source_ids = envelope.provenance.source_envelope_ids.clone();

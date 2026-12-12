@@ -199,6 +199,11 @@ catalog!(
         InlineBackgroundOrAttachment
     ),
     (
+        "browser_upload_file",
+        "BrowserActionResult / ComputerActionCompleted<BrowserActionResult>",
+        InlineBackgroundOrAttachment
+    ),
+    (
         "browser_activate_element",
         "BrowserActionResult / ComputerActionCompleted<BrowserActionResult>",
         InlineBackgroundOrAttachment
@@ -380,26 +385,6 @@ catalog!(
         "CommunicationDraftHandoff",
         InlineBackgroundOrAttachment
     ),
-    (
-        "prepare_gmail_draft",
-        "CommunicationDraftHandoff",
-        InlineBackgroundOrAttachment
-    ),
-    (
-        "prepare_slack_message",
-        "CommunicationDraftHandoff",
-        InlineBackgroundOrAttachment
-    ),
-    (
-        "send_gmail_message",
-        "SendReceipt",
-        InlineBackgroundOrAttachment
-    ),
-    (
-        "send_slack_message",
-        "SendReceipt",
-        InlineBackgroundOrAttachment
-    ),
 );
 
 pub fn for_tool(name: &str) -> Option<&'static OutputContract> {
@@ -486,7 +471,7 @@ mod tests {
         ] {
             assert!(for_tool(builtin).is_some());
         }
-        assert_eq!(ALL.len(), 96);
+        assert_eq!(ALL.len(), 93);
     }
 
     #[test]

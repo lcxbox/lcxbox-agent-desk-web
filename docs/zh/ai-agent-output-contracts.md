@@ -66,6 +66,7 @@
 | `browser_take_snapshot` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `browser_wait_for` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `browser_fill_form` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
+| `browser_upload_file` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `browser_activate_element` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `inspect_files` | `ReadContext.FileMetadataInspect` | 1 | inline | externalized_attachment |
 | `search_text_files` | `ReadContext.FileContentSearch` | 1 | inline | externalized_attachment |
@@ -104,7 +105,3 @@
 | `search_public_web` | `SearchOutput` | 1 | inline | externalized_attachment |
 | `create_local_message_draft` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `prepare_outlook_draft` | `CommunicationDraftHandoff` | 1 | inline | background_completion | externalized_attachment |
-| `prepare_gmail_draft` | `CommunicationDraftHandoff` | 1 | inline | background_completion | externalized_attachment |
-| `prepare_slack_message` | `CommunicationDraftHandoff` | 1 | inline | background_completion | externalized_attachment |
-| `send_gmail_message` | `SendReceipt` | 1 | inline | background_completion | externalized_attachment |
-| `send_slack_message` | `SendReceipt` | 1 | inline | background_completion | externalized_attachment |

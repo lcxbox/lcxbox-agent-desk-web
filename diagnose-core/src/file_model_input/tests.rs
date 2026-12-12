@@ -6,7 +6,7 @@ use crate::{
 use desk_agent_protocol::{
     AgentScope,
     capability_provider::ProductSurface,
-    computer_use::{DirectoryEntryProjection, FileMetadataProjection},
+    computer_use::{DirectoryEntryProjection, FileMetadataInspectOutput, FileMetadataProjection},
     data_lineage::DestinationIdentity,
 };
 
@@ -581,12 +581,230 @@ fn office_freezes_binary_creation_or_a_separately_authorized_directory_entry() {
     );
     assert!(
         crate::file_model_input::expand_handles(
-            "prepare_gmail_draft",
-            &mut json!({"attachment":{"file":"f1"}}),
+            "browser_upload_file",
+            &mut json!({"file":"f1"}),
             &session,
             "device",
-            "draft",
+            "upload",
             NOW
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn browser_upload_expands_created_and_approved_listing_files_up_to_16_mib() {
+    let mut session = crate::file_model_input::tests::metadata_session(
+        &["approved.pdf", "empty.txt", "oversized.bin"],
+        false,
+    );
+    // Adjust directory entry byte lengths so approved.pdf is 16 MiB and oversized.bin is 16 MiB + 1.
+    for msg in &mut session.conversation {
+        if let Ok(mut out) = serde_json::from_str::<OperationOutput>(&msg.text)
+            && let OperationOutput::ReadContext(ReadContextOutput::FileMetadataInspect(
+                ref mut inspect,
+            )) = out
+        {
+            for entry in &mut inspect.directory_entries {
+                match entry.exact_name.as_deref() {
+                    Some("approved.pdf") => {
+                        entry.byte_len =
+                            Some(desk_agent_protocol::browser_control::MAX_BROWSER_FILE_BYTES);
+                    }
+                    Some("empty.txt") => entry.byte_len = Some(0),
+                    Some("oversized.bin") => {
+                        entry.byte_len =
+                            Some(desk_agent_protocol::browser_control::MAX_BROWSER_FILE_BYTES + 1);
+                    }
+                    _ => {}
+                }
+            }
+            msg.text = serde_json::to_string(&out).unwrap();
+        }
+    }
+    session
+        .ui_references
+        .observe_file_history(&session.conversation, &session.file_scope)
+        .unwrap();
+
+    // Created artifact also expands cleanly.
+    let created_digest = "d".repeat(64);
+    let created_artifact = desk_agent_protocol::computer_use::CreatedFileArtifactOutput {
+        file: ObjectRef {
+            token: "created-file".into(),
+            snapshot_id: "created-snap".into(),
+            object_kind: ObjectKind::File,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        },
+        file_name: "summary.txt".into(),
+        media_type: "text/plain; charset=utf-8".into(),
+        size_bytes: 42,
+        digest_sha256: created_digest.clone(),
+        content: desk_agent_protocol::data_lineage::ContentRef::Artifact {
+            artifact_id: "created-file".into(),
+            sha256: created_digest.clone(),
+            size_bytes: 42,
+            media_type: "text/plain; charset=utf-8".into(),
+        },
+    };
+    let completed = desk_agent_protocol::computer_use::ComputerActionCompleted {
+        work_id: "w".into(),
+        action_request_id: "create-upload".into(),
+        execution_generation: "g".into(),
+        result: desk_agent_protocol::computer_use::ComputerActionResultClass::Verified,
+        facts: vec![],
+        message: None,
+        output: Some(
+            desk_agent_protocol::computer_use::ComputerActionOutput::TextCreate(
+                desk_agent_protocol::computer_use::TextCreateOutput {
+                    recovery: desk_agent_protocol::computer_use::FileRecoveryDescriptor {
+                        recovery_id: "e".repeat(64),
+                        created_at_unix_ms: 1,
+                        expires_at_unix_ms: 2,
+                        cleanup_pending: false,
+                    },
+                    artifact: Some(created_artifact),
+                },
+            ),
+        ),
+    };
+    let mut created_hist = crate::result_model_ids::tests::evidence(
+        "create_text_file",
+        "create-upload",
+        json!({"directory_request_id":"directory"}),
+        json!(completed),
+    );
+    created_hist[2].message_id = "created-upload-receipt".into();
+    created_hist[2]
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .provenance
+        .source_object_id = Some("device:create-upload".into());
+    let creation_call = call(
+        "create_text_file",
+        json!({"directory_request_id":"directory"}),
+    );
+    let mut creation_call = creation_call;
+    creation_call.id = "create-upload".into();
+    crate::file_handles::remember_call(&mut session, &creation_call, &creation_call);
+    session.conversation.extend(created_hist.drain(1..));
+    session
+        .ui_references
+        .observe_file_history(&session.conversation, &session.file_scope)
+        .unwrap();
+
+    // f1/f2/f3 are approved.pdf, empty.txt, oversized.bin; f4 is summary.txt.
+    let listing_message_id = session.conversation[2].message_id.clone();
+    let approved_alias = session
+        .ui_references
+        .file_alias_for_message(&listing_message_id, Some("approved.pdf"))
+        .unwrap()
+        .to_string();
+    let empty_alias = session
+        .ui_references
+        .file_alias_for_message(&listing_message_id, Some("empty.txt"))
+        .unwrap()
+        .to_string();
+    let oversized_alias = session
+        .ui_references
+        .file_alias_for_message(&listing_message_id, Some("oversized.bin"))
+        .unwrap()
+        .to_string();
+    let created_alias = session
+        .ui_references
+        .file_alias_for_message("created-upload-receipt", Some("summary.txt"))
+        .unwrap()
+        .to_string();
+
+    // Approved directory file <= 16 MiB expands and round-trips through project_handles.
+    let mut expanded_listing = json!({"file": approved_alias});
+    crate::file_model_input::expand_handles(
+        "browser_upload_file",
+        &mut expanded_listing,
+        &session,
+        "device",
+        "upload-listing",
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(expanded_listing["file_name"], "approved.pdf");
+    assert_eq!(expanded_listing["media_type"], "application/pdf");
+    assert_eq!(
+        expanded_listing["size_bytes"],
+        desk_agent_protocol::browser_control::MAX_BROWSER_FILE_BYTES
+    );
+    assert!(expanded_listing["digest_sha256"].is_null());
+    let mut projected = expanded_listing.clone();
+    crate::file_model_input::project_handles(
+        "browser_upload_file",
+        &mut projected,
+        Some(&session.ui_references),
+    );
+    assert_eq!(projected, json!({"file": approved_alias}));
+
+    // Created artifact expands with digest_sha256 and round-trips through project_handles.
+    let mut expanded_created = json!({"file": created_alias});
+    crate::file_model_input::expand_handles(
+        "browser_upload_file",
+        &mut expanded_created,
+        &session,
+        "device",
+        "upload-created",
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(expanded_created["file_name"], "summary.txt");
+    assert_eq!(expanded_created["digest_sha256"], created_digest);
+    let mut projected_created = expanded_created.clone();
+    crate::file_model_input::project_handles(
+        "browser_upload_file",
+        &mut projected_created,
+        Some(&session.ui_references),
+    );
+    assert_eq!(projected_created, json!({"file": created_alias}));
+
+    // Reject 0-byte and >16 MiB directory files.
+    assert!(
+        crate::file_model_input::expand_handles(
+            "browser_upload_file",
+            &mut json!({"file": empty_alias}),
+            &session,
+            "device",
+            "upload-empty",
+            NOW,
+        )
+        .is_err()
+    );
+    assert!(
+        crate::file_model_input::expand_handles(
+            "browser_upload_file",
+            &mut json!({"file": oversized_alias}),
+            &session,
+            "device",
+            "upload-oversized",
+            NOW,
+        )
+        .is_err()
+    );
+
+    // Revoking directory blocks upload expansion for directory files.
+    let subject = session
+        .file_scope_subject(&session.actor_id, "device", &session.conversation_id)
+        .unwrap();
+    let rev = session.file_scope.revision();
+    session
+        .file_scope
+        .revoke(&subject, rev, "directory")
+        .unwrap();
+    assert!(
+        crate::file_model_input::expand_handles(
+            "browser_upload_file",
+            &mut json!({"file": approved_alias}),
+            &session,
+            "device",
+            "upload-revoked",
+            NOW,
         )
         .is_err()
     );

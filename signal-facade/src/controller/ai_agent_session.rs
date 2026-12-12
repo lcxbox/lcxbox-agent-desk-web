@@ -6,9 +6,7 @@ pub use context_summary::*;
 pub use subagents::*;
 
 pub use desk_agent_protocol::ai_agent::{MainRequestReceipt, MainRequestState};
-use desk_agent_protocol::communication::{
-    CommunicationChannel, CommunicationDraftHandoff, GmailWebExactSendInput, SlackWebExactSendInput,
-};
+use desk_agent_protocol::communication::CommunicationDraftHandoff;
 use desk_agent_protocol::computer_use::{
     ComputerActionCompleted, ComputerActionOutput, ComputerActionResultClass, TextCreateOutput,
 };
@@ -2046,29 +2044,6 @@ pub struct BackgroundTaskDto {
     pub terminal_at: Option<String>,
 }
 
-#[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalSendAttachmentDto {
-    pub file_name: String,
-    pub size_bytes: u64,
-}
-
-/// Safe owner-facing projection of a frozen exact-send request. Browser
-/// references, canonical permission JSON, credentials, and pairing secrets are
-/// deliberately excluded.
-#[derive(Debug, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalSendConfirmationDto {
-    pub channel: CommunicationChannel,
-    pub account_id: String,
-    pub destination: String,
-    pub subject: Option<String>,
-    pub body_plain_text: String,
-    pub body_size_bytes: u64,
-    pub attachments: Vec<ExternalSendAttachmentDto>,
-    pub one_shot: bool,
-}
-
 impl From<desk_diagnose_core::dynamic_run::BackgroundTaskRecord> for BackgroundTaskDto {
     fn from(record: desk_diagnose_core::dynamic_run::BackgroundTaskRecord) -> Self {
         use desk_diagnose_core::dynamic_run::BackgroundTaskState;
@@ -2126,7 +2101,7 @@ pub struct GrantRequestItemDto {
     pub suggested_max_uses: u32,
     pub reason: String,
     pub selected_read_device_ref: Option<String>,
-    pub external_send_confirmation: Option<ExternalSendConfirmationDto>,
+    pub browser_action_confirmation: Option<BrowserActionConfirmationDto>,
     pub command_confirmation: Option<CommandConfirmationDto>,
     pub launch_confirmation: Option<LaunchConfirmationDto>,
     pub application_scope: Option<desk_agent_protocol::computer_use::UiApplicationScope>,
@@ -2134,6 +2109,11 @@ pub struct GrantRequestItemDto {
     pub restore_changes_confirmation: Option<RestoreChangesConfirmationDto>,
     pub wayland_output_confirmation: Option<WaylandOutputConfirmationDto>,
 }
+
+mod browser_action_confirmation;
+pub use browser_action_confirmation::{
+    BrowserActionConfirmationDto, BrowserActionConfirmationElementDto,
+};
 
 mod wayland_output_confirmation;
 pub use wayland_output_confirmation::WaylandOutputConfirmationDto;
@@ -2408,54 +2388,6 @@ pub struct InteractiveCommandDto {
     pub elevated: bool,
 }
 
-fn external_send_confirmation(
-    tool_name: &str,
-    canonical_input_json: Option<&str>,
-) -> Option<ExternalSendConfirmationDto> {
-    let canonical_input_json = canonical_input_json?;
-    let (snapshot, body_plain_text) = match tool_name {
-        "send_gmail_message" => {
-            let input: GmailWebExactSendInput = serde_json::from_str(canonical_input_json).ok()?;
-            desk_diagnose_core::communication::verify_gmail_web_exact_send_input(&input).ok()?;
-            (
-                input.handoff.send_payload_snapshot?,
-                input.draft.body_plain_text,
-            )
-        }
-        "send_slack_message" => {
-            let input: SlackWebExactSendInput = serde_json::from_str(canonical_input_json).ok()?;
-            desk_diagnose_core::communication::verify_slack_web_exact_send_input(&input).ok()?;
-            (input.handoff.send_payload_snapshot?, input.body_plain_text)
-        }
-        _ => return None,
-    };
-    let destination = snapshot
-        .payload
-        .recipients
-        .first()?
-        .canonical_address
-        .clone();
-    Some(ExternalSendConfirmationDto {
-        channel: snapshot.payload.surface.channel,
-        account_id: snapshot.payload.surface.account_id,
-        destination,
-        subject: (snapshot.payload.surface.channel == CommunicationChannel::Email)
-            .then_some(snapshot.payload.subject),
-        body_size_bytes: body_plain_text.len() as u64,
-        body_plain_text,
-        attachments: snapshot
-            .payload
-            .attachments
-            .into_iter()
-            .map(|attachment| ExternalSendAttachmentDto {
-                file_name: attachment.file_name,
-                size_bytes: attachment.size_bytes,
-            })
-            .collect(),
-        one_shot: true,
-    })
-}
-
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PermissionRequestDto {
@@ -2570,10 +2502,7 @@ impl From<desk_diagnose_core::dynamic_run::PermissionRequest> for PermissionRequ
                 .items
                 .into_iter()
                 .map(|item| {
-                    let external_send_confirmation = external_send_confirmation(
-                        &item.tool_name,
-                        item.canonical_input_json.as_deref(),
-                    );
+                    let browser_action_confirmation = browser_action_confirmation::project(&item);
                     let launch_confirmation = item
                         .launch_confirmation
                         .as_ref()
@@ -2645,7 +2574,7 @@ impl From<desk_diagnose_core::dynamic_run::PermissionRequest> for PermissionRequ
                             .selected_device_target
                             .map(|target| target.target_ref),
                         reason: item.reason,
-                        external_send_confirmation,
+                        browser_action_confirmation,
                         command_confirmation,
                         launch_confirmation,
                         text_file_confirmation: None,
@@ -3139,137 +3068,6 @@ mod tests {
         assert_eq!(value["usedBytes"], 0);
     }
 
-    fn slack_exact_send_json() -> String {
-        use desk_agent_protocol::{
-            browser_control::{
-                BROWSER_CONTROL_SCHEMA_VERSION, BrowserAdapterRef, BrowserElementRef,
-                BrowserElementRole, BrowserEngineKind, BrowserOrigin, BrowserOriginKind,
-                BrowserPageRef,
-            },
-            communication::{
-                COMMUNICATION_SCHEMA_VERSION, CommunicationChannel, CommunicationDraftHandoff,
-                CommunicationPayload, CommunicationPrepareVerification, CommunicationSendAuthority,
-                CommunicationSurfaceKind, CommunicationSurfaceRef, CommunicationSurfaceScope,
-                ImmutableBodySnapshot, RecipientIdentity, RecipientKind, RecipientRole,
-                SlackWebExactSendInput,
-            },
-            data_lineage::ContentRef,
-        };
-
-        let page = BrowserPageRef {
-            account_id: Some("slack-web:T123:U456".into()),
-            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
-            adapter: BrowserAdapterRef {
-                engine: BrowserEngineKind::ChromeExtension,
-                device_id: "device".into(),
-                os_session_id: "session".into(),
-                browser_major_version: 151,
-                browser_version: "151.0".into(),
-                adapter_id: "chrome-extension".into(),
-                adapter_version: "1".into(),
-                profile_incarnation: "profile".into(),
-                connection_revision: 7,
-            },
-            page_id: "page".into(),
-            page_incarnation: "page-incarnation".into(),
-            origin: BrowserOrigin {
-                kind: BrowserOriginKind::Https,
-                host_ascii: "app.slack.com".into(),
-                port: 443,
-            },
-            document_revision: 3,
-            url_sha256: "a".repeat(64),
-            observed_at_unix_ms: 200,
-        };
-        let composer = BrowserElementRef {
-            page_id: page.page_id.clone(),
-            page_incarnation: page.page_incarnation.clone(),
-            document_revision: page.document_revision,
-            element_id: "composer".into(),
-            role: BrowserElementRole::Textbox,
-            accessible_name: "Message #review".into(),
-            value: None,
-            element_revision: 1,
-        };
-        let send_control = BrowserElementRef {
-            element_id: "send".into(),
-            role: BrowserElementRole::Button,
-            accessible_name: "Send message".into(),
-            ..composer.clone()
-        };
-        let surface = CommunicationSurfaceRef {
-            channel: CommunicationChannel::Chat,
-            kind: CommunicationSurfaceKind::ChromeExtension,
-            scope: CommunicationSurfaceScope::WebOrigin {
-                origin: page.origin.clone(),
-            },
-            device_id: page.adapter.device_id.clone(),
-            os_session_id: page.adapter.os_session_id.clone(),
-            adapter_id: "slack-web".into(),
-            adapter_version: "1".into(),
-            profile_id: page.adapter.profile_incarnation.clone(),
-            account_id: desk_diagnose_core::communication::slack_web_account_id(&page).unwrap(),
-            revision: page.adapter.connection_revision,
-        };
-        let body_plain_text = "Reviewed Slack body".to_string();
-        let body_digest =
-            "93c68073d6928d5cdb4b7e77a45fb5171f3cb32931eed876c10fe96c319b5d49".to_string();
-        let payload = CommunicationPayload {
-            surface: surface.clone(),
-            recipients: vec![RecipientIdentity {
-                role: RecipientRole::ChatDestination,
-                kind: RecipientKind::ChatChannel,
-                stable_id: "slack-channel-review".into(),
-                canonical_address: composer.accessible_name.clone(),
-                display_name: None,
-                display_warnings: Vec::new(),
-                resolved_members: Vec::new(),
-                member_snapshot_sha256: None,
-            }],
-            subject: String::new(),
-            body: ImmutableBodySnapshot {
-                content: ContentRef::ImmutableBlob {
-                    blob_id: "slack-body".into(),
-                    sha256: body_digest.clone(),
-                    size_bytes: body_plain_text.len() as u64,
-                    media_type: "text/plain; charset=utf-8".into(),
-                },
-                media_type: "text/plain; charset=utf-8".into(),
-                size_bytes: body_plain_text.len() as u64,
-                digest_sha256: body_digest,
-            },
-            attachments: Vec::new(),
-        };
-        let snapshot = desk_diagnose_core::communication::seal_send_payload(
-            "slack-send-snapshot".into(),
-            "run".into(),
-            payload,
-            100,
-        )
-        .unwrap();
-        serde_json::to_string(&SlackWebExactSendInput {
-            schema_version: COMMUNICATION_SCHEMA_VERSION,
-            handoff: CommunicationDraftHandoff {
-                schema_version: COMMUNICATION_SCHEMA_VERSION,
-                handoff_id: "slack-handoff".into(),
-                run_id: "run".into(),
-                surface,
-                compose_id: "slack-compose".into(),
-                prepared_payload_sha256: "b".repeat(64),
-                verification: CommunicationPrepareVerification::SemanticExact,
-                readback_payload_sha256: Some("b".repeat(64)),
-                send_authority: CommunicationSendAuthority::ExactGrantEligible,
-                send_payload_snapshot: Some(snapshot),
-                handed_off_at_unix_ms: 100,
-            },
-            page,
-            composer,
-            send_control,
-            body_plain_text,
-        })
-        .unwrap()
-    }
-
     #[test]
     fn permission_decision_accepts_mobile_camel_case_and_legacy_snake_case() {
         for fields in [
@@ -3307,32 +3105,186 @@ mod tests {
     }
 
     #[test]
-    fn exact_send_confirmation_projects_only_verified_owner_fields() {
-        let canonical = slack_exact_send_json();
-        let input: SlackWebExactSendInput = serde_json::from_str(&canonical).unwrap();
-        desk_diagnose_core::communication::verify_slack_web_exact_send_input(&input).unwrap();
-        let confirmation =
-            external_send_confirmation("send_slack_message", Some(&canonical)).unwrap();
-        assert_eq!(confirmation.channel, CommunicationChannel::Chat);
-        let input: SlackWebExactSendInput = serde_json::from_str(&canonical).unwrap();
-        assert_eq!(
-            confirmation.account_id,
-            desk_diagnose_core::communication::slack_web_account_id(&input.page).unwrap()
-        );
-        assert_eq!(confirmation.destination, "Message #review");
-        assert_eq!(confirmation.subject, None);
-        assert_eq!(confirmation.body_plain_text, "Reviewed Slack body");
-        assert_eq!(confirmation.body_size_bytes, 19);
-        assert!(confirmation.attachments.is_empty());
-        assert!(confirmation.one_shot);
+    fn browser_action_confirmation_projects_five_actions_truncates_and_hides_values() {
+        use desk_agent_protocol::{
+            browser_control::{
+                BROWSER_CONTROL_SCHEMA_VERSION, BrowserAdapterRef, BrowserElementRef,
+                BrowserElementRole, BrowserEngineKind, BrowserOrigin, BrowserOriginKind,
+                BrowserPageRef,
+            },
+            capability_provider::CapabilityEffect,
+            computer_use::{ObjectKind, ObjectRef},
+        };
+        use desk_diagnose_core::ai_agent;
+        use desk_diagnose_core::dynamic_run::GrantRequestItem;
 
-        let mut changed = serde_json::from_str::<serde_json::Value>(&canonical).unwrap();
-        changed["body_plain_text"] = serde_json::json!("Changed after review");
-        assert!(
-            external_send_confirmation("send_slack_message", Some(&changed.to_string())).is_none()
+        let origin = BrowserOrigin {
+            kind: BrowserOriginKind::Https,
+            host_ascii: "example.com".into(),
+            port: 443,
+        };
+        let page = BrowserPageRef {
+            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+            adapter: BrowserAdapterRef {
+                engine: BrowserEngineKind::ChromeExtension,
+                device_id: "device".into(),
+                os_session_id: "session".into(),
+                browser_major_version: 151,
+                browser_version: "151.0".into(),
+                adapter_id: "chrome-extension".into(),
+                adapter_version: "1".into(),
+                profile_incarnation: "profile".into(),
+                connection_revision: 7,
+            },
+            page_id: "page".into(),
+            page_incarnation: "page-incarnation".into(),
+            origin: origin.clone(),
+            document_revision: 3,
+            url_sha256: "a".repeat(64),
+            observed_at_unix_ms: 200,
+        };
+        let make_el = |i: usize, role: BrowserElementRole, name: &str| BrowserElementRef {
+            page_id: page.page_id.clone(),
+            page_incarnation: page.page_incarnation.clone(),
+            document_revision: page.document_revision,
+            element_id: format!("el-{i}"),
+            role,
+            accessible_name: name.into(),
+            value: None,
+            element_revision: 1,
+        };
+        let make_item = |tool_name: &str,
+                         provider_id: &str,
+                         effect: CapabilityEffect,
+                         input: serde_json::Value| {
+            let canonical = input.to_string();
+            let digest = format!("{:x}", sha2::Sha256::digest(canonical.as_bytes()));
+            GrantRequestItem {
+                item_id: format!("item-{tool_name}"),
+                provider_id: provider_id.into(),
+                tool_name: tool_name.into(),
+                expected_effect: effect,
+                resource_scope: vec!["browser_surface:selected".into()],
+                operation_scope: vec!["use_selected_object".into()],
+                export_destinations: Vec::new(),
+                canonical_input_json: Some(canonical),
+                canonical_input_digest_sha256: Some(digest),
+                command_confirmation: None,
+                launch_confirmation: None,
+                selected_device_target: None,
+                suggested_ttl_seconds: 300,
+                suggested_max_uses: 1,
+                reason: "Confirm browser action".into(),
+            }
+        };
+
+        // 1. open_page
+        let open_item = make_item(
+            "browser_open_page",
+            ai_agent::BROWSER_OPEN_PROVIDER_ID,
+            CapabilityEffect::MutateApplication,
+            serde_json::json!({"target": {"url": "https://example.com/inbox", "origin": origin}}),
         );
-        assert!(external_send_confirmation("send_slack_message", None).is_none());
-        assert!(external_send_confirmation("browser_activate_element", Some(&canonical)).is_none());
+        let open_dto = browser_action_confirmation::project(&open_item).unwrap();
+        assert_eq!(open_dto.origin, "https://example.com");
+        assert_eq!(open_dto.action, "open_page");
+        assert_eq!(
+            open_dto.target_url.as_deref(),
+            Some("https://example.com/inbox")
+        );
+        assert!(open_dto.elements.is_empty());
+        assert_eq!(open_dto.omitted_element_count, 0);
+
+        // 2. navigate_page with non-default port
+        let custom_origin = BrowserOrigin {
+            kind: BrowserOriginKind::HttpLoopback,
+            host_ascii: "127.0.0.1".into(),
+            port: 8443,
+        };
+        let nav_item = make_item(
+            "browser_navigate_page",
+            ai_agent::BROWSER_NAVIGATE_PROVIDER_ID,
+            CapabilityEffect::MutateApplication,
+            serde_json::json!({"page": page, "target": {"url": "http://127.0.0.1:8443/app", "origin": custom_origin}}),
+        );
+        let nav_dto = browser_action_confirmation::project(&nav_item).unwrap();
+        assert_eq!(nav_dto.origin, "http://127.0.0.1:8443");
+        assert_eq!(nav_dto.action, "navigate_page");
+        assert_eq!(
+            nav_dto.target_url.as_deref(),
+            Some("http://127.0.0.1:8443/app")
+        );
+
+        // 3. fill_form: >8 elements capped at 8, omitted count accurate, field value never leaked
+        let fields = (0..10)
+            .map(|i| {
+                serde_json::json!({
+                    "element": make_el(i, BrowserElementRole::Textbox, &format!("Field {i}")),
+                    "value": "SECRET_FORM_VALUE",
+                    "commit_enter": i == 0
+                })
+            })
+            .collect::<Vec<_>>();
+        let fill_item = make_item(
+            "browser_fill_form",
+            ai_agent::BROWSER_FILL_PROVIDER_ID,
+            CapabilityEffect::InputFallback,
+            serde_json::json!({"page": page, "fields": fields}),
+        );
+        let fill_dto = browser_action_confirmation::project(&fill_item).unwrap();
+        assert_eq!(fill_dto.action, "fill_form");
+        assert_eq!(fill_dto.elements.len(), 8);
+        assert_eq!(fill_dto.omitted_element_count, 2);
+        assert_eq!(fill_dto.elements[0].role, "textbox");
+        assert_eq!(fill_dto.elements[0].accessible_name, "Field 0");
+        assert!(
+            !serde_json::to_string(&fill_dto)
+                .unwrap()
+                .contains("SECRET_FORM_VALUE")
+        );
+
+        // 4. upload_file
+        let file_ref = ObjectRef {
+            token: "file-tok".into(),
+            snapshot_id: "snap-1".into(),
+            object_kind: ObjectKind::File,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        };
+        let upload_item = make_item(
+            "browser_upload_file",
+            ai_agent::BROWSER_UPLOAD_PROVIDER_ID,
+            CapabilityEffect::InputFallback,
+            serde_json::json!({
+                "page": page,
+                "element": make_el(1, BrowserElementRole::Generic, "Attachment"),
+                "file": file_ref,
+                "file_name": "report.pdf",
+                "media_type": "application/pdf",
+                "size_bytes": 2048,
+                "digest_sha256": null,
+                "source_message_id": "msg-1"
+            }),
+        );
+        let upload_dto = browser_action_confirmation::project(&upload_item).unwrap();
+        assert_eq!(upload_dto.action, "upload_file");
+        assert_eq!(upload_dto.file_name.as_deref(), Some("report.pdf"));
+        assert_eq!(upload_dto.file_size_bytes, Some(2048));
+        assert_eq!(upload_dto.elements.len(), 1);
+
+        // 5. activate_element
+        let activate_item = make_item(
+            "browser_activate_element",
+            ai_agent::BROWSER_ACTIVATE_PROVIDER_ID,
+            CapabilityEffect::InputFallback,
+            serde_json::json!({
+                "page": page,
+                "element": make_el(2, BrowserElementRole::Button, "Submit"),
+            }),
+        );
+        let activate_dto = browser_action_confirmation::project(&activate_item).unwrap();
+        assert_eq!(activate_dto.action, "activate_element");
+        assert_eq!(activate_dto.elements[0].role, "button");
+        assert_eq!(activate_dto.elements[0].accessible_name, "Submit");
     }
 
     #[test]

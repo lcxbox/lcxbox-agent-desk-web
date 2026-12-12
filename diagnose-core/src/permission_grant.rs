@@ -984,8 +984,6 @@ fn object_ref_matches_fresh_object_capability(
         desk_agent_protocol::Capability::BrowserPageObserve
             | desk_agent_protocol::Capability::BrowserPageNavigateConfirmed
             | desk_agent_protocol::Capability::BrowserInputFallbackConfirmed
-            | desk_agent_protocol::Capability::BrowserExternalDraftWriteConfirmed
-            | desk_agent_protocol::Capability::BrowserExternalSendConfirmed
     ) && object_ref.object_kind == ObjectKind::BrowserSurface)
         || (capability == desk_agent_protocol::Capability::CommunicationOutlookNewHandoffConfirmed
             && object_ref.object_kind == ObjectKind::Application)

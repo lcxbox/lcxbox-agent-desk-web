@@ -1036,7 +1036,7 @@ mod tests {
             capability_name_index_prompt(&registry, &inventory, &[], &tools, &[], &BTreeSet::new())
                 .unwrap();
         assert!(complete_index.len() <= MAX_CAPABILITY_INDEX_BYTES);
-        let candidates = ["execute_ui_actions", "send_gmail_message", "inspect_files"]
+        let candidates = ["execute_ui_actions", "browser_upload_file", "inspect_files"]
             .into_iter()
             .map(|name| {
                 tools

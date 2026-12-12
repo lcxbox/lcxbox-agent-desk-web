@@ -55,7 +55,7 @@ import { capabilityDescriptionKey } from './agent-capability-copy';
 import { type FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { BookOpen, Bot, Check, AlertTriangle, ArrowDown, ArrowLeft, CalendarClock, Eye, FolderKey, KeyRound, ListTodo, ListTree, LoaderCircle, Monitor, Paperclip, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
+import { BookOpen, Bot, Check, ArrowDown, ArrowLeft, CalendarClock, Eye, FolderKey, KeyRound, ListTodo, ListTree, LoaderCircle, Monitor, Paperclip, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -91,10 +91,6 @@ import {
     type AiAgentFeatureProfile,
     hasAiAgentBrowserEntry,
 } from './ai-agent-features';
-import {
-    isExactExternalSendTool,
-    parseExternalSendReceipt,
-} from './ai-agent-external-send';
 import { AgentFailedRequests } from './agent-failed-requests';
 
 const CURRENT_SCREEN_CAPABILITY_ID = 'screen.capture.current';
@@ -477,11 +473,6 @@ export function AiAgentWorkspace({
     const browserTakeoverRequired = hasDevice && requiresBrowserRemoteTakeover(
         capabilities.snapshot?.entries,
     );
-    const externalSendReceipts = chat.tools.flatMap((tool) => {
-        if (!isExactExternalSendTool(tool.name)) return [];
-        const receipt = parseExternalSendReceipt(tool.output);
-        return receipt ? [{ tool, receipt }] : [];
-    });
 
     useEffect(() => {
         if (!hasDevice) return;
@@ -943,35 +934,6 @@ export function AiAgentWorkspace({
                         </p>}
                         {chat.partial && <StreamingPartialPreview text={chat.partial} />}
                     </AgentConversationMessages>
-
-                    {externalSendReceipts.length > 0 && (
-                        <div data-testid="ai-agent-external-send-results" className="space-y-3">
-                            {externalSendReceipts.map(({ tool, receipt }) => (
-                                <div
-                                    key={tool.callId}
-                                    className={`space-y-1 rounded-md border p-3 ${
-                                        receipt.outcome === 'sent'
-                                            ? 'border-emerald-500/50 bg-emerald-500/5'
-                                            : receipt.outcome === 'outcome_unknown'
-                                                ? 'border-amber-500/50 bg-amber-500/5'
-                                                : 'border-slate-500/40 bg-muted/30'
-                                    }`}
-                                >
-                                    <p className="flex items-center gap-2 text-sm font-medium">
-                                        {receipt.outcome === 'outcome_unknown' && <AlertTriangle className="h-4 w-4" />}
-                                        {t(`pages.aiAgent.externalSendResult.${receipt.outcome}`)}
-                                    </p>
-                                    <p className="text-xs text-muted-foreground">
-                                        {t('pages.aiAgent.externalSendResultDescription.' + receipt.outcome)}
-                                    </p>
-                                    <p className="break-all text-xs text-muted-foreground">
-                                        {tool.name} · {new Date(receipt.observed_at_unix_ms).toLocaleString()}
-                                        {receipt.provider_receipt_id ? ` · ${receipt.provider_receipt_id}` : ''}
-                                    </p>
-                                </div>
-                            ))}
-                        </div>
-                    )}
                     <div data-agent-pending={chat.pendingGoalOpenRequest ? '' : undefined} tabIndex={-1}>
                     {chat.pendingGoalOpenRequest && (
                         <div data-testid="ai-agent-goal-open-request" className="rounded-md border border-amber-500/50 bg-amber-500/5 px-3 py-2 text-xs">

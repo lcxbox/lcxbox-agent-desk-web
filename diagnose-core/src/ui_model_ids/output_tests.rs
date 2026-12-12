@@ -104,68 +104,6 @@ fn public_web_keeps_sources_and_trust_but_hides_network_evidence() {
 }
 
 #[test]
-fn typed_send_receipts_preserve_all_three_outcomes_inline_and_nested() {
-    use desk_agent_protocol::communication::{
-        COMMUNICATION_SCHEMA_VERSION, SendOutcome, SendReceipt, SendReceiptEvidence,
-    };
-    for (outcome, evidence) in [
-        (
-            SendOutcome::Sent,
-            SendReceiptEvidence::ProviderUiAcknowledgement,
-        ),
-        (
-            SendOutcome::DefinitelyNotSent,
-            SendReceiptEvidence::PreconditionRejectedBeforeActivation,
-        ),
-        (
-            SendOutcome::OutcomeUnknown,
-            SendReceiptEvidence::ReceiptNotObservedAfterActivation,
-        ),
-    ] {
-        let receipt = SendReceipt {
-            schema_version: COMMUNICATION_SCHEMA_VERSION,
-            snapshot_id: "snapshot".into(),
-            snapshot_sha256: "a".repeat(64),
-            idempotency_key: "native-key".into(),
-            outcome,
-            evidence,
-            provider_receipt_id: (outcome == SendOutcome::Sent)
-                .then(|| "gmail-ui-derived-hash".into()),
-            observed_at_unix_ms: 42,
-        };
-        receipt.validate().unwrap();
-        let raw = json!(receipt);
-        for tool in ["send_gmail_message", "send_slack_message"] {
-            let view = project(tool, raw.clone());
-            for field in [
-                "schema_version",
-                "snapshot_id",
-                "snapshot_sha256",
-                "idempotency_key",
-                "provider_receipt_id",
-                "result_summary",
-            ] {
-                assert!(view.get(field).is_none(), "{field}");
-            }
-            assert_eq!(view["outcome"], raw["outcome"]);
-            assert_eq!(view["evidence"], raw["evidence"]);
-            assert_eq!(view["observed_at_unix_ms"], 42);
-            let nested = project(
-                tool,
-                json!({"output":{"kind":"browser","value":{"send_receipt":raw,"data":{"sha256":"business hash","revision":0,"verified":false}}},"result":"changed_but_unverified"}),
-            );
-            assert!(
-                nested["output"]["value"]["send_receipt"]
-                    .get("idempotency_key")
-                    .is_none()
-            );
-            assert_eq!(nested["output"]["value"]["data"]["sha256"], "business hash");
-            assert_eq!(nested["result"], "changed_but_unverified");
-        }
-    }
-}
-
-#[test]
 fn source_and_memory_versions_have_distinct_model_purposes() {
     use desk_agent_protocol::ai_agent::source::{
         AgentSourceLocator, AgentSourceResolution, SourceAvailability,
@@ -528,8 +466,8 @@ fn browser_completion_header_is_hidden_after_nested_browser_projection() {
         browser_control::{BROWSER_CONTROL_SCHEMA_VERSION, BrowserActionResult},
         computer_use::*,
     };
-    let page = json!({"schema_version":BROWSER_CONTROL_SCHEMA_VERSION,"adapter":{"engine":"chrome_extension","device_id":"device","os_session_id":"session","browser_major_version":144,"browser_version":"144.0.0.0","adapter_id":"extension","adapter_version":"1.0","profile_incarnation":"profile","connection_revision":1},"page_id":"native-page","page_incarnation":"incarnation","origin":{"kind":"https","host_ascii":"example.com","port":443},"document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1,"account_id":null});
-    let browser:BrowserActionResult=serde_json::from_value(json!({"schema_version":BROWSER_CONTROL_SCHEMA_VERSION,"call_id":"call","outcome":"snapshot_captured","page":page,"snapshot":{"schema_version":BROWSER_CONTROL_SCHEMA_VERSION,"page":page,"elements":[],"truncated":false,"captured_at_unix_ms":1},"form_readback":[],"send_receipt":null,"completed_at_unix_ms":2})).unwrap();
+    let page = json!({"schema_version":BROWSER_CONTROL_SCHEMA_VERSION,"adapter":{"engine":"chrome_extension","device_id":"device","os_session_id":"session","browser_major_version":144,"browser_version":"144.0.0.0","adapter_id":"extension","adapter_version":"1.0","profile_incarnation":"profile","connection_revision":1},"page_id":"native-page","page_incarnation":"incarnation","origin":{"kind":"https","host_ascii":"example.com","port":443},"document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1});
+    let browser:BrowserActionResult=serde_json::from_value(json!({"schema_version":BROWSER_CONTROL_SCHEMA_VERSION,"call_id":"call","outcome":"snapshot_captured","page":page,"snapshot":{"schema_version":BROWSER_CONTROL_SCHEMA_VERSION,"page":page,"elements":[],"truncated":false,"captured_at_unix_ms":1},"form_readback":[],"completed_at_unix_ms":2})).unwrap();
     browser.validate().unwrap();
     let completed = ComputerActionCompleted {
         work_id: "private-work".into(),

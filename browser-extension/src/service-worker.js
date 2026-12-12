@@ -1,4 +1,3 @@
-import { createSendReceiptCoordinator } from "./send-receipts.js";
 import { createInboundQueue } from "./inbound-queue.js";
 import { runBoundedCommand } from "./command-lifetime.js";
 import { NATIVE_HOST_NAME, createChunkAssembler } from "./native-framing.js";
@@ -17,17 +16,10 @@ const TAB_DESCRIBE_RETRY_INTERVAL_MS = 250;
 const TAB_QUERY_TIMEOUT_MS = 3000;
 const TARGET_TAB_CACHE_KEY = "openedTargetTabs";
 const MAX_REMEMBERED_TARGET_TABS = 16;
-const SEND_RECEIPTS_KEY = "exactSendReceipts";
 let port = null;
 let reconnectDelayMs = 1000;
 let reconnectTimer = null;
 let connectionGeneration = 0;
-const executeSend = createSendReceiptCoordinator({
-    read: async () => (await storageGet("local", [SEND_RECEIPTS_KEY]))?.[SEND_RECEIPTS_KEY] || {},
-    write: receipts => chrome.storage.local.set({ [SEND_RECEIPTS_KEY]: receipts }),
-    execute: executeOnce,
-    pageFromAction: rawPageFromAction
-});
 
 function setConnectionState(connectionState, lastError = null) {
     if (typeof chrome === "undefined" || !chrome.storage?.session?.set) {
@@ -138,11 +130,11 @@ export async function describeTabWithRetry(
     let lastError = new Error("content_script_unavailable");
     do {
         try {
-            // A Gmail or Slack tab can cross transient documents while its SPA
-            // boots. Retrying only this read-only descriptor on the same tab is
-            // safe; never repeat tab creation or a mutating browser action. The
-            // timeout wraps the complete message -> optional injection -> retry
-            // path so one attempt cannot consume the remaining budget twice.
+            // An SPA tab can cross transient documents while booting. Retrying
+            // only this read-only descriptor on the same tab is safe; never
+            // repeat tab creation or a mutating browser action. The timeout
+            // wraps the complete message -> optional injection -> retry path
+            // so one attempt cannot consume the remaining budget twice.
             return await withTimeout(
                 sendToTab(tabId, { action: "describe_page" }),
                 Math.min(TAB_MESSAGE_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
@@ -170,7 +162,6 @@ export function samePageObservation(expected, current) {
         && expected.page_incarnation === current.page_incarnation
         && expected.document_revision === current.document_revision
         && expected.url_sha256 === current.url_sha256
-        && expected.account_id === current.account_id
         && expected.origin?.kind === current.origin?.kind
         && expected.origin?.host_ascii === current.origin?.host_ascii
         && expected.origin?.port === current.origin?.port;
@@ -223,9 +214,9 @@ export async function findExistingTabForTarget(targetUrl, queryTimeoutMs = TAB_Q
     let tabs;
     try {
         // Querying is read-only and bounded. Reusing an already-open exact
-        // navigation target avoids duplicate Gmail/Slack tabs after the host
-        // conservatively records an earlier open as OutcomeUnknown. Host
-        // permission for the exact origin is checked before this function.
+        // navigation target avoids duplicate tabs after the host conservatively
+        // records an earlier open as OutcomeUnknown. Host permission for the
+        // exact origin is checked before this function.
         tabs = await withTimeout(
             chrome.tabs.query({ url: `${target.origin}/*` }),
             queryTimeoutMs,
@@ -353,17 +344,6 @@ async function confirmedDescription(targetUrl, requestId, tabId) {
     return description;
 }
 
-function rawPageFromAction(action) {
-    return {
-        page_id: action.page.page_id,
-        account_id: action.page.account_id,
-        page_incarnation: action.page.page_incarnation,
-        origin: action.page.origin,
-        document_revision: action.page.document_revision,
-        url_sha256: action.page.url_sha256
-    };
-}
-
 async function executeOnce(action, guard, requestId = null) {
     guard();
     if (action.action === "open_page") {
@@ -395,8 +375,8 @@ async function executeOnce(action, guard, requestId = null) {
     const tabId = tabIdFromPage(action.page);
     await assertTabHostPermission(chrome, tabId, action.page.origin);
     // Writes and element waits require an exact observation. Snapshot reads
-    // may refresh the same tab/origin/account after navigation; validate both
-    // before and after reading so a raced navigation cannot widen the scope.
+    // may refresh the same tab/origin after navigation; validate both before
+    // and after reading so a raced navigation cannot widen the scope.
     const current = await sendToTab(tabId, { action: "describe_page" }, null, guard);
     if (action.action === "take_snapshot") {
         if (!sameReadScope(action.page, current.page)) throw new Error("page_scope_changed");
@@ -417,11 +397,10 @@ async function executeOnce(action, guard, requestId = null) {
     return sendToTab(tabId, action, null, guard);
 }
 
-// A read may refresh a document, but never switch tab, origin or account.
+// A read may refresh a document, but never switch tab or origin.
 export function sameReadScope(expected, current) {
     return Boolean(expected && current)
         && expected.page_id === current.page_id
-        && (expected.account_id ?? null) === (current.account_id ?? null)
         && expected.origin?.kind === current.origin?.kind
         && expected.origin?.host_ascii === current.origin?.host_ascii
         && expected.origin?.port === current.origin?.port;
@@ -429,9 +408,7 @@ export function sameReadScope(expected, current) {
 
 export async function execute(action, guard = () => {}, requestId = null) {
     guard();
-    const send = action.action === "activate_element" && action.activation_class?.kind === "send_external";
-    if (!send) return executeOnce(action, guard, requestId);
-    return executeSend(action, guard);
+    return executeOnce(action, guard, requestId);
 }
 
 async function handleMessage(raw, activePort, deadline, isPortOpen, onTimeout) {

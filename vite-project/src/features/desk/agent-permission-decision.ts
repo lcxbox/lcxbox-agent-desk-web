@@ -24,8 +24,7 @@ export function hasNativeUiAuthority(item: GrantRequestItemDto) {
 
 /** True when the card cannot approve this item, so a submission denies it. */
 export function permissionItemApprovalBlocked(item: GrantRequestItemDto) {
-    return (item.expectedEffect === 'send_external' && !item.externalSendConfirmation)
-        || (item.toolName === 'exec_command' && !validCommandReview(item.commandConfirmation))
+    return (item.toolName === 'exec_command' && !validCommandReview(item.commandConfirmation))
         || (item.toolName === 'launch_application' && !validLaunchReview(item.launchConfirmation))
         || !hasNativeUiAuthority(item)
         || fileApprovalBlocked(item)
@@ -64,7 +63,7 @@ export function permissionDecisionItems(
             export_destinations: item.exportDestinations.filter((_, index) =>
                 destinationIndexes.includes(index)),
             ttl_seconds: edit.ttlSeconds ?? item.suggestedTtlSeconds,
-            max_uses: isReusableWebHost(item) || item.expectedEffect === 'send_external' || isOutputInput(item)
+            max_uses: isReusableWebHost(item) || isOutputInput(item)
                 ? 1
                 : (edit.maxUses ?? item.suggestedMaxUses),
         };

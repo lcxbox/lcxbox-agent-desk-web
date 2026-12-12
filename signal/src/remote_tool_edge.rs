@@ -26,8 +26,7 @@ use desk_agent_protocol::authz::{
 };
 #[cfg(test)]
 use desk_agent_protocol::browser_control::{
-    BROWSER_CONTROL_SCHEMA_VERSION, BrowserAction, BrowserActionRequest, BrowserActionResult,
-    BrowserElementRef, BrowserFormFieldReadback, BrowserFormReadbackKind, BrowserMutationClass,
+    BROWSER_CONTROL_SCHEMA_VERSION, BrowserAction, BrowserActionRequest, BrowserElementRef,
     BrowserPageRef,
 };
 use desk_agent_protocol::capability_grant::{
@@ -36,10 +35,6 @@ use desk_agent_protocol::capability_grant::{
 };
 use desk_agent_protocol::capability_provider::{
     AuthorizationResourceKind, ExecutionLocality, ExecutionPolicy, ProductSurface,
-};
-use desk_agent_protocol::communication::{
-    CommunicationPrepareVerification, CommunicationSendAuthority, GmailWebDraftHandoffInput,
-    SlackWebDraftHandoffInput,
 };
 use desk_agent_protocol::computer_use::{
     BatchDocumentOutput, COMPUTER_USE_SCHEMA_VERSION, ComputerActionCompleted, ComputerActionKind,
@@ -203,86 +198,6 @@ fn error(
 
 fn browser_policy_auto_authorized(risk_tier: CapabilityRiskTier) -> bool {
     matches!(risk_tier, CapabilityRiskTier::R0 | CapabilityRiskTier::R1)
-}
-
-#[cfg(test)]
-fn exact_field_readback<'a>(
-    result: &'a BrowserActionResult,
-    expected: &BrowserElementRef,
-    value: &str,
-) -> Option<&'a BrowserFormFieldReadback> {
-    let mut matching = result.form_readback.iter().filter(|readback| {
-        readback.request_element_id == expected.element_id
-            && readback.request_role == expected.role
-            && readback.request_accessible_name == expected.accessible_name
-            && readback.value == value
-    });
-    let matched = matching.next()?;
-    matching.next().is_none().then_some(matched)
-}
-
-#[cfg(test)]
-fn gmail_exact_form_readback(
-    result: &BrowserActionResult,
-    gmail: &GmailWebDraftHandoffInput,
-) -> bool {
-    if result.form_readback.len() != 3 {
-        return false;
-    }
-    let Some(to) = exact_field_readback(
-        result,
-        &gmail.to_field,
-        gmail.draft.recipients[0].address.as_str(),
-    ) else {
-        return false;
-    };
-    let Some(subject) =
-        exact_field_readback(result, &gmail.subject_field, gmail.draft.subject.as_str())
-    else {
-        return false;
-    };
-    let Some(body) = exact_field_readback(
-        result,
-        &gmail.body_field,
-        gmail.draft.body_plain_text.as_str(),
-    ) else {
-        return false;
-    };
-    if subject.kind != BrowserFormReadbackKind::ControlValue
-        || body.kind != BrowserFormReadbackKind::ControlValue
-    {
-        return false;
-    }
-    let Some(container) = to.container_element_id.as_deref() else {
-        return false;
-    };
-    if subject.container_element_id.as_deref() != Some(container)
-        || body.container_element_id.as_deref() != Some(container)
-    {
-        return false;
-    }
-    matches!(
-        to.kind,
-        BrowserFormReadbackKind::ControlValue | BrowserFormReadbackKind::CommittedText
-    )
-}
-
-#[cfg(test)]
-fn gmail_exact_attachment_readback(
-    result: &BrowserActionResult,
-    gmail: &GmailWebDraftHandoffInput,
-) -> bool {
-    let Some(attachment) = &gmail.attachment else {
-        return result.outcome
-            == desk_agent_protocol::browser_control::BrowserActionOutcome::FormFilled;
-    };
-    result.outcome == desk_agent_protocol::browser_control::BrowserActionOutcome::FormFilledWithFile
-        && result.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot.elements.iter().any(|element| {
-                element.accessible_name == attachment.artifact.file_name
-                    || element.value.as_deref() == Some(attachment.artifact.file_name.as_str())
-            })
-        })
 }
 
 fn decode_output(bytes: &[u8]) -> Result<RemoteToolOutput, AgentError> {
@@ -5047,50 +4962,6 @@ impl SignalAiAgentTools {
             .provider_registry
             .provider_for_capability(&capability.wire.capability_id)
             .expect("registered browser capability has a Provider");
-        let slack_input = if call.name == "prepare_slack_message" {
-            let input: SlackWebDraftHandoffInput = serde_json::from_str(&call.arguments_json)
-                .map_err(|decode_error| {
-                    error(
-                        AgentErrorKind::InvalidInput,
-                        format!("invalid Slack Web handoff input: {decode_error}"),
-                        false,
-                        true,
-                    )
-                })?;
-            input.validate().map_err(|validation_error| {
-                error(
-                    AgentErrorKind::InvalidInput,
-                    format!("invalid Slack Web handoff input: {validation_error}"),
-                    false,
-                    true,
-                )
-            })?;
-            Some(input)
-        } else {
-            None
-        };
-        let gmail_input = if call.name == "prepare_gmail_draft" {
-            let input: GmailWebDraftHandoffInput = serde_json::from_str(&call.arguments_json)
-                .map_err(|decode_error| {
-                    error(
-                        AgentErrorKind::InvalidInput,
-                        format!("invalid Gmail Web handoff input: {decode_error}"),
-                        false,
-                        true,
-                    )
-                })?;
-            input.validate().map_err(|validation_error| {
-                error(
-                    AgentErrorKind::InvalidInput,
-                    format!("invalid Gmail Web handoff input: {validation_error}"),
-                    false,
-                    true,
-                )
-            })?;
-            Some(input)
-        } else {
-            None
-        };
         let session =
             desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
                 .await?;
@@ -5249,83 +5120,6 @@ impl SignalAiAgentTools {
                     }
                 }
             };
-            if slack_input.is_some() || gmail_input.is_some() {
-                let site = if gmail_input.is_some() {
-                    "gmail"
-                } else {
-                    "slack"
-                };
-                let destination = export_destinations
-                    .first()
-                    .expect("Web communication handoff has one fixed destination")
-                    .clone();
-                let source_envelope_id = format!("{site}-source-{server_call_id}");
-                let source = DataEnvelope {
-                    schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
-                    envelope_id: source_envelope_id.clone(),
-                    content: ContentRef::ImmutableBlob {
-                        blob_id: format!("{site}-input-{server_call_id}"),
-                        sha256: canonical_input_digest_sha256.clone(),
-                        size_bytes: canonical_input_json.len() as u64,
-                        media_type: "application/json".into(),
-                    },
-                    provenance: DataProvenance {
-                        source_provider_id: provider.wire.provider_id.clone(),
-                        source_tool_name: call.name.clone(),
-                        source_object_id: Some(server_call_id.clone()),
-                        source_envelope_ids: Vec::new(),
-                    },
-                    sensitivity: Sensitivity::Sensitive,
-                    allowed_destinations: Vec::new(),
-                    retention: RetentionBoundary {
-                        expires_at_unix_ms: Some(now_unix_ms.saturating_add(60_000)),
-                        delete_with_run: true,
-                    },
-                };
-                let (exported, _) = authorize_export(
-                    &source,
-                    &format!("{site}-export-{server_call_id}"),
-                    &ExportDataAuthorization {
-                        authorization_id: grant_id.clone(),
-                        source_envelope_ids: vec![source_envelope_id],
-                        destination: destination.clone(),
-                        max_sensitivity: Sensitivity::Sensitive,
-                        expires_at_unix_ms: now_unix_ms.saturating_add(60_000),
-                        max_bytes: capability.wire.limits.max_input_bytes,
-                    },
-                    now_unix_ms,
-                )
-                .map_err(|authorization_error| {
-                    error(
-                        AgentErrorKind::PermissionDenied,
-                        format!(
-                            "Web communication sink authorization failed: {authorization_error}"
-                        ),
-                        false,
-                        true,
-                    )
-                })?;
-                DefaultSinkAuthorizer
-                .authorize(
-                    &destination,
-                    &[SinkInput {
-                        envelope: &exported,
-                        bytes: canonical_input_json.as_bytes(),
-                    }],
-                    now_unix_ms,
-                    capability.wire.limits.max_input_bytes as usize,
-                )
-                .map_err(|authorization_error| {
-                    error(
-                        AgentErrorKind::PermissionDenied,
-                        format!(
-                            "Web communication sink projection was rejected: {authorization_error}"
-                        ),
-                        false,
-                        true,
-                    )
-                })?;
-            }
             desk_diagnose_core::future::phase(|| async {
                 let prepare = || PrepareCapabilityCall {
                     grant_id: &grant_id,
@@ -5490,21 +5284,8 @@ impl SignalAiAgentTools {
                 action: ComputerActionKind::Browser(request),
                 before_summary:
                     "browser surface is bound to the approved profile and page revision".into(),
-                after_intent: if gmail_input.is_some() {
-                    "fill one Gmail Web To/Subject/Body set and stop without activating Send".into()
-                } else if slack_input.is_some() {
-                    "fill one Slack Web composer and stop without activating Send".into()
-                } else {
-                    "perform one closed semantic browser action".into()
-                },
-                verification: if gmail_input.is_some() {
-                    "read back the exact Gmail To/Subject/Body values and return ManualOnly handoff"
-                        .into()
-                } else if slack_input.is_some() {
-                    "read back the exact Slack composer value and return ManualOnly handoff".into()
-                } else {
-                    "return only a typed page-bound semantic result".into()
-                },
+                after_intent: "perform one closed semantic browser action".into(),
+                verification: "return only a typed page-bound semantic result".into(),
             }],
         };
                     browser_pre_send!(plan.validate().map_err(|validation_error| {
@@ -7094,11 +6875,8 @@ impl ToolSeam for SignalAiAgentTools {
                 | "browser_take_snapshot"
                 | "browser_wait_for"
                 | "browser_fill_form"
+                | "browser_upload_file"
                 | "browser_activate_element"
-                | "prepare_gmail_draft"
-                | "prepare_slack_message"
-                | "send_gmail_message"
-                | "send_slack_message"
         ) {
             return self.authorize_and_execute_browser(call).await;
         }
@@ -8056,7 +7834,6 @@ mod tests {
             BrowserOriginKind,
         };
         let page = BrowserPageRef {
-            account_id: None,
             schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
             adapter: BrowserAdapterRef {
                 engine: BrowserEngineKind::ChromeExtension,
@@ -8101,296 +7878,7 @@ mod tests {
         };
         let request = SignalAiAgentTools::browser_action_from_call(&call, "server-call").unwrap();
         assert_eq!(request.call_id, "server-call");
-        assert!(matches!(
-            request.action,
-            BrowserAction::FillForm {
-                mutation_class: BrowserMutationClass::InputFallback,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn slack_web_handoff_is_server_pinned_to_external_draft_without_send() {
-        use desk_agent_protocol::browser_control::{
-            BrowserAdapterRef, BrowserElementRole, BrowserEngineKind, BrowserOrigin,
-            BrowserOriginKind,
-        };
-        let page = BrowserPageRef {
-            account_id: None,
-            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
-            adapter: BrowserAdapterRef {
-                engine: BrowserEngineKind::ChromeExtension,
-                device_id: "device-1".into(),
-                os_session_id: "session-1".into(),
-                browser_major_version: 151,
-                browser_version: "151.0.0.0".into(),
-                adapter_id: "lcxbox-browser-extension".into(),
-                adapter_version: "1.7.0".into(),
-                profile_incarnation: "profile-1".into(),
-                connection_revision: 7,
-            },
-            page_id: "page-1".into(),
-            page_incarnation: "page-incarnation-1".into(),
-            origin: BrowserOrigin {
-                kind: BrowserOriginKind::Https,
-                host_ascii: "app.slack.com".into(),
-                port: 443,
-            },
-            document_revision: 2,
-            url_sha256: "a".repeat(64),
-            observed_at_unix_ms: 42,
-        };
-        let composer = BrowserElementRef {
-            page_id: page.page_id.clone(),
-            page_incarnation: page.page_incarnation.clone(),
-            document_revision: page.document_revision,
-            element_id: "composer-1".into(),
-            role: BrowserElementRole::Textbox,
-            accessible_name: "Message #test".into(),
-            value: None,
-            element_revision: 1,
-        };
-        let call = ToolCall {
-            id: "model-call".into(),
-            name: "prepare_slack_message".into(),
-            arguments_json: serde_json::json!({
-                "schema_version": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION,
-                "page": page,
-                "composer": composer,
-                "body_plain_text": "Stage 5 draft verification"
-            })
-            .to_string(),
-        };
-        let request = SignalAiAgentTools::browser_action_from_call(&call, "server-call").unwrap();
-        assert!(matches!(
-            request.action,
-            BrowserAction::FillForm {
-                fields,
-                mutation_class: BrowserMutationClass::WriteExternalDraft,
-                ..
-            } if fields.len() == 1 && fields[0].value == "Stage 5 draft verification"
-        ));
-    }
-
-    #[test]
-    fn gmail_web_handoff_is_server_pinned_to_three_external_draft_fields_without_send() {
-        use desk_agent_protocol::browser_control::{
-            BrowserAdapterRef, BrowserElementRole, BrowserEngineKind, BrowserOrigin,
-            BrowserOriginKind,
-        };
-        let page = BrowserPageRef {
-            account_id: None,
-            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
-            adapter: BrowserAdapterRef {
-                engine: BrowserEngineKind::ChromeExtension,
-                device_id: "device-1".into(),
-                os_session_id: "session-1".into(),
-                browser_major_version: 151,
-                browser_version: "151.0.0.0".into(),
-                adapter_id: "lcxbox-browser-extension".into(),
-                adapter_version: "1.7.0".into(),
-                profile_incarnation: "profile-1".into(),
-                connection_revision: 7,
-            },
-            page_id: "page-1".into(),
-            page_incarnation: "page-incarnation-1".into(),
-            origin: BrowserOrigin {
-                kind: BrowserOriginKind::Https,
-                host_ascii: "mail.google.com".into(),
-                port: 443,
-            },
-            document_revision: 2,
-            url_sha256: "a".repeat(64),
-            observed_at_unix_ms: 42,
-        };
-        let field = |element_id: &str, accessible_name: &str| BrowserElementRef {
-            page_id: page.page_id.clone(),
-            page_incarnation: page.page_incarnation.clone(),
-            document_revision: page.document_revision,
-            element_id: element_id.into(),
-            role: BrowserElementRole::Textbox,
-            accessible_name: accessible_name.into(),
-            value: None,
-            element_revision: 1,
-        };
-        let mut to_field = field("to-1", "To recipients");
-        to_field.role = BrowserElementRole::Combobox;
-        let call = ToolCall {
-            id: "model-call".into(),
-            name: "prepare_gmail_draft".into(),
-            arguments_json: serde_json::json!({
-                "schema_version": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION,
-                "page": page,
-                "to_field": to_field,
-                "subject_field": field("subject-1", "Subject"),
-                "body_field": field("body-1", "Message Body"),
-                "attachment": null,
-                "draft": {
-                    "schema_version": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION,
-                    "recipients": [{"role": "to", "address": "alice@example.com", "display_name": null}],
-                    "subject": "Stage 5 Gmail verification",
-                    "body_plain_text": "Semantic draft only; do not send.",
-                    "attachment_labels": []
-                }
-            })
-            .to_string(),
-        };
-        let request = SignalAiAgentTools::browser_action_from_call(&call, "server-call").unwrap();
-        assert!(matches!(
-            request.action,
-            BrowserAction::FillForm {
-                fields,
-                mutation_class: BrowserMutationClass::WriteExternalDraft,
-                ..
-            } if fields.len() == 3
-                && fields[0].element.role == BrowserElementRole::Combobox
-                && fields[0].value == "alice@example.com"
-                && fields[1].value == "Stage 5 Gmail verification"
-                && fields[2].value == "Semantic draft only; do not send."
-        ));
-
-        let mut attachment_arguments: serde_json::Value =
-            serde_json::from_str(&call.arguments_json).unwrap();
-        attachment_arguments["attachment"] = serde_json::json!({
-            "source_message_id":"create-receipt",
-            "element": field("attachment-1", "Attach files"),
-            "artifact": {
-                "file": {
-                    "token": "artifact-token-1",
-                    "snapshot_id": "artifact-snapshot-1",
-                    "object_kind": "file",
-                    "expires_at": "2026-08-29T06:00:00Z"
-                },
-                "file_name": "report.docx",
-                "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "size_bytes": 7,
-                "digest_sha256": "a".repeat(64),
-                "content": {
-                    "kind": "artifact",
-                    "artifact_id": "artifact-token-1",
-                    "sha256": "a".repeat(64),
-                    "size_bytes": 7,
-                    "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                }
-            }
-        });
-        attachment_arguments["draft"]["attachment_labels"] = serde_json::json!(["report.docx"]);
-        let attachment_call = ToolCall {
-            id: "model-call-with-attachment".into(),
-            name: "prepare_gmail_draft".into(),
-            arguments_json: attachment_arguments.to_string(),
-        };
-        let attachment_request = SignalAiAgentTools::browser_action_from_call(
-            &attachment_call,
-            "server-call-with-attachment",
-        )
-        .unwrap();
-        assert!(matches!(
-            attachment_request.action,
-            BrowserAction::FillFormAndUpload {
-                fields,
-                file_name,
-                size_bytes: 7,
-                mutation_class: BrowserMutationClass::WriteExternalDraft,
-                ..
-            } if fields.len() == 3 && file_name == "report.docx"
-        ));
-
-        let input: GmailWebDraftHandoffInput = serde_json::from_str(&call.arguments_json).unwrap();
-        let mut result_page = input.page.clone();
-        result_page.document_revision += 1;
-        let readback =
-            |field: &BrowserElementRef,
-             value: &str,
-             source_element_id: &str,
-             container_element_id: Option<&str>,
-             kind: BrowserFormReadbackKind| BrowserFormFieldReadback {
-                request_element_id: field.element_id.clone(),
-                request_role: field.role,
-                request_accessible_name: field.accessible_name.clone(),
-                source_element_id: source_element_id.into(),
-                container_element_id: container_element_id.map(str::to_string),
-                kind,
-                value: value.into(),
-            };
-        let result = BrowserActionResult {
-            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
-            call_id: "server-call".into(),
-            outcome: desk_agent_protocol::browser_control::BrowserActionOutcome::FormFilled,
-            page: result_page.clone(),
-            snapshot: Some(
-                desk_agent_protocol::browser_control::BrowserSemanticSnapshot {
-                    schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
-                    page: result_page,
-                    elements: Vec::new(),
-                    truncated: false,
-                    captured_at_unix_ms: 43,
-                },
-            ),
-            form_readback: vec![
-                readback(
-                    &input.to_field,
-                    input.draft.recipients[0].address.as_str(),
-                    "recipient-chip",
-                    Some("compose-form"),
-                    BrowserFormReadbackKind::CommittedText,
-                ),
-                readback(
-                    &input.subject_field,
-                    input.draft.subject.as_str(),
-                    input.subject_field.element_id.as_str(),
-                    Some("compose-form"),
-                    BrowserFormReadbackKind::ControlValue,
-                ),
-                readback(
-                    &input.body_field,
-                    input.draft.body_plain_text.as_str(),
-                    input.body_field.element_id.as_str(),
-                    Some("compose-form"),
-                    BrowserFormReadbackKind::ControlValue,
-                ),
-            ],
-            send_receipt: None,
-            completed_at_unix_ms: 44,
-        };
-        result.validate().unwrap();
-        assert!(gmail_exact_form_readback(&result, &input));
-
-        let attachment_input: GmailWebDraftHandoffInput =
-            serde_json::from_str(&attachment_call.arguments_json).unwrap();
-        let mut attachment_result = result.clone();
-        attachment_result.outcome =
-            desk_agent_protocol::browser_control::BrowserActionOutcome::FormFilledWithFile;
-        let snapshot = attachment_result.snapshot.as_mut().unwrap();
-        snapshot.elements.push(BrowserElementRef {
-            page_id: snapshot.page.page_id.clone(),
-            page_incarnation: snapshot.page.page_incarnation.clone(),
-            document_revision: snapshot.page.document_revision,
-            element_id: "attachment-chip-1".into(),
-            role: BrowserElementRole::Generic,
-            accessible_name: "report.docx".into(),
-            value: None,
-            element_revision: 1,
-        });
-        attachment_result.validate().unwrap();
-        assert!(gmail_exact_attachment_readback(
-            &attachment_result,
-            &attachment_input
-        ));
-        attachment_result.snapshot.as_mut().unwrap().elements[0].accessible_name =
-            "different.docx".into();
-        assert!(!gmail_exact_attachment_readback(
-            &attachment_result,
-            &attachment_input
-        ));
-
-        let mut wrong_container = result;
-        wrong_container.form_readback[0].container_element_id = Some("other-form".into());
-        assert!(!gmail_exact_form_readback(&wrong_container, &input));
-        wrong_container.form_readback[0].container_element_id = Some("compose-form".into());
-        wrong_container.form_readback[2].container_element_id = Some("other-form".into());
-        assert!(!gmail_exact_form_readback(&wrong_container, &input));
+        assert!(matches!(request.action, BrowserAction::FillForm { .. }));
     }
 
     #[test]

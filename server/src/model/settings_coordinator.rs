@@ -993,7 +993,6 @@ mod tests {
                     expected_revision: 0,
                     browser_semantic: true,
                     communication_handoff: true,
-                    communication_send: true,
                 },
             )
         });
@@ -1005,7 +1004,6 @@ mod tests {
                         payload.enabled
                             && payload.browser_semantic
                             && payload.communication_handoff
-                            && payload.communication_send
                     );
                     manager.note_local_policy_applied(payload);
                 }

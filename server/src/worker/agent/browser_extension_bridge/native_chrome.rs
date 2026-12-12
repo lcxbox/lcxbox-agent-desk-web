@@ -159,8 +159,8 @@ async fn native_chrome_authenticates_and_round_trips_form_actions() {
                         fields: vec![BrowserFormField {
                             element,
                             value: "encrypted-fixture-value".into(),
+                            commit_enter: false,
                         }],
-                        mutation_class: BrowserMutationClass::InputFallback,
                     },
                 ),
             )

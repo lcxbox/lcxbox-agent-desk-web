@@ -34,14 +34,11 @@ pub struct ComputerUseSettings {
     /// Allow the built-in, closed-surface browser semantic adapter when the
     /// Chrome extension connects over local Native Messaging.
     pub browser_semantic: bool,
-    /// Allow reviewed communication draft handoff adapters, including Outlook
-    /// (new) `mailto:` and typed Gmail/Slack Web preparation.
-    /// This may create a cloud-synchronised draft, so central WriteExternalDraft
-    /// authorization is still required for every exact input.
+    /// Allow reviewed desktop communication draft handoff adapters, including
+    /// Windows Outlook (new) `mailto:`. This may open a local compose window
+    /// with unverified recipient intent; central WriteExternalDraft authorization
+    /// is still required for every exact input.
     pub communication_handoff: bool,
-    /// Allow exact reviewed external sends through the paired browser extension.
-    /// This local ceiling does not replace central SendExternal authorization.
-    pub communication_send: bool,
     /// Allow semantic desktop UI actions after their independent production gate.
     pub generic_semantic_ui: bool,
     /// Allow raw input fallback after its independent beta gate.
@@ -61,7 +58,6 @@ impl Default for ComputerUseSettings {
             iwork_semantic: true,
             browser_semantic: true,
             communication_handoff: false,
-            communication_send: false,
             generic_semantic_ui: true,
             raw_input_fallback: true,
             allowed_application_paths: Vec::new(),
@@ -97,11 +93,6 @@ impl ComputerUseSettings {
     #[must_use]
     pub const fn communication_handoff_enabled(&self) -> bool {
         self.enabled && self.communication_handoff
-    }
-
-    #[must_use]
-    pub const fn communication_send_enabled(&self) -> bool {
-        self.enabled && self.browser_semantic && self.communication_send
     }
 
     #[must_use]
@@ -146,7 +137,6 @@ pub struct ComputerUseCommunicationPolicy {
     pub enabled: bool,
     pub browser_semantic: bool,
     pub communication_handoff: bool,
-    pub communication_send: bool,
 }
 
 /// The master switch is read-only here: the communication switches show
@@ -158,7 +148,6 @@ pub struct ComputerUseCommunicationPolicyUpdate {
     pub expected_revision: u64,
     pub browser_semantic: bool,
     pub communication_handoff: bool,
-    pub communication_send: bool,
 }
 
 /// The master switch and the desktop and application capabilities. The file
@@ -245,7 +234,6 @@ impl ComputerUseSettings {
             enabled: self.enabled,
             browser_semantic: self.browser_semantic,
             communication_handoff: self.communication_handoff,
-            communication_send: self.communication_send,
         }
     }
 
@@ -257,7 +245,6 @@ impl ComputerUseSettings {
         let revision = self.next_revision(update.expected_revision)?;
         self.browser_semantic = update.browser_semantic;
         self.communication_handoff = update.communication_handoff;
-        self.communication_send = update.communication_send;
         self.revision = revision;
         Ok(())
     }
@@ -276,7 +263,6 @@ impl ComputerUseSettings {
             enabled: self.enabled,
             browser_semantic: self.browser_semantic,
             communication_handoff: self.communication_handoff,
-            communication_send: self.communication_send,
             observe: self.observe,
             office_semantic: self.office_semantic,
             iwork_semantic: self.iwork_semantic,
@@ -359,16 +345,15 @@ mod tests {
             allowed_application_paths: vec!["/bin/test".into()],
             ..Default::default()
         };
-        let update = |revision, send| ComputerUseCommunicationPolicyUpdate {
+        let update = |revision, handoff| ComputerUseCommunicationPolicyUpdate {
             expected_revision: revision,
             browser_semantic: true,
-            communication_handoff: true,
-            communication_send: send,
+            communication_handoff: handoff,
         };
         settings
             .update_communication_policy(update(0, true))
             .unwrap();
-        assert!(settings.communication_send_enabled());
+        assert!(settings.communication_handoff_enabled());
         assert!(settings.observe);
         assert_eq!(settings.allowed_application_paths, ["/bin/test"]);
         let before = settings.clone();
@@ -381,8 +366,8 @@ mod tests {
         settings
             .update_communication_policy(update(1, false))
             .unwrap();
-        assert!(!settings.communication_send_enabled());
-        assert!(!settings.communication_send);
+        assert!(!settings.communication_handoff_enabled());
+        assert!(!settings.communication_handoff);
         // The communication update never touches the master switch.
         assert!(settings.enabled);
         settings.revision = u64::MAX;
@@ -393,30 +378,6 @@ mod tests {
                 .is_err()
         );
         assert_eq!(settings, before);
-    }
-
-    #[test]
-    fn external_send_requires_its_own_switch_master_and_browser() {
-        for enabled in [false, true] {
-            for browser_semantic in [false, true] {
-                for communication_send in [false, true] {
-                    let settings = ComputerUseSettings {
-                        enabled,
-                        browser_semantic,
-                        communication_send,
-                        communication_handoff: true,
-                        ..Default::default()
-                    };
-                    assert_eq!(
-                        settings.communication_send_enabled(),
-                        enabled && browser_semantic && communication_send
-                    );
-                    let encoded = serde_json::to_string(&settings).unwrap();
-                    let restored: ComputerUseSettings = serde_json::from_str(&encoded).unwrap();
-                    assert_eq!(restored, settings);
-                }
-            }
-        }
     }
 
     #[test]
@@ -432,8 +393,7 @@ mod tests {
         assert!(settings.raw_input_fallback);
         assert!(settings.browser_semantic);
         assert!(!settings.communication_handoff);
-        assert!(!settings.communication_send);
-        assert!(!settings.communication_send_enabled());
+        assert!(!settings.communication_handoff_enabled());
         assert!(settings.allowed_application_paths.is_empty());
         let switches = settings.switches();
         assert!(
@@ -454,7 +414,7 @@ mod tests {
     fn switches_are_explicit_cas_and_preserve_the_communication_switches() {
         let mut settings = ComputerUseSettings {
             browser_semantic: true,
-            communication_send: true,
+            communication_handoff: true,
             ..Default::default()
         };
         let update = |revision, enabled| ComputerUseSwitchesUpdate {
@@ -468,7 +428,7 @@ mod tests {
         };
         settings.update_switches(update(0, false)).unwrap();
         assert!(!settings.enabled && settings.observe && settings.generic_semantic_ui);
-        assert!(settings.browser_semantic && settings.communication_send);
+        assert!(settings.browser_semantic && settings.communication_handoff);
         assert_eq!(settings.revision, 1);
         let before = settings.clone();
         assert!(settings.update_switches(update(0, true)).is_err());
@@ -495,7 +455,6 @@ mod tests {
             iwork_semantic: false,
             browser_semantic: false,
             communication_handoff: false,
-            communication_send: false,
             generic_semantic_ui: false,
             raw_input_fallback: false,
             ..Default::default()
@@ -528,7 +487,6 @@ mod tests {
             cfg!(target_os = "macos")
         );
         assert!(!platform(|settings| settings.observe = true));
-        assert!(!platform(|settings| settings.communication_send = true));
     }
 
     #[test]

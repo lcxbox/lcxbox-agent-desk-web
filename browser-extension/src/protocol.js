@@ -1,6 +1,7 @@
 import { browserOriginMatchesUrl } from "./host-permissions.js";
 export const SCHEMA_VERSION = 1;
 export const MAX_MESSAGE_BYTES = 24 * 1024 * 1024;
+export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_FIELDS = 64;
 export const MAX_FIELD_BYTES = 64 * 1024;
 export const MAX_ELEMENTS = 512;
@@ -10,7 +11,7 @@ const ACTION_KEYS = Object.freeze({
     navigate_page: ["action", "page", "target"],
     take_snapshot: ["action", "page", "max_elements"],
     wait_for: ["action", "page", "element", "state", "timeout_ms"],
-    fill_form: ["action", "page", "fields", "mutation_class"],
+    fill_form: ["action", "page", "fields"],
     upload_file: [
         "action",
         "page",
@@ -19,22 +20,9 @@ const ACTION_KEYS = Object.freeze({
         "media_type",
         "size_bytes",
         "digest_sha256",
-        "bytes_base64",
-        "mutation_class"
+        "bytes_base64"
     ],
-    fill_form_and_upload: [
-        "action",
-        "page",
-        "fields",
-        "upload_element",
-        "file_name",
-        "media_type",
-        "size_bytes",
-        "digest_sha256",
-        "bytes_base64",
-        "mutation_class"
-    ],
-    activate_element: ["action", "page", "element", "activation_class"]
+    activate_element: ["action", "page", "element"]
 });
 
 function exactKeys(value, expected) {
@@ -93,7 +81,9 @@ function validateFields(fields) {
     }
     const ids = new Set();
     for (const field of fields) {
-        if (!exactKeys(field, ["element", "value"]) || typeof field.value !== "string") {
+        const hasValidKeys = exactKeys(field, ["element", "value"])
+            || (exactKeys(field, ["element", "value", "commit_enter"]) && typeof field.commit_enter === "boolean");
+        if (!hasValidKeys || typeof field.value !== "string") {
             throw new Error("invalid_form_fields");
         }
         validateElement(field.element);
@@ -112,48 +102,12 @@ function validateUpload(action, elementKey) {
         !boundedString(action.media_type, 256) ||
         !Number.isSafeInteger(action.size_bytes) ||
         action.size_bytes < 1 ||
-        action.size_bytes > 64 * 1024 * 1024 ||
+        action.size_bytes > MAX_UPLOAD_BYTES ||
         !/^[0-9a-f]{64}$/u.test(action.digest_sha256) ||
         !boundedString(action.bytes_base64, Math.ceil(action.size_bytes / 3) * 4 + 8)
     ) {
         throw new Error("invalid_upload");
     }
-}
-
-function validateActivationClass(value) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-        throw new Error("invalid_activation_class");
-    }
-    if (["write_external_draft", "input_fallback"].includes(value.kind)) {
-        if (!exactKeys(value, ["kind"])) throw new Error("invalid_activation_class");
-        return;
-    }
-    if (
-        value.kind === "send_external" &&
-        exactKeys(value, [
-            "kind", "payload_sha256", "snapshot_id", "idempotency_key", "site",
-            "fields", "attachment_file_names"
-        ]) &&
-        /^[0-9a-f]{64}$/u.test(value.payload_sha256) &&
-        boundedString(value.snapshot_id, 256) &&
-        value.idempotency_key === `send:v1:${value.payload_sha256}` &&
-        ["gmail_web", "slack_web"].includes(value.site) &&
-        Array.isArray(value.attachment_file_names) &&
-        value.attachment_file_names.length <= 1
-    ) {
-        validateFields(value.fields);
-        for (const fileName of value.attachment_file_names) {
-            if (!boundedString(fileName, 200) || /[\\/]/u.test(fileName)) {
-                throw new Error("invalid_activation_class");
-            }
-        }
-        if ((value.site === "gmail_web" && value.fields.length !== 3) ||
-            (value.site === "slack_web" && (value.fields.length !== 1 || value.attachment_file_names.length !== 0))) {
-            throw new Error("invalid_activation_class");
-        }
-        return;
-    }
-    throw new Error("invalid_activation_class");
 }
 
 export function parseHostCommand(raw) {
@@ -201,15 +155,9 @@ export function parseHostCommand(raw) {
             validatePage(value.action.page);
             validateUpload(value.action, "element");
             break;
-        case "fill_form_and_upload":
-            validatePage(value.action.page);
-            validateFields(value.action.fields);
-            validateUpload(value.action, "upload_element");
-            break;
         case "activate_element":
             validatePage(value.action.page);
             validateElement(value.action.element);
-            validateActivationClass(value.action.activation_class);
             break;
         default:
             throw new Error("unsupported_action");

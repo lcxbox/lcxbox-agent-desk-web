@@ -168,21 +168,16 @@ pub(crate) fn project_defaults(tool: &mut ToolSpec) {
     if tool.name == "inspect_office_selection" {
         remove(&mut tool.parameters_schema, "selection_only");
     }
-    if let Some(recipient) = tool
-        .parameters_schema
-        .pointer_mut("/properties/draft/properties/recipients/items")
+    if tool.name == "prepare_outlook_draft"
+        && let Some(recipient) = tool
+            .parameters_schema
+            .pointer_mut("/properties/draft/properties/recipients/items")
+        && let Some(required) = recipient.get_mut("required").and_then(Value::as_array_mut)
     {
-        if let Some(required) = recipient.get_mut("required").and_then(Value::as_array_mut) {
-            required.retain(|key| key != "display_name");
-        }
-        if tool.name == "prepare_gmail_draft" {
-            remove(recipient, "role");
-        }
+        required.retain(|key| key != "display_name");
     }
-    if matches!(
-        tool.name.as_str(),
-        "prepare_outlook_draft" | "prepare_gmail_draft"
-    ) && let Some(draft) = tool.parameters_schema.pointer_mut("/properties/draft")
+    if tool.name == "prepare_outlook_draft"
+        && let Some(draft) = tool.parameters_schema.pointer_mut("/properties/draft")
     {
         remove(draft, "attachment_labels");
     }
@@ -201,18 +196,6 @@ pub(crate) fn project_fixed_arguments(tool: &str, value: &mut Value) {
         && let Some(object) = value.as_object_mut()
     {
         object.remove("selection_only");
-    }
-    if tool == "prepare_gmail_draft"
-        && let Some(draft) = value.get_mut("draft").and_then(Value::as_object_mut)
-    {
-        draft.remove("attachment_labels");
-        if let Some(recipients) = draft.get_mut("recipients").and_then(Value::as_array_mut) {
-            for recipient in recipients {
-                if let Some(recipient) = recipient.as_object_mut() {
-                    recipient.remove("role");
-                }
-            }
-        }
     }
     if tool == "prepare_outlook_draft"
         && let Some(draft) = value.get_mut("draft").and_then(Value::as_object_mut)
@@ -338,7 +321,6 @@ mod protocol_version_tests {
         }
         assert!(affected.contains(&crate::exec_tools::EXEC_TOOL_NAME));
         assert!(affected.contains(&"prepare_outlook_draft"));
-        assert!(affected.contains(&"send_gmail_message"));
         eprintln!(
             "Tools with fixed protocol versions: {}",
             affected.join(", ")
@@ -1732,5 +1714,43 @@ mod tests {
             example_for_input(schema, None),
             json!({"operation": "remember", "content": "<value>"})
         );
+    }
+
+    #[test]
+    fn browser_fill_form_commit_enter_false_canonicalizes_identically_to_omitted() {
+        let omitted = json!({
+            "page": {"page_id": "p1"},
+            "fields": [{"element": {"element_id": "e1"}, "value": "alice@example.com"}]
+        });
+        let explicit_false = json!({
+            "page": {"page_id": "p1"},
+            "fields": [{"element": {"element_id": "e1"}, "value": "alice@example.com", "commit_enter": false}]
+        });
+        let explicit_true = json!({
+            "page": {"page_id": "p1"},
+            "fields": [{"element": {"element_id": "e1"}, "value": "alice@example.com", "commit_enter": true}]
+        });
+        let canon_omitted = crate::permission_tools::canonical_tool_permission_input_json(
+            "browser_fill_form",
+            omitted.clone(),
+        )
+        .unwrap();
+        let canon_false = crate::permission_tools::canonical_tool_permission_input_json(
+            "browser_fill_form",
+            explicit_false,
+        )
+        .unwrap();
+        let canon_true = crate::permission_tools::canonical_tool_permission_input_json(
+            "browser_fill_form",
+            explicit_true,
+        )
+        .unwrap();
+        assert_eq!(canon_omitted, canon_false);
+        assert_ne!(canon_omitted, canon_true);
+        assert!(crate::ui_model_ids::same_call_input(
+            "browser_fill_form",
+            &omitted.to_string(),
+            &canon_false
+        ));
     }
 }

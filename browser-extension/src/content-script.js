@@ -7,7 +7,7 @@
         const bytes = crypto.getRandomValues(new Uint8Array(16));
         bytes[6] = (bytes[6] & 15) | 64;
         bytes[8] = (bytes[8] & 63) | 128;
-        const hex = [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
+        const hex = [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
         return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
     }
     const documentIncarnation = randomId();
@@ -18,7 +18,6 @@
     let documentRevision = 1;
     let elements = new Map();
     let elementIds = new WeakMap();
-    let snapshotAccount = null;
 
     function boundedText(value, maximum = 1024, onTruncated) {
         const normalized = String(value || "").replace(/\s+/gu, " ").trim();
@@ -28,6 +27,13 @@
         let end = maximum;
         while (end > 0 && (bytes[end] & 0xc0) === 0x80) end -= 1;
         return new TextDecoder().decode(bytes.slice(0, end));
+    }
+
+    function isFileInput(element) {
+        if (!element) return false;
+        const tag = element.tagName?.toLowerCase();
+        const type = (element.type || element.getAttribute?.("type"))?.toLowerCase();
+        return tag === "input" && type === "file";
     }
 
     function roleOf(element) {
@@ -45,19 +51,17 @@
         return "generic";
     }
 
-    function isGmail() {
-        return location.protocol === "https:" && location.hostname === "mail.google.com";
-    }
-
-    function isSlack() {
-        return location.protocol === "https:" && (
-            location.hostname === "app.slack.com" || location.hostname.endsWith(".slack.com")
-        );
-    }
-
     function accessibleName(element, role, onTruncated) {
-        if (isGmail() && element instanceof HTMLInputElement && element.type === "file") {
-            return "Gmail attachment file input";
+        if (isFileInput(element)) {
+            const label = boundedText(
+                element.getAttribute("aria-label") ||
+                element.getAttribute("title") ||
+                element.getAttribute("name") ||
+                element.getAttribute("accept"),
+                MAX_ACCESSIBLE_NAME_BYTES,
+                onTruncated
+            );
+            return label || "File input";
         }
         const explicit = boundedText(
             element.getAttribute("aria-label") ||
@@ -99,21 +103,19 @@
             const digest = await crypto.subtle.digest("SHA-256", bytes);
             return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
         }
-        let binary = '';
+        let binary = "";
         for (let offset = 0; offset < bytes.length; offset += 32768) {
             binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
         }
-        const result = await chrome.runtime.sendMessage({ type: 'lcxbox_content_digest', base64: btoa(binary) });
-        if (!/^[a-f0-9]{64}$/.test(result?.sha256 ?? '')) throw new Error('digest_unavailable');
+        const result = await chrome.runtime.sendMessage({ type: "lcxbox_content_digest", base64: btoa(binary) });
+        if (!/^[a-f0-9]{64}$/.test(result?.sha256 ?? "")) throw new Error("digest_unavailable");
         return result.sha256;
     }
 
     async function pageDescriptor() {
         const url = new URL(location.href);
-        const account = currentCommunicationAccount();
         return {
             page_id: null,
-            account_id: account,
             page_incarnation: documentIncarnation,
             origin: {
                 kind: url.protocol === "https:" ? "https"
@@ -126,67 +128,54 @@
         };
     }
 
-    // Read only the visible Google account control, never message text, cookies,
-    // account menus or model-provided labels. Ambiguity disables reviewed send.
-    function currentGmailAccount() {
-        if (!isGmail()) return null;
-        const controls = [...document.querySelectorAll("a[href]")].filter((element) => {
-            const href = element.getAttribute("href");
-            if (!href || !visibleAcknowledgement(element)) return false;
-            try {
-                const url = new URL(href, location.href);
-                return url.origin === "https://accounts.google.com" &&
-                    url.pathname === "/SignOutOptions";
-            } catch { return false; }
-        });
-        if (controls.length !== 1) return null;
-        const label = controls[0].getAttribute("aria-label");
-        if (!label || textEncoder.encode(label).length > MAX_ACCESSIBLE_NAME_BYTES) return null;
-        const addresses = label.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/giu);
-        if (!addresses || addresses.length !== 1) return null;
-        return addresses[0].toLowerCase();
+    function hasHiddenFlag(node) {
+        return Boolean(node.hidden || node.hasAttribute?.("hidden") || node.hasAttribute?.("inert"));
     }
 
-    // Restrict identity to the signed-in user's visible account control. Message
-    // authors, arbitrary profile links and display names never establish identity.
-    function currentSlackAccount() {
-        if (location.protocol !== "https:" || location.hostname !== "app.slack.com") return null;
-        const workspace = new URL(location.href).pathname.match(/^\/client\/(T[A-Z0-9]{1,63})(?:\/|$)/u)?.[1];
-        if (!workspace) return null;
-        const controls = [...document.querySelectorAll('[data-qa="user-button"],[data-qa="user_menu"]')]
-            .filter(visibleAcknowledgement);
-        if (controls.length !== 1) return null;
-        const control = controls[0];
-        const member = control.getAttribute("data-member-id");
-        const team = control.getAttribute("data-team-id");
-        if (!member || !/^U[A-Z0-9]{1,63}$/u.test(member) || team !== workspace) return null;
-        return `slack-web:${workspace}:${member}`;
-    }
-
-    function currentCommunicationAccount() {
-        if (isGmail()) {
-            const account = currentGmailAccount();
-            return account ? `gmail-web:${account}` : null;
+    function hasVisibleAncestorChain(node) {
+        let current = node;
+        while (current) {
+            if (hasHiddenFlag(current)) return false;
+            const style = getComputedStyle(current);
+            if (style.display === "none" || style.visibility === "hidden") {
+                return false;
+            }
+            if (current === document.body || current.tagName?.toLowerCase() === "body") {
+                break;
+            }
+            current = current.parentElement;
         }
-        return currentSlackAccount();
+        return true;
+    }
+
+    function isVisibleElementBox(node) {
+        if (!node || hasHiddenFlag(node)) return false;
+        const style = getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        return style.visibility !== "hidden" && style.display !== "none" && rect.width > 0 && rect.height > 0;
+    }
+
+    function isDiscoverableFileInput(element) {
+        if (!element.isConnected) return false;
+        const scopedContainer = element.closest?.("form, [role='dialog']");
+        let host = scopedContainer || element.parentElement;
+        while (!scopedContainer && host && getComputedStyle(host).display === "contents") {
+            host = host.parentElement;
+        }
+        if (!host) return false;
+        return isVisibleElementBox(host) && hasVisibleAncestorChain(host);
     }
 
     async function snapshot(maxElements) {
         documentRevision += 1;
-        snapshotAccount = currentCommunicationAccount();
         elements = new Map();
         elementIds = new WeakMap();
         const selectors = "button,a[href],input,textarea,select,[role],[contenteditable='true']";
         const candidates = [...document.querySelectorAll(selectors)].filter((element) => {
-            if (isGmail() && element instanceof HTMLInputElement && element.type === "file") {
-                const compose = element.closest("[role='dialog']");
-                if (!compose) return false;
-                const composeRect = compose.getBoundingClientRect();
-                return element.isConnected && composeRect.width > 0 && composeRect.height > 0;
+            if (isFileInput(element)) {
+                return isDiscoverableFileInput(element);
             }
-            const style = getComputedStyle(element);
-            const rect = element.getBoundingClientRect();
-            return style.visibility !== "hidden" && style.display !== "none" && rect.width > 0 && rect.height > 0;
+            return isVisibleElementBox(element);
         });
         const limit = Math.min(maxElements || 64, 512);
         const projected = [];
@@ -250,7 +239,8 @@
         if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
             const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
             const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
-            setter?.call(element, value);
+            if (setter) setter.call(element, value);
+            else element.value = value;
         } else if (element instanceof HTMLSelectElement) {
             element.value = value;
         } else if (element.isContentEditable) {
@@ -270,33 +260,7 @@
         element.dispatchEvent(new Event("change", { bubbles: true }));
     }
 
-    function gmailExistingCommittedRecipient(element, value) {
-        if (!isGmail() || roleOf(element) !== "combobox") return null;
-        const compose = element.closest("[role='dialog']");
-        if (!compose) return null;
-        const candidates = compose.querySelectorAll("[email],[data-hovercard-id]");
-        for (const candidate of candidates) {
-            const committed = candidate.getAttribute("email") || candidate.getAttribute("data-hovercard-id") || candidate.textContent;
-            if (boundedText(committed, 64 * 1024) === value) {
-                return { compose, candidate };
-            }
-        }
-        return null;
-    }
-
-    async function gmailCommittedRecipient(element, value) {
-        const existing = gmailExistingCommittedRecipient(element, value);
-        if (existing) {
-            return {
-                source_element_id: registerElement(existing.candidate),
-                container_element_id: registerElement(existing.compose),
-                kind: "committed_text",
-                value
-            };
-        }
-        if (!isGmail() || roleOf(element) !== "combobox") return null;
-        const compose = element.closest("[role='dialog']");
-        if (!compose) return null;
+    async function commitEnter(element) {
         element.dispatchEvent(new KeyboardEvent("keydown", {
             key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true
         }));
@@ -304,19 +268,6 @@
             key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true
         }));
         await new Promise((resolve) => setTimeout(resolve, 100));
-        const candidates = compose.querySelectorAll("[email],[data-hovercard-id]");
-        for (const candidate of candidates) {
-            const committed = candidate.getAttribute("email") || candidate.getAttribute("data-hovercard-id") || candidate.textContent;
-            if (boundedText(committed, 64 * 1024) === value) {
-                return {
-                    source_element_id: registerElement(candidate),
-                    container_element_id: registerElement(compose),
-                    kind: "committed_text",
-                    value
-                };
-            }
-        }
-        return null;
     }
 
     async function fill(fields) {
@@ -325,139 +276,20 @@
             const element = resolveElement(field.element);
             setValue(element, field.value);
             await new Promise((resolve) => setTimeout(resolve, 50));
-            const committed = await gmailCommittedRecipient(element, field.value);
-            // Bind every Gmail field read-back to the same compose dialog. The
-            // committed recipient already reports this container, but Subject
-            // and Message Body previously returned null, making a legitimate
-            // exact handoff impossible to prove at the server.
-            const gmailCompose = isGmail() ? element.closest("[role='dialog']") : null;
-            const containerElementId = committed?.container_element_id ||
-                (gmailCompose ? registerElement(gmailCompose) : null);
+            if (field.commit_enter === true) {
+                await commitEnter(element);
+            }
             element.blur();
             readback.push({
                 request_element_id: field.element.element_id,
                 request_role: field.element.role,
                 request_accessible_name: field.element.accessible_name,
-                source_element_id: committed?.source_element_id || field.element.element_id,
-                container_element_id: containerElementId,
-                kind: committed?.kind || "control_value",
-                value: committed?.value || currentValue(element)
+                source_element_id: field.element.element_id,
+                kind: "control_value",
+                value: currentValue(element) ?? ""
             });
         }
         return readback;
-    }
-
-    function isReviewedSendControl(element) {
-        if (!isGmail() && !isSlack()) return false;
-        const name = accessibleName(element).toLocaleLowerCase();
-        return /^(send|send now|发送|发送此邮件|post|send message)$/u.test(name);
-    }
-
-    function exactFieldStillMatches(field) {
-        const element = resolveElement(field.element);
-        if (currentValue(element) === field.value) return true;
-        return Boolean(gmailExistingCommittedRecipient(element, field.value));
-    }
-
-    function attachmentStillPresent(sendControl, fileName) {
-        const container = sendControl.closest("[role='dialog']") || sendControl.closest("form");
-        if (!container) return false;
-        return [...container.querySelectorAll("[aria-label],[title],[data-tooltip],span,div")]
-            .some((candidate) => {
-                const labels = ["aria-label", "title", "data-tooltip"]
-                    .map((attribute) => boundedText(candidate.getAttribute(attribute), 1024))
-                    .filter(Boolean);
-                if (labels.some((label) => label === fileName || label.includes(fileName))) {
-                    return true;
-                }
-                return boundedText(candidate.textContent, 1024) === fileName;
-            });
-    }
-
-    function sendAcknowledgements(site, approvedBody) {
-        const gmail = site === "gmail_web";
-        const selectors = gmail ? "[role='status'],[role='alert']"
-            : "[data-qa*='message'],[data-testid*='message'],[role='listitem']";
-        return [...document.querySelectorAll(selectors)].filter((element) => {
-            const text = boundedText(element.textContent, gmail ? 1024 : 64 * 1024);
-            return gmail ? /^(message sent|邮件已发送|消息已发送)/iu.test(text) : text === approvedBody;
-        });
-    }
-
-    function visibleAcknowledgement(element) {
-        const style = getComputedStyle(element);
-        const rect = element.getBoundingClientRect();
-        return element.isConnected && style.visibility !== "hidden" && style.display !== "none" &&
-            rect.width > 0 && rect.height > 0;
-    }
-
-    async function reviewedSendReceipt(activation, outcome, evidence) {
-        const observedAt = Date.now();
-        const providerReceiptId = outcome === "sent"
-            ? `${activation.site}-ui-${(await sha256(`${activation.idempotency_key}:${observedAt}`)).slice(0, 48)}`
-            : null;
-        return {
-            schema_version: 4,
-            snapshot_id: activation.snapshot_id,
-            snapshot_sha256: activation.payload_sha256,
-            idempotency_key: activation.idempotency_key,
-            outcome,
-            provider_receipt_id: providerReceiptId,
-            evidence,
-            observed_at_unix_ms: observedAt
-        };
-    }
-
-    async function executeReviewedSend(element, activation) {
-        const siteMatches = (activation.site === "gmail_web" && isGmail()) ||
-            (activation.site === "slack_web" && isSlack());
-        const approvedAccount = snapshotAccount;
-        const accountMatches = approvedAccount !== null && currentCommunicationAccount() === approvedAccount;
-        const preconditionsMatch = siteMatches && accountMatches && isReviewedSendControl(element) &&
-            activation.fields.every(exactFieldStillMatches) &&
-            activation.attachment_file_names.every((name) => attachmentStillPresent(element, name));
-        if (!preconditionsMatch) {
-            return {
-                send_receipt: await reviewedSendReceipt(
-                    activation,
-                    "definitely_not_sent",
-                    "precondition_rejected_before_activation"
-                ),
-                snapshot: await snapshot(64)
-            };
-        }
-
-        const approvedBody = activation.fields[activation.fields.length - 1].value;
-        // Existing matches, including hidden notices, cannot confirm this activation.
-        // Reused or ambiguous acknowledgements remain unknown instead of inventing success.
-        const previous = new Set(sendAcknowledgements(activation.site, approvedBody));
-        element.click();
-        const deadline = Date.now() + 5000;
-        while (Date.now() < deadline) {
-            // A receipt from another account cannot settle this activation.
-            if (currentCommunicationAccount() !== approvedAccount) break;
-            const acknowledged = sendAcknowledgements(activation.site, approvedBody)
-                .some((candidate) => !previous.has(candidate) && visibleAcknowledgement(candidate));
-            if (acknowledged) {
-                return {
-                    send_receipt: await reviewedSendReceipt(
-                        activation,
-                        "sent",
-                        "provider_ui_acknowledgement"
-                    ),
-                    snapshot: await snapshot(64)
-                };
-            }
-            await new Promise((resolve) => setTimeout(resolve, 100));
-        }
-        return {
-            send_receipt: await reviewedSendReceipt(
-                activation,
-                "outcome_unknown",
-                "receipt_not_observed_after_activation"
-            ),
-            snapshot: await snapshot(64)
-        };
     }
 
     function decodeBase64(value) {
@@ -471,7 +303,7 @@
 
     async function upload(action, key) {
         const input = resolveElement(action[key]);
-        if (!(input instanceof HTMLInputElement) || input.type !== "file") {
+        if (!isFileInput(input)) {
             throw new Error("element_not_file_input");
         }
         const bytes = decodeBase64(action.bytes_base64);
@@ -512,28 +344,9 @@
                 });
                 return { attachment_file_name: attachmentFileName, snapshot: captured };
             }
-            case "fill_form_and_upload": {
-                const formReadback = await fill(action.fields);
-                const attachmentFileName = await upload(action, "upload_element");
-                const captured = await snapshot(96);
-                captured.elements.push({
-                    element_id: randomId(),
-                    role: "generic",
-                    accessible_name: attachmentFileName,
-                    value: null,
-                    element_revision: captured.page.document_revision
-                });
-                return { form_readback: formReadback, attachment_file_name: attachmentFileName, snapshot: captured };
-            }
             case "activate_element":
             {
                 const element = resolveElement(action.element);
-                if (action.activation_class?.kind === "send_external") {
-                    return executeReviewedSend(element, action.activation_class);
-                }
-                if (isReviewedSendControl(element)) {
-                    throw new Error("send_control_not_available");
-                }
                 element.click();
                 await new Promise((resolve) => setTimeout(resolve, 200));
                 return { activated: true, snapshot: await snapshot(64) };

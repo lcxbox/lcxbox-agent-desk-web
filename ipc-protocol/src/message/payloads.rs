@@ -824,7 +824,6 @@ pub struct ComputerUseLocalPolicyPayload {
     pub enabled: bool,
     pub browser_semantic: bool,
     pub communication_handoff: bool,
-    pub communication_send: bool,
     pub observe: bool,
     pub office_semantic: bool,
     pub iwork_semantic: bool,

@@ -2156,7 +2156,6 @@ async fn ai_agent_user_followup_reprojects_latest_browser_page_ref() {
     );
     seeded.surface = AgentSessionSurface::AiAgent;
     let page = BrowserPageRef {
-        account_id: None,
         schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
         adapter: BrowserAdapterRef {
             engine: BrowserEngineKind::ChromeExtension,
@@ -2187,7 +2186,6 @@ async fn ai_agent_user_followup_reprojects_latest_browser_page_ref() {
         page: page.clone(),
         snapshot: None,
         form_readback: Vec::new(),
-        send_receipt: None,
         completed_at_unix_ms: 101,
     };
     let completion_text = serde_json::json!({
@@ -4798,7 +4796,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
         long.loaded_capability_detail_utf8_bytes
     );
     assert_eq!(short.loaded_capability_count, long.loaded_capability_count);
-    assert_eq!(long.capability_registry_count, 65);
+    assert_eq!(long.capability_registry_count, 62);
     assert!(long.conversation_message_count > short.conversation_message_count);
     assert!(long.session_snapshot_json_bytes > short.session_snapshot_json_bytes);
     println!(
@@ -7586,6 +7584,7 @@ fn artifact_consumer_lineage_resolves_a_prior_typed_artifact_result() {
     };
 
     let mut session = PersistedAgentSession::new("conv", "actor", "device", 1, scope(), "t0");
+    session.surface = AgentSessionSurface::AiAgent;
     let source = DataEnvelope {
         schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
         envelope_id: "artifact-envelope-1".into(),
@@ -7644,8 +7643,8 @@ fn artifact_consumer_lineage_resolves_a_prior_typed_artifact_result() {
     session.conversation.push(source_message);
 
     let call = ToolCall {
-        id: "gmail-1".into(),
-        name: "prepare_gmail_draft".into(),
+        id: "outlook-1".into(),
+        name: "prepare_outlook_draft".into(),
         arguments_json: serde_json::json!({
             "attachment": {"artifact": {"content": {
                 "kind": "artifact",
@@ -7691,7 +7690,7 @@ fn artifact_consumer_lineage_resolves_a_prior_typed_artifact_result() {
             expires_at_unix_ms: 2,
         },
         provenance: DataProvenance {
-            source_provider_id: "gmail.provider".into(),
+            source_provider_id: "document.provider".into(),
             source_tool_name: call.name.clone(),
             source_object_id: None,
             source_envelope_ids: Vec::new(),
@@ -8249,7 +8248,6 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
         Sensitivity::Sensitive,
     ));
     let page = BrowserPageRef {
-        account_id: None,
         schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
         adapter: BrowserAdapterRef {
             engine: BrowserEngineKind::ChromeExtension,
@@ -8280,7 +8278,6 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
         page: page.clone(),
         snapshot: None,
         form_readback: Vec::new(),
-        send_receipt: None,
         completed_at_unix_ms: 43,
     };
     let browser_completion = serde_json::json!({
@@ -8308,7 +8305,6 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
     browser_result_envelope.retention.expires_at_unix_ms = Some(9_999);
     browser.data_envelope = Some(browser_result_envelope);
     let gmail_page = BrowserPageRef {
-        account_id: None,
         page_id: "page-gmail-1".into(),
         page_incarnation: "gmail-incarnation-1".into(),
         origin: BrowserOrigin {
@@ -8351,7 +8347,6 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
             captured_at_unix_ms: 45,
         }),
         form_readback: Vec::new(),
-        send_receipt: None,
         completed_at_unix_ms: 46,
     };
     let mut gmail = ChatMessage::tool_result(
@@ -8545,7 +8540,6 @@ fn browser_permission_references_must_match_unexpired_verified_edge_evidence() {
     };
 
     let page = BrowserPageRef {
-        account_id: None,
         schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
         adapter: BrowserAdapterRef {
             engine: BrowserEngineKind::ChromeExtension,
@@ -8592,7 +8586,6 @@ fn browser_permission_references_must_match_unexpired_verified_edge_evidence() {
             captured_at_unix_ms: 950,
         }),
         form_readback: Vec::new(),
-        send_receipt: None,
         completed_at_unix_ms: 975,
     };
     let mut browser_result = ChatMessage::tool_result(
@@ -8872,14 +8865,14 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
     }
 
     let sess = MemSession::default();
-    let gmail_args = serde_json::json!({
-        "attachment": {"artifact": {"content": {
+    let convert_args = serde_json::json!({
+        "artifact": {"content": {
             "kind": "artifact",
             "artifact_id": "docx-artifact-1",
             "sha256": "b".repeat(64),
             "size_bytes": 7,
             "media_type": "application/test"
-        }}}
+        }}
     })
     .to_string();
     let model = ScriptModel {
@@ -8890,8 +8883,8 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
                 tool_use("read-3", "search_public_web"),
                 tool_use("xlsx-1", "create_workbook"),
                 tool_use("docx-1", "create_word_report"),
-                tool_use_args("gmail-1", "prepare_gmail_draft", &gmail_args),
-                tool_use("slack-1", "prepare_slack_message"),
+                tool_use_args("outlook-1", "prepare_outlook_draft", &convert_args),
+                tool_use("fill-1", "browser_fill_form"),
                 answer("combined task complete"),
             ]
             .into(),
@@ -8923,7 +8916,7 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
             data_envelope: None,
             output: ToolRunOutput {
                 format: crate::seam::ToolOutputFormat::Text,
-                content: "gmail handed off".into(),
+                content: "outlook handed off".into(),
                 image_data_url: None,
                 document_preview: None,
             },
@@ -8933,7 +8926,7 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
             data_envelope: None,
             output: ToolRunOutput {
                 format: crate::seam::ToolOutputFormat::Text,
-                content: "slack handed off".into(),
+                content: "form filled".into(),
                 image_data_url: None,
                 document_preview: None,
             },
@@ -8943,8 +8936,8 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
     scripted.mutation_envelopes.borrow_mut().extend([
         Some(artifact_envelope("xlsx-envelope-1", "xlsx-artifact-1", 'a')),
         Some(artifact_envelope("docx-envelope-1", "docx-artifact-1", 'b')),
-        Some(handoff_envelope("gmail-envelope-1", "gmail-result-1")),
-        Some(handoff_envelope("slack-envelope-1", "slack-result-1")),
+        Some(handoff_envelope("outlook-envelope-1", "outlook-result-1")),
+        Some(handoff_envelope("fill-envelope-1", "fill-result-1")),
     ]);
     let registry = vec![
         read_tool("inspect_spreadsheets"),
@@ -8952,8 +8945,8 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         read_tool("search_public_web"),
         mutating_tool("create_workbook", Capability::ShellExecConfirmed),
         mutating_tool("create_word_report", Capability::ShellExecConfirmed),
-        mutating_tool("prepare_gmail_draft", Capability::ShellExecConfirmed),
-        mutating_tool("prepare_slack_message", Capability::ShellExecConfirmed),
+        mutating_tool("prepare_outlook_draft", Capability::ShellExecConfirmed),
+        mutating_tool("browser_fill_form", Capability::ShellExecConfirmed),
     ];
     let clock = || "2026-06-20T00:00:00Z".to_string();
     let outcome = run_agent_turn(
@@ -8962,7 +8955,7 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         ChatMessage::text(
             "u",
             ChatRole::User,
-            "merge files, research, create XLSX/DOCX, prepare Gmail and Slack",
+            "merge files, research, create XLSX/DOCX, prepare Outlook and fill browser form",
         ),
         &mut NullTurnSink,
     )
@@ -8975,18 +8968,18 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
     );
     assert_eq!(
         scripted.exec_calls.borrow().as_slice(),
-        ["xlsx-1", "docx-1", "gmail-1", "slack-1"]
+        ["xlsx-1", "docx-1", "outlook-1", "fill-1"]
     );
     let stored = sess.inner.borrow();
     let stored = stored.as_ref().unwrap();
-    let gmail = stored
+    let outlook = stored
         .conversation
         .iter()
         .filter_map(|message| message.data_envelope.as_ref())
-        .find(|envelope| envelope.envelope_id == "gmail-envelope-1")
+        .find(|envelope| envelope.envelope_id == "outlook-envelope-1")
         .unwrap();
     assert_eq!(
-        gmail.provenance.source_envelope_ids,
+        outlook.provenance.source_envelope_ids,
         vec!["docx-envelope-1"]
     );
     assert_eq!(stored.conversation_id, "conv");

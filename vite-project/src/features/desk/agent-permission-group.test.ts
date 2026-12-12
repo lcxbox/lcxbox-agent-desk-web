@@ -69,7 +69,7 @@ describe('permission card groups', () => {
     });
 
     it('sends each decision after the previous one finished, with the card default body', async () => {
-        const blocked = item({ itemId: 'send', toolName: 'send_email', expectedEffect: 'send_external' });
+        const blocked = item({ itemId: 'output', toolName: 'execute_wayland_output_input', expectedEffect: 'input_fallback' });
         const members = [request('one', 'pending', 0), request('two', 'pending', 1, [item(), blocked])];
         const log: string[] = [];
         const decide = vi.fn(async (value: PermissionRequestDto) => {
@@ -81,7 +81,7 @@ describe('permission card groups', () => {
         await expect(decidePermissionGroup(members, true, decide)).resolves.toEqual({ decided: ['one', 'two'], failed: null });
         expect(log).toEqual(['start:one', 'end:one', 'start:two', 'end:two']);
         expect(decide.mock.calls[1][1]).toEqual(permissionDecisionItems(members[1]));
-        expect(decide.mock.calls[1][1][1]).toEqual({ itemId: 'send', decision: 'deny' });
+        expect(decide.mock.calls[1][1][1]).toEqual({ itemId: 'output', decision: 'deny' });
         expect(decide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', ttl_seconds: 300, max_uses: 2 });
     });
 

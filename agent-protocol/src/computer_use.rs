@@ -16,10 +16,7 @@ pub use wayland_output::{OutputFrameBinding, WaylandOutputInputAction};
 
 use crate::{
     Capability, RiskLevel,
-    browser_control::{
-        BrowserAction, BrowserActionRequest, BrowserActionResult, BrowserActivationClass,
-        BrowserMutationClass,
-    },
+    browser_control::{BrowserAction, BrowserActionRequest, BrowserActionResult},
     communication::{CommunicationDraftHandoff, OutlookNewComposeHandoffRequest},
     data_lineage::ContentRef,
 };
@@ -1773,29 +1770,11 @@ impl ComputerActionKind {
                 BrowserAction::OpenPage { .. } | BrowserAction::NavigatePage { .. } => {
                     Capability::BrowserPageNavigateConfirmed
                 }
-                BrowserAction::FillForm { mutation_class, .. }
-                | BrowserAction::FillFormAndUpload { mutation_class, .. }
-                | BrowserAction::UploadFile { mutation_class, .. } => match mutation_class {
-                    BrowserMutationClass::WriteExternalDraft => {
-                        Capability::BrowserExternalDraftWriteConfirmed
-                    }
-                    BrowserMutationClass::InputFallback => {
-                        Capability::BrowserInputFallbackConfirmed
-                    }
-                },
-                BrowserAction::ActivateElement {
-                    activation_class, ..
-                } => match activation_class {
-                    BrowserActivationClass::WriteExternalDraft => {
-                        Capability::BrowserExternalDraftWriteConfirmed
-                    }
-                    BrowserActivationClass::InputFallback => {
-                        Capability::BrowserInputFallbackConfirmed
-                    }
-                    BrowserActivationClass::SendExternal { .. } => {
-                        Capability::BrowserExternalSendConfirmed
-                    }
-                },
+                BrowserAction::FillForm { .. }
+                | BrowserAction::UploadFile { .. }
+                | BrowserAction::ActivateElement { .. } => {
+                    Capability::BrowserInputFallbackConfirmed
+                }
             },
             Self::Communication(_) => Capability::CommunicationOutlookNewHandoffConfirmed,
             Self::LaunchApplication(_) => Capability::ApplicationLaunchConfirmed,
@@ -2972,8 +2951,6 @@ impl ComputerUseReadiness {
                 Capability::BrowserPageObserve
                     | Capability::BrowserPageNavigateConfirmed
                     | Capability::BrowserInputFallbackConfirmed
-                    | Capability::BrowserExternalDraftWriteConfirmed
-                    | Capability::BrowserExternalSendConfirmed
             ) && reference.object_ref.object_kind != ObjectKind::BrowserSurface
             {
                 return Err(ComputerUseValidationError::InvalidContextReference(
