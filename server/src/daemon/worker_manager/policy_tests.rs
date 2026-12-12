@@ -13,7 +13,7 @@ async fn application_policy_timeout_or_inexact_ack_retires_the_worker() {
         "timeout",
         "revision",
         "application_scope",
-        "communication_send",
+        "communication_handoff",
         "generic_semantic_ui",
     ] {
         let (manager, _worker_rx) = test_manager();
@@ -25,7 +25,6 @@ async fn application_policy_timeout_or_inexact_ack_retires_the_worker() {
             enabled: false,
             browser_semantic: false,
             communication_handoff: false,
-            communication_send: false,
             observe: false,
             office_semantic: false,
             iwork_semantic: false,
@@ -43,8 +42,8 @@ async fn application_policy_timeout_or_inexact_ack_retires_the_worker() {
                 if mismatch != "timeout" {
                     if mismatch == "revision" {
                         payload.revision = 0;
-                    } else if mismatch == "communication_send" {
-                        payload.communication_send = !payload.communication_send;
+                    } else if mismatch == "communication_handoff" {
+                        payload.communication_handoff = !payload.communication_handoff;
                     } else if mismatch == "generic_semantic_ui" {
                         payload.generic_semantic_ui = !payload.generic_semantic_ui;
                     } else {
@@ -115,7 +114,6 @@ async fn retiring_workers_on_an_unacknowledged_policy_ends_their_central_request
         enabled: false,
         browser_semantic: false,
         communication_handoff: false,
-        communication_send: false,
         observe: false,
         office_semantic: false,
         iwork_semantic: false,

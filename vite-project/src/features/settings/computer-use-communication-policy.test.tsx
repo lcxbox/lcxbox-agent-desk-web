@@ -8,7 +8,7 @@ vi.mock('@/services/clients', () => ({
     queryComputerUseCommunicationPolicy: api.load,
     updateComputerUseCommunicationPolicy: api.save,
 }));
-const policy = { revision: 7, enabled: false, browser_semantic: false, communication_handoff: false, communication_send: false };
+const policy = { revision: 7, enabled: false, browser_semantic: false, communication_handoff: false };
 beforeEach(() => {
     vi.clearAllMocks();
     api.load.mockResolvedValue({ data: policy });
@@ -19,16 +19,16 @@ async function openPolicy() {
     expect(api.load).not.toHaveBeenCalled();
     expect(api.save).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Load current settings' }));
-    await screen.findByRole('checkbox', { name: 'Allow separately authorized message sending' });
+    await screen.findByRole('checkbox', { name: 'Allow reviewed draft preparation' });
 }
 describe('local message policy', () => {
     it('requires explicit load and save and does not silently enable prerequisites', async () => {
         await openPolicy();
-        fireEvent.click(screen.getByRole('checkbox', { name: 'Allow separately authorized message sending' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Allow reviewed draft preparation' }));
         expect(api.save).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
         await waitFor(() => expect(api.save).toHaveBeenCalledWith({ expected_revision: 7,
-            browser_semantic: false, communication_handoff: false, communication_send: true }));
+            browser_semantic: false, communication_handoff: true }));
         await screen.findByRole('status');
         // The master switch is edited on the Computer Use card; here it only explains why
         // these switches have no effect.
@@ -40,7 +40,7 @@ describe('local message policy', () => {
         for (const checkbox of screen.getAllByRole('checkbox')) fireEvent.click(checkbox);
         fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
         await waitFor(() => expect(api.save).toHaveBeenCalledWith({ expected_revision: 7,
-            browser_semantic: true, communication_handoff: true, communication_send: true }));
+            browser_semantic: true, communication_handoff: true }));
     });
     it('requires rereading after an uncertain save without retrying', async () => {
         api.save.mockRejectedValueOnce(new Error('worker unavailable'));

@@ -49,10 +49,7 @@ pub const fn classify_capability_risk(
                 Risk::R2
             }
         }
-        Effect::SendExternal
-        | Effect::InputFallback
-        | Effect::ExecuteCommand
-        | Effect::LaunchApplication => Risk::R3,
+        Effect::InputFallback | Effect::ExecuteCommand | Effect::LaunchApplication => Risk::R3,
     }
 }
 
@@ -115,7 +112,6 @@ mod tests {
             (CapabilityEffect::WriteArtifact, CapabilityRiskTier::R2),
             (CapabilityEffect::MutateApplication, CapabilityRiskTier::R2),
             (CapabilityEffect::WriteExternalDraft, CapabilityRiskTier::R2),
-            (CapabilityEffect::SendExternal, CapabilityRiskTier::R3),
             (CapabilityEffect::CaptureScreen, CapabilityRiskTier::R1),
             (CapabilityEffect::InputFallback, CapabilityRiskTier::R3),
             (CapabilityEffect::ExecuteCommand, CapabilityRiskTier::R3),

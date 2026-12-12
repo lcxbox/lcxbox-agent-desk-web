@@ -673,3 +673,53 @@ fn the_catalogue_cites_each_stored_skill_root() {
         bundled_only.data_envelope.as_ref().unwrap()
     ));
 }
+
+#[test]
+fn bundled_browser_messaging_skills_load_disable_independently_and_never_authorize_publication() {
+    assert_eq!(
+        bundled_names(),
+        ["issue-analysis", "gmail-web", "slack-web"]
+    );
+    let mut state = SkillState::default();
+    let catalogue = state.project(1, &destination(), &bundled()).unwrap();
+    assert!(catalogue[0].text.contains("bundled/gmail-web"));
+    assert!(catalogue[0].text.contains("bundled/slack-web"));
+
+    for skill in ["gmail-web", "slack-web"] {
+        let (receipt, root) = state.apply(1, &load(skill, None), &bundled()).unwrap();
+        assert!(root.is_none());
+        assert!(receipt.contains(&format!("bundled/{skill}")));
+        assert!(state.publication_snapshot(1).is_none());
+    }
+
+    let loaded = state.project(1, &destination(), &bundled()).unwrap();
+    assert!(
+        loaded
+            .iter()
+            .any(|msg| msg.text.contains("# Gmail Web Workflow"))
+    );
+    assert!(
+        loaded
+            .iter()
+            .any(|msg| msg.text.contains("# Slack Web Workflow"))
+    );
+
+    let mut disabled = bundled();
+    disabled.disabled_bundled.push("gmail-web".into());
+    let mut disabled_state = SkillState::default();
+    let filtered = disabled_state
+        .project(1, &destination(), &disabled)
+        .unwrap();
+    assert!(!filtered[0].text.contains("bundled/gmail-web"));
+    assert!(filtered[0].text.contains("bundled/slack-web"));
+    assert!(
+        disabled_state
+            .apply(1, &load("gmail-web", None), &disabled)
+            .is_err()
+    );
+    assert!(
+        disabled_state
+            .apply(1, &load("slack-web", None), &disabled)
+            .is_ok()
+    );
+}

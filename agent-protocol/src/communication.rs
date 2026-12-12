@@ -1,9 +1,4 @@
-//! Current-schema contracts for first-party edge communication providers.
-//!
-//! The account session remains inside the controlled endpoint's application or
-//! browser profile. A draft/handoff is not send authority. Sending is only
-//! permitted from a sealed [`SendPayloadSnapshot`] whose digest is checked by
-//! the central runtime and bound to an exact, one-shot `SendExternal` grant.
+//! Current-schema contracts for first-party desktop communication handoffs and local drafts.
 
 use std::{collections::BTreeSet, fmt};
 
@@ -11,13 +6,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wincode::{SchemaRead, SchemaWrite};
 
-use crate::{
-    browser_control::{
-        BrowserElementRef, BrowserElementRole, BrowserOrigin, BrowserOriginKind, BrowserPageRef,
-    },
-    computer_use::CreatedFileArtifactOutput,
-    data_lineage::ContentRef,
-};
+use crate::{browser_control::BrowserOrigin, data_lineage::ContentRef};
 
 pub const COMMUNICATION_SCHEMA_VERSION: u16 = 4;
 pub const MAX_COMMUNICATION_ID_BYTES: usize = 256;
@@ -32,10 +21,6 @@ pub const MAX_ATTACHMENT_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TOTAL_ATTACHMENT_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_LOCAL_DRAFT_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_LOCAL_DRAFT_ATTACHMENT_LABELS: usize = 32;
-pub const GMAIL_WEB_HOST: &str = "mail.google.com";
-pub const GMAIL_WEB_PORT: u16 = 443;
-pub const SLACK_WEB_HOST: &str = "app.slack.com";
-pub const SLACK_WEB_PORT: u16 = 443;
 
 #[derive(
     Debug,
@@ -80,9 +65,6 @@ pub enum CommunicationSurfaceKind {
     /// WebView2-based Outlook (new). The initial adapter may open a compose
     /// handoff but cannot claim semantic read-back or AI send authority.
     OutlookNewDesktop,
-    /// Generic paired LCXBOX Chrome extension Provider. Gmail, Slack, and
-    /// future sites are semantic adapters above this browser surface.
-    ChromeExtension,
     /// Built-in UIA/vision assistance. It may prepare a visible compose UI but
     /// can never claim exact read-back or AI send authority.
     AssistiveUi,
@@ -94,18 +76,8 @@ impl CommunicationSurfaceKind {
             Self::ClassicOutlookDesktop | Self::OutlookNewDesktop => {
                 channel == CommunicationChannel::Email
             }
-            Self::ChromeExtension => {
-                matches!(
-                    channel,
-                    CommunicationChannel::Email | CommunicationChannel::Chat
-                )
-            }
             Self::AssistiveUi => channel != CommunicationChannel::LocalDraft,
         }
-    }
-
-    fn supports_exact_send(self) -> bool {
-        matches!(self, Self::ClassicOutlookDesktop | Self::ChromeExtension)
     }
 }
 
@@ -172,9 +144,6 @@ impl CommunicationSurfaceRef {
             ) | (
                 CommunicationSurfaceKind::OutlookNewDesktop,
                 CommunicationSurfaceScope::DesktopApplication { .. }
-            ) | (
-                CommunicationSurfaceKind::ChromeExtension,
-                CommunicationSurfaceScope::WebOrigin { .. }
             ) | (CommunicationSurfaceKind::AssistiveUi, _)
         ) {
             return Err(CommunicationContractError::InvalidSurfaceScope);
@@ -221,7 +190,8 @@ impl CommunicationSurfaceReadiness {
             || self.compose_ready && !self.authenticated
             || self.semantic_readback && !self.compose_ready
             || self.exact_send_eligible
-                && (!self.semantic_readback || !self.surface.kind.supports_exact_send())
+                && (!self.semantic_readback
+                    || self.surface.kind != CommunicationSurfaceKind::ClassicOutlookDesktop)
         {
             return Err(CommunicationContractError::InvalidReadiness);
         }
@@ -581,7 +551,6 @@ pub enum CommunicationPrepareVerification {
 #[serde(rename_all = "snake_case")]
 pub enum CommunicationSendAuthority {
     ManualOnly,
-    ExactGrantEligible,
 }
 
 /// A durable record that the edge stopped automation with a visible compose
@@ -595,8 +564,7 @@ pub struct CommunicationDraftHandoff {
     pub handoff_id: String,
     pub run_id: String,
     pub surface: CommunicationSurfaceRef,
-    /// Opaque adapter-owned identity of the compose window/document. It must
-    /// not be a browser URL containing credentials.
+    /// Opaque adapter-owned identity of the compose window/document.
     pub compose_id: String,
     /// Digest of the immutable payload the central runtime asked the edge to
     /// prepare.
@@ -605,10 +573,6 @@ pub struct CommunicationDraftHandoff {
     /// Present only after semantic read-back of all sealed fields.
     pub readback_payload_sha256: Option<String>,
     pub send_authority: CommunicationSendAuthority,
-    /// Present only when a reviewed semantic adapter proved every field and
-    /// the resulting immutable payload is eligible for a separate one-shot
-    /// SendExternal confirmation. Manual-only handoffs never carry it.
-    pub send_payload_snapshot: Option<SendPayloadSnapshot>,
     pub handed_off_at_unix_ms: u64,
 }
 
@@ -633,26 +597,10 @@ impl CommunicationDraftHandoff {
                 if readback != self.prepared_payload_sha256 {
                     return Err(CommunicationContractError::ReadbackDigestMismatch);
                 }
-                if self.send_authority == CommunicationSendAuthority::ExactGrantEligible
-                    && !self.surface.kind.supports_exact_send()
-                {
-                    return Err(CommunicationContractError::InvalidSendAuthority);
-                }
-                match (&self.send_authority, &self.send_payload_snapshot) {
-                    (CommunicationSendAuthority::ExactGrantEligible, Some(snapshot))
-                        if snapshot.run_id == self.run_id
-                            && snapshot.payload.surface == self.surface =>
-                    {
-                        snapshot.validate_shape()?;
-                    }
-                    (CommunicationSendAuthority::ManualOnly, None) => {}
-                    _ => return Err(CommunicationContractError::InvalidSendAuthority),
-                }
             }
             CommunicationPrepareVerification::AssistiveUnverified => {
                 if self.readback_payload_sha256.is_some()
                     || self.send_authority != CommunicationSendAuthority::ManualOnly
-                    || self.send_payload_snapshot.is_some()
                 {
                     return Err(CommunicationContractError::InvalidSendAuthority);
                 }
@@ -750,298 +698,6 @@ pub struct OutlookNewComposeHandoffRequest {
     pub draft: LocalDraftDocument,
 }
 
-/// Exact model/tool input accepted by the reviewed Slack Web site adapter.
-///
-/// The page and composer references must come from the current bounded browser
-/// snapshot. The adapter fills only this composer, performs semantic read-back,
-/// and stops without activating Slack's send control.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct SlackWebDraftHandoffInput {
-    pub schema_version: u16,
-    pub page: BrowserPageRef,
-    pub composer: BrowserElementRef,
-    pub body_plain_text: String,
-}
-
-impl SlackWebDraftHandoffInput {
-    pub fn validate(&self) -> Result<(), CommunicationContractError> {
-        validate_schema(self.schema_version)?;
-        self.page
-            .validate()
-            .map_err(|_| CommunicationContractError::InvalidSurfaceScope)?;
-        if self.page.origin.kind != BrowserOriginKind::Https
-            || self.page.origin.host_ascii != SLACK_WEB_HOST
-            || self.page.origin.port != SLACK_WEB_PORT
-        {
-            return Err(CommunicationContractError::InvalidSurfaceScope);
-        }
-        self.composer
-            .validate_for_page(&self.page)
-            .map_err(|_| CommunicationContractError::InvalidSurfaceScope)?;
-        if self.composer.role != BrowserElementRole::Textbox {
-            return Err(CommunicationContractError::RecipientRoleMismatch);
-        }
-        validate_text(
-            "slack.composer.accessible_name",
-            &self.composer.accessible_name,
-            MAX_DISPLAY_NAME_BYTES,
-        )?;
-        validate_plain_text_body(
-            "slack.body_plain_text",
-            &self.body_plain_text,
-            MAX_LOCAL_DRAFT_BODY_BYTES,
-        )
-    }
-}
-
-/// Exact model/tool input accepted by the reviewed Gmail Web site adapter.
-///
-/// The three field references must come from one fresh bounded browser
-/// snapshot. Gmail currently exposes the To recipient editor as either a
-/// textbox or a combobox, while Subject and Message Body remain textboxes.
-/// This initial semantic adapter supports one To recipient, a subject, and a
-/// plain-text body, accepts at most one typed immutable artifact created by the
-/// controlled edge, and never activates Gmail's Send control.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct GmailWebDraftHandoffInput {
-    pub schema_version: u16,
-    pub page: BrowserPageRef,
-    pub to_field: BrowserElementRef,
-    pub subject_field: BrowserElementRef,
-    pub body_field: BrowserElementRef,
-    pub attachment: Option<GmailWebAttachmentInput>,
-    pub draft: LocalDraftDocument,
-}
-
-/// Exact, separately confirmed send of a previously read-back-verified Gmail
-/// compose surface. The fresh field references are used only for a final
-/// read-only equality check immediately before activating the reviewed Send
-/// control.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct GmailWebExactSendInput {
-    pub schema_version: u16,
-    pub handoff: CommunicationDraftHandoff,
-    pub page: BrowserPageRef,
-    pub to_field: BrowserElementRef,
-    pub subject_field: BrowserElementRef,
-    pub body_field: BrowserElementRef,
-    pub send_control: BrowserElementRef,
-    pub draft: LocalDraftDocument,
-}
-
-/// Exact, separately confirmed send of a previously read-back-verified Slack
-/// composer. Slack attachments are intentionally unsupported in this slice.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct SlackWebExactSendInput {
-    pub schema_version: u16,
-    pub handoff: CommunicationDraftHandoff,
-    pub page: BrowserPageRef,
-    pub composer: BrowserElementRef,
-    pub send_control: BrowserElementRef,
-    pub body_plain_text: String,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct GmailWebAttachmentInput {
-    /// Creation receipt selected when the draft was approved.
-    pub source_message_id: String,
-    /// Fresh semantic reference for Gmail's reviewed file chooser control.
-    pub element: BrowserElementRef,
-    /// Exact edge-issued immutable artifact identity; never a native path.
-    pub artifact: CreatedFileArtifactOutput,
-}
-
-impl GmailWebDraftHandoffInput {
-    pub fn validate(&self) -> Result<(), CommunicationContractError> {
-        validate_schema(self.schema_version)?;
-        self.page
-            .validate()
-            .map_err(|_| CommunicationContractError::InvalidSurfaceScope)?;
-        if self.page.origin.kind != BrowserOriginKind::Https
-            || self.page.origin.host_ascii != GMAIL_WEB_HOST
-            || self.page.origin.port != GMAIL_WEB_PORT
-        {
-            return Err(CommunicationContractError::InvalidSurfaceScope);
-        }
-        self.draft.validate()?;
-        if self.draft.recipients.len() != 1 || self.draft.recipients[0].role != RecipientRole::To {
-            return Err(CommunicationContractError::InvalidRecipientCount);
-        }
-        match &self.attachment {
-            None if self.draft.attachment_labels.is_empty() => {}
-            Some(attachment)
-                if self.draft.attachment_labels.as_slice()
-                    == [attachment.artifact.file_name.as_str()] =>
-            {
-                attachment
-                    .element
-                    .validate_for_page(&self.page)
-                    .map_err(|_| CommunicationContractError::InvalidSurfaceScope)?;
-                attachment
-                    .artifact
-                    .validate()
-                    .map_err(|_| CommunicationContractError::InvalidContentRef)?;
-            }
-            _ => {
-                return Err(CommunicationContractError::TooManyItems(
-                    "gmail_web_handoff.attachments",
-                ));
-            }
-        }
-        let fields = [&self.to_field, &self.subject_field, &self.body_field];
-        let mut element_ids = BTreeSet::new();
-        for field in fields {
-            field
-                .validate_for_page(&self.page)
-                .map_err(|_| CommunicationContractError::InvalidSurfaceScope)?;
-            validate_text(
-                "gmail.field.accessible_name",
-                &field.accessible_name,
-                MAX_DISPLAY_NAME_BYTES,
-            )?;
-            if !element_ids.insert(field.element_id.as_str()) {
-                return Err(CommunicationContractError::DuplicateItem(
-                    "gmail_web_handoff.fields",
-                ));
-            }
-        }
-        if self
-            .attachment
-            .as_ref()
-            .is_some_and(|attachment| element_ids.contains(attachment.element.element_id.as_str()))
-        {
-            return Err(CommunicationContractError::DuplicateItem(
-                "gmail_web_handoff.fields",
-            ));
-        }
-        if !matches!(
-            self.to_field.role,
-            BrowserElementRole::Textbox | BrowserElementRole::Combobox
-        ) || self.subject_field.role != BrowserElementRole::Textbox
-            || self.body_field.role != BrowserElementRole::Textbox
-        {
-            return Err(CommunicationContractError::RecipientRoleMismatch);
-        }
-        Ok(())
-    }
-}
-
-fn validate_exact_send_handoff(
-    handoff: &CommunicationDraftHandoff,
-    page: &BrowserPageRef,
-    channel: CommunicationChannel,
-    host: &str,
-) -> Result<(), CommunicationContractError> {
-    handoff.validate()?;
-    page.validate()
-        .map_err(|_| CommunicationContractError::InvalidSurfaceScope)?;
-    if handoff.send_authority != CommunicationSendAuthority::ExactGrantEligible
-        || handoff.surface.channel != channel
-        || page.origin.kind != BrowserOriginKind::Https
-        || page.origin.host_ascii != host
-        || page.origin.port != 443
-        || handoff.surface.device_id != page.adapter.device_id
-        || handoff.surface.os_session_id != page.adapter.os_session_id
-        || handoff.surface.profile_id != page.adapter.profile_incarnation
-        || handoff.surface.revision != page.adapter.connection_revision
-        || page.observed_at_unix_ms <= handoff.handed_off_at_unix_ms
-        || handoff.surface.scope
-            != (CommunicationSurfaceScope::WebOrigin {
-                origin: page.origin.clone(),
-            })
-    {
-        return Err(CommunicationContractError::InvalidSendAuthority);
-    }
-    Ok(())
-}
-
-impl GmailWebExactSendInput {
-    pub fn validate_shape(&self) -> Result<(), CommunicationContractError> {
-        validate_schema(self.schema_version)?;
-        validate_exact_send_handoff(
-            &self.handoff,
-            &self.page,
-            CommunicationChannel::Email,
-            GMAIL_WEB_HOST,
-        )?;
-        self.draft.validate()?;
-        if self.draft.recipients.len() != 1 || self.draft.recipients[0].role != RecipientRole::To {
-            return Err(CommunicationContractError::InvalidRecipientCount);
-        }
-        let fields = [
-            &self.to_field,
-            &self.subject_field,
-            &self.body_field,
-            &self.send_control,
-        ];
-        let mut element_ids = BTreeSet::new();
-        for field in fields {
-            field
-                .validate_for_page(&self.page)
-                .map_err(|_| CommunicationContractError::InvalidSurfaceScope)?;
-            if !element_ids.insert(field.element_id.as_str()) {
-                return Err(CommunicationContractError::DuplicateItem(
-                    "gmail_web_send.fields",
-                ));
-            }
-        }
-        if !matches!(
-            self.to_field.role,
-            BrowserElementRole::Textbox | BrowserElementRole::Combobox
-        ) || self.subject_field.role != BrowserElementRole::Textbox
-            || self.body_field.role != BrowserElementRole::Textbox
-            || self.send_control.role != BrowserElementRole::Button
-        {
-            return Err(CommunicationContractError::RecipientRoleMismatch);
-        }
-        Ok(())
-    }
-}
-
-impl SlackWebExactSendInput {
-    pub fn validate_shape(&self) -> Result<(), CommunicationContractError> {
-        validate_schema(self.schema_version)?;
-        validate_exact_send_handoff(
-            &self.handoff,
-            &self.page,
-            CommunicationChannel::Chat,
-            SLACK_WEB_HOST,
-        )?;
-        self.composer
-            .validate_for_page(&self.page)
-            .map_err(|_| CommunicationContractError::InvalidSurfaceScope)?;
-        self.send_control
-            .validate_for_page(&self.page)
-            .map_err(|_| CommunicationContractError::InvalidSurfaceScope)?;
-        if self.composer.element_id == self.send_control.element_id
-            || self.composer.role != BrowserElementRole::Textbox
-            || self.send_control.role != BrowserElementRole::Button
-        {
-            return Err(CommunicationContractError::RecipientRoleMismatch);
-        }
-        validate_plain_text_body(
-            "slack.body_plain_text",
-            &self.body_plain_text,
-            MAX_LOCAL_DRAFT_BODY_BYTES,
-        )
-    }
-}
-
 impl OutlookNewComposeHandoffRequest {
     pub fn validate(&self) -> Result<(), CommunicationContractError> {
         validate_schema(self.schema_version)?;
@@ -1109,116 +765,6 @@ impl CommunicationDraft {
     }
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct SendPayloadSnapshot {
-    pub schema_version: u16,
-    pub snapshot_id: String,
-    pub run_id: String,
-    pub payload: CommunicationPayload,
-    pub sealed_at_unix_ms: u64,
-    /// SHA-256 of the canonical JSON bytes of all preceding snapshot fields.
-    /// The hash construction lives in shared pure logic, not in an edge adapter.
-    pub canonical_payload_sha256: String,
-}
-
-impl SendPayloadSnapshot {
-    pub fn validate_shape(&self) -> Result<(), CommunicationContractError> {
-        validate_schema(self.schema_version)?;
-        validate_id("snapshot_id", &self.snapshot_id)?;
-        validate_id("run_id", &self.run_id)?;
-        if self.sealed_at_unix_ms == 0 {
-            return Err(CommunicationContractError::InvalidTimestamp);
-        }
-        validate_sha256(&self.canonical_payload_sha256)?;
-        self.payload.validate()
-    }
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SendOutcome {
-    Sent,
-    DefinitelyNotSent,
-    OutcomeUnknown,
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SendReceiptEvidence {
-    /// The reviewed provider UI exposed its positive sent acknowledgement.
-    ProviderUiAcknowledgement,
-    /// All final preconditions were checked and no activation was performed.
-    PreconditionRejectedBeforeActivation,
-    /// Activation occurred, but a bounded wait produced no conclusive receipt.
-    ReceiptNotObservedAfterActivation,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct SendReceipt {
-    pub schema_version: u16,
-    pub snapshot_id: String,
-    pub snapshot_sha256: String,
-    pub idempotency_key: String,
-    pub outcome: SendOutcome,
-    /// Opaque receipt identity derived from the reviewed provider UI. It is not
-    /// an email address, message body, cookie, token, or provider credential.
-    pub provider_receipt_id: Option<String>,
-    pub evidence: SendReceiptEvidence,
-    pub observed_at_unix_ms: u64,
-}
-
-impl SendReceipt {
-    pub fn validate(&self) -> Result<(), CommunicationContractError> {
-        validate_schema(self.schema_version)?;
-        validate_id("snapshot_id", &self.snapshot_id)?;
-        validate_sha256(&self.snapshot_sha256)?;
-        validate_id("idempotency_key", &self.idempotency_key)?;
-        if self.observed_at_unix_ms == 0 {
-            return Err(CommunicationContractError::InvalidTimestamp);
-        }
-        match self.outcome {
-            SendOutcome::Sent => {
-                validate_id(
-                    "provider_receipt_id",
-                    self.provider_receipt_id
-                        .as_deref()
-                        .ok_or(CommunicationContractError::MissingRemoteMessageId)?,
-                )?;
-                if self.evidence != SendReceiptEvidence::ProviderUiAcknowledgement {
-                    return Err(CommunicationContractError::InvalidSendReceiptEvidence);
-                }
-            }
-            SendOutcome::DefinitelyNotSent => {
-                if self.provider_receipt_id.is_some() {
-                    return Err(CommunicationContractError::UnexpectedRemoteMessageId);
-                }
-                if self.evidence != SendReceiptEvidence::PreconditionRejectedBeforeActivation {
-                    return Err(CommunicationContractError::InvalidSendReceiptEvidence);
-                }
-            }
-            SendOutcome::OutcomeUnknown => {
-                if self.provider_receipt_id.is_some() {
-                    return Err(CommunicationContractError::UnexpectedRemoteMessageId);
-                }
-                if self.evidence != SendReceiptEvidence::ReceiptNotObservedAfterActivation {
-                    return Err(CommunicationContractError::InvalidSendReceiptEvidence);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommunicationContractError {
     UnsupportedSchemaVersion(u16),
@@ -1249,9 +795,6 @@ pub enum CommunicationContractError {
     MissingReadbackDigest,
     ReadbackDigestMismatch,
     InvalidSendAuthority,
-    MissingRemoteMessageId,
-    UnexpectedRemoteMessageId,
-    InvalidSendReceiptEvidence,
 }
 
 impl fmt::Display for CommunicationContractError {
@@ -1319,15 +862,6 @@ impl fmt::Display for CommunicationContractError {
             }
             Self::InvalidSendAuthority => {
                 formatter.write_str("communication handoff send authority is invalid")
-            }
-            Self::MissingRemoteMessageId => {
-                formatter.write_str("sent receipt requires a remote message id")
-            }
-            Self::UnexpectedRemoteMessageId => {
-                formatter.write_str("non-sent receipt cannot contain a remote message id")
-            }
-            Self::InvalidSendReceiptEvidence => {
-                formatter.write_str("send receipt evidence does not match its outcome")
             }
         }
     }
@@ -1460,9 +994,6 @@ fn validate_immutable_content_ref(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browser_control::{
-        BROWSER_CONTROL_SCHEMA_VERSION, BrowserAdapterRef, BrowserEngineKind, BrowserOrigin,
-    };
 
     fn digest(byte: char) -> String {
         byte.to_string().repeat(64)
@@ -1514,85 +1045,6 @@ mod tests {
         }
     }
 
-    fn slack_input() -> SlackWebDraftHandoffInput {
-        let page = BrowserPageRef {
-            account_id: None,
-            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
-            adapter: BrowserAdapterRef {
-                engine: BrowserEngineKind::ChromeExtension,
-                device_id: "device-1".into(),
-                os_session_id: "session-1".into(),
-                browser_major_version: 151,
-                browser_version: "151.0.0.0".into(),
-                adapter_id: "lcxbox-browser-extension".into(),
-                adapter_version: "1.7.0".into(),
-                profile_incarnation: "profile-1".into(),
-                connection_revision: 7,
-            },
-            page_id: "page-1".into(),
-            page_incarnation: "page-incarnation-1".into(),
-            origin: BrowserOrigin {
-                kind: BrowserOriginKind::Https,
-                host_ascii: SLACK_WEB_HOST.into(),
-                port: SLACK_WEB_PORT,
-            },
-            document_revision: 2,
-            url_sha256: digest('e'),
-            observed_at_unix_ms: 42,
-        };
-        SlackWebDraftHandoffInput {
-            schema_version: COMMUNICATION_SCHEMA_VERSION,
-            composer: BrowserElementRef {
-                page_id: page.page_id.clone(),
-                page_incarnation: page.page_incarnation.clone(),
-                document_revision: page.document_revision,
-                element_id: "composer-1".into(),
-                role: BrowserElementRole::Textbox,
-                accessible_name: "Message #test".into(),
-                value: None,
-                element_revision: 1,
-            },
-            page,
-            body_plain_text: "Stage 5 draft verification".into(),
-        }
-    }
-
-    fn gmail_input() -> GmailWebDraftHandoffInput {
-        let mut input_page = slack_input().page;
-        input_page.origin.host_ascii = GMAIL_WEB_HOST.into();
-        let field = |element_id: &str, accessible_name: &str| BrowserElementRef {
-            page_id: input_page.page_id.clone(),
-            page_incarnation: input_page.page_incarnation.clone(),
-            document_revision: input_page.document_revision,
-            element_id: element_id.into(),
-            role: BrowserElementRole::Textbox,
-            accessible_name: accessible_name.into(),
-            value: None,
-            element_revision: 1,
-        };
-        let mut to_field = field("to-1", "To recipients");
-        to_field.role = BrowserElementRole::Combobox;
-        GmailWebDraftHandoffInput {
-            schema_version: COMMUNICATION_SCHEMA_VERSION,
-            to_field,
-            subject_field: field("subject-1", "Subject"),
-            body_field: field("body-1", "Message Body"),
-            page: input_page,
-            attachment: None,
-            draft: LocalDraftDocument {
-                schema_version: COMMUNICATION_SCHEMA_VERSION,
-                recipients: vec![LocalDraftRecipient {
-                    role: RecipientRole::To,
-                    address: "alice@example.com".into(),
-                    display_name: None,
-                }],
-                subject: "Stage 5 Gmail verification".into(),
-                body_plain_text: "Semantic draft only; do not send.".into(),
-                attachment_labels: Vec::new(),
-            },
-        }
-    }
-
     #[test]
     fn exact_email_payload_accepts_only_immutable_content() {
         email_payload().validate().unwrap();
@@ -1606,29 +1058,6 @@ mod tests {
             payload.validate(),
             Err(CommunicationContractError::InvalidContentRef)
         );
-    }
-
-    #[test]
-    fn chrome_extension_surface_is_a_valid_web_origin_surface() {
-        let surface = CommunicationSurfaceRef {
-            channel: CommunicationChannel::Email,
-            kind: CommunicationSurfaceKind::ChromeExtension,
-            scope: CommunicationSurfaceScope::WebOrigin {
-                origin: BrowserOrigin {
-                    kind: BrowserOriginKind::Https,
-                    host_ascii: GMAIL_WEB_HOST.into(),
-                    port: GMAIL_WEB_PORT,
-                },
-            },
-            device_id: "device-1".into(),
-            os_session_id: "session-1".into(),
-            adapter_id: "lcxbox-browser-extension".into(),
-            adapter_version: "0.1.0".into(),
-            profile_id: "profile-1".into(),
-            account_id: "gmail-web-current-profile".into(),
-            revision: 1,
-        };
-        surface.validate().unwrap();
     }
 
     #[test]
@@ -1656,58 +1085,6 @@ mod tests {
             group.validate(),
             Err(CommunicationContractError::NonCanonicalMembers)
         );
-    }
-
-    #[test]
-    fn receipt_makes_unknown_distinct_and_unretryable_by_contract() {
-        let mut receipt = SendReceipt {
-            schema_version: COMMUNICATION_SCHEMA_VERSION,
-            snapshot_id: "snapshot-1".into(),
-            snapshot_sha256: digest('c'),
-            idempotency_key: "send:snapshot-1".into(),
-            outcome: SendOutcome::OutcomeUnknown,
-            provider_receipt_id: None,
-            evidence: SendReceiptEvidence::ReceiptNotObservedAfterActivation,
-            observed_at_unix_ms: 42,
-        };
-        receipt.validate().unwrap();
-        receipt.provider_receipt_id = Some("invented".into());
-        assert_eq!(
-            receipt.validate(),
-            Err(CommunicationContractError::UnexpectedRemoteMessageId)
-        );
-
-        receipt.provider_receipt_id = None;
-        receipt.evidence = SendReceiptEvidence::ProviderUiAcknowledgement;
-        assert_eq!(
-            receipt.validate(),
-            Err(CommunicationContractError::InvalidSendReceiptEvidence)
-        );
-    }
-
-    #[test]
-    fn receipt_requires_outcome_specific_evidence() {
-        let mut receipt = SendReceipt {
-            schema_version: COMMUNICATION_SCHEMA_VERSION,
-            snapshot_id: "snapshot-1".into(),
-            snapshot_sha256: digest('c'),
-            idempotency_key: "send:snapshot-1".into(),
-            outcome: SendOutcome::Sent,
-            provider_receipt_id: Some("provider-ui-receipt".into()),
-            evidence: SendReceiptEvidence::ProviderUiAcknowledgement,
-            observed_at_unix_ms: 42,
-        };
-        receipt.validate().unwrap();
-
-        receipt.evidence = SendReceiptEvidence::ReceiptNotObservedAfterActivation;
-        assert_eq!(
-            receipt.validate(),
-            Err(CommunicationContractError::InvalidSendReceiptEvidence)
-        );
-        receipt.outcome = SendOutcome::DefinitelyNotSent;
-        receipt.provider_receipt_id = None;
-        receipt.evidence = SendReceiptEvidence::PreconditionRejectedBeforeActivation;
-        receipt.validate().unwrap();
     }
 
     #[test]
@@ -1795,7 +1172,7 @@ mod tests {
     }
 
     #[test]
-    fn manual_handoff_is_distinct_from_send_receipt() {
+    fn manual_handoff_requires_assistive_unverified_to_omit_readback() {
         let handoff = CommunicationDraftHandoff {
             schema_version: COMMUNICATION_SCHEMA_VERSION,
             handoff_id: "handoff-1".into(),
@@ -1806,7 +1183,6 @@ mod tests {
             verification: CommunicationPrepareVerification::SemanticExact,
             readback_payload_sha256: Some(digest('d')),
             send_authority: CommunicationSendAuthority::ManualOnly,
-            send_payload_snapshot: None,
             handed_off_at_unix_ms: 42,
         };
         handoff.validate().unwrap();
@@ -1814,8 +1190,6 @@ mod tests {
         let mut assistive = handoff;
         assistive.surface.kind = CommunicationSurfaceKind::AssistiveUi;
         assistive.verification = CommunicationPrepareVerification::AssistiveUnverified;
-        assistive.readback_payload_sha256 = None;
-        assistive.send_authority = CommunicationSendAuthority::ExactGrantEligible;
         assert_eq!(
             assistive.validate(),
             Err(CommunicationContractError::InvalidSendAuthority)
@@ -1846,135 +1220,6 @@ mod tests {
         assert_eq!(
             draft.validate(),
             Err(CommunicationContractError::EmptyField("body_plain_text"))
-        );
-    }
-
-    #[test]
-    fn slack_web_handoff_binds_exact_site_page_and_composer() {
-        let input = slack_input();
-        input.validate().unwrap();
-
-        let mut wrong_site = input.clone();
-        wrong_site.page.origin.host_ascii = "example.com".into();
-        assert_eq!(
-            wrong_site.validate(),
-            Err(CommunicationContractError::InvalidSurfaceScope)
-        );
-
-        let mut stale = input.clone();
-        stale.composer.document_revision += 1;
-        assert_eq!(
-            stale.validate(),
-            Err(CommunicationContractError::InvalidSurfaceScope)
-        );
-
-        let mut wrong_role = input.clone();
-        wrong_role.composer.role = BrowserElementRole::Button;
-        assert_eq!(
-            wrong_role.validate(),
-            Err(CommunicationContractError::RecipientRoleMismatch)
-        );
-
-        let mut unnamed_composer = input;
-        unnamed_composer.composer.accessible_name.clear();
-        assert_eq!(
-            unnamed_composer.validate(),
-            Err(CommunicationContractError::InvalidSurfaceScope)
-        );
-    }
-
-    #[test]
-    fn gmail_web_handoff_binds_one_exact_mail_and_three_fresh_fields() {
-        let input = gmail_input();
-        input.validate().unwrap();
-
-        let mut wrong_site = input.clone();
-        wrong_site.page.origin.host_ascii = "example.com".into();
-        assert_eq!(
-            wrong_site.validate(),
-            Err(CommunicationContractError::InvalidSurfaceScope)
-        );
-
-        let mut stale = input.clone();
-        stale.body_field.document_revision += 1;
-        assert_eq!(
-            stale.validate(),
-            Err(CommunicationContractError::InvalidSurfaceScope)
-        );
-
-        let mut duplicate_field = input.clone();
-        duplicate_field.body_field.element_id = duplicate_field.subject_field.element_id.clone();
-        assert_eq!(
-            duplicate_field.validate(),
-            Err(CommunicationContractError::DuplicateItem(
-                "gmail_web_handoff.fields"
-            ))
-        );
-
-        let mut invalid_to_role = input.clone();
-        invalid_to_role.to_field.role = BrowserElementRole::Generic;
-        assert_eq!(
-            invalid_to_role.validate(),
-            Err(CommunicationContractError::RecipientRoleMismatch)
-        );
-
-        let mut invalid_subject_role = input.clone();
-        invalid_subject_role.subject_field.role = BrowserElementRole::Combobox;
-        assert_eq!(
-            invalid_subject_role.validate(),
-            Err(CommunicationContractError::RecipientRoleMismatch)
-        );
-
-        let mut with_attachment = input.clone();
-        let mut upload_element = with_attachment.body_field.clone();
-        upload_element.element_id = "attachment-1".into();
-        upload_element.role = BrowserElementRole::Button;
-        upload_element.accessible_name = "Attach files".into();
-        let file = crate::computer_use::ObjectRef {
-            token: "artifact-token-1".into(),
-            snapshot_id: "worker-1:1".into(),
-            object_kind: crate::computer_use::ObjectKind::File,
-            expires_at: "2026-08-29T06:00:00Z".into(),
-        };
-        with_attachment.draft.attachment_labels = vec!["report.docx".into()];
-        with_attachment.attachment = Some(GmailWebAttachmentInput {
-            source_message_id: "creation-receipt".into(),
-            element: upload_element,
-            artifact: CreatedFileArtifactOutput {
-                file: file.clone(),
-                file_name: "report.docx".into(),
-                media_type: "application/test".into(),
-                size_bytes: 7,
-                digest_sha256: digest('a'),
-                content: ContentRef::Artifact {
-                    artifact_id: file.token,
-                    sha256: digest('a'),
-                    size_bytes: 7,
-                    media_type: "application/test".into(),
-                },
-            },
-        });
-        with_attachment.validate().unwrap();
-        with_attachment.draft.attachment_labels[0] = "different.docx".into();
-        assert_eq!(
-            with_attachment.validate(),
-            Err(CommunicationContractError::TooManyItems(
-                "gmail_web_handoff.attachments"
-            ))
-        );
-
-        let mut multiple_recipients = input;
-        multiple_recipients
-            .draft
-            .recipients
-            .push(LocalDraftRecipient {
-                role: RecipientRole::Cc,
-                address: "bob@example.com".into(),
-                display_name: None,
-            });
-        assert_eq!(
-            multiple_recipients.validate(),
-            Err(CommunicationContractError::InvalidRecipientCount)
         );
     }
 }

@@ -19,9 +19,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use desk_agent_protocol::browser_control::{
     BROWSER_CONTROL_SCHEMA_VERSION, BrowserAction, BrowserActionOutcome, BrowserActionResult,
-    BrowserActivationClass, BrowserAdapterRef, BrowserElementRef, BrowserElementRole,
-    BrowserFormField, BrowserFormFieldReadback, BrowserMutationClass, BrowserNavigationTarget,
-    BrowserOrigin, BrowserPageRef, BrowserSemanticSnapshot, BrowserWaitState,
+    BrowserAdapterRef, BrowserElementRef, BrowserElementRole, BrowserFormField,
+    BrowserFormFieldReadback, BrowserNavigationTarget, BrowserOrigin, BrowserPageRef,
+    BrowserSemanticSnapshot, BrowserWaitState,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -115,18 +115,6 @@ pub(super) enum BrowserExtensionAction {
     FillForm {
         page: BrowserPageRef,
         fields: Vec<BrowserFormField>,
-        mutation_class: BrowserMutationClass,
-    },
-    FillFormAndUpload {
-        page: BrowserPageRef,
-        fields: Vec<BrowserFormField>,
-        upload_element: BrowserElementRef,
-        file_name: String,
-        media_type: String,
-        size_bytes: u64,
-        digest_sha256: String,
-        bytes_base64: String,
-        mutation_class: BrowserMutationClass,
     },
     UploadFile {
         page: BrowserPageRef,
@@ -136,12 +124,10 @@ pub(super) enum BrowserExtensionAction {
         size_bytes: u64,
         digest_sha256: String,
         bytes_base64: String,
-        mutation_class: BrowserMutationClass,
     },
     ActivateElement {
         page: BrowserPageRef,
         element: BrowserElementRef,
-        activation_class: BrowserActivationClass,
     },
 }
 
@@ -192,41 +178,11 @@ impl BrowserExtensionRequest {
                     timeout_ms: *timeout_ms,
                 }
             }
-            BrowserAction::FillForm {
-                page,
-                fields,
-                mutation_class,
-            } => {
+            BrowserAction::FillForm { page, fields } => {
                 require_no_upload(verified_upload_bytes)?;
                 BrowserExtensionAction::FillForm {
                     page: page.clone(),
                     fields: fields.clone(),
-                    mutation_class: *mutation_class,
-                }
-            }
-            BrowserAction::FillFormAndUpload {
-                page,
-                fields,
-                upload_element,
-                file_name,
-                media_type,
-                size_bytes,
-                digest_sha256,
-                mutation_class,
-                ..
-            } => {
-                let bytes_base64 =
-                    encode_verified_upload(verified_upload_bytes, *size_bytes, digest_sha256)?;
-                BrowserExtensionAction::FillFormAndUpload {
-                    page: page.clone(),
-                    fields: fields.clone(),
-                    upload_element: upload_element.clone(),
-                    file_name: file_name.clone(),
-                    media_type: media_type.clone(),
-                    size_bytes: *size_bytes,
-                    digest_sha256: digest_sha256.clone(),
-                    bytes_base64,
-                    mutation_class: *mutation_class,
                 }
             }
             BrowserAction::UploadFile {
@@ -236,32 +192,28 @@ impl BrowserExtensionRequest {
                 media_type,
                 size_bytes,
                 digest_sha256,
-                mutation_class,
                 ..
             } => {
-                let bytes_base64 =
-                    encode_verified_upload(verified_upload_bytes, *size_bytes, digest_sha256)?;
+                let (bytes_base64, resolved_sha256) = encode_verified_upload(
+                    verified_upload_bytes,
+                    *size_bytes,
+                    digest_sha256.as_deref(),
+                )?;
                 BrowserExtensionAction::UploadFile {
                     page: page.clone(),
                     element: element.clone(),
                     file_name: file_name.clone(),
                     media_type: media_type.clone(),
                     size_bytes: *size_bytes,
-                    digest_sha256: digest_sha256.clone(),
+                    digest_sha256: resolved_sha256,
                     bytes_base64,
-                    mutation_class: *mutation_class,
                 }
             }
-            BrowserAction::ActivateElement {
-                page,
-                element,
-                activation_class,
-            } => {
+            BrowserAction::ActivateElement { page, element } => {
                 require_no_upload(verified_upload_bytes)?;
                 BrowserExtensionAction::ActivateElement {
                     page: page.clone(),
                     element: element.clone(),
-                    activation_class: activation_class.clone(),
                 }
             }
         };
@@ -289,14 +241,11 @@ struct RawExtensionResult {
     matched: Option<bool>,
     #[serde(default)]
     activated: Option<bool>,
-    #[serde(default)]
-    send_receipt: Option<desk_agent_protocol::communication::SendReceipt>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawExtensionPage {
-    account_id: Option<String>,
     page_id: String,
     page_incarnation: String,
     origin: BrowserOrigin,
@@ -347,7 +296,6 @@ pub(super) fn project_extension_result(
         .or(raw.page.clone())
         .ok_or(BrowserExtensionBridgeError::InvalidExtensionResult)?;
     let page = BrowserPageRef {
-        account_id: raw_page.account_id,
         schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
         adapter: adapter.clone(),
         page_id: raw_page.page_id,
@@ -382,38 +330,6 @@ pub(super) fn project_extension_result(
             captured_at_unix_ms: snapshot.captured_at_unix_ms,
         }
     });
-    match (&request.action, &raw.send_receipt) {
-        (
-            BrowserAction::ActivateElement {
-                activation_class:
-                    desk_agent_protocol::browser_control::BrowserActivationClass::SendExternal {
-                        payload_sha256,
-                        snapshot_id,
-                        idempotency_key,
-                        ..
-                    },
-                ..
-            },
-            Some(receipt),
-        ) if receipt.validate().is_ok()
-            && &receipt.snapshot_sha256 == payload_sha256
-            && &receipt.snapshot_id == snapshot_id
-            && &receipt.idempotency_key == idempotency_key => {}
-        (
-            BrowserAction::ActivateElement {
-                activation_class:
-                    desk_agent_protocol::browser_control::BrowserActivationClass::SendExternal {
-                        ..
-                    },
-                ..
-            },
-            _,
-        ) => {
-            return Err(BrowserExtensionBridgeError::InvalidExtensionResult);
-        }
-        (_, None) => {}
-        (_, Some(_)) => return Err(BrowserExtensionBridgeError::InvalidExtensionResult),
-    }
     let outcome = match &request.action {
         BrowserAction::OpenPage { .. } => BrowserActionOutcome::PageOpened,
         BrowserAction::NavigatePage { .. } => BrowserActionOutcome::PageNavigated,
@@ -422,21 +338,11 @@ pub(super) fn project_extension_result(
             BrowserActionOutcome::WaitSatisfied
         }
         BrowserAction::FillForm { .. } => BrowserActionOutcome::FormFilled,
-        BrowserAction::FillFormAndUpload { file_name, .. }
-            if raw.attachment_file_name.as_deref() == Some(file_name) =>
-        {
-            BrowserActionOutcome::FormFilledWithFile
-        }
         BrowserAction::UploadFile { file_name, .. }
             if raw.attachment_file_name.as_deref() == Some(file_name) =>
         {
             BrowserActionOutcome::FileUploaded
         }
-        BrowserAction::ActivateElement {
-            activation_class:
-                desk_agent_protocol::browser_control::BrowserActivationClass::SendExternal { .. },
-            ..
-        } if raw.send_receipt.is_some() => BrowserActionOutcome::ExternalSend,
         BrowserAction::ActivateElement { .. } if raw.activated == Some(true) => {
             BrowserActionOutcome::ElementActivated
         }
@@ -449,7 +355,6 @@ pub(super) fn project_extension_result(
         page,
         snapshot,
         form_readback: raw.form_readback,
-        send_receipt: raw.send_receipt,
         completed_at_unix_ms,
     };
     result
@@ -937,7 +842,6 @@ fn extension_action_kind(action: &BrowserAction) -> &'static str {
         BrowserAction::TakeSnapshot { .. } => "take_snapshot",
         BrowserAction::WaitFor { .. } => "wait_for",
         BrowserAction::FillForm { .. } => "fill_form",
-        BrowserAction::FillFormAndUpload { .. } => "fill_form_and_upload",
         BrowserAction::UploadFile { .. } => "upload_file",
         BrowserAction::ActivateElement { .. } => "activate_element",
     }
@@ -950,7 +854,6 @@ fn extension_action_page(action: &BrowserAction) -> Option<&BrowserPageRef> {
         | BrowserAction::TakeSnapshot { page, .. }
         | BrowserAction::WaitFor { page, .. }
         | BrowserAction::FillForm { page, .. }
-        | BrowserAction::FillFormAndUpload { page, .. }
         | BrowserAction::UploadFile { page, .. }
         | BrowserAction::ActivateElement { page, .. } => Some(page),
     }
@@ -963,7 +866,6 @@ fn same_page_identity(candidate: &BrowserPageRef, authoritative: &BrowserPageRef
         && candidate.origin == authoritative.origin
         && candidate.document_revision == authoritative.document_revision
         && candidate.url_sha256 == authoritative.url_sha256
-        && candidate.account_id == authoritative.account_id
         && candidate.observed_at_unix_ms == authoritative.observed_at_unix_ms
 }
 
@@ -974,7 +876,6 @@ fn replace_action_page(action: &mut BrowserAction, authoritative: BrowserPageRef
         | BrowserAction::TakeSnapshot { page, .. }
         | BrowserAction::WaitFor { page, .. }
         | BrowserAction::FillForm { page, .. }
-        | BrowserAction::FillFormAndUpload { page, .. }
         | BrowserAction::UploadFile { page, .. }
         | BrowserAction::ActivateElement { page, .. } => *page = authoritative,
     }
@@ -984,13 +885,7 @@ fn verified_upload_bytes(
     action: &BrowserAction,
 ) -> Result<Option<Vec<u8>>, BrowserExtensionBridgeError> {
     let (file, size_bytes, digest_sha256) = match action {
-        BrowserAction::FillFormAndUpload {
-            file,
-            size_bytes,
-            digest_sha256,
-            ..
-        }
-        | BrowserAction::UploadFile {
+        BrowserAction::UploadFile {
             file,
             size_bytes,
             digest_sha256,
@@ -998,9 +893,16 @@ fn verified_upload_bytes(
         } => (file, size_bytes, digest_sha256),
         _ => return Ok(None),
     };
-    let verified = super::file_reference_store::read_verified_bytes(file, *size_bytes)
-        .map_err(|_| BrowserExtensionBridgeError::UploadIdentityMismatch)?;
-    if verified.bytes.len() as u64 != *size_bytes || verified.sha256 != *digest_sha256 {
+    let verified = super::file_reference_store::read_verified_bytes(
+        file,
+        (*size_bytes).min(desk_agent_protocol::browser_control::MAX_BROWSER_FILE_BYTES),
+    )
+    .map_err(|_| BrowserExtensionBridgeError::UploadIdentityMismatch)?;
+    if verified.bytes.len() as u64 != *size_bytes
+        || digest_sha256
+            .as_deref()
+            .is_some_and(|expected| verified.sha256 != expected)
+    {
         return Err(BrowserExtensionBridgeError::UploadIdentityMismatch);
     }
     Ok(Some(verified.bytes))
@@ -1204,15 +1106,19 @@ fn now_unix_ms() -> Result<u64, BrowserExtensionBridgeError> {
 fn encode_verified_upload(
     bytes: Option<&[u8]>,
     expected_size: u64,
-    expected_sha256: &str,
-) -> Result<String, BrowserExtensionBridgeError> {
+    expected_sha256: Option<&str>,
+) -> Result<(String, String), BrowserExtensionBridgeError> {
     let bytes = bytes.ok_or(BrowserExtensionBridgeError::MissingUploadBytes)?;
+    let actual_sha256 = format!("{:x}", Sha256::digest(bytes));
     if bytes.len() as u64 != expected_size
-        || format!("{:x}", Sha256::digest(bytes)) != expected_sha256
+        || expected_sha256.is_some_and(|expected| expected != actual_sha256)
     {
         return Err(BrowserExtensionBridgeError::UploadIdentityMismatch);
     }
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    Ok((
+        base64::engine::general_purpose::STANDARD.encode(bytes),
+        actual_sha256,
+    ))
 }
 
 fn require_no_upload(bytes: Option<&[u8]>) -> Result<(), BrowserExtensionBridgeError> {
@@ -1395,7 +1301,6 @@ mod tests {
         BrowserNavigationTarget, BrowserOrigin, BrowserOriginKind,
     };
     use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
-    use desk_agent_protocol::data_lineage::ContentRef;
 
     fn bound_test_broker() -> BrowserExtensionBroker {
         let broker = BrowserExtensionBroker::default();
@@ -1406,7 +1311,6 @@ mod tests {
 
     fn page() -> BrowserPageRef {
         BrowserPageRef {
-            account_id: None,
             schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
             adapter: BrowserAdapterRef {
                 engine: BrowserEngineKind::ChromeExtension,
@@ -1457,19 +1361,11 @@ mod tests {
                 object_kind: ObjectKind::File,
                 expires_at: "2026-08-30T00:00:00Z".into(),
             },
-            content: ContentRef::Artifact {
-                artifact_id: "edge-file-token".into(),
-                sha256: digest.clone(),
-                size_bytes: bytes.len() as u64,
-                media_type:
-                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document".into(),
-            },
             file_name: "report.docx".into(),
             media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 .into(),
             size_bytes: bytes.len() as u64,
-            digest_sha256: digest,
-            mutation_class: BrowserMutationClass::WriteExternalDraft,
+            digest_sha256: Some(digest),
         }
     }
 
@@ -1497,6 +1393,23 @@ mod tests {
         assert!(!json.contains("snapshot_id"));
         assert!(!json.contains("native_path"));
         assert!(json.contains(&base64::engine::general_purpose::STANDARD.encode(bytes)));
+
+        let mut without_digest = upload_action(bytes);
+        if let BrowserAction::UploadFile { digest_sha256, .. } = &mut without_digest {
+            *digest_sha256 = None;
+        }
+        let filled = BrowserExtensionRequest::from_browser_action(
+            "request-directory".into(),
+            &without_digest,
+            Some(bytes),
+        )
+        .unwrap();
+        let expected_digest = format!("{:x}", Sha256::digest(bytes));
+        assert!(
+            serde_json::to_string(&filled)
+                .unwrap()
+                .contains(&expected_digest)
+        );
     }
 
     #[test]
@@ -1566,11 +1479,10 @@ mod tests {
             result: Some(serde_json::json!({
                 "page": {
                     "page_id": "tab-7",
-                    "account_id": "gmail-web:owner@example.test",
                     "page_incarnation": "document-7",
                     "origin": {
                         "kind": "https",
-                        "host_ascii": "mail.google.com",
+                        "host_ascii": "example.com",
                         "port": 443
                     },
                     "document_revision": 1,
@@ -1582,30 +1494,15 @@ mod tests {
         let result = task.await.unwrap().unwrap();
         assert_eq!(result.outcome, BrowserActionOutcome::PageOpened);
         assert_eq!(result.page.page_id, "tab-7");
-        assert_eq!(
-            result.page.account_id.as_deref(),
-            Some("gmail-web:owner@example.test")
-        );
-        for account in [
-            Some("gmail-web:owner@example.test"),
-            Some("gmail-web:other@example.test"),
-            None,
-        ] {
-            let mut page = result.page.clone();
-            page.account_id = account.map(str::to_owned);
-            let followup = BrowserActionRequest {
-                schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
-                call_id: "observe-account".into(),
-                action: BrowserAction::TakeSnapshot {
-                    page,
-                    max_elements: 64,
-                },
-            };
-            assert_eq!(
-                broker.preflight(&surface, &followup).is_ok(),
-                account == Some("gmail-web:owner@example.test")
-            );
-        }
+        let followup = BrowserActionRequest {
+            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+            call_id: "observe-page".into(),
+            action: BrowserAction::TakeSnapshot {
+                page: result.page.clone(),
+                max_elements: 64,
+            },
+        };
+        assert!(broker.preflight(&surface, &followup).is_ok());
         assert_eq!(
             broker.readiness().unwrap().adapter.engine,
             BrowserEngineKind::ChromeExtension
@@ -2067,9 +1964,6 @@ mod tests {
         assert!(!same_page_identity(&candidate, &authoritative));
         candidate = authoritative.clone();
         candidate.observed_at_unix_ms += 1;
-        assert!(!same_page_identity(&candidate, &authoritative));
-        candidate = authoritative.clone();
-        candidate.account_id = Some("gmail-web:other@example.test".into());
         assert!(!same_page_identity(&candidate, &authoritative));
     }
 }

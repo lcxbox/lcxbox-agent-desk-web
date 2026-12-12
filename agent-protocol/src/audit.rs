@@ -879,10 +879,6 @@ impl Capability {
             Capability::BrowserPageObserve => "browser.page.observe",
             Capability::BrowserPageNavigateConfirmed => "browser.page.navigate.confirmed",
             Capability::BrowserInputFallbackConfirmed => "browser.input.fallback.confirmed",
-            Capability::BrowserExternalDraftWriteConfirmed => {
-                "browser.external_draft.write.confirmed"
-            }
-            Capability::BrowserExternalSendConfirmed => "browser.external.send.confirmed",
             Capability::FileDeleteConfirmed => "file.delete.confirmed",
             Capability::ApplicationList => "application.list",
             Capability::ApplicationLaunchConfirmed => "application.launch.confirmed",

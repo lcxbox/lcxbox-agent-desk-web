@@ -2120,7 +2120,6 @@ export const capabilityEffectEnum = {
     write_artifact: "write_artifact",
     mutate_application: "mutate_application",
     write_external_draft: "write_external_draft",
-    send_external: "send_external",
     capture_screen: "capture_screen",
     input_fallback: "input_fallback",
     execute_command: "execute_command",
@@ -2963,6 +2962,50 @@ export type UiApplicationScope = {
     application_name?: string | null;
 };
 
+export type BrowserActionConfirmationElementDto = {
+    /**
+     * @type string
+    */
+    accessibleName: string;
+    /**
+     * @type string
+    */
+    role: string;
+};
+
+export type BrowserActionConfirmationDto = {
+    /**
+     * @type string
+    */
+    action: string;
+    /**
+     * @type array
+    */
+    elements: BrowserActionConfirmationElementDto[];
+    /**
+     * @type string,null
+    */
+    fileName?: string | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    fileSizeBytes?: number | null;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    omittedElementCount: number;
+    /**
+     * @type string
+    */
+    origin: string;
+    /**
+     * @type string,null
+    */
+    targetUrl?: string | null;
+};
+
 export const execExecutionBasisEnum = {
     template: "template",
     owner_blocklist_only: "owner_blocklist_only"
@@ -3373,67 +3416,6 @@ export type DestinationIdentity = ({
     repository_id: number;
 });
 
-export type ExternalSendAttachmentDto = {
-    /**
-     * @type string
-    */
-    fileName: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    sizeBytes: number;
-};
-
-export const communicationChannelEnum = {
-    email: "email",
-    chat: "chat",
-    local_draft: "local_draft"
-} as const;
-
-export type CommunicationChannelEnumKey = (typeof communicationChannelEnum)[keyof typeof communicationChannelEnum];
-
-export type CommunicationChannel = CommunicationChannelEnumKey;
-
-/**
- * @description Safe owner-facing projection of a frozen exact-send request. Browser\nreferences, canonical permission JSON, credentials, and pairing secrets are\ndeliberately excluded.
-*/
-export type ExternalSendConfirmationDto = {
-    /**
-     * @type string
-    */
-    accountId: string;
-    /**
-     * @type array
-    */
-    attachments: ExternalSendAttachmentDto[];
-    /**
-     * @type string
-    */
-    bodyPlainText: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    bodySizeBytes: number;
-    /**
-     * @type string
-    */
-    channel: CommunicationChannel;
-    /**
-     * @type string
-    */
-    destination: string;
-    /**
-     * @type boolean
-    */
-    oneShot: boolean;
-    /**
-     * @type string,null
-    */
-    subject?: string | null;
-};
-
 export const applicationTargetKindEnum = {
     executable: "executable",
     macos_bundle: "macos_bundle",
@@ -3818,6 +3800,7 @@ export type WaylandOutputConfirmationDto = {
 
 export type GrantRequestItemDto = {
     applicationScope?: (null | UiApplicationScope);
+    browserActionConfirmation?: (null | BrowserActionConfirmationDto);
     commandConfirmation?: (null | CommandConfirmationDto);
     /**
      * @type string
@@ -3827,7 +3810,6 @@ export type GrantRequestItemDto = {
      * @type array
     */
     exportDestinations: DestinationIdentity[];
-    externalSendConfirmation?: (null | ExternalSendConfirmationDto);
     /**
      * @type string
     */
@@ -6635,10 +6617,6 @@ export type ComputerUseCommunicationPolicy = {
     /**
      * @type boolean
     */
-    communication_send: boolean;
-    /**
-     * @type boolean
-    */
     enabled: boolean;
     /**
      * @minLength 0
@@ -6659,10 +6637,6 @@ export type ComputerUseCommunicationPolicyUpdate = {
      * @type boolean
     */
     communication_handoff: boolean;
-    /**
-     * @type boolean
-    */
-    communication_send: boolean;
     /**
      * @minLength 0
      * @type integer, int64
@@ -14833,10 +14807,6 @@ export type RestResponseComputerUseCommunicationPolicy = {
          * @type boolean
         */
         communication_handoff: boolean;
-        /**
-         * @type boolean
-        */
-        communication_send: boolean;
         /**
          * @type boolean
         */

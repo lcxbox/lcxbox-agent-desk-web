@@ -37,11 +37,6 @@ pub fn original_result_message_id(
 mod status;
 pub use status::NativeStatusHistoryProjection;
 
-mod communication;
-pub use communication::{
-    NativeSendHistoryContext, NativeSendHistoryError, NativeSendHistoryProjection,
-};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NativeTimeBasis {

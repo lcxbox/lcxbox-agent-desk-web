@@ -43,7 +43,6 @@ fn open() -> ToolCall {
 
 fn page() -> BrowserPageRef {
     BrowserPageRef {
-        account_id: None,
         schema_version: 1,
         adapter: BrowserAdapterRef {
             engine: BrowserEngineKind::ChromeExtension,
@@ -136,7 +135,6 @@ fn strict_browser_input_rejects_extra_authority_and_bad_urls() {
     for injected in [
         "risk_tier",
         "resource_scope",
-        "mutation_class",
         "action",
         "script",
         "export_destinations",
@@ -217,13 +215,7 @@ fn generic_form_and_activation_are_always_input_fallback() {
         assert!(authority.export_destinations.is_empty());
         assert!(matches!(
             preflight.request().action,
-            BrowserAction::FillForm {
-                mutation_class: BrowserMutationClass::InputFallback,
-                ..
-            } | BrowserAction::ActivateElement {
-                activation_class: BrowserActivationClass::InputFallback,
-                ..
-            }
+            BrowserAction::FillForm { .. } | BrowserAction::ActivateElement { .. }
         ));
     }
 }
@@ -285,158 +277,6 @@ fn equivalent_json_keeps_the_digest_but_changed_input_or_surface_does_not() {
     let mut oversized = call;
     oversized.arguments_json.push_str(&" ".repeat(1024 * 1024));
     assert!(evaluate(&oversized, &surface()).is_err());
-}
-
-#[test]
-fn communication_handoffs_pin_destinations_and_cannot_become_send_actions() {
-    use desk_agent_protocol::capability_provider::CapabilityEffect;
-    use desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION;
-
-    for gmail in [false, true] {
-        let mut page = page();
-        page.origin.host_ascii = if gmail {
-            "mail.google.com"
-        } else {
-            "app.slack.com"
-        }
-        .into();
-        page.account_id = Some(
-            if gmail {
-                "gmail-web:owner@example.test"
-            } else {
-                "slack-web:T123:U456"
-            }
-            .into(),
-        );
-        let field = |id: &str| {
-            let mut field = element(&page);
-            field.element_id = id.into();
-            field
-        };
-        let (tool, input, destination) = if gmail {
-            let mut to_field = field("to");
-            to_field.role = BrowserElementRole::Combobox;
-            (
-                "prepare_gmail_draft",
-                json!({"schema_version":COMMUNICATION_SCHEMA_VERSION,"page":page,"to_field":to_field,
-                    "subject_field":field("subject"),"body_field":field("body"),"attachment":null,
-                    "draft":{"schema_version":COMMUNICATION_SCHEMA_VERSION,"recipients":[{"role":"to","address":"alice@example.com","display_name":null}],
-                        "subject":"Review","body_plain_text":"Draft only","attachment_labels":[]}}),
-                DestinationIdentity::EmailAccount {
-                    account_id: "gmail-web:owner@example.test".into(),
-                },
-            )
-        } else {
-            (
-                "prepare_slack_message",
-                json!({"schema_version":COMMUNICATION_SCHEMA_VERSION,"page":page,"composer":field("composer"),"body_plain_text":"Draft only"}),
-                DestinationIdentity::ChatAccount {
-                    account_id: "slack-web:T123:U456".into(),
-                },
-            )
-        };
-        let mut call = ToolCall {
-            id: "call".into(),
-            name: tool.into(),
-            arguments_json: input.to_string(),
-        };
-        for product in [
-            ProductSurface::OssPersonalOwner,
-            ProductSurface::ManagerPersonalOwner,
-        ] {
-            let preflight = BrowserCallPreflight::build(
-                &crate::ai_agent::ai_agent_provider_registry(),
-                product,
-                &call,
-                "server-call",
-                &surface(),
-                now(),
-            )
-            .unwrap();
-            let subject = subject();
-            let authority = preflight.grant_call(&subject).unwrap();
-            assert_eq!(
-                authority.export_destinations,
-                std::slice::from_ref(&destination)
-            );
-            assert_eq!(authority.effect, CapabilityEffect::WriteExternalDraft);
-            assert_eq!(authority.risk_tier, CapabilityRiskTier::R3);
-            assert!(matches!(
-                preflight.request().action,
-                BrowserAction::FillForm {
-                    mutation_class: BrowserMutationClass::WriteExternalDraft,
-                    ..
-                }
-            ));
-        }
-        let mut injected = input;
-        injected["send"] = json!(true);
-        call.arguments_json = injected.to_string();
-        assert!(evaluate(&call, &surface()).is_err());
-    }
-}
-
-#[test]
-fn exact_external_send_preflight_is_sealed_r3_authority() {
-    use crate::communication::test_support::{gmail_exact_send_input, slack_exact_send_input};
-    use desk_agent_protocol::capability_provider::CapabilityEffect;
-
-    for (tool, input, destination) in [
-        (
-            "send_gmail_message",
-            serde_json::to_value(gmail_exact_send_input()).unwrap(),
-            DestinationIdentity::EmailAccount {
-                account_id: "gmail-web:owner@example.test".into(),
-            },
-        ),
-        (
-            "send_slack_message",
-            serde_json::to_value(slack_exact_send_input()).unwrap(),
-            DestinationIdentity::ChatAccount {
-                account_id: "slack-web:T123:U456".into(),
-            },
-        ),
-    ] {
-        let call = ToolCall {
-            id: "send-call".into(),
-            name: tool.into(),
-            arguments_json: input.to_string(),
-        };
-        let preflight = evaluate(&call, &surface()).unwrap();
-        let subject = subject();
-        let authority = preflight.grant_call(&subject).unwrap();
-        assert_eq!(authority.effect, CapabilityEffect::SendExternal);
-        assert_eq!(authority.risk_tier, CapabilityRiskTier::R3);
-        assert_eq!(authority.operation_scope, ["use_selected_object"]);
-        assert_eq!(authority.export_destinations, [destination]);
-        assert!(matches!(
-            preflight.request().action,
-            BrowserAction::ActivateElement {
-                activation_class: BrowserActivationClass::SendExternal { .. },
-                ..
-            }
-        ));
-
-        let mut changed = input.clone();
-        if tool == "send_gmail_message" {
-            changed["draft"]["body_plain_text"] = json!("Changed after review");
-        } else {
-            changed["body_plain_text"] = json!("Changed after review");
-        }
-        let changed = ToolCall {
-            arguments_json: changed.to_string(),
-            ..call.clone()
-        };
-        assert!(evaluate(&changed, &surface()).is_err());
-
-        let mut stale = input;
-        stale["page"]["observed_at_unix_ms"] = stale["handoff"]["handed_off_at_unix_ms"].clone();
-        let stale = ToolCall {
-            arguments_json: stale.to_string(),
-            ..call
-        };
-        assert!(evaluate(&stale, &surface()).is_err());
-    }
 }
 
 #[test]

@@ -7,7 +7,6 @@ import { Button } from '@/components/ui/button';
 import { decisionCardId, type AgentDecisionReceipt } from './agent-decision-receipt';
 import type { AiAgentToolActivity } from './use-ai-agent-chat';
 import { hasUnknownOutcome } from './action-result-status';
-import { isConfirmedNotSent } from './ai-agent-external-send';
 
 export function isHistoricalPermissionSkip(output: string | null | undefined): boolean {
     return output?.startsWith('not executed: waiting for user permission decision')
@@ -100,7 +99,7 @@ export function AgentToolCall({ tool, running, displayName, initialOpen = false 
     const status = tool.status === 'running' && !running ? 'missing' : tool.status;
     const displayStatus = tool.permissionReview?.state === 'approved' ? 'ok'
         : tool.permissionReview?.state === 'denied' ? 'failed'
-        : status === 'ok' && isConfirmedNotSent(tool.name, tool.output) ? 'returned' : status;
+        : status;
     const StatusIcon = permissionSkip || outcomeUnknown ? CircleHelp : displayStatus === 'ok' ? CheckCircle2 : displayStatus === 'failed' ? XCircle : displayStatus === 'running' ? Loader2 : displayStatus === 'returned' ? CircleDot : CircleHelp;
     const statusLabel = tool.permissionReview
         ? t(`pages.aiAgent.permissionState.${tool.permissionReview.state}`)

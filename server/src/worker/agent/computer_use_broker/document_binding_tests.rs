@@ -11,7 +11,6 @@ fn all_switches_on() -> ComputerUseSettings {
         iwork_semantic: true,
         browser_semantic: true,
         communication_handoff: true,
-        communication_send: true,
         generic_semantic_ui: true,
         raw_input_fallback: true,
         ..ComputerUseSettings::default()

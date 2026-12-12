@@ -1068,7 +1068,6 @@ mod inbound_reader {
             enabled: true,
             browser_semantic: true,
             communication_handoff: true,
-            communication_send: true,
             observe: false,
             office_semantic: false,
             iwork_semantic: false,
@@ -1105,7 +1104,7 @@ mod inbound_reader {
                 .read()
                 .await
                 .computer_use
-                .communication_send_enabled()
+                .communication_handoff_enabled()
         );
         daemon_tx
             .send(ServiceToWorker::UpdateComputerUseLocalPolicy(
@@ -1115,7 +1114,6 @@ mod inbound_reader {
                     enabled: false,
                     browser_semantic: false,
                     communication_handoff: false,
-                    communication_send: false,
                     observe: false,
                     office_semantic: false,
                     iwork_semantic: false,
@@ -1136,7 +1134,7 @@ mod inbound_reader {
                 .read()
                 .await
                 .computer_use
-                .communication_send_enabled()
+                .communication_handoff_enabled()
         );
         assert!(!settings.read().await.collection_policy.allow_screen);
         assert!(settings.read().await.collection_policy.allow_logs);

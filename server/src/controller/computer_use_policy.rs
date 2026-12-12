@@ -231,7 +231,7 @@ mod tests {
             };
             let update = match kind {
                 "communication" => serde_json::json!({"expected_revision":0,
-                "browser_semantic":true,"communication_handoff":true,"communication_send":true}),
+                "browser_semantic":true,"communication_handoff":true}),
                 "switches" => serde_json::json!({"expected_revision":0,"enabled":false,
                 "observe":true,"office_semantic":false,"iwork_semantic":false,
                 "generic_semantic_ui":false,"raw_input_fallback":false}),
@@ -315,7 +315,7 @@ mod tests {
             let saved = shared.read().await.computer_use.clone();
             // The master switch and generic UI default on; only the switches
             // update turns them off.
-            assert_eq!(saved.communication_send_enabled(), communication);
+            assert_eq!(saved.communication_handoff_enabled(), communication);
             assert_eq!(saved.enabled, kind != "switches");
             assert_eq!(saved.generic_semantic_ui, kind != "switches");
         }
@@ -356,7 +356,7 @@ mod tests {
                 .insert_header((header::HOST, "localhost"))
                 .insert_header((header::ORIGIN, "http://localhost"))
                 .set_json(serde_json::json!({"expected_revision":0,"enabled":false,
-                "browser_semantic":false,"communication_handoff":false,"communication_send":false}))
+                "browser_semantic":false,"communication_handoff":false}))
                 .to_request(),
         )
         .await;

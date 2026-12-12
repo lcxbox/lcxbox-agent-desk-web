@@ -1,8 +1,9 @@
 //! Pure projection of the original sealed action's bounded native completion.
 
 use super::*;
-use desk_agent_protocol::browser_control::{
-    BrowserAction, BrowserActionOutcome, BrowserActionResult,
+use desk_agent_protocol::browser_control::{BrowserAction, BrowserActionOutcome};
+use desk_agent_protocol::communication::{
+    CommunicationPrepareVerification, CommunicationSendAuthority,
 };
 
 struct PendingWaitGuard(String);
@@ -413,25 +414,6 @@ fn project_with_observation(
     } else {
         validate_output(action, &plan.device_id, completed)?;
     }
-    let exact_send_receipt = if matches!(tool_name, "send_gmail_message" | "send_slack_message")
-        && matches!(
-            &completed.output,
-            Some(ComputerActionOutput::Browser(BrowserActionResult {
-                outcome: BrowserActionOutcome::ExternalSend,
-                ..
-            }))
-        ) {
-        Some(
-            desk_diagnose_core::communication_handoff::project_web_send_receipt(
-                tool_name,
-                canonical_input,
-                completed,
-            )?
-            .ok_or_else(invalid)?,
-        )
-    } else {
-        None
-    };
     let content = if matches!(
         action,
         ComputerActionKind::File(FilePatchAction::RestoreChanges { .. })
@@ -441,17 +423,8 @@ fn project_with_observation(
             completed,
         )?;
         serde_json::to_string(&settled).map_err(|_| invalid())?
-    } else if let Some(receipt) = exact_send_receipt {
-        serde_json::to_string(&receipt).map_err(|_| invalid())?
     } else if verified && matches!(action, ComputerActionKind::Browser(_)) {
-        browser_projection(
-            tool_name,
-            run_id,
-            canonical_input,
-            &plan.draft_hash,
-            completed,
-        )?
-        .ok_or_else(invalid)?
+        browser_projection(completed)?.ok_or_else(invalid)?
     } else {
         content
     };
@@ -512,15 +485,7 @@ fn validate_output(
                 BrowserAction::TakeSnapshot { .. } => BrowserActionOutcome::SnapshotCaptured,
                 BrowserAction::WaitFor { .. } => BrowserActionOutcome::WaitSatisfied,
                 BrowserAction::FillForm { .. } => BrowserActionOutcome::FormFilled,
-                BrowserAction::FillFormAndUpload { .. } => BrowserActionOutcome::FormFilledWithFile,
                 BrowserAction::UploadFile { .. } => BrowserActionOutcome::FileUploaded,
-                BrowserAction::ActivateElement {
-                    activation_class:
-                        desk_agent_protocol::browser_control::BrowserActivationClass::SendExternal {
-                            ..
-                        },
-                    ..
-                } => BrowserActionOutcome::ExternalSend,
                 BrowserAction::ActivateElement { .. } => BrowserActionOutcome::ElementActivated,
             };
             if result.call_id != completed.action_request_id
@@ -599,33 +564,7 @@ fn validate_output(
     Ok(())
 }
 
-fn browser_projection(
-    tool_name: &str,
-    run_id: &str,
-    canonical_input: &str,
-    canonical_input_digest_sha256: &str,
-    completion: &ComputerActionCompleted,
-) -> Result<Option<String>, AgentError> {
-    if let Some(receipt) = desk_diagnose_core::communication_handoff::project_web_send_receipt(
-        tool_name,
-        canonical_input,
-        completion,
-    )? {
-        return desk_diagnose_core::communication_handoff::project_send_receipt_output(&receipt)
-            .map(Some)
-            .map_err(|_| invalid());
-    }
-    if let Some(handoff) = desk_diagnose_core::communication_handoff::project_web_draft_handoff(
-        tool_name,
-        run_id,
-        canonical_input,
-        canonical_input_digest_sha256,
-        completion,
-    )? {
-        return serde_json::to_string(&handoff)
-            .map(Some)
-            .map_err(|_| invalid());
-    }
+fn browser_projection(completion: &ComputerActionCompleted) -> Result<Option<String>, AgentError> {
     completion
         .output
         .as_ref()

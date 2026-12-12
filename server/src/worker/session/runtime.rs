@@ -2338,18 +2338,6 @@ impl WorkerSession {
                                         ComputerActionKind::Browser(request) => {
                                             if !ceiling.enabled || !ceiling.browser_semantic {
                                                 Err("browser semantic control is disabled by the host-local ceiling".to_string())
-                                            } else if ComputerActionKind::Browser(request.clone())
-                                                .required_capability()
-                                                == desk_agent_protocol::Capability::BrowserExternalDraftWriteConfirmed
-                                                && !ceiling.communication_handoff_enabled()
-                                            {
-                                                Err("browser communication handoff is disabled by the host-local ceiling".to_string())
-                                            } else if ComputerActionKind::Browser(request.clone())
-                                                .required_capability()
-                                                == desk_agent_protocol::Capability::BrowserExternalSendConfirmed
-                                                && !ceiling.communication_send_enabled()
-                                            {
-                                                Err("browser external sending is disabled by the host-local ceiling".to_string())
                                             } else {
                                                 computer_use_broker
                                                     .preflight_browser_action(
@@ -2713,7 +2701,6 @@ impl WorkerSession {
                                                 BrowserAction::OpenPage { .. }
                                                     | BrowserAction::NavigatePage { .. }
                                                     | BrowserAction::FillForm { .. }
-                                                    | BrowserAction::FillFormAndUpload { .. }
                                                     | BrowserAction::UploadFile { .. }
                                                     | BrowserAction::ActivateElement { .. }
                                             );
@@ -2742,45 +2729,17 @@ impl WorkerSession {
                                             action_broker.release_writer_lease(&generation);
                                             let (class, facts, message, output) = match result {
                                                 Ok(result) => {
-                                                    let (class, changed, verified, summary, message) =
-                                                        match result
-                                                            .send_receipt
-                                                            .as_ref()
-                                                            .map(|receipt| receipt.outcome)
-                                                        {
-                                                            Some(desk_agent_protocol::communication::SendOutcome::Sent) => (
-                                                                ComputerActionResultClass::Verified,
-                                                                true,
-                                                                true,
-                                                                "reviewed browser provider observed its sent acknowledgement",
-                                                                "browser exact send returned a typed Sent receipt",
-                                                            ),
-                                                            Some(desk_agent_protocol::communication::SendOutcome::DefinitelyNotSent) => (
-                                                                ComputerActionResultClass::Verified,
-                                                                false,
-                                                                true,
-                                                                "reviewed browser provider rejected changed preconditions before activation",
-                                                                "browser exact send returned DefinitelyNotSent without activating Send",
-                                                            ),
-                                                            Some(desk_agent_protocol::communication::SendOutcome::OutcomeUnknown) => (
-                                                                ComputerActionResultClass::OutcomeUnknown,
-                                                                true,
-                                                                false,
-                                                                "Send was activated but no conclusive provider receipt was observed",
-                                                                "browser exact send outcome is unknown and must not be retried automatically",
-                                                            ),
-                                                            None => (
-                                                                ComputerActionResultClass::Verified,
-                                                                mutation_may_have_started,
-                                                                true,
-                                                                if mutation_may_have_started {
-                                                                    "browser action completed with bounded semantic read-back"
-                                                                } else {
-                                                                    "browser observation completed with bounded semantic projection"
-                                                                },
-                                                                "browser adapter returned a typed, page-bound result",
-                                                            ),
-                                                        };
+                                                    let (class, changed, verified, summary, message) = (
+                                                        ComputerActionResultClass::Verified,
+                                                        mutation_may_have_started,
+                                                        true,
+                                                        if mutation_may_have_started {
+                                                            "browser action completed with bounded semantic read-back"
+                                                        } else {
+                                                            "browser observation completed with bounded semantic projection"
+                                                        },
+                                                        "browser adapter returned a typed, page-bound result",
+                                                    );
                                                     (
                                                         class,
                                                         vec![ComputerActionStepFact {
@@ -4181,7 +4140,6 @@ pub(super) fn spawn_inbound_reader(
                             settings.computer_use.browser_semantic = payload.browser_semantic;
                             settings.computer_use.communication_handoff =
                                 payload.communication_handoff;
-                            settings.computer_use.communication_send = payload.communication_send;
                             settings.computer_use.observe = payload.observe;
                             settings.computer_use.office_semantic = payload.office_semantic;
                             settings.computer_use.iwork_semantic = payload.iwork_semantic;
@@ -4196,7 +4154,6 @@ pub(super) fn spawn_inbound_reader(
                         payload.enabled = settings.computer_use.enabled;
                         payload.browser_semantic = settings.computer_use.browser_semantic;
                         payload.communication_handoff = settings.computer_use.communication_handoff;
-                        payload.communication_send = settings.computer_use.communication_send;
                         payload.observe = settings.computer_use.observe;
                         payload.office_semantic = settings.computer_use.office_semantic;
                         payload.iwork_semantic = settings.computer_use.iwork_semantic;

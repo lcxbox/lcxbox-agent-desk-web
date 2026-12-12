@@ -3,7 +3,6 @@
 //! the final history quota phase; no execution or delivery is replayed here.
 
 use super::*;
-use crate::agent_data_store::native_result::{self, NativeSendResult};
 
 pub(super) async fn capture_on(
     txn: &DatabaseTransaction,
@@ -46,82 +45,12 @@ pub(super) async fn capture_on(
     }
     let fence = &frozen.origin.turn_fence;
     let parent = crate::agent_subagent_store::root_of_on(txn, &fence.conversation_id).await?;
-    if !matches!(
-        frozen.origin.tool_name.as_str(),
-        "send_gmail_message" | "send_slack_message"
-    ) || parent.is_some()
+    let root = parent.as_deref().unwrap_or(fence.conversation_id.as_str());
+    if let Some(scope) =
+        crate::agent_data_store::native_scope_on(txn, &fence.actor_id, &fence.device_id, root)
+            .await?
     {
-        let root = parent.as_deref().unwrap_or(fence.conversation_id.as_str());
-        if let Some(scope) =
-            crate::agent_data_store::native_scope_on(txn, &fence.actor_id, &fence.device_id, root)
-                .await?
-        {
-            scope.capture_on(txn).await?;
-        }
-        return Ok(());
+        scope.capture_on(txn).await?;
     }
-    let record = decode(outbox, work, payload, &frozen)?;
-    let (observation, output, receipt) = if let Some(terminal) = record.terminal {
-        (
-            terminal.observation,
-            ToolRunOutput {
-                format: desk_diagnose_core::seam::ToolOutputFormat::Json,
-                content: terminal.projection.content,
-                image_data_url: None,
-                document_preview: None,
-            },
-            terminal.receipt,
-        )
-    } else if let Some(unknown) = record.unknown {
-        let receipt = desk_diagnose_core::communication_handoff::project_web_send_receipt(
-            &payload.tool_name,
-            &payload.canonical_input_json,
-            &unknown.native,
-        )
-        .map_err(|_| invalid())?
-        .ok_or_else(invalid)?;
-        let content =
-            desk_diagnose_core::communication_handoff::project_send_receipt_output(&receipt)
-                .map_err(|_| invalid())?;
-        let output = ToolRunOutput {
-            format: desk_diagnose_core::seam::ToolOutputFormat::Json,
-            content,
-            image_data_url: None,
-            document_preview: None,
-        };
-        // This is a deterministic view of the original durable unknown
-        // observation. Its timestamp never comes from a delivery or retry.
-        let receipt = frozen
-            .origin
-            .receipt(
-                identity(work, payload),
-                1,
-                unknown.observed_at_unix_ms,
-                &output,
-            )
-            .map_err(|_| invalid())?;
-        (unknown, output, receipt)
-    } else {
-        return Err(invalid());
-    };
-    let dispatched = u64::try_from(
-        work.dispatch_intent_at
-            .ok_or_else(invalid)?
-            .timestamp_millis(),
-    )
-    .map_err(|_| invalid())?;
-    native_result::capture_on(
-        txn,
-        NativeSendResult {
-            origin: &frozen.origin,
-            receipt: &receipt,
-            output: &output,
-            canonical_input: &payload.canonical_input_json,
-            completion: &observation.native,
-            provider_device_id: &frozen.plan.device_id,
-            dispatched_at_unix_ms: dispatched,
-        },
-    )
-    .await
-    .map_err(|_| DbErr::Custom("native send history could not be committed".into()))
+    Ok(())
 }

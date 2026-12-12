@@ -348,20 +348,20 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
     session.conversation.extend(other.drain(1..));
     let session: PersistedAgentSession =
         serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap();
-    let mut value = json!({"draft":{"recipients":[{"address":"a@example.test"}],"subject":"a","body_plain_text":"body"},"attachment":{"file":"f1","element_id":"upload-id"}});
+    let mut value = json!({"file":"f1"});
     crate::file_model_input::expand_handles(
-        "prepare_gmail_draft",
+        "browser_upload_file",
         &mut value,
         &session,
         "device",
-        "draft",
+        "upload",
         1,
     )
     .unwrap();
-    resolve("prepare_gmail_draft", &mut value, &session.conversation, 1).unwrap();
-    assert_eq!(value["attachment"]["artifact"], json!(artifact));
-    assert_eq!(value["draft"]["attachment_labels"], json!(["notes.txt"]));
-    let ids = input_envelope_ids("prepare_gmail_draft", &value, &session.conversation).unwrap();
+    resolve("browser_upload_file", &mut value, &session.conversation, 1).unwrap();
+    assert_eq!(value["file"], json!(artifact.file));
+    assert_eq!(value["file_name"], "notes.txt");
+    let ids = input_envelope_ids("browser_upload_file", &value, &session.conversation).unwrap();
     assert_eq!(
         ids,
         vec![
@@ -375,30 +375,22 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
     );
     let page = json!({"schema_version":desk_agent_protocol::browser_control::BROWSER_CONTROL_SCHEMA_VERSION,
         "adapter":{"engine":"chrome_extension","device_id":"device","os_session_id":"session","browser_major_version":151,"browser_version":"151.0.0.0","adapter_id":"extension","adapter_version":"1.0","profile_incarnation":"profile","connection_revision":1},
-        "account_id":null,"page_id":"page","page_incarnation":"incarnation","origin":{"kind":"https","host_ascii":"mail.google.com","port":443},"document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1});
+        "page_id":"page","page_incarnation":"incarnation","origin":{"kind":"https","host_ascii":"example.test","port":443},"document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1});
     let field = |id: &str, name: &str, role: &str| json!({"page_id":"page","page_incarnation":"incarnation","document_revision":1,"element_id":id,"role":role,"accessible_name":name,"value":null,"element_revision":1});
-    let version = desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION;
-    let mut canonical = json!({"schema_version":version,"page":page,"to_field":field("to","To recipients","combobox"),"subject_field":field("subject","Subject","textbox"),"body_field":field("body","Message Body","textbox"),
-        "draft":value["draft"],"attachment":value["attachment"]});
-    canonical["draft"]["schema_version"] = json!(version);
-    canonical["draft"]["recipients"][0]["role"] = json!("to");
-    canonical["attachment"]
-        .as_object_mut()
-        .unwrap()
-        .remove("element_id");
-    canonical["attachment"]["element"] = field("upload", "Attach files", "textbox");
+    let mut canonical = value;
+    canonical["page"] = page;
+    canonical["element"] = field("upload", "Attach files", "textbox");
     let request = crate::provider_preflight::browser_action_from_call(
         &ToolCall {
-            id: "draft".into(),
-            name: "prepare_gmail_draft".into(),
+            id: "upload".into(),
+            name: "browser_upload_file".into(),
             arguments_json: canonical.to_string(),
         },
-        "draft-action",
+        "upload-action",
     )
     .unwrap();
-    let desk_agent_protocol::browser_control::BrowserAction::FillFormAndUpload {
+    let desk_agent_protocol::browser_control::BrowserAction::UploadFile {
         file,
-        content,
         file_name,
         media_type,
         size_bytes,
@@ -406,24 +398,16 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
         ..
     } = request.action
     else {
-        panic!("expected one reviewed draft upload")
+        panic!("expected one generic browser upload action")
     };
     assert_eq!(
-        (
-            file,
-            content,
-            file_name,
-            media_type,
-            size_bytes,
-            digest_sha256
-        ),
+        (file, file_name, media_type, size_bytes, digest_sha256),
         (
             artifact.file.clone(),
-            artifact.content.clone(),
             artifact.file_name.clone(),
             artifact.media_type.clone(),
             artifact.size_bytes,
-            artifact.digest_sha256.clone()
+            Some(artifact.digest_sha256.clone())
         )
     );
     let mut other_device = session.clone();
@@ -455,11 +439,11 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
     }];
     assert!(
         crate::file_model_input::expand_handles(
-            "prepare_gmail_draft",
-            &mut json!({"attachment":{"file":"f1"}}),
+            "browser_upload_file",
+            &mut json!({"file":"f1"}),
             &restricted,
             "device",
-            "new-draft",
+            "new-upload",
             1
         )
         .is_err()
@@ -494,53 +478,6 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
     let mut user = ChatMessage::text("user", ChatRole::User, &text);
     project_runtime_registry(&mut user, None);
     assert_eq!(user.text, text);
-}
-
-#[test]
-fn exact_send_restores_original_body_and_rejects_missing_or_conflicting_input() {
-    for gmail in [true, false] {
-        let (prepare, send, handoff, original) = if gmail {
-            let input = crate::communication::test_support::gmail_exact_send_input();
-            (
-                "prepare_gmail_draft",
-                "send_gmail_message",
-                input.handoff,
-                json!({"draft":input.draft}),
-            )
-        } else {
-            let input = crate::communication::test_support::slack_exact_send_input();
-            (
-                "prepare_slack_message",
-                "send_slack_message",
-                input.handoff,
-                json!({"body_plain_text":input.body_plain_text}),
-            )
-        };
-        let history = evidence(prepare, "prepare", original.clone(), json!(handoff));
-        let input = json!({"handoff_result_id":"receipt","page":"new-page"});
-        let mut resolved = input.clone();
-        resolve(send, &mut resolved, &history, 1).unwrap();
-        assert_eq!(resolved["handoff"], json!(handoff));
-        let field = if gmail { "draft" } else { "body_plain_text" };
-        assert_eq!(resolved[field], original[field]);
-        assert!(same_input(
-            send,
-            &input.to_string(),
-            &resolved.to_string(),
-            &history,
-        ));
-        let mut conflict = input.clone();
-        conflict[field] = original[field].clone();
-        assert!(resolve(send, &mut conflict, &history, 1).is_err());
-        let missing = evidence(prepare, "prepare", json!({}), json!(handoff));
-        assert!(resolve(send, &mut input.clone(), &missing, 1).is_err());
-        let mut model = history.last().unwrap().clone();
-        project_result_message(&mut model, None);
-        assert!(!model.text.contains("sha256"));
-        assert!(!model.text.contains("Reviewed"));
-        assert!(model.text.contains("message_sent"));
-        assert!(model.text.contains("handoff_result_id"));
-    }
 }
 
 #[test]

@@ -4,12 +4,12 @@ use crate::{
     chat::{ToolCall, ToolCallRef, ToolSpec},
     session::PersistedAgentSession,
 };
-use desk_agent_protocol::{AgentError, AgentErrorKind, computer_use::ObjectRef};
-#[cfg(test)]
 use desk_agent_protocol::{
-    OperationOutput, ReadContextOutput,
-    computer_use::{FileMetadataInspectOutput, ObjectKind},
+    AgentError, AgentErrorKind,
+    computer_use::{ObjectKind, ObjectRef},
 };
+#[cfg(test)]
+use desk_agent_protocol::{OperationOutput, ReadContextOutput};
 use serde_json::{Value, json};
 
 pub fn is_directory_tree_read(tool: &str) -> bool {
@@ -126,17 +126,23 @@ pub(crate) fn project_handles(
     refs: Option<&crate::ui_references::UiReferenceState>,
 ) {
     use crate::provider_preflight::text_file::{TextMutationPreflight, selection};
-    if tool == "prepare_gmail_draft" {
-        if let Some(attachment) = value.get_mut("attachment").and_then(Value::as_object_mut)
-            && let Some(id) = attachment.remove("source_message_id")
+    if tool == "browser_upload_file" {
+        if let Some(fields) = value.as_object_mut()
+            && let Some(id) = fields.remove("source_message_id")
         {
-            attachment.remove("artifact");
-            attachment.insert(
+            let file_name = fields
+                .remove("file_name")
+                .and_then(|v| v.as_str().map(str::to_owned));
+            fields.remove("media_type");
+            fields.remove("size_bytes");
+            fields.remove("digest_sha256");
+            fields.insert(
                 "file".into(),
-                json!(
-                    id.as_str()
-                        .and_then(|id| refs?.file_alias_for_message(id, None))
-                ),
+                json!(id.as_str().and_then(|id| {
+                    refs?
+                        .file_alias_for_message(id, None)
+                        .or_else(|| refs?.file_alias_for_message(id, file_name.as_deref()))
+                })),
             );
         }
         return;
@@ -272,6 +278,27 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
             require(schema, "file");
         }
     }
+    if tool.name == "browser_upload_file" {
+        for key in [
+            "source_message_id",
+            "file_name",
+            "media_type",
+            "size_bytes",
+            "digest_sha256",
+        ] {
+            if let Some(fields) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+                fields.remove(key);
+            }
+            if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+                required.retain(|value| value != key);
+            }
+        }
+        if let Some(fields) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            fields.insert("file".into(), file_schema());
+        }
+        require(schema, "file");
+        return;
+    }
     if tool.name == crate::tool_names::INSPECT_FILES
         || tool.name == crate::tool_names::SEARCH_TEXT_FILES
         || crate::provider_preflight::ArtifactCallPreflight::supports(&tool.name)
@@ -327,11 +354,39 @@ pub(crate) fn device_directory_id(
 
 pub(crate) fn uses_handles(tool: &str) -> bool {
     tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
-        || tool == "prepare_gmail_draft"
+        || tool == "browser_upload_file"
         || is_read(tool)
         || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
         || crate::provider_preflight::text_file::TextMutationPreflight::selects_directory(tool)
         || crate::document_model_ids::copy_tool(tool)
+}
+
+fn mime_type_for_file_name(file_name: &str) -> &'static str {
+    let ext = file_name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("txt" | "log" | "md") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("json") => "application/json",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("zip") => "application/zip",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("ppt") => "application/vnd.ms-powerpoint",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("pages") => "application/vnd.apple.pages",
+        Some("numbers") => "application/vnd.apple.numbers",
+        Some("key") => "application/vnd.apple.keynote",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Translate model handles into the original receipt selectors before canonicalization.
@@ -347,54 +402,161 @@ pub(crate) fn expand_handles(
     if session.surface != crate::session::AgentSessionSurface::AiAgent {
         return Ok(());
     }
-    if tool == "prepare_gmail_draft" {
-        if let Some(attachment) = value.get_mut("attachment").and_then(Value::as_object_mut) {
-            let alias = attachment
-                .remove("file")
-                .filter(|v| !v.is_null())
-                .ok_or_else(|| {
-                    crate::result_candidates::format_field_error(
-                        session,
-                        Some(device),
-                        "attachment.file",
-                        "Choose a verified creation using attachment.file.",
-                        crate::result_candidates::CandidateScope::CreatedFile,
-                        now,
-                    )
-                })?;
-            if ["artifact", "artifact_result_id", "source_message_id"]
-                .iter()
-                .any(|k| attachment.contains_key(*k))
-            {
-                return Err(invalid("Choose the creation using only its file handle."));
+    if tool == "browser_upload_file" {
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| invalid("Browser upload input must be an object."))?;
+        for field in [
+            "source_message_id",
+            "file_name",
+            "media_type",
+            "size_bytes",
+            "digest_sha256",
+        ] {
+            if fields.contains_key(field) {
+                return Err(invalid("Upload files using only the observed file handle."));
             }
-            let binding =
-                crate::file_handles::file(session, alias.as_str().unwrap_or(""), device, now)
-                    .map_err(|err| {
-                        crate::result_candidates::format_field_error(
-                            session,
-                            Some(device),
-                            "attachment.file",
-                            &err.message,
-                            crate::result_candidates::CandidateScope::CreatedFile,
-                            now,
-                        )
-                    })?;
-            let id = binding.created.as_deref().ok_or_else(|| {
+        }
+        let alias = fields
+            .remove("file")
+            .filter(|v| v.is_string())
+            .ok_or_else(|| {
                 crate::result_candidates::format_field_error(
                     session,
                     Some(device),
-                    "attachment.file",
-                    "This file has no current verified creation receipt.",
-                    crate::result_candidates::CandidateScope::CreatedFile,
+                    "file",
+                    "Choose a file using its file handle.",
+                    crate::result_candidates::CandidateScope::File,
                     now,
                 )
             })?;
+        let binding = crate::file_handles::file(session, alias.as_str().unwrap_or(""), device, now)
+            .map_err(|err| {
+                crate::result_candidates::format_field_error(
+                    session,
+                    Some(device),
+                    "file",
+                    &err.message,
+                    crate::result_candidates::CandidateScope::File,
+                    now,
+                )
+            })?;
+        let max_bytes = desk_agent_protocol::browser_control::MAX_BROWSER_FILE_BYTES;
+        let (source_id, file_ref, file_name, media_type, size_bytes, digest_sha256) = if let Some(
+            id,
+        ) =
+            binding.created.as_deref()
+        {
             let (_, artifact) =
                 crate::result_model_ids::created_source(session, device, id, now, true)?;
-            attachment.insert("artifact".into(), json!(artifact));
-            attachment.insert("source_message_id".into(), json!(id));
-        }
+            if artifact.size_bytes == 0 || artifact.size_bytes > max_bytes {
+                return Err(invalid(
+                    "Uploaded file must be between 1 byte and 16 MiB for browser upload.",
+                ));
+            }
+            (
+                id.to_owned(),
+                artifact.file,
+                artifact.file_name,
+                artifact.media_type,
+                artifact.size_bytes,
+                Some(artifact.digest_sha256),
+            )
+        } else if let Some(listing_id) = binding.listing.as_deref() {
+            let name = binding.name.as_deref().ok_or_else(|| {
+                invalid("Inspect the approved directory to choose a file handle.")
+            })?;
+            if name.contains('/') {
+                return Err(invalid(
+                    "Nested paths cannot be uploaded directly; inspect the file's parent directory first.",
+                ));
+            }
+            let message = session
+                .conversation
+                .iter()
+                .find(|m| m.message_id == listing_id)
+                .ok_or_else(|| {
+                    invalid("Directory listing is unavailable. Run inspect_files again.")
+                })?;
+            let source = message.trusted_tool_result();
+            let envelope = source
+                .data_envelope
+                .as_ref()
+                .ok_or_else(|| invalid("Directory listing is missing provenance."))?;
+            if envelope.validate().is_err()
+                || crate::model_egress::envelope_expires_by(envelope, now)
+            {
+                return Err(invalid(
+                    "Directory listing has expired. Run inspect_files again.",
+                ));
+            }
+            crate::result_model_ids::require_model_source(session, envelope)?;
+            let desk_agent_protocol::OperationOutput::ReadContext(
+                desk_agent_protocol::ReadContextOutput::FileMetadataInspect(output),
+            ) = serde_json::from_str(&source.text)
+                .map_err(|_| invalid("Directory listing result is invalid."))?
+            else {
+                return Err(invalid(
+                    "Directory listing result has the wrong output kind.",
+                ));
+            };
+            let [root] = output.entries.as_slice() else {
+                return Err(invalid("Directory listing root is invalid."));
+            };
+            let directory = &root.object_ref;
+            if !root.is_directory || directory.object_kind != ObjectKind::Directory {
+                return Err(invalid("Directory listing root is not a directory."));
+            }
+            if device_directory_id(session, device, directory, now)? != binding.directory_request_id
+            {
+                return Err(invalid("The file's approved directory does not match."));
+            }
+            let mut entries = output.directory_entries.iter().filter(|entry| {
+                entry.exact_name.as_deref() == Some(name)
+                    && !entry.is_directory
+                    && entry.parent_snapshot_id == directory.snapshot_id
+            });
+            let entry = entries
+                .next()
+                .ok_or_else(|| invalid("File entry is no longer present in the listing."))?;
+            if entries.next().is_some() {
+                return Err(invalid("Ambiguous directory entry name in listing."));
+            }
+            let file_ref = entry
+                .object_ref
+                .clone()
+                .filter(|r| r.object_kind == ObjectKind::File)
+                .ok_or_else(|| {
+                    invalid("Listed entry does not have a valid file object reference.")
+                })?;
+            let size_bytes = entry.byte_len.ok_or_else(|| {
+                invalid("Listed file size is unavailable; run inspect_files again.")
+            })?;
+            if size_bytes == 0 || size_bytes > max_bytes {
+                return Err(invalid(
+                    "Uploaded file must be between 1 byte and 16 MiB for browser upload.",
+                ));
+            }
+            let media_type = mime_type_for_file_name(name).to_owned();
+            (
+                listing_id.to_owned(),
+                file_ref,
+                name.to_owned(),
+                media_type,
+                size_bytes,
+                None,
+            )
+        } else {
+            return Err(invalid(
+                "Inspect the approved directory or create the file first.",
+            ));
+        };
+        fields.insert("source_message_id".into(), json!(source_id));
+        fields.insert("file".into(), json!(file_ref));
+        fields.insert("file_name".into(), json!(file_name));
+        fields.insert("media_type".into(), json!(media_type));
+        fields.insert("size_bytes".into(), json!(size_bytes));
+        fields.insert("digest_sha256".into(), json!(digest_sha256));
         return Ok(());
     }
     if tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {

@@ -13,7 +13,6 @@ pub(crate) mod history;
 use desk_agent_data_store::history_native;
 mod memory;
 mod memory_control;
-pub(crate) mod native_result;
 mod native_status;
 mod native_summary;
 mod source_lifecycle;

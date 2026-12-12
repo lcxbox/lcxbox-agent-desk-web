@@ -1485,7 +1485,6 @@ pub async fn delete_ai_agent_session(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desk_agent_protocol::browser_control::{BrowserOrigin, BrowserOriginKind};
     use desk_agent_protocol::communication::{
         COMMUNICATION_SCHEMA_VERSION, CommunicationChannel, CommunicationDraftHandoff,
         CommunicationPrepareVerification, CommunicationSendAuthority, CommunicationSurfaceKind,
@@ -1675,38 +1674,33 @@ mod tests {
 
         let handoff = CommunicationDraftHandoff {
             schema_version: COMMUNICATION_SCHEMA_VERSION,
-            handoff_id: "gmail-handoff-1".into(),
+            handoff_id: "outlook-handoff-1".into(),
             run_id: "run-1".into(),
             surface: CommunicationSurfaceRef {
                 channel: CommunicationChannel::Email,
-                kind: CommunicationSurfaceKind::ChromeExtension,
-                scope: CommunicationSurfaceScope::WebOrigin {
-                    origin: BrowserOrigin {
-                        kind: BrowserOriginKind::Https,
-                        host_ascii: "mail.google.com".into(),
-                        port: 443,
-                    },
+                kind: CommunicationSurfaceKind::OutlookNewDesktop,
+                scope: CommunicationSurfaceScope::DesktopApplication {
+                    application_id: "ms-outlook".into(),
                 },
                 device_id: "device-1".into(),
                 os_session_id: "session-1".into(),
-                adapter_id: "lcxbox-browser-extension".into(),
+                adapter_id: "outlook-new-mailto".into(),
                 adapter_version: "0.1.0".into(),
                 profile_id: "profile-1".into(),
-                account_id: "gmail-web-current-profile".into(),
+                account_id: "unverified-current-account".into(),
                 revision: 1,
             },
             compose_id: "compose-1".into(),
             prepared_payload_sha256: "d".repeat(64),
-            verification: CommunicationPrepareVerification::SemanticExact,
-            readback_payload_sha256: Some("d".repeat(64)),
+            verification: CommunicationPrepareVerification::AssistiveUnverified,
+            readback_payload_sha256: None,
             send_authority: CommunicationSendAuthority::ManualOnly,
-            send_payload_snapshot: None,
             handed_off_at_unix_ms: 42,
         };
         handoff.validate().unwrap();
         let mut handoff_message = ChatMessage::tool_result(
             "handoff-result",
-            "gmail-call",
+            "outlook-call",
             serde_json::to_string(&handoff).unwrap(),
         );
         handoff_message.data_envelope = Some(envelope(
@@ -1719,7 +1713,7 @@ mod tests {
         assert_eq!(with_handoff.handoff_receipts.len(), 1);
         assert_eq!(
             with_handoff.handoff_receipts[0].surface_kind,
-            "chrome_extension"
+            "outlook_new_desktop"
         );
         assert_eq!(
             with_handoff.handoff_receipts[0].source_envelope_id,

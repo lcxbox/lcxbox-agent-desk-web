@@ -1,0 +1,1 @@
+{"type":"object","required":["role","accessibleName"],"properties":{"accessibleName":{"type":"string"},"role":{"type":"string"}},"x-readme-ref-name":"BrowserActionConfirmationElementDto"}

@@ -120,7 +120,7 @@ fn canonical_feature_profile_and_mutations_keep_fail_closed_fields_explicit() {
     );
     assert_eq!(root["snapshot"]["omittedSections"], serde_json::json!([]));
     assert_eq!(
-        root["snapshot"]["permissionRequests"][0]["items"][0].get("externalSendConfirmation"),
+        root["snapshot"]["permissionRequests"][0]["items"][0].get("browserActionConfirmation"),
         Some(&Value::Null),
     );
     let profiles = &root["feature_profiles"];

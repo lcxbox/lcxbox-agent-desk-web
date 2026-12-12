@@ -56,8 +56,6 @@ pub fn require_device_observation(capability: Capability) -> Result<(), AgentErr
         | Capability::BrowserPageObserve
         | Capability::BrowserPageNavigateConfirmed
         | Capability::BrowserInputFallbackConfirmed
-        | Capability::BrowserExternalDraftWriteConfirmed
-        | Capability::BrowserExternalSendConfirmed
         | Capability::FileDeleteConfirmed
         | Capability::ApplicationLaunchConfirmed
         | Capability::DocumentConvertConfirmed => Err(AgentError {

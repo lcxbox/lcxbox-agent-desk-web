@@ -464,17 +464,9 @@ pub enum Capability {
     /// Open or navigate one browser page to an exact canonical target.
     #[serde(rename = "browser.page.navigate.confirmed")]
     BrowserPageNavigateConfirmed,
-    /// Generic browser form input or activation whose business effect cannot
-    /// be proven by a reviewed site adapter.
+    /// Generic browser form input, file upload, or activation.
     #[serde(rename = "browser.input.fallback.confirmed")]
     BrowserInputFallbackConfirmed,
-    /// Create or modify a cloud-synchronised draft through a reviewed browser
-    /// site adapter. This never includes final delivery.
-    #[serde(rename = "browser.external_draft.write.confirmed")]
-    BrowserExternalDraftWriteConfirmed,
-    /// Deliver one exact, read-back-verified browser payload.
-    #[serde(rename = "browser.external.send.confirmed")]
-    BrowserExternalSendConfirmed,
     #[serde(rename = "file.delete.confirmed")]
     FileDeleteConfirmed,
     /// Control one complete authorized Wayland output, never an application scope.

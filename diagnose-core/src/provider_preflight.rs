@@ -137,27 +137,7 @@ impl BrowserCallPreflight {
         )
         .ok_or_else(unavailable)?
         .operations;
-        let export_destinations = match call.name.as_str() {
-            "prepare_gmail_draft" | "send_gmail_message" => {
-                vec![DestinationIdentity::EmailAccount {
-                    account_id: crate::communication::gmail_web_account_id(
-                        &serde_json::from_value(input["page"].clone())
-                            .map_err(|_| unavailable())?,
-                    )
-                    .map_err(|_| unavailable())?,
-                }]
-            }
-            "prepare_slack_message" | "send_slack_message" => {
-                vec![DestinationIdentity::ChatAccount {
-                    account_id: crate::communication::slack_web_account_id(
-                        &serde_json::from_value(input["page"].clone())
-                            .map_err(|_| unavailable())?,
-                    )
-                    .map_err(|_| unavailable())?,
-                }]
-            }
-            _ => vec![],
-        };
+        let export_destinations = Vec::new();
         Ok(Self {
             request,
             capability: capability.clone(),
@@ -255,7 +235,6 @@ pub(crate) fn require_browser_device_page(
         | BrowserAction::TakeSnapshot { page, .. }
         | BrowserAction::WaitFor { page, .. }
         | BrowserAction::FillForm { page, .. }
-        | BrowserAction::FillFormAndUpload { page, .. }
         | BrowserAction::UploadFile { page, .. }
         | BrowserAction::ActivateElement { page, .. } => page,
     };

@@ -26,11 +26,8 @@ pub(crate) fn supports(tool: &str) -> bool {
             | "browser_take_snapshot"
             | "browser_wait_for"
             | "browser_fill_form"
+            | "browser_upload_file"
             | "browser_activate_element"
-            | "prepare_gmail_draft"
-            | "prepare_slack_message"
-            | "send_gmail_message"
-            | "send_slack_message"
             | "create_formula_workbook"
     )
 }
@@ -41,11 +38,7 @@ fn browser_tool(tool: &str) -> bool {
 
 fn element_fields(tool: &str) -> &'static [&'static str] {
     match tool {
-        "browser_wait_for" | "browser_activate_element" => &["element"],
-        "prepare_slack_message" => &["composer"],
-        "prepare_gmail_draft" => &["to_field", "subject_field", "body_field"],
-        "send_slack_message" => &["composer", "send_control"],
-        "send_gmail_message" => &["to_field", "subject_field", "body_field", "send_control"],
+        "browser_wait_for" | "browser_upload_file" | "browser_activate_element" => &["element"],
         _ => &[],
     }
 }
@@ -247,12 +240,6 @@ pub(crate) fn resolve_with_references(
             }
         }
     }
-    if call.name == "prepare_gmail_draft"
-        && let Some(Some(attachment)) = object.get_mut("attachment").map(Value::as_object_mut)
-        && let Some(id) = remove_element_id(attachment, "element")?
-    {
-        requested.push(("attachment.element".into(), id));
-    }
     let mut expected_pages = expected
         .iter()
         .filter_map(|value| serde_json::from_value::<BrowserPageRef>(value.clone()).ok())
@@ -324,8 +311,6 @@ pub(crate) fn resolve_with_references(
         {
             let index: usize = index.parse().unwrap();
             object["fields"].as_array_mut().unwrap()[index]["element"] = encoded;
-        } else if field == "attachment.element" {
-            object["attachment"]["element"] = encoded;
         } else {
             object.insert(field, encoded);
         }
@@ -376,11 +361,6 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value) {
                 replace_reference(item, "element", "element_id");
             }
         }
-    }
-    if tool == "prepare_gmail_draft"
-        && let Some(attachment) = object.get_mut("attachment").and_then(Value::as_object_mut)
-    {
-        replace_reference(attachment, "element", "element_id");
     }
 }
 
@@ -457,15 +437,10 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
     {
         replace_schema_reference(field, "element", "element_id");
     }
-    if tool.name == "prepare_gmail_draft"
-        && let Some(attachment) = schema.pointer_mut("/properties/attachment")
-    {
-        replace_schema_reference(attachment, "element", "element_id");
-    }
 }
 
 pub(crate) fn page_projection(page: &BrowserPageRef) -> Value {
-    json!({"page_id":page.page_id,"origin":page.origin,"account_id":page.account_id})
+    json!({"page_id":page.page_id,"origin":page.origin})
 }
 
 pub(crate) fn element_projection(element: &BrowserElementRef) -> Value {
@@ -531,7 +506,7 @@ mod tests {
                 "adapter_version":"1.0","profile_incarnation":"profile","connection_revision":1},
             "page_id":"page","page_incarnation":"incarnation",
             "origin":{"kind":"https","host_ascii":"example.com","port":443},
-            "document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1,"account_id":null
+            "document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1
         });
         let business_value = r#"{"schema_version":17}"#;
         let result = json!({
@@ -542,7 +517,7 @@ mod tests {
                     "document_revision":1,"element_id":"element","role":"textbox",
                     "accessible_name":"Business JSON","value":business_value,"element_revision":1}],
                 "truncated":false,"captured_at_unix_ms":1},
-            "form_readback":[],"send_receipt":null,"completed_at_unix_ms":2
+            "form_readback":[],"completed_at_unix_ms":2
         });
         serde_json::from_value::<BrowserActionResult>(result.clone())
             .unwrap()
@@ -626,8 +601,7 @@ mod tests {
                 "profile_incarnation":"profile","connection_revision":1},
             "page_id":"shared-tab","page_incarnation":"incarnation",
             "origin":{"kind":"https","host_ascii":"example.com","port":443},
-            "document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1,
-            "account_id":null
+            "document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1
         }))
         .unwrap();
         let owner = model_bound_user_message(
@@ -645,7 +619,7 @@ mod tests {
             let body = json!({
                 "schema_version": desk_agent_protocol::browser_control::BROWSER_CONTROL_SCHEMA_VERSION,
                 "call_id":call_id,"outcome":"page_opened","page":page,"snapshot":null,
-                "form_readback":[],"send_receipt":null,"completed_at_unix_ms":2
+                "form_readback":[],"completed_at_unix_ms":2
             }).to_string();
             let mut message = ChatMessage::tool_result(call_id, call_id, &body);
             let mut envelope = crate::model_message_labels::named_envelope(
@@ -715,7 +689,7 @@ mod tests {
                 "browser_major_version":144,"browser_version":"144.0.0.0","adapter_id":"extension",
                 "adapter_version":"1.0","profile_incarnation":"profile","connection_revision":1},
             "page_id":"native-page","page_incarnation":"original","origin":{"kind":"https","host_ascii":"example.com","port":443},
-            "document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1,"account_id":null
+            "document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1
         })).unwrap();
         let element: BrowserElementRef = serde_json::from_value(json!({
             "page_id":page.page_id,"page_incarnation":page.page_incarnation,"document_revision":1,
@@ -802,11 +776,8 @@ mod tests {
             "browser_take_snapshot",
             "browser_wait_for",
             "browser_fill_form",
+            "browser_upload_file",
             "browser_activate_element",
-            "prepare_gmail_draft",
-            "prepare_slack_message",
-            "send_gmail_message",
-            "send_slack_message",
         ] {
             let mut spec = registry
                 .capability_for_tool(name)

@@ -41,7 +41,6 @@ pub enum CapabilityEffect {
     WriteArtifact,
     MutateApplication,
     WriteExternalDraft,
-    SendExternal,
     CaptureScreen,
     InputFallback,
     ExecuteCommand,
@@ -55,7 +54,6 @@ impl CapabilityEffect {
             Self::WriteArtifact
                 | Self::MutateApplication
                 | Self::WriteExternalDraft
-                | Self::SendExternal
                 | Self::InputFallback
                 | Self::ExecuteCommand
                 | Self::LaunchApplication

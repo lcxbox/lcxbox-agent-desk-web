@@ -836,14 +836,13 @@ fn detect_schema_field<'a>(
         return None;
     }
 
-    if tool == "prepare_gmail_draft" {
-        if let Some(att) = obj.get("attachment").and_then(Value::as_object)
-            && !att
-                .get("file")
-                .and_then(Value::as_str)
-                .is_some_and(|s| is_handle_shape(s, 'f'))
+    if tool == "browser_upload_file" {
+        if !obj
+            .get("file")
+            .and_then(Value::as_str)
+            .is_some_and(|s| is_handle_shape(s, 'f'))
         {
-            return Some(("attachment.file".into(), CandidateScope::CreatedFile));
+            return Some(("file".into(), CandidateScope::File));
         }
         return None;
     }

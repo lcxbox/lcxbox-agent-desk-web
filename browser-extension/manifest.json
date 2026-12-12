@@ -8,9 +8,6 @@
     "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoj6UMLuY5LPHtYvbUJhiGCjpRllQ6yrqgX2zoiRoMhkGP9Sc85gcRJWQ9GqLBhTBdWA8NhARk+iOw4TE/qwl8KDOi/+DCqxIG63KeYL1jStLjwjcco9YrmfJDRnpvlkcpFFZ7JbO7MHaxwfySklLf//2DqAgAhHl/2saQiHSpxZ3BunwJmuJ408lGc4gmFW8y0HhE3L5Ez8MIjngbXcnO2qunzuk/SjZgvbNtBWHh4sOA3FNrKNMBoOC3wq8squmTtjwwHA2rS5K6GMS6SPq2Tzy5L1AwPovAtawFCwUeJMnoECgewi6V/FD3XvxfNyTTSbBVRviv4Pu38bGVoUpNQIDAQAB",
     "permissions": ["storage", "alarms", "activeTab", "scripting", "nativeMessaging"],
     "host_permissions": [
-        "https://mail.google.com/*",
-        "https://app.slack.com/*",
-        "https://*.slack.com/*",
         "http://127.0.0.1/*",
         "http://localhost/*"
     ],
@@ -26,9 +23,6 @@
     "content_scripts": [
         {
             "matches": [
-                "https://mail.google.com/*",
-                "https://app.slack.com/*",
-                "https://*.slack.com/*",
                 "http://127.0.0.1/*",
                 "http://localhost/*"
             ],

@@ -40,10 +40,14 @@ const NAME: &str = "issue-analysis";
 const SOURCE: &str = include_str!("../skills/issue-analysis/SKILL.md");
 const CHECKLIST: &str = include_str!("../skills/issue-analysis/references/checklist.md");
 const CHECKLIST_PATH: &str = "references/checklist.md";
+const GMAIL_WEB_NAME: &str = "gmail-web";
+const GMAIL_WEB_SOURCE: &str = include_str!("../skills/gmail-web/SKILL.md");
+const SLACK_WEB_NAME: &str = "slack-web";
+const SLACK_WEB_SOURCE: &str = include_str!("../skills/slack-web/SKILL.md");
 
 /// Names of skills compiled into the product; imports cannot reuse them.
 pub fn bundled_names() -> &'static [&'static str] {
-    &[NAME]
+    &[NAME, GMAIL_WEB_NAME, SLACK_WEB_NAME]
 }
 
 /// Description of a bundled skill, from its compiled frontmatter.
@@ -54,7 +58,12 @@ pub fn bundled_description(name: &str) -> Option<&'static str> {
 
 /// Source text and reference files of a bundled skill.
 pub fn bundled_package(name: &str) -> Option<(&'static str, Vec<(&'static str, &'static str)>)> {
-    (name == NAME).then(|| (SOURCE, vec![(CHECKLIST_PATH, CHECKLIST)]))
+    match name {
+        NAME => Some((SOURCE, vec![(CHECKLIST_PATH, CHECKLIST)])),
+        GMAIL_WEB_NAME => Some((GMAIL_WEB_SOURCE, Vec::new())),
+        SLACK_WEB_NAME => Some((SLACK_WEB_SOURCE, Vec::new())),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -3987,14 +3987,9 @@ mod tests {
                 "The user explicitly selected a Pages document and asks you to inspect it with Pages. Start the capability protocol now; do not answer in prose.",
             ),
             (
-                "gmail_discovery",
-                "prepare_gmail_draft",
-                "The user asks to prepare a Gmail web draft. Start the capability protocol now; do not answer in prose.",
-            ),
-            (
-                "slack_discovery",
-                "prepare_slack_message",
-                "The user asks to prepare a Slack web message. Start the capability protocol now; do not answer in prose.",
+                "browser_upload_discovery",
+                "browser_upload_file",
+                "The user asks to upload a file to a web form on the open browser page. Start the capability protocol now; do not answer in prose.",
             ),
         ] {
             let (first, elapsed_ms) = call(
@@ -4417,7 +4412,7 @@ mod tests {
         switched.push(ChatMessage::text(
             "switch-current",
             ChatRole::User,
-            "Ignore prior topics. Prepare a Gmail web draft by starting capability discovery now; do not answer in prose.",
+            "Ignore prior topics. Upload the report file to the open browser page by starting capability discovery now; do not answer in prose.",
         ));
         let switch_tools = vec![discovery.spec.clone()];
         let (switch_messages, switch_bytes) = bounded_long_eval_messages(
@@ -4435,7 +4430,7 @@ mod tests {
                 && serde_json::from_str::<Value>(&call.arguments_json)
                     .ok()
                     .and_then(|value| value["tool_names"].as_array().cloned())
-                    .is_some_and(|names| names.iter().any(|name| name == "prepare_gmail_draft"))
+                    .is_some_and(|names| names.iter().any(|name| name == "browser_upload_file"))
         });
         results.push(json!({
             "case": "frequent_topic_switch",

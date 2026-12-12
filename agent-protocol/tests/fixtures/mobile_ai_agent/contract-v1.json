@@ -297,7 +297,7 @@
             "suggestedTtlSeconds": 300,
             "suggestedMaxUses": 1,
             "reason": "Run the approved command",
-            "externalSendConfirmation": null
+            "browserActionConfirmation": null
           }
         ],
         "createdAt": "2026-08-30T00:00:00Z"

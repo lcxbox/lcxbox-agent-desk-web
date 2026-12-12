@@ -26,8 +26,6 @@ pub(super) fn supports_adapter(id: &str) -> bool {
             | SYSTEM_DIAGNOSTICS_ADAPTER_ID
             | SYSTEM_COMMAND_ADAPTER_ID
             | BROWSER_EXTENSION_ADAPTER_ID
-            | GMAIL_WEB_ADAPTER_ID
-            | SLACK_WEB_ADAPTER_ID
     )
 }
 

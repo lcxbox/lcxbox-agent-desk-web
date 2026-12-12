@@ -50,8 +50,7 @@ pub(crate) fn permission_input_mode(capability: &CapabilityDescriptor) -> &'stat
     let id = capability.wire.capability_id.as_str();
     if matches!(
         capability.wire.effect,
-        CapabilityEffect::SendExternal
-            | CapabilityEffect::WriteExternalDraft
+        CapabilityEffect::WriteExternalDraft
             | CapabilityEffect::InputFallback
             | CapabilityEffect::ExecuteCommand
             | CapabilityEffect::LaunchApplication
@@ -71,10 +70,6 @@ pub(crate) fn permission_input_mode(capability: &CapabilityDescriptor) -> &'stat
             crate::ai_agent::BROWSER_OPEN_CAPABILITY_ID
                 | crate::ai_agent::BROWSER_NAVIGATE_CAPABILITY_ID
                 | crate::ai_agent::OUTLOOK_NEW_HANDOFF_CAPABILITY_ID
-                | crate::ai_agent::GMAIL_WEB_HANDOFF_CAPABILITY_ID
-                | crate::ai_agent::SLACK_WEB_HANDOFF_CAPABILITY_ID
-                | crate::ai_agent::GMAIL_WEB_SEND_CAPABILITY_ID
-                | crate::ai_agent::SLACK_WEB_SEND_CAPABILITY_ID
                 | crate::ai_agent::DESKTOP_RAW_INPUT_CAPABILITY_ID
                 | crate::ai_agent::SPREADSHEET_LIVE_PATCH_CAPABILITY_ID
                 | crate::ai_agent::DOCUMENT_LIVE_PATCH_CAPABILITY_ID
@@ -560,17 +555,6 @@ pub fn build_permission_request(
     if params.items.is_empty() || params.items.len() > MAX_PERMISSION_REQUEST_ITEMS {
         return Err(invalid("permission batch size is out of bounds"));
     }
-    if params.items.iter().any(|item| {
-        registry
-            .capability_for_tool(&item.tool_name)
-            .is_some_and(|capability| capability.wire.effect == CapabilityEffect::SendExternal)
-    }) && params.items.len() != 1
-    {
-        return Err(invalid(
-            "SendExternal must be requested separately as one exact one-shot confirmation",
-        ));
-    }
-
     let request_item_count = params.items.len();
     let mut items = Vec::with_capacity(params.items.len());
     for item in params.items {
@@ -658,8 +642,7 @@ pub fn build_permission_request(
         };
         let inherently_r3 = matches!(
             capability.wire.effect,
-            CapabilityEffect::SendExternal
-                | CapabilityEffect::WriteExternalDraft
+            CapabilityEffect::WriteExternalDraft
                 | CapabilityEffect::InputFallback
                 | CapabilityEffect::ExecuteCommand
                 | CapabilityEffect::LaunchApplication
@@ -686,14 +669,6 @@ pub fn build_permission_request(
             == [AuthorizationResourceKind::ExactCommand];
         let exact_outlook_handoff =
             capability.wire.capability_id == crate::ai_agent::OUTLOOK_NEW_HANDOFF_CAPABILITY_ID;
-        let exact_gmail_handoff =
-            capability.wire.capability_id == crate::ai_agent::GMAIL_WEB_HANDOFF_CAPABILITY_ID;
-        let exact_slack_handoff =
-            capability.wire.capability_id == crate::ai_agent::SLACK_WEB_HANDOFF_CAPABILITY_ID;
-        let exact_gmail_send =
-            capability.wire.capability_id == crate::ai_agent::GMAIL_WEB_SEND_CAPABILITY_ID;
-        let exact_slack_send =
-            capability.wire.capability_id == crate::ai_agent::SLACK_WEB_SEND_CAPABILITY_ID;
         let exact_browser_navigation = matches!(
             capability.wire.capability_id.as_str(),
             crate::ai_agent::BROWSER_OPEN_CAPABILITY_ID
@@ -838,70 +813,6 @@ pub fn build_permission_request(
         } else {
             None
         };
-        let mut gmail_account_id = None;
-        let mut slack_account_id = None;
-        if exact_gmail_handoff {
-            let canonical = canonical_input_json
-                .as_deref()
-                .ok_or_else(|| invalid("Gmail Web handoff requires exact_input"))?;
-            let input: desk_agent_protocol::communication::GmailWebDraftHandoffInput =
-                serde_json::from_str(canonical)
-                    .map_err(|error| invalid(format!("decode Gmail Web handoff input: {error}")))?;
-            input
-                .validate()
-                .map_err(|error| invalid(format!("validate Gmail Web handoff input: {error}")))?;
-            gmail_account_id = Some(
-                crate::communication::gmail_web_account_id(&input.page)
-                    .map_err(|error| invalid(format!("Gmail account unavailable: {error}")))?,
-            );
-        }
-        if exact_slack_handoff {
-            let canonical = canonical_input_json
-                .as_deref()
-                .ok_or_else(|| invalid("Slack Web handoff requires exact_input"))?;
-            let input: desk_agent_protocol::communication::SlackWebDraftHandoffInput =
-                serde_json::from_str(canonical)
-                    .map_err(|error| invalid(format!("decode Slack Web handoff input: {error}")))?;
-            input
-                .validate()
-                .map_err(|error| invalid(format!("validate Slack Web handoff input: {error}")))?;
-            slack_account_id = Some(
-                crate::communication::slack_web_account_id(&input.page)
-                    .map_err(|error| invalid(format!("Slack account unavailable: {error}")))?,
-            );
-        }
-        if exact_gmail_send {
-            let canonical = canonical_input_json
-                .as_deref()
-                .ok_or_else(|| invalid("Gmail Web exact send requires exact_input"))?;
-            let input: desk_agent_protocol::communication::GmailWebExactSendInput =
-                serde_json::from_str(canonical).map_err(|error| {
-                    invalid(format!("decode Gmail Web exact send input: {error}"))
-                })?;
-            crate::communication::verify_gmail_web_exact_send_input(&input).map_err(|error| {
-                invalid(format!("validate Gmail Web exact send input: {error}"))
-            })?;
-            gmail_account_id = Some(
-                crate::communication::gmail_web_account_id(&input.page)
-                    .map_err(|error| invalid(format!("Gmail account unavailable: {error}")))?,
-            );
-        }
-        if exact_slack_send {
-            let canonical = canonical_input_json
-                .as_deref()
-                .ok_or_else(|| invalid("Slack Web exact send requires exact_input"))?;
-            let input: desk_agent_protocol::communication::SlackWebExactSendInput =
-                serde_json::from_str(canonical).map_err(|error| {
-                    invalid(format!("decode Slack Web exact send input: {error}"))
-                })?;
-            crate::communication::verify_slack_web_exact_send_input(&input).map_err(|error| {
-                invalid(format!("validate Slack Web exact send input: {error}"))
-            })?;
-            slack_account_id = Some(
-                crate::communication::slack_web_account_id(&input.page)
-                    .map_err(|error| invalid(format!("Slack account unavailable: {error}")))?,
-            );
-        }
         if (external_web_host || exact_external_query || exact_command)
             && canonical_input_digest_sha256.is_none()
         {
@@ -1010,38 +921,6 @@ pub fn build_permission_request(
                         account_id: crate::ai_agent::OUTLOOK_NEW_UNVERIFIED_ACCOUNT_ID.into(),
                     },
                 ]
-            } else if exact_gmail_handoff {
-                vec![
-                    desk_agent_protocol::data_lineage::DestinationIdentity::EmailAccount {
-                        account_id: gmail_account_id
-                            .clone()
-                            .ok_or_else(|| invalid("Gmail account is missing"))?,
-                    },
-                ]
-            } else if exact_slack_handoff {
-                vec![
-                    desk_agent_protocol::data_lineage::DestinationIdentity::ChatAccount {
-                        account_id: slack_account_id
-                            .clone()
-                            .ok_or_else(|| invalid("Slack account is missing"))?,
-                    },
-                ]
-            } else if exact_gmail_send {
-                vec![
-                    desk_agent_protocol::data_lineage::DestinationIdentity::EmailAccount {
-                        account_id: gmail_account_id
-                            .clone()
-                            .ok_or_else(|| invalid("Gmail account is missing"))?,
-                    },
-                ]
-            } else if exact_slack_send {
-                vec![
-                    desk_agent_protocol::data_lineage::DestinationIdentity::ChatAccount {
-                        account_id: slack_account_id
-                            .clone()
-                            .ok_or_else(|| invalid("Slack account is missing"))?,
-                    },
-                ]
             } else {
                 Vec::new()
             },
@@ -1058,8 +937,6 @@ pub fn build_permission_request(
                 || inherently_r3
                 || exact_command
                 || exact_outlook_handoff
-                || exact_gmail_handoff
-                || exact_slack_handoff
                 || exact_semantic_action
             {
                 1
@@ -1556,7 +1433,7 @@ mod tests {
         for (name, mode) in [
             ("execute_ui_actions", "application_scope"),
             ("send_background_input", "application_scope"),
-            ("send_gmail_message", "exact_input"),
+            ("browser_upload_file", "exact_input"),
             ("browser_open_page", "exact_input"),
             ("create_formula_workbook", "exact_input"),
             ("create_text_file", "exact_input"),
@@ -1579,9 +1456,9 @@ mod tests {
         assert_eq!(request.items[0].suggested_ttl_seconds, 300);
         assert_eq!(request.items[0].suggested_max_uses, MAX_REQUEST_USES);
         assert!(build_permission_request(
-            &call(r#"{"items":[{"item_id":"send","tool_name":"send_gmail_message","reason":"Send message"}]}"#),
+            &call(r#"{"items":[{"item_id":"upload","tool_name":"browser_upload_file","reason":"Upload file"}]}"#),
             &registry,
-            "permission-missing-send".into(),
+            "permission-missing-upload".into(),
             1,
             "2026-09-25T00:00:00Z".into(),
         )
@@ -3170,337 +3047,5 @@ mod tests {
         )
         .unwrap_err();
         assert!(invalid.message.contains("Structural example"));
-    }
-
-    #[test]
-    fn slack_external_draft_permission_validates_site_and_fixes_destination() {
-        let registry = crate::ai_agent::ai_agent_provider_registry();
-        let exact_input = serde_json::json!({
-            "schema_version": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION,
-            "page": {
-                "schema_version": desk_agent_protocol::browser_control::BROWSER_CONTROL_SCHEMA_VERSION,
-                "adapter": {
-                    "engine": "chrome_extension",
-                    "device_id": "device-1",
-                    "os_session_id": "session-1",
-                    "browser_major_version": 151,
-                    "browser_version": "151.0.0.0",
-                    "adapter_id": "lcxbox-browser-extension",
-                    "adapter_version": "1.7.0",
-                    "profile_incarnation": "profile-1",
-                    "connection_revision": 7
-                },
-                "page_id": "page-1",
-                "page_incarnation": "page-incarnation-1",
-                "origin": {"kind": "https", "host_ascii": "app.slack.com", "port": 443},
-                "document_revision": 2,
-                "url_sha256": "a".repeat(64),
-                "observed_at_unix_ms": 42,
-                "account_id": "slack-web:T123:U456"
-            },
-            "composer": {
-                "page_id": "page-1",
-                "page_incarnation": "page-incarnation-1",
-                "document_revision": 2,
-                "element_id": "composer-1",
-                "role": "textbox",
-                "accessible_name": "Message #test",
-                "value": null,
-                "element_revision": 1
-            },
-            "body_plain_text": "Stage 5 draft verification"
-        });
-        let arguments = serde_json::json!({
-            "items": [{
-                "item_id": "slack",
-                "provider_id": crate::ai_agent::SLACK_WEB_HANDOFF_PROVIDER_ID,
-                "tool_name": "prepare_slack_message",
-                "expected_effect": "write_external_draft",
-                "exact_input": exact_input,
-                "suggested_ttl_seconds": 300,
-                "suggested_max_uses": 5,
-                "reason": "Prepare a manual Slack Web draft"
-            }]
-        })
-        .to_string();
-        let request = build_permission_request(
-            &call(&arguments),
-            &registry,
-            "permission-slack".into(),
-            1,
-            "2026-08-27T00:00:00Z".into(),
-        )
-        .unwrap();
-        let item = &request.items[0];
-        assert_eq!(item.suggested_max_uses, 1);
-        assert!(item.canonical_input_digest_sha256.is_some());
-        assert_eq!(
-            item.export_destinations,
-            vec![
-                desk_agent_protocol::data_lineage::DestinationIdentity::ChatAccount {
-                    account_id: "slack-web:T123:U456".into(),
-                }
-            ]
-        );
-
-        let mut invalid = serde_json::from_str::<serde_json::Value>(&arguments).unwrap();
-        invalid["items"][0]["exact_input"]["page"]["origin"]["host_ascii"] =
-            serde_json::Value::String("example.com".into());
-        assert!(
-            build_permission_request(
-                &call(&invalid.to_string()),
-                &registry,
-                "permission-slack-invalid".into(),
-                1,
-                "2026-08-27T00:00:00Z".into(),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn gmail_external_draft_permission_validates_fields_and_fixes_destination() {
-        let registry = crate::ai_agent::ai_agent_provider_registry();
-        let page = serde_json::json!({
-            "schema_version": desk_agent_protocol::browser_control::BROWSER_CONTROL_SCHEMA_VERSION,
-            "adapter": {
-                "engine": "chrome_extension",
-                "device_id": "device-1",
-                "os_session_id": "session-1",
-                "browser_major_version": 151,
-                "browser_version": "151.0.0.0",
-                "adapter_id": "lcxbox-browser-extension",
-                "adapter_version": "1.7.0",
-                "profile_incarnation": "profile-1",
-                "connection_revision": 7
-            },
-            "account_id": "gmail-web:alice@example.com",
-            "page_id": "page-1",
-            "page_incarnation": "page-incarnation-1",
-            "origin": {"kind": "https", "host_ascii": "mail.google.com", "port": 443},
-            "document_revision": 2,
-            "url_sha256": "a".repeat(64),
-            "observed_at_unix_ms": 42
-        });
-        let field = |element_id: &str, accessible_name: &str, role: &str| {
-            serde_json::json!({
-                "page_id": "page-1",
-                "page_incarnation": "page-incarnation-1",
-                "document_revision": 2,
-                "element_id": element_id,
-                "role": role,
-                "accessible_name": accessible_name,
-                "value": null,
-                "element_revision": 1
-            })
-        };
-        let exact_input = serde_json::json!({
-            "schema_version": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION,
-            "page": page,
-            "to_field": field("to-1", "To recipients", "combobox"),
-            "subject_field": field("subject-1", "Subject", "textbox"),
-            "body_field": field("body-1", "Message Body", "textbox"),
-            "draft": {
-                "schema_version": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION,
-                "recipients": [{"role": "to", "address": "alice@example.com", "display_name": null}],
-                "subject": "Stage 5 Gmail verification",
-                "body_plain_text": "Semantic draft only; do not send.",
-                "attachment_labels": []
-            }
-        });
-        let arguments = serde_json::json!({
-            "items": [{
-                "item_id": "gmail",
-                "provider_id": crate::ai_agent::GMAIL_WEB_HANDOFF_PROVIDER_ID,
-                "tool_name": "prepare_gmail_draft",
-                "expected_effect": "write_external_draft",
-                "exact_input": exact_input,
-                "suggested_ttl_seconds": 300,
-                "suggested_max_uses": 5,
-                "reason": "Prepare a manual Gmail Web draft"
-            }]
-        })
-        .to_string();
-        let request = build_permission_request(
-            &call(&arguments),
-            &registry,
-            "permission-gmail".into(),
-            1,
-            "2026-08-27T00:00:00Z".into(),
-        )
-        .unwrap();
-        let item = &request.items[0];
-        assert_eq!(item.suggested_max_uses, 1);
-        assert!(item.canonical_input_digest_sha256.is_some());
-        assert_eq!(
-            item.export_destinations,
-            vec![
-                desk_agent_protocol::data_lineage::DestinationIdentity::EmailAccount {
-                    account_id: "gmail-web:alice@example.com".into(),
-                }
-            ]
-        );
-
-        let mut invalid = serde_json::from_str::<serde_json::Value>(&arguments).unwrap();
-        let execution_call = |input: &serde_json::Value| ToolCall {
-            id: "approved-gmail-draft".into(),
-            name: "prepare_gmail_draft".into(),
-            arguments_json: input.to_string(),
-        };
-        let without_attachment = invalid["items"][0]["exact_input"].clone();
-        let mut explicit_none = without_attachment.clone();
-        explicit_none["attachment"] = serde_json::Value::Null;
-        assert_eq!(
-            crate::provider_preflight::browser_action_from_call(
-                &execution_call(&without_attachment),
-                "call-gmail",
-            )
-            .unwrap(),
-            crate::provider_preflight::browser_action_from_call(
-                &execution_call(&explicit_none),
-                "call-gmail",
-            )
-            .unwrap(),
-        );
-        let canonical =
-            canonical_tool_permission_input_json("prepare_gmail_draft", explicit_none.clone())
-                .unwrap();
-        assert_eq!(
-            item.canonical_input_json.as_deref(),
-            Some(canonical.as_str())
-        );
-        assert!(crate::ui_model_ids::same_call_input(
-            "prepare_gmail_draft",
-            &without_attachment.to_string(),
-            &explicit_none.to_string(),
-        ));
-        explicit_none["draft"]["body_plain_text"] = json!("Changed draft body");
-        assert_ne!(
-            canonical_tool_permission_input_json("prepare_gmail_draft", explicit_none).unwrap(),
-            canonical
-        );
-
-        invalid["items"][0]["exact_input"]["body_field"]["element_id"] =
-            invalid["items"][0]["exact_input"]["subject_field"]["element_id"].clone();
-        assert!(
-            build_permission_request(
-                &call(&invalid.to_string()),
-                &registry,
-                "permission-gmail-invalid".into(),
-                1,
-                "2026-08-27T00:00:00Z".into(),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn exact_external_send_permission_is_separate_exact_and_one_shot() {
-        use crate::{
-            ai_agent::{GMAIL_WEB_SEND_PROVIDER_ID, SLACK_WEB_SEND_PROVIDER_ID},
-            communication::test_support::{gmail_exact_send_input, slack_exact_send_input},
-        };
-        use desk_agent_protocol::data_lineage::DestinationIdentity;
-
-        let registry = crate::ai_agent::ai_agent_provider_registry();
-        for (tool_name, provider_id, input, expected_destination) in [
-            (
-                "send_gmail_message",
-                GMAIL_WEB_SEND_PROVIDER_ID,
-                serde_json::to_value(gmail_exact_send_input()).unwrap(),
-                DestinationIdentity::EmailAccount {
-                    account_id: "gmail-web:owner@example.test".into(),
-                },
-            ),
-            (
-                "send_slack_message",
-                SLACK_WEB_SEND_PROVIDER_ID,
-                serde_json::to_value(slack_exact_send_input()).unwrap(),
-                DestinationIdentity::ChatAccount {
-                    account_id: "slack-web:T123:U456".into(),
-                },
-            ),
-        ] {
-            let item = serde_json::json!({
-                "item_id": "send",
-                "provider_id": provider_id,
-                "tool_name": tool_name,
-                "expected_effect": "send_external",
-                "exact_input": input,
-                "suggested_ttl_seconds": 600,
-                "suggested_max_uses": 99,
-                "reason": "Send the exact reviewed payload"
-            });
-            let request = build_permission_request(
-                &call(&serde_json::json!({"items":[item.clone()]}).to_string()),
-                &registry,
-                format!("permission-{tool_name}"),
-                1,
-                "2026-09-03T00:00:00Z".into(),
-            )
-            .unwrap();
-            let stored = &request.items[0];
-            assert_eq!(stored.expected_effect, CapabilityEffect::SendExternal);
-            assert_eq!(stored.suggested_max_uses, 1);
-            assert_eq!(stored.operation_scope, ["use_selected_object"]);
-            assert_eq!(stored.export_destinations, [expected_destination]);
-            assert!(stored.canonical_input_json.is_some());
-            assert!(stored.canonical_input_digest_sha256.is_some());
-
-            for account in [
-                serde_json::Value::Null,
-                serde_json::json!("another-account"),
-            ] {
-                let mut changed = item.clone();
-                changed["exact_input"]["page"]["account_id"] = account;
-                assert!(
-                    build_permission_request(
-                        &call(&serde_json::json!({"items": [changed]}).to_string()),
-                        &registry,
-                        format!("permission-{tool_name}-wrong-account"),
-                        1,
-                        "2026-09-03T00:00:00Z".into(),
-                    )
-                    .is_err()
-                );
-            }
-
-            let mut missing = item.clone();
-            missing.as_object_mut().unwrap().remove("exact_input");
-            assert!(
-                build_permission_request(
-                    &call(&serde_json::json!({"items":[missing]}).to_string()),
-                    &registry,
-                    "permission-missing".into(),
-                    1,
-                    "2026-09-03T00:00:00Z".into(),
-                )
-                .is_err()
-            );
-
-            let mixed = serde_json::json!({
-                "items": [
-                    item,
-                    {
-                        "item_id":"inspect",
-                        "provider_id":"desktop.session",
-                        "tool_name":"inspect_desktop_session",
-                        "expected_effect":"read_device",
-                        "suggested_ttl_seconds":60,
-                        "suggested_max_uses":1,
-                        "reason":"Inspect"
-                    }
-                ]
-            });
-            let error = build_permission_request(
-                &call(&mixed.to_string()),
-                &registry,
-                "permission-mixed".into(),
-                1,
-                "2026-09-03T00:00:00Z".into(),
-            )
-            .unwrap_err();
-            assert!(error.message.contains("must be requested separately"));
-        }
     }
 }

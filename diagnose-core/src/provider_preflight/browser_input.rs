@@ -3,14 +3,10 @@
 use super::error;
 use crate::chat::ToolCall;
 use desk_agent_protocol::browser_control::{
-    BROWSER_CONTROL_SCHEMA_VERSION, BrowserAction, BrowserActionRequest, BrowserActivationClass,
-    BrowserElementRef, BrowserFormField, BrowserMutationClass, BrowserNavigationTarget,
-    BrowserPageRef, BrowserReviewedSendSite, BrowserWaitState,
+    BROWSER_CONTROL_SCHEMA_VERSION, BrowserAction, BrowserActionRequest, BrowserElementRef,
+    BrowserFormField, BrowserNavigationTarget, BrowserPageRef, BrowserWaitState,
 };
-use desk_agent_protocol::communication::{
-    GmailWebDraftHandoffInput, GmailWebExactSendInput, SlackWebDraftHandoffInput,
-    SlackWebExactSendInput,
-};
+use desk_agent_protocol::computer_use::ObjectRef;
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 
 pub fn browser_action_from_call(
@@ -47,6 +43,18 @@ pub fn browser_action_from_call(
     struct FillArgs {
         page: BrowserPageRef,
         fields: Vec<BrowserFormField>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct UploadArgs {
+        page: BrowserPageRef,
+        element: BrowserElementRef,
+        file: ObjectRef,
+        file_name: String,
+        media_type: String,
+        size_bytes: u64,
+        digest_sha256: Option<String>,
+        source_message_id: String,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -102,124 +110,22 @@ pub fn browser_action_from_call(
             BrowserAction::FillForm {
                 page: args.page,
                 fields: args.fields,
-                mutation_class: BrowserMutationClass::InputFallback,
             }
         }
-        "prepare_slack_message" => {
-            let args: SlackWebDraftHandoffInput = serde_json::from_str(&call.arguments_json)
+        "browser_upload_file" => {
+            let args: UploadArgs = serde_json::from_str(&call.arguments_json)
                 .map_err(|error| decode(&error.to_string()))?;
-            args.validate()
-                .map_err(|error| decode(&error.to_string()))?;
-            BrowserAction::FillForm {
+            if args.source_message_id.trim().is_empty() {
+                return Err(decode("source_message_id must not be empty"));
+            }
+            BrowserAction::UploadFile {
                 page: args.page,
-                fields: vec![BrowserFormField {
-                    element: args.composer,
-                    value: args.body_plain_text,
-                }],
-                mutation_class: BrowserMutationClass::WriteExternalDraft,
-            }
-        }
-        "prepare_gmail_draft" => {
-            let args: GmailWebDraftHandoffInput = serde_json::from_str(&call.arguments_json)
-                .map_err(|error| decode(&error.to_string()))?;
-            args.validate()
-                .map_err(|error| decode(&error.to_string()))?;
-            let fields = vec![
-                BrowserFormField {
-                    element: args.to_field,
-                    value: args.draft.recipients[0].address.clone(),
-                },
-                BrowserFormField {
-                    element: args.subject_field,
-                    value: args.draft.subject,
-                },
-                BrowserFormField {
-                    element: args.body_field,
-                    value: args.draft.body_plain_text,
-                },
-            ];
-            match args.attachment {
-                Some(attachment) => BrowserAction::FillFormAndUpload {
-                    page: args.page,
-                    fields,
-                    upload_element: attachment.element,
-                    file: attachment.artifact.file,
-                    content: attachment.artifact.content,
-                    file_name: attachment.artifact.file_name,
-                    media_type: attachment.artifact.media_type,
-                    size_bytes: attachment.artifact.size_bytes,
-                    digest_sha256: attachment.artifact.digest_sha256,
-                    mutation_class: BrowserMutationClass::WriteExternalDraft,
-                },
-                None => BrowserAction::FillForm {
-                    page: args.page,
-                    fields,
-                    mutation_class: BrowserMutationClass::WriteExternalDraft,
-                },
-            }
-        }
-        "send_gmail_message" => {
-            let args: GmailWebExactSendInput = serde_json::from_str(&call.arguments_json)
-                .map_err(|error| decode(&error.to_string()))?;
-            crate::communication::verify_gmail_web_exact_send_input(&args)
-                .map_err(|error| decode(&error.to_string()))?;
-            let snapshot = args
-                .handoff
-                .send_payload_snapshot
-                .as_ref()
-                .expect("verified Gmail send has a payload snapshot");
-            BrowserAction::ActivateElement {
-                page: args.page,
-                element: args.send_control,
-                activation_class: BrowserActivationClass::SendExternal {
-                    payload_sha256: snapshot.canonical_payload_sha256.clone(),
-                    snapshot_id: snapshot.snapshot_id.clone(),
-                    idempotency_key: crate::communication::send_idempotency_key(snapshot)
-                        .map_err(|error| decode(&error.to_string()))?,
-                    site: BrowserReviewedSendSite::GmailWeb,
-                    fields: vec![
-                        BrowserFormField {
-                            element: args.to_field,
-                            value: args.draft.recipients[0].address.clone(),
-                        },
-                        BrowserFormField {
-                            element: args.subject_field,
-                            value: args.draft.subject,
-                        },
-                        BrowserFormField {
-                            element: args.body_field,
-                            value: args.draft.body_plain_text,
-                        },
-                    ],
-                    attachment_file_names: args.draft.attachment_labels,
-                },
-            }
-        }
-        "send_slack_message" => {
-            let args: SlackWebExactSendInput = serde_json::from_str(&call.arguments_json)
-                .map_err(|error| decode(&error.to_string()))?;
-            crate::communication::verify_slack_web_exact_send_input(&args)
-                .map_err(|error| decode(&error.to_string()))?;
-            let snapshot = args
-                .handoff
-                .send_payload_snapshot
-                .as_ref()
-                .expect("verified Slack send has a payload snapshot");
-            BrowserAction::ActivateElement {
-                page: args.page,
-                element: args.send_control,
-                activation_class: BrowserActivationClass::SendExternal {
-                    payload_sha256: snapshot.canonical_payload_sha256.clone(),
-                    snapshot_id: snapshot.snapshot_id.clone(),
-                    idempotency_key: crate::communication::send_idempotency_key(snapshot)
-                        .map_err(|error| decode(&error.to_string()))?,
-                    site: BrowserReviewedSendSite::SlackWeb,
-                    fields: vec![BrowserFormField {
-                        element: args.composer,
-                        value: args.body_plain_text,
-                    }],
-                    attachment_file_names: Vec::new(),
-                },
+                element: args.element,
+                file: args.file,
+                file_name: args.file_name,
+                media_type: args.media_type,
+                size_bytes: args.size_bytes,
+                digest_sha256: args.digest_sha256,
             }
         }
         "browser_activate_element" => {
@@ -228,7 +134,6 @@ pub fn browser_action_from_call(
             BrowserAction::ActivateElement {
                 page: args.page,
                 element: args.element,
-                activation_class: BrowserActivationClass::InputFallback,
             }
         }
         _ => {

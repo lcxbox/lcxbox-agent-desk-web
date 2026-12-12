@@ -98,8 +98,6 @@ pub const DOCUMENT_PREVIEW_PROVIDER_ID: &str = "document.preview";
 pub const DOCUMENT_CONVERSION_PROVIDER_ID: &str = "document.convert";
 pub const LOCAL_COMMUNICATION_DRAFT_PROVIDER_ID: &str = "communication.local_draft";
 pub const OUTLOOK_NEW_HANDOFF_PROVIDER_ID: &str = "communication.outlook_new.handoff";
-pub const GMAIL_WEB_HANDOFF_PROVIDER_ID: &str = "communication.gmail_web.handoff";
-pub const SLACK_WEB_HANDOFF_PROVIDER_ID: &str = "communication.slack_web.handoff";
 pub const TERMINAL_OUTPUT_PROVIDER_ID: &str = "terminal.output";
 pub const CURRENT_SCREEN_PROVIDER_ID: &str = "screen.current";
 pub const ACTION_PREVIEW_PROVIDER_ID: &str = "agent.action_preview";
@@ -115,6 +113,7 @@ pub const BROWSER_NAVIGATE_PROVIDER_ID: &str = "browser.page.navigate";
 pub const BROWSER_SNAPSHOT_PROVIDER_ID: &str = "browser.page.snapshot";
 pub const BROWSER_WAIT_PROVIDER_ID: &str = "browser.page.wait";
 pub const BROWSER_FILL_PROVIDER_ID: &str = "browser.form.fill";
+pub const BROWSER_UPLOAD_PROVIDER_ID: &str = "browser.file.upload";
 pub const BROWSER_ACTIVATE_PROVIDER_ID: &str = "browser.element.activate";
 
 pub const DESKTOP_SESSION_CAPABILITY_ID: &str = "desktop.session.inspect";
@@ -154,12 +153,6 @@ pub const DOCUMENT_PREVIEW_CAPABILITY_ID: &str = "document.preview";
 pub const DOCUMENT_CONVERT_CAPABILITY_ID: &str = "document.convert.confirmed";
 pub const LOCAL_COMMUNICATION_DRAFT_CREATE_CAPABILITY_ID: &str = "communication.local_draft.create";
 pub const OUTLOOK_NEW_HANDOFF_CAPABILITY_ID: &str = "communication.outlook_new.handoff";
-pub const GMAIL_WEB_HANDOFF_CAPABILITY_ID: &str = "communication.gmail_web.handoff";
-pub const SLACK_WEB_HANDOFF_CAPABILITY_ID: &str = "communication.slack_web.handoff";
-pub const GMAIL_WEB_SEND_CAPABILITY_ID: &str = "communication.gmail_web.send_exact";
-pub const SLACK_WEB_SEND_CAPABILITY_ID: &str = "communication.slack_web.send_exact";
-pub const GMAIL_WEB_SEND_PROVIDER_ID: &str = "communication.gmail_web.send_exact";
-pub const SLACK_WEB_SEND_PROVIDER_ID: &str = "communication.slack_web.send_exact";
 pub const TERMINAL_OUTPUT_CAPABILITY_ID: &str = "terminal.output.read";
 pub const CURRENT_SCREEN_CAPABILITY_ID: &str = "screen.capture.current";
 pub const CURRENT_SCREEN_MAX_OUTPUT_BYTES: u64 = 12 * 1024 * 1024;
@@ -180,25 +173,21 @@ pub const BROWSER_WAIT_CAPABILITY_ID: &str = "browser.page.wait";
 /// the remaining time is still bounded by `MAX_BROWSER_WAIT_MS`.
 pub const BROWSER_WAIT_FOREGROUND_BUDGET_MS: u32 = 8_000;
 pub const BROWSER_FILL_CAPABILITY_ID: &str = "browser.form.fill";
+pub const BROWSER_UPLOAD_CAPABILITY_ID: &str = "browser.file.upload";
 pub const BROWSER_ACTIVATE_CAPABILITY_ID: &str = "browser.element.activate";
-pub const BROWSER_CONTEXT_CAPABILITY_IDS: [&str; 10] = [
+pub const BROWSER_CONTEXT_CAPABILITY_IDS: [&str; 7] = [
     BROWSER_OPEN_CAPABILITY_ID,
     BROWSER_NAVIGATE_CAPABILITY_ID,
     BROWSER_SNAPSHOT_CAPABILITY_ID,
     BROWSER_WAIT_CAPABILITY_ID,
     BROWSER_FILL_CAPABILITY_ID,
+    BROWSER_UPLOAD_CAPABILITY_ID,
     BROWSER_ACTIVATE_CAPABILITY_ID,
-    GMAIL_WEB_HANDOFF_CAPABILITY_ID,
-    SLACK_WEB_HANDOFF_CAPABILITY_ID,
-    GMAIL_WEB_SEND_CAPABILITY_ID,
-    SLACK_WEB_SEND_CAPABILITY_ID,
 ];
-pub const BROWSER_CONTEXT_CAPABILITIES: [Capability; 5] = [
+pub const BROWSER_CONTEXT_CAPABILITIES: [Capability; 3] = [
     Capability::BrowserPageObserve,
     Capability::BrowserPageNavigateConfirmed,
     Capability::BrowserInputFallbackConfirmed,
-    Capability::BrowserExternalDraftWriteConfirmed,
-    Capability::BrowserExternalSendConfirmed,
 ];
 pub const SYSTEM_DIAGNOSTIC_CAPABILITY_IDS: [&str; 6] = [
     SYSTEM_INFO_CAPABILITY_ID,
@@ -270,8 +259,6 @@ pub const SYSTEM_DIAGNOSTICS_ADAPTER_ID: &str = "system.diagnostics.edge";
 pub const SYSTEM_COMMAND_ADAPTER_ID: &str = "system.command.edge";
 pub const BROWSER_EXTENSION_ADAPTER_ID: &str = "browser.extension.edge";
 pub const OUTLOOK_NEW_MAILTO_ADAPTER_ID: &str = "communication.outlook_new.mailto.edge";
-pub const GMAIL_WEB_ADAPTER_ID: &str = "communication.gmail_web.semantic.edge";
-pub const SLACK_WEB_ADAPTER_ID: &str = "communication.slack_web.semantic.edge";
 pub const DESKTOP_SESSION_ADAPTER_VERSION: &str = "a3-observation-core/v1";
 pub const WINDOWS_UIA_ADAPTER_VERSION: &str = "a4-windows-uia-read/v1";
 pub const MACOS_BACKGROUND_INPUT_ADAPTER_VERSION: &str = "macos-background-input/v1";
@@ -282,11 +269,7 @@ pub const OFFICE_EXCEL_ADAPTER_VERSION: &str = "office-js-bridge-read/v1";
 pub const IWORK_ADAPTER_VERSION: &str = "iwork-scripting-bridge/1";
 pub const BROWSER_EXTENSION_ADAPTER_VERSION: &str = "lcxbox-browser-extension/1";
 pub const OUTLOOK_NEW_MAILTO_ADAPTER_VERSION: &str = "outlook-new-mailto-handoff/v1";
-pub const GMAIL_WEB_ADAPTER_VERSION: &str = "gmail-web-semantic-handoff/v1";
-pub const SLACK_WEB_ADAPTER_VERSION: &str = "slack-web-semantic-handoff/v1";
 pub const OUTLOOK_NEW_UNVERIFIED_ACCOUNT_ID: &str = "outlook-new:current-windows-session";
-pub const GMAIL_WEB_CURRENT_PROFILE_ACCOUNT_ID: &str = "gmail-web:current-browser-profile";
-pub const SLACK_WEB_CURRENT_PROFILE_ACCOUNT_ID: &str = "slack-web:current-browser-profile";
 pub const OUTLOOK_NEW_APPLICATION_ID: &str =
     "Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows";
 pub const FILE_WORKSPACE_ADAPTER_VERSION: &str = "file-workspace-handle-read/v1";
@@ -486,38 +469,16 @@ pub fn provider_readiness_reports(
                     BROWSER_EXTENSION_ADAPTER_VERSION,
                 ),
                 (
+                    BROWSER_UPLOAD_PROVIDER_ID,
+                    BROWSER_UPLOAD_CAPABILITY_ID,
+                    BROWSER_EXTENSION_ADAPTER_ID,
+                    BROWSER_EXTENSION_ADAPTER_VERSION,
+                ),
+                (
                     BROWSER_ACTIVATE_PROVIDER_ID,
                     BROWSER_ACTIVATE_CAPABILITY_ID,
                     BROWSER_EXTENSION_ADAPTER_ID,
                     BROWSER_EXTENSION_ADAPTER_VERSION,
-                ),
-            ],
-            Capability::BrowserExternalDraftWriteConfirmed => &[
-                (
-                    GMAIL_WEB_HANDOFF_PROVIDER_ID,
-                    GMAIL_WEB_HANDOFF_CAPABILITY_ID,
-                    GMAIL_WEB_ADAPTER_ID,
-                    GMAIL_WEB_ADAPTER_VERSION,
-                ),
-                (
-                    SLACK_WEB_HANDOFF_PROVIDER_ID,
-                    SLACK_WEB_HANDOFF_CAPABILITY_ID,
-                    SLACK_WEB_ADAPTER_ID,
-                    SLACK_WEB_ADAPTER_VERSION,
-                ),
-            ],
-            Capability::BrowserExternalSendConfirmed => &[
-                (
-                    GMAIL_WEB_SEND_PROVIDER_ID,
-                    GMAIL_WEB_SEND_CAPABILITY_ID,
-                    GMAIL_WEB_ADAPTER_ID,
-                    GMAIL_WEB_ADAPTER_VERSION,
-                ),
-                (
-                    SLACK_WEB_SEND_PROVIDER_ID,
-                    SLACK_WEB_SEND_CAPABILITY_ID,
-                    SLACK_WEB_ADAPTER_ID,
-                    SLACK_WEB_ADAPTER_VERSION,
                 ),
             ],
             Capability::SpreadsheetLiveInspect
@@ -1653,220 +1614,6 @@ fn prepare_outlook_new_handoff_tool() -> RegisteredTool {
     }
 }
 
-fn prepare_slack_web_handoff_tool() -> RegisteredTool {
-    RegisteredTool {
-        spec: ToolSpec {
-            name: "prepare_slack_message".into(),
-            description: "Fill one exact Slack Web message composer obtained from a fresh bounded semantic snapshot, read the same composer value back, and stop for the user to review and send manually. Copy body_plain_text verbatim from the owner's requested draft; never translate, summarize, or add text. The destination is server-bound to composer.accessible_name and must not be duplicated as model input. The adapter accepts only app.slack.com, cannot attach files, never exposes cookies/tokens/storage, never activates Send, and requires one exact WriteExternalDraft grant because Slack may cloud-sync the draft.".into(),
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "schema_version": {"type": "integer", "const": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION},
-                    "page": browser_page_schema(),
-                    "composer": browser_element_schema(),
-                    "body_plain_text": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 65536,
-                        "description": "Exact plain text requested by the owner. Copy verbatim; do not translate, summarize, or append explanations."
-                    }
-                },
-                "required": ["schema_version", "page", "composer", "body_plain_text"],
-                "additionalProperties": false
-            }),
-        },
-        required_device_capability: Some(Capability::BrowserExternalDraftWriteConfirmed),
-        effect: ToolEffect::Mutating,
-    }
-}
-
-fn prepare_gmail_web_handoff_tool() -> RegisteredTool {
-    RegisteredTool {
-        spec: ToolSpec {
-            name: "prepare_gmail_draft".into(),
-            description: "Fill one exact Gmail Web compose surface obtained from a fresh bounded semantic snapshot, optionally upload one exact typed immutable artifact returned by an earlier file-creation tool in this run, read the same To, Subject, Message Body and visible attachment name back, and stop for the user to review and send manually. This adapter accepts exactly one To recipient, no Cc/Bcc and at most one attachment. Copy every owner-provided field verbatim; never translate, summarize, or add text. The external account destination is fixed server-side to the current browser profile. The adapter accepts only mail.google.com, never accepts a native path, never exposes cookies/tokens/storage, never activates Send, and requires one exact WriteExternalDraft grant because Gmail may cloud-sync the draft.".into(),
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "schema_version": {"type": "integer", "const": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION},
-                    "page": browser_page_schema(),
-                    "to_field": browser_element_schema(),
-                    "subject_field": browser_element_schema(),
-                    "body_field": browser_element_schema(),
-                    "attachment": {
-                        "type": ["object", "null"],
-                        "default": null,
-                        "x-canonical-omit-default": true,
-                        "properties": {
-                            "element": browser_element_schema(),
-                            "source_message_id":{"type":"string","minLength":1},
-                            "artifact": {
-                                "type": "object",
-                                "properties": {
-                                    "file": {
-                                        "type": "object",
-                                        "properties": {
-                                            "token": {"type": "string", "minLength": 1},
-                                            "snapshot_id": {"type": "string", "minLength": 1},
-                                            "object_kind": {"type": "string", "const": "file"},
-                                            "expires_at": {"type": "string", "minLength": 1}
-                                        },
-                                        "required": ["token", "snapshot_id", "object_kind", "expires_at"],
-                                        "additionalProperties": false
-                                    },
-                                    "file_name": {"type": "string", "minLength": 1, "maxLength": 200},
-                                    "media_type": {"type": "string", "minLength": 1, "maxLength": 256},
-                                    "size_bytes": {"type": "integer", "minimum": 1},
-                                    "digest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                                    "content": {
-                                        "type": "object",
-                                        "properties": {
-                                            "kind": {"type": "string", "const": "artifact"},
-                                            "artifact_id": {"type": "string", "minLength": 1},
-                                            "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                                            "size_bytes": {"type": "integer", "minimum": 1},
-                                            "media_type": {"type": "string", "minLength": 1, "maxLength": 256}
-                                        },
-                                        "required": ["kind", "artifact_id", "sha256", "size_bytes", "media_type"],
-                                        "additionalProperties": false
-                                    }
-                                },
-                                "required": ["file", "file_name", "media_type", "size_bytes", "digest_sha256", "content"],
-                                "additionalProperties": false
-                            }
-                        },
-                        "required": ["element", "artifact","source_message_id"],
-                        "additionalProperties": false
-                    },
-                    "draft": {
-                        "type": "object",
-                        "properties": {
-                            "schema_version": {"type": "integer", "const": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION},
-                            "recipients": {
-                                "type": "array",
-                                "minItems": 1,
-                                "maxItems": 1,
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "role": {"type": "string", "const": "to"},
-                                        "address": {"type": "string", "minLength": 3, "maxLength": 512},
-                                        "display_name": {"type": ["string", "null"], "maxLength": 512}
-                                    },
-                                    "required": ["role", "address", "display_name"],
-                                    "additionalProperties": false
-                                }
-                            },
-                            "subject": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 998,
-                                "description": "Exact subject requested by the owner. Copy verbatim."
-                            },
-                            "body_plain_text": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 65536,
-                                "description": "Exact plain-text body requested by the owner. Copy verbatim; do not translate, summarize, or append explanations."
-                            },
-                            "attachment_labels": {
-                                "type": "array",
-                                "maxItems": 1,
-                                "items": {"type": "string", "minLength": 1, "maxLength": 200}
-                            }
-                        },
-                        "required": ["schema_version", "recipients", "subject", "body_plain_text", "attachment_labels"],
-                        "additionalProperties": false
-                    }
-                },
-                "required": ["schema_version", "page", "to_field", "subject_field", "body_field", "draft"],
-                "additionalProperties": false
-            }),
-        },
-        required_device_capability: Some(Capability::BrowserExternalDraftWriteConfirmed),
-        effect: ToolEffect::Mutating,
-    }
-}
-
-fn send_gmail_message_tool() -> RegisteredTool {
-    RegisteredTool {
-        spec: ToolSpec {
-            name: "send_gmail_message".into(),
-            description: "Send exactly one previously prepared and semantically read-back-verified Gmail Web draft. First take a fresh bounded snapshot of the same compose surface, then copy the complete handoff output and the owner's original draft verbatim, and bind the fresh To, Subject, Message Body, and reviewed Send button references. This always requires a new one-shot SendExternal confirmation even if draft permission was already granted. The edge rechecks every field and attachment name immediately before one activation; it returns Sent, DefinitelyNotSent, or OutcomeUnknown and never retries an unknown outcome. In the projected receipt, receipt_status=verified only means the receipt was validated; report a message as sent only when business_effect=sent.".into(),
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "schema_version": {"type": "integer", "const": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION},
-                    "handoff": {
-                        "type": "object",
-                        "description": "Copy the complete CommunicationDraftHandoff returned by prepare_gmail_draft without changes."
-                    },
-                    "page": browser_page_schema(),
-                    "to_field": browser_element_schema(),
-                    "subject_field": browser_element_schema(),
-                    "body_field": browser_element_schema(),
-                    "send_control": browser_element_schema(),
-                    "draft": {
-                        "type": "object",
-                        "properties": {
-                            "schema_version": {"type": "integer", "const": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION},
-                            "recipients": {
-                                "type": "array", "minItems": 1, "maxItems": 1,
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "role": {"type": "string", "const": "to"},
-                                        "address": {"type": "string", "minLength": 3, "maxLength": 512},
-                                        "display_name": {"type": ["string", "null"], "maxLength": 512}
-                                    },
-                                    "required": ["role", "address", "display_name"],
-                                    "additionalProperties": false
-                                }
-                            },
-                            "subject": {"type": "string", "minLength": 1, "maxLength": 998},
-                            "body_plain_text": {"type": "string", "minLength": 1, "maxLength": 65536},
-                            "attachment_labels": {"type": "array", "maxItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 200}}
-                        },
-                        "required": ["schema_version", "recipients", "subject", "body_plain_text", "attachment_labels"],
-                        "additionalProperties": false
-                    }
-                },
-                "required": ["schema_version", "handoff", "page", "to_field", "subject_field", "body_field", "send_control", "draft"],
-                "additionalProperties": false
-            }),
-        },
-        required_device_capability: Some(Capability::BrowserExternalSendConfirmed),
-        effect: ToolEffect::Mutating,
-    }
-}
-
-fn send_slack_message_tool() -> RegisteredTool {
-    RegisteredTool {
-        spec: ToolSpec {
-            name: "send_slack_message".into(),
-            description: "Send exactly one previously prepared and semantically read-back-verified Slack Web message. First take a fresh bounded snapshot of the same composer, then copy the complete handoff output and owner-provided body verbatim, and bind the fresh composer and reviewed Send button references. This always requires a new one-shot SendExternal confirmation. The edge rechecks the destination-bound composer and exact body immediately before one activation; it returns Sent, DefinitelyNotSent, or OutcomeUnknown and never retries an unknown outcome. In the projected receipt, receipt_status=verified only means the receipt was validated; report a message as sent only when business_effect=sent. Attachments are not supported.".into(),
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "schema_version": {"type": "integer", "const": desk_agent_protocol::communication::COMMUNICATION_SCHEMA_VERSION},
-                    "handoff": {
-                        "type": "object",
-                        "description": "Copy the complete CommunicationDraftHandoff returned by prepare_slack_message without changes."
-                    },
-                    "page": browser_page_schema(),
-                    "composer": browser_element_schema(),
-                    "send_control": browser_element_schema(),
-                    "body_plain_text": {"type": "string", "minLength": 1, "maxLength": 65536}
-                },
-                "required": ["schema_version", "handoff", "page", "composer", "send_control", "body_plain_text"],
-                "additionalProperties": false
-            }),
-        },
-        required_device_capability: Some(Capability::BrowserExternalSendConfirmed),
-        effect: ToolEffect::Mutating,
-    }
-}
-
 fn browser_origin_schema() -> serde_json::Value {
     json!({
         "type": "object",
@@ -1910,8 +1657,7 @@ fn browser_page_schema() -> serde_json::Value {
             "origin": browser_origin_schema(),
             "document_revision": {"type": "integer", "minimum": 1},
             "url_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-            "observed_at_unix_ms": {"type": "integer", "minimum": 1},
-            "account_id": {"anyOf": [{"type": "string", "minLength": 1, "maxLength": 320}, {"type": "null"}]}
+            "observed_at_unix_ms": {"type": "integer", "minimum": 1}
         },
         "required": ["schema_version", "adapter", "page_id", "page_incarnation", "origin", "document_revision", "url_sha256", "observed_at_unix_ms"],
         "additionalProperties": false
@@ -2041,7 +1787,7 @@ fn browser_fill_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: "browser_fill_form".into(),
-            description: "Fill bounded values into exact semantic form-control references on one provider-owned page. The generic Provider always classifies this as R3 InputFallback; only a separately reviewed site adapter may expose a narrower external-draft action.".into(),
+            description: "Fill bounded values into exact semantic form-control references on one provider-owned web page (optionally setting commit_enter=true for chip/recipient inputs that commit on Enter). Always classified as R3 InputFallback because editing controls on logged-in web apps can prepare external messages or trigger stateful side effects.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -2054,7 +1800,13 @@ fn browser_fill_tool() -> RegisteredTool {
                             "type": "object",
                             "properties": {
                                 "element": browser_element_schema(),
-                                "value": {"type": "string", "minLength": 1, "maxLength": 65536}
+                                "value": {"type": "string", "minLength": 1, "maxLength": 65536},
+                                "commit_enter": {
+                                    "type": "boolean",
+                                    "default": false,
+                                    "x-canonical-omit-default": true,
+                                    "description": "Press Enter after filling this field (useful for chip/recipient inputs that tokenize and clear on Enter)."
+                                }
                             },
                             "required": ["element", "value"],
                             "additionalProperties": false
@@ -2070,11 +1822,47 @@ fn browser_fill_tool() -> RegisteredTool {
     }
 }
 
+fn browser_upload_tool() -> RegisteredTool {
+    RegisteredTool {
+        spec: ToolSpec {
+            name: "browser_upload_file".into(),
+            description: "Upload one authorized file (up to 16 MiB, from an artifact created in this session or an approved directory listing) into one exact <input type=\"file\"> semantic element reference on a provider-owned web page. Pass only the file handle, page_id, and element_id; the server resolves size, media type, and SHA-256 verification. Always requires one-shot exact R3 InputFallback approval.".into(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "page": browser_page_schema(),
+                    "element": browser_element_schema(),
+                    "file": {
+                        "type": "object",
+                        "properties": {
+                            "token": {"type": "string", "minLength": 1},
+                            "snapshot_id": {"type": "string", "minLength": 1},
+                            "object_kind": {"type": "string", "const": "file"},
+                            "expires_at": {"type": "string", "minLength": 1}
+                        },
+                        "required": ["token", "snapshot_id", "object_kind", "expires_at"],
+                        "additionalProperties": false
+                    },
+                    "file_name": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "media_type": {"type": "string", "minLength": 1, "maxLength": 256},
+                    "size_bytes": {"type": "integer", "minimum": 1, "maximum": desk_agent_protocol::browser_control::MAX_BROWSER_FILE_BYTES},
+                    "digest_sha256": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+                    "source_message_id": {"type": "string", "minLength": 1}
+                },
+                "required": ["page", "element", "file", "file_name", "media_type", "size_bytes", "digest_sha256", "source_message_id"],
+                "additionalProperties": false
+            }),
+        },
+        required_device_capability: Some(Capability::BrowserInputFallbackConfirmed),
+        effect: ToolEffect::Mutating,
+    }
+}
+
 fn browser_activate_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: "browser_activate_element".into(),
-            description: "Activate one exact semantic element reference. The generic Provider always classifies this as one-shot exact R3 InputFallback and cannot claim draft-only or send semantics.".into(),
+            description: "Click or activate one exact semantic element reference on an approved web page under one-shot exact R3 InputFallback approval. Generic element activation can trigger form submissions, external sends, or other irreversible side effects on logged-in sites; use only when explicitly authorized.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -2388,9 +2176,7 @@ fn provider_for_tool(
             ExecutionPolicy::InlineOnly
         },
         rate_class: match effect {
-            CapabilityEffect::WriteExternalDraft | CapabilityEffect::SendExternal => {
-                CapabilityRateClass::ExternalWrite
-            }
+            CapabilityEffect::WriteExternalDraft => CapabilityRateClass::ExternalWrite,
             _ if effect.is_side_effecting() => CapabilityRateClass::InteractiveMutation,
             _ => CapabilityRateClass::InteractiveRead,
         },
@@ -2406,9 +2192,7 @@ fn provider_for_tool(
             reads,
             may_export_data: matches!(
                 effect,
-                CapabilityEffect::ExportData
-                    | CapabilityEffect::WriteExternalDraft
-                    | CapabilityEffect::SendExternal
+                CapabilityEffect::ExportData | CapabilityEffect::WriteExternalDraft
             ),
         },
         authorization_hint: CapabilityAuthorizationHint {
@@ -3324,82 +3108,6 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         .wire
         .prerequisites
         .platforms = vec![CapabilityPlatform::Windows];
-    let gmail_web_handoff = provider_for_tool(
-        TargetBinding::RequestDevice,
-        crate::tool_exposure::ExposureRequirement::SelectedContext,
-        GMAIL_WEB_HANDOFF_PROVIDER_ID,
-        GMAIL_WEB_HANDOFF_CAPABILITY_ID,
-        "agent.capability.gmailWebDraftHandoff",
-        vec![GMAIL_WEB_ADAPTER_ID.into()],
-        ExecutionLocality::Edge,
-        CapabilityEffect::WriteExternalDraft,
-        1,
-        vec![ApplicationPrerequisite::EmailAccount],
-        vec![
-            CapabilityDataCategory::UserRequest,
-            CapabilityDataCategory::CommunicationContent,
-            CapabilityDataCategory::UiSemanticTree,
-        ],
-        vec![AuthorizationResourceKind::FreshObjectReference],
-        prepare_gmail_web_handoff_tool(),
-    );
-    let slack_web_handoff = provider_for_tool(
-        TargetBinding::RequestDevice,
-        crate::tool_exposure::ExposureRequirement::SelectedContext,
-        SLACK_WEB_HANDOFF_PROVIDER_ID,
-        SLACK_WEB_HANDOFF_CAPABILITY_ID,
-        "agent.capability.slackWebDraftHandoff",
-        vec![SLACK_WEB_ADAPTER_ID.into()],
-        ExecutionLocality::Edge,
-        CapabilityEffect::WriteExternalDraft,
-        1,
-        vec![ApplicationPrerequisite::ChatAccount],
-        vec![
-            CapabilityDataCategory::UserRequest,
-            CapabilityDataCategory::CommunicationContent,
-            CapabilityDataCategory::UiSemanticTree,
-        ],
-        vec![AuthorizationResourceKind::FreshObjectReference],
-        prepare_slack_web_handoff_tool(),
-    );
-    let gmail_web_send = provider_for_tool(
-        TargetBinding::RequestDevice,
-        crate::tool_exposure::ExposureRequirement::SelectedContext,
-        GMAIL_WEB_SEND_PROVIDER_ID,
-        GMAIL_WEB_SEND_CAPABILITY_ID,
-        "agent.capability.gmailWebExactSend",
-        vec![GMAIL_WEB_ADAPTER_ID.into()],
-        ExecutionLocality::Edge,
-        CapabilityEffect::SendExternal,
-        1,
-        vec![ApplicationPrerequisite::EmailAccount],
-        vec![
-            CapabilityDataCategory::UserRequest,
-            CapabilityDataCategory::CommunicationContent,
-            CapabilityDataCategory::UiSemanticTree,
-        ],
-        vec![AuthorizationResourceKind::FreshObjectReference],
-        send_gmail_message_tool(),
-    );
-    let slack_web_send = provider_for_tool(
-        TargetBinding::RequestDevice,
-        crate::tool_exposure::ExposureRequirement::SelectedContext,
-        SLACK_WEB_SEND_PROVIDER_ID,
-        SLACK_WEB_SEND_CAPABILITY_ID,
-        "agent.capability.slackWebExactSend",
-        vec![SLACK_WEB_ADAPTER_ID.into()],
-        ExecutionLocality::Edge,
-        CapabilityEffect::SendExternal,
-        1,
-        vec![ApplicationPrerequisite::ChatAccount],
-        vec![
-            CapabilityDataCategory::UserRequest,
-            CapabilityDataCategory::CommunicationContent,
-            CapabilityDataCategory::UiSemanticTree,
-        ],
-        vec![AuthorizationResourceKind::FreshObjectReference],
-        send_slack_message_tool(),
-    );
     let terminal = provider_for_tool(
         TargetBinding::RequestDevice,
         crate::tool_exposure::ExposureRequirement::SelectedContext,
@@ -3514,6 +3222,24 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         ],
         vec![AuthorizationResourceKind::FreshObjectReference],
         browser_fill_tool(),
+    );
+    let browser_upload = provider_for_tool(
+        TargetBinding::RequestDevice,
+        crate::tool_exposure::ExposureRequirement::SelectedContext,
+        BROWSER_UPLOAD_PROVIDER_ID,
+        BROWSER_UPLOAD_CAPABILITY_ID,
+        "agent.capability.browserUploadFile",
+        vec![BROWSER_EXTENSION_ADAPTER_ID.into()],
+        ExecutionLocality::Edge,
+        CapabilityEffect::InputFallback,
+        1,
+        Vec::new(),
+        vec![
+            CapabilityDataCategory::FileContent,
+            CapabilityDataCategory::UiSemanticTree,
+        ],
+        vec![AuthorizationResourceKind::FreshObjectReference],
+        browser_upload_tool(),
     );
     let browser_activate = provider_for_tool(
         TargetBinding::RequestDevice,
@@ -3630,10 +3356,6 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         text_files,
         local_communication_draft,
         outlook_new_handoff,
-        gmail_web_handoff,
-        slack_web_handoff,
-        gmail_web_send,
-        slack_web_send,
         terminal,
         current_screen,
         browser_open,
@@ -3641,6 +3363,7 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         browser_snapshot,
         browser_wait,
         browser_fill,
+        browser_upload,
         browser_activate,
         document_preview,
         document_conversion,
@@ -3903,32 +3626,6 @@ pub fn ai_agent_edge_adapter_registry() -> EdgeAdapterRegistry {
             OUTLOOK_NEW_HANDOFF_CAPABILITY_ID,
         ))
         .register(EdgeAdapterDescriptor {
-            adapter_id: GMAIL_WEB_ADAPTER_ID.into(),
-            adapter_version: GMAIL_WEB_ADAPTER_VERSION.into(),
-            capability_ids: vec![
-                GMAIL_WEB_HANDOFF_CAPABILITY_ID.into(),
-                GMAIL_WEB_SEND_CAPABILITY_ID.into(),
-            ],
-            limits: providers
-                .capability(GMAIL_WEB_HANDOFF_CAPABILITY_ID)
-                .expect("static Gmail handoff capability exists")
-                .wire
-                .limits,
-        })
-        .register(EdgeAdapterDescriptor {
-            adapter_id: SLACK_WEB_ADAPTER_ID.into(),
-            adapter_version: SLACK_WEB_ADAPTER_VERSION.into(),
-            capability_ids: vec![
-                SLACK_WEB_HANDOFF_CAPABILITY_ID.into(),
-                SLACK_WEB_SEND_CAPABILITY_ID.into(),
-            ],
-            limits: providers
-                .capability(SLACK_WEB_HANDOFF_CAPABILITY_ID)
-                .expect("static Slack handoff capability exists")
-                .wire
-                .limits,
-        })
-        .register(EdgeAdapterDescriptor {
             adapter_id: BROWSER_EXTENSION_ADAPTER_ID.into(),
             adapter_version: BROWSER_EXTENSION_ADAPTER_VERSION.into(),
             capability_ids: vec![
@@ -3937,6 +3634,7 @@ pub fn ai_agent_edge_adapter_registry() -> EdgeAdapterRegistry {
                 BROWSER_SNAPSHOT_CAPABILITY_ID.into(),
                 BROWSER_WAIT_CAPABILITY_ID.into(),
                 BROWSER_FILL_CAPABILITY_ID.into(),
+                BROWSER_UPLOAD_CAPABILITY_ID.into(),
                 BROWSER_ACTIVATE_CAPABILITY_ID.into(),
             ],
             limits: providers
@@ -4030,10 +3728,9 @@ const BROWSER: &[&str] = &[
     "browser_take_snapshot",
     "browser_wait_for",
     "browser_fill_form",
+    "browser_upload_file",
     "browser_activate_element",
 ];
-const GMAIL: &[&str] = &["prepare_gmail_draft"];
-const SLACK: &[&str] = &["prepare_slack_message"];
 const OUTLOOK: &[&str] = &["prepare_outlook_draft"];
 const EXEC: &[&str] = &[
     crate::exec_tools::EXEC_TOOL_NAME,
@@ -4050,7 +3747,6 @@ const ARTIFACT: &[&str] = &[
     "patch_keynote_copy",
 ];
 const PREVIEW: &[&str] = &[PREVIEW_COMPUTER_ACTION_TOOL];
-const SEND: &[&str] = &["send_gmail_message", "send_slack_message"];
 const FILE_OPS: &[&str] = &[
     crate::tool_names::INSPECT_FILES,
     crate::tool_names::SEARCH_TEXT_FILES,
@@ -4128,15 +3824,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(BROWSER),
-        "\n\nThe closed browser_* tools operate only on provider-owned page/element references from the current approved Chrome profile; no generic browser tool has SendExternal authority, so never use browser_activate_element to send mail or chat. A successful browser result can create a page reference after the turn-start capability catalog was frozen. On the next model step, CURRENT REUSABLE PROVIDER RESULTS is the newer server-authored page-reference prerequisite delta: copy its observed page_id and element_id values into the downstream call. Do not claim that the page reference is missing merely because the older catalog preceded the result; the delta does not override runtime readiness, tool registration, grants, or final server validation. In browser calls use only current observed page_id and element_id fields; omit browser_wait_for.state, and for browser_open_page and browser_navigate_page pass the exact target.url and omit target.origin. Never invent IDs, origins, or account identity.",
-    ),
-    (
-        Some(GMAIL),
-        "\n\nFor prepare_gmail_draft, open or reuse only a provider-owned mail.google.com page, open a fresh compose surface without using generic Send controls, take a bounded snapshot, then call it with the fresh To, Subject and Message Body references and exactly one To recipient, subject and plain-text body copied verbatim. You may attach at most one exact typed immutable artifact returned by an earlier file-creation tool in this run: pass its file handle in attachment.file and the observed file-input element_id, never a native path. The server binds the Gmail account to the observed page_id. The result carries an ExactGrantEligible sealed snapshot and does not itself authorize sending.",
-    ),
-    (
-        Some(SLACK),
-        "\n\nFor prepare_slack_message, open or reuse only a provider-owned app.slack.com page, take a bounded snapshot, then call it with the fresh composer reference and the owner's body copied verbatim. The result carries an ExactGrantEligible sealed snapshot and does not itself authorize sending.",
+        "\n\nThe closed browser_* tools operate only on provider-owned page/element references from the current approved Chrome profile. browser_fill_form, browser_upload_file, and browser_activate_element are generic R3 InputFallback actions that can mutate logged-in web applications or trigger external sends, so do not submit or activate send controls unless explicitly requested by the user. A successful browser result can create a page reference after the turn-start capability catalog was frozen. On the next model step, CURRENT REUSABLE PROVIDER RESULTS is the newer server-authored page-reference prerequisite delta: copy its observed page_id and element_id values into the downstream call. Do not claim that the page reference is missing merely because the older catalog preceded the result; the delta does not override runtime readiness, tool registration, grants, or final server validation. In browser calls use only current observed page_id and element_id fields; for browser_upload_file pass only the authorized file handle in file (up to 16 MiB); omit browser_wait_for.state, and for browser_open_page and browser_navigate_page pass the exact target.url and omit target.origin. Never invent IDs or origins.",
     ),
     (
         Some(OUTLOOK),
@@ -4161,10 +3849,6 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     (
         None,
         "\n\nSeveral consecutive user messages can be one durable batch of follow-ups. Read the entire batch before planning: later messages add to or correct earlier messages, and the newest message wins whenever they conflict. Do not continue a plan that a later message stopped or replaced. Continue authorized work without asking the owner to reconfirm an already explicit request.\n\nFor a request with multiple meaningful steps, call update_task_status before or during the work and again only after your assessment materially changes. Keep stable item_id values. After a successful update, continue the actual task or answer; never call update_task_status repeatedly just to rephrase an equivalent projection. For one simple command, the dispatch/result already records progress; a separate plan update is unnecessary. Before returning a final answer, reconcile your latest projection with your own assessment: if an item is still todo or in_progress and an applicable tool is callable, continue the work; otherwise mark it done, skipped, or blocked with a concrete reason. Do not announce overall completion while your own latest projection still contains todo or in_progress items. This projection is advisory and the completion judgment remains yours; it never grants permission, proves execution, or overrides durable tool outcomes. Follow tool descriptions for goals, schedules, delegation, artifacts and conversation history; those controls never expand device authority.\n\nKeep progress explanations brief: at most one or two sentences before a tool call. Give concise Markdown answers grounded in the observed evidence, verify the requested result, and state concrete remaining work or blockers. Never reveal opaque reference tokens in prose, and do not repeat object tokens, approved arguments, or complete action batches; the owner can review tool details and permission cards. Claim a change only when the observed evidence supports it. Do not invent results or actions.",
-    ),
-    (
-        Some(SEND),
-        "\n\nWhen send_gmail_message or send_slack_message is present, use it only when the owner explicitly asked the agent to send. First complete the matching draft handoff and require its ExactGrantEligible sealed payload snapshot; never send from a ManualOnly handoff. Then take one fresh bounded snapshot of the same compose page, identify the exact reviewed fields and Send button, and call the send tool with the complete send arguments; it needs its own approval, separate from the draft, and runs once after approval. Never alter the sealed recipient, destination, subject, body, account, or attachments, and never call it again for the same send. A precondition mismatch means DefinitelyNotSent and requires a new fresh handoff/confirmation before any later send attempt. OutcomeUnknown means activation may have occurred but no receipt was observed: report the uncertainty and never retry automatically. Sent, DefinitelyNotSent, and OutcomeUnknown are mutually distinct durable results; do not infer Sent from a click or from the prepared draft.",
     ),
     (
         Some(FILE_OPS),
@@ -4384,7 +4068,7 @@ mod tests {
             vec![],
             vec!["exec_command"],
             vec!["inspect_desktop_ui", "read_process_list"],
-            vec!["browser_open_page", "send_gmail_message"],
+            vec!["browser_open_page", "browser_upload_file"],
         ] {
             let mut scoped = full.clone();
             scope_disclosed_instructions(&mut scoped, &disclosed);
@@ -4407,7 +4091,7 @@ mod tests {
         let mut desktop = full.clone();
         scope_disclosed_instructions(&mut desktop, &["inspect_desktop_ui"]);
         assert!(desktop.text.contains("execute_ui_actions"));
-        assert!(!desktop.text.contains("prepare_gmail_draft"));
+        assert!(!desktop.text.contains("browser_upload_file"));
         assert!(!desktop.text.contains("browser_take_snapshot"));
         let mut all = full.clone();
         let mut names = PROMPT_FRAGMENTS
@@ -4762,7 +4446,7 @@ mod tests {
     #[test]
     fn registry_contains_reads_preview_and_bounded_artifact_create() {
         let tools = ai_agent_provider_registry().registered_tools();
-        assert_eq!(tools.len(), 65);
+        assert_eq!(tools.len(), 62);
         assert_eq!(
             tools
                 .iter()
@@ -4775,6 +4459,7 @@ mod tests {
                     "browser_fill_form",
                     "browser_navigate_page",
                     "browser_open_page",
+                    "browser_upload_file",
                     "create_formula_workbook",
                     "create_local_message_draft",
                     "create_text_file",
@@ -4794,15 +4479,11 @@ mod tests {
                     "patch_keynote_copy",
                     "patch_numbers_copy",
                     "patch_powerpoint_copy",
-                    "prepare_gmail_draft",
                     "prepare_outlook_draft",
-                    "prepare_slack_message",
                     "replace_live_document_body",
                     "replace_pages_copy_body",
                     "replace_word_copy_body",
                     "restore_changes",
-                    "send_gmail_message",
-                    "send_slack_message",
                     "update_text_file",
                 ];
                 names.sort();
@@ -4887,30 +4568,13 @@ mod tests {
             ),
             (
                 "browser_activate_element",
-                "no generic browser tool has SendExternal authority",
+                "can mutate logged-in web applications or trigger external sends",
             ),
             (
-                "prepare_gmail_draft",
-                "binds the Gmail account to the observed page_id",
-            ),
-            ("prepare_gmail_draft", "ExactGrantEligible sealed snapshot"),
-            (
-                "prepare_slack_message",
-                "ExactGrantEligible sealed snapshot",
+                "browser_upload_file",
+                "for browser_upload_file pass only the authorized file handle in file (up to 16 MiB)",
             ),
             ("prepare_outlook_draft", "ManualOnly send authority"),
-            (
-                "send_gmail_message",
-                "it needs its own approval, separate from the draft",
-            ),
-            (
-                "send_slack_message",
-                "OutcomeUnknown means activation may have occurred",
-            ),
-            (
-                "send_gmail_message",
-                "never call it again for the same send",
-            ),
             (
                 "exec_command",
                 "any other command runs once after its one-shot approval",
@@ -4987,7 +4651,7 @@ mod tests {
                 "exec_command",
                 "A missing exit status is unknown, never exit zero",
             ),
-            ("prepare_gmail_draft", "one exact typed immutable artifact"),
+            ("browser_upload_file", "up to 16 MiB"),
             ("update_text_file", "file"),
             (
                 "fetch_public_web_page",
@@ -5071,19 +4735,18 @@ mod tests {
         assert!(prompt.contains("never call update_task_status repeatedly"));
         assert!(prompt.contains("completion judgment remains yours"));
         assert!(prompt.contains("still contains todo or in_progress items"));
-        assert!(prompt.contains("at most one exact typed immutable artifact"));
         assert!(prompt.contains("CURRENT REUSABLE PROVIDER RESULTS is the newer"));
         assert!(prompt.contains("Do not claim that the page reference is missing"));
-        assert!(prompt.contains("it needs its own approval, separate from the draft"));
-        assert!(prompt.contains("OutcomeUnknown means activation may have occurred"));
-        assert!(prompt.contains("never call it again for the same send"));
-        assert!(!prompt.contains("or add attachments. The account destination"));
+        assert!(prompt.contains(
+            "do not submit or activate send controls unless explicitly requested by the user"
+        ));
+        assert!(!prompt.contains("send_gmail_message"));
     }
 
     #[test]
     fn provider_inventory_is_static_complete_and_secret_free() {
         let registry = ai_agent_provider_registry();
-        assert_eq!(registry.providers().len(), 51);
+        assert_eq!(registry.providers().len(), 48);
         for provider in registry.providers() {
             provider.validate().unwrap();
         }
@@ -5121,8 +4784,6 @@ mod tests {
             DOCUMENT_CONVERT_CAPABILITY_ID,
             LOCAL_COMMUNICATION_DRAFT_CREATE_CAPABILITY_ID,
             OUTLOOK_NEW_HANDOFF_CAPABILITY_ID,
-            GMAIL_WEB_HANDOFF_CAPABILITY_ID,
-            SLACK_WEB_HANDOFF_CAPABILITY_ID,
             TERMINAL_OUTPUT_CAPABILITY_ID,
             CURRENT_SCREEN_CAPABILITY_ID,
             ACTION_PREVIEW_CAPABILITY_ID,
@@ -5138,6 +4799,7 @@ mod tests {
             BROWSER_SNAPSHOT_CAPABILITY_ID,
             BROWSER_WAIT_CAPABILITY_ID,
             BROWSER_FILL_CAPABILITY_ID,
+            BROWSER_UPLOAD_CAPABILITY_ID,
             BROWSER_ACTIVATE_CAPABILITY_ID,
         ] {
             assert!(json.contains(capability_id));
@@ -5181,10 +4843,6 @@ mod tests {
         legacy.extend(crate::provider_preflight::text_file::registered_tools());
         legacy.push(create_local_message_draft_tool());
         legacy.push(prepare_outlook_new_handoff_tool());
-        legacy.push(prepare_gmail_web_handoff_tool());
-        legacy.push(prepare_slack_web_handoff_tool());
-        legacy.push(send_gmail_message_tool());
-        legacy.push(send_slack_message_tool());
         legacy.push(create_spreadsheet_artifact_tool());
         legacy.push(create_spreadsheet_formula_artifact_tool());
         legacy.push(create_word_report_artifact_tool());
@@ -5201,6 +4859,7 @@ mod tests {
         legacy.push(browser_snapshot_tool());
         legacy.push(browser_wait_tool());
         legacy.push(browser_fill_tool());
+        legacy.push(browser_upload_tool());
         legacy.push(browser_activate_tool());
         legacy.push(live_inspect_tool(
             "inspect_live_spreadsheet",
@@ -5396,8 +5055,7 @@ mod tests {
             DESKTOP_UI_ACTION_CAPABILITY_ID,
             FILE_METADATA_CAPABILITY_ID,
             SPREADSHEET_FILE_CAPABILITY_ID,
-            GMAIL_WEB_HANDOFF_CAPABILITY_ID,
-            SLACK_WEB_HANDOFF_CAPABILITY_ID,
+            BROWSER_UPLOAD_CAPABILITY_ID,
         ] {
             let capability = providers
                 .capability(capability_id)
@@ -5585,7 +5243,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_uses_public_fields_for_gmail_and_file_evidence() {
+    fn prompt_uses_public_fields_for_browser_upload_and_file_evidence() {
         let message = build_ai_agent_system_message(Some("zh-CN"));
         for hidden in ["attachment_labels", "page.account_id", "full SHA-256"] {
             assert!(!message.text.contains(hidden), "{hidden}");
@@ -5593,13 +5251,13 @@ mod tests {
         let registry = ai_agent_provider_registry();
         for (name, pointers, fields) in [
             (
-                "prepare_gmail_draft",
+                "browser_upload_file",
                 vec![
                     "/properties/page_id",
-                    "/properties/attachment/properties/file",
-                    "/properties/attachment/properties/element_id",
+                    "/properties/element_id",
+                    "/properties/file",
                 ],
-                vec!["page_id", "file", "element_id"],
+                vec!["page_id", "element_id", "file"],
             ),
             ("update_text_file", vec!["/properties/file"], vec!["file"]),
         ] {

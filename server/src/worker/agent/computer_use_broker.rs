@@ -1659,24 +1659,6 @@ impl ComputerUseBroker {
                 _ => ComputerUseReadinessReason::AdapterUnavailable,
             }
         });
-        let slack_ready = browser_ready && ceiling.communication_handoff_enabled();
-        let slack_reason = (!slack_ready).then_some(if !ceiling.communication_handoff_enabled() {
-            ComputerUseReadinessReason::DisabledByLocalCeiling
-        } else {
-            browser_reason.unwrap_or(ComputerUseReadinessReason::AdapterUnavailable)
-        });
-        let slack_browser_surface = slack_ready.then(|| browser_surface.clone()).flatten();
-        let send_ready = browser_ready
-            && ceiling.communication_send_enabled()
-            && browser_readiness.as_ref().is_some_and(|readiness| {
-                readiness.adapter.engine == BrowserEngineKind::ChromeExtension
-            });
-        let send_reason = (!send_ready).then_some(if !ceiling.communication_send_enabled() {
-            ComputerUseReadinessReason::DisabledByLocalCeiling
-        } else {
-            browser_reason.unwrap_or(ComputerUseReadinessReason::AdapterUnavailable)
-        });
-        let send_browser_surface = send_ready.then(|| browser_surface.clone()).flatten();
         let browser_adapter = browser_readiness
             .as_ref()
             .map(|readiness| ComputerUseAdapterRef {
@@ -2294,20 +2276,6 @@ impl ComputerUseBroker {
                     ready: browser_ready,
                     reason: browser_reason,
                 },
-                ComputerUseCapabilityReadiness {
-                    capability: Capability::BrowserExternalDraftWriteConfirmed,
-                    adapter: browser_adapter.clone(),
-                    supported: browser_provider_supported,
-                    ready: slack_ready,
-                    reason: slack_reason,
-                },
-                ComputerUseCapabilityReadiness {
-                    capability: Capability::BrowserExternalSendConfirmed,
-                    adapter: browser_adapter.clone(),
-                    supported: browser_provider_supported,
-                    ready: send_ready,
-                    reason: send_reason,
-                },
             ],
             context_references: office_document_ref
                 .into_iter()
@@ -2359,18 +2327,6 @@ impl ComputerUseBroker {
                         capability,
                         object_ref: object_ref.clone(),
                     })
-                }))
-                .chain(slack_browser_surface.into_iter().map(|object_ref| {
-                    ComputerUseContextReference {
-                        capability: Capability::BrowserExternalDraftWriteConfirmed,
-                        object_ref,
-                    }
-                }))
-                .chain(send_browser_surface.into_iter().map(|object_ref| {
-                    ComputerUseContextReference {
-                        capability: Capability::BrowserExternalSendConfirmed,
-                        object_ref,
-                    }
                 }))
                 .chain(outlook_application_ref.into_iter().map(|object_ref| {
                     ComputerUseContextReference {
@@ -6068,7 +6024,7 @@ mod tests {
         let observed = desk_utils::datetime::parse_rfc3339(&readiness.observed_at).unwrap();
         let expires = desk_utils::datetime::parse_rfc3339(&readiness.expires_at).unwrap();
         assert_eq!((expires - observed).as_secs(), 60);
-        assert_eq!(readiness.capabilities.len(), 43);
+        assert_eq!(readiness.capabilities.len(), 41);
         assert!(readiness.capabilities.iter().all(|entry| {
             if matches!(
                 entry.capability,
@@ -6154,8 +6110,6 @@ mod tests {
                     | Capability::BrowserPageObserve
                     | Capability::BrowserPageNavigateConfirmed
                     | Capability::BrowserInputFallbackConfirmed
-                    | Capability::BrowserExternalDraftWriteConfirmed
-                    | Capability::BrowserExternalSendConfirmed
                     | Capability::ApplicationList
                     | Capability::ApplicationLaunchConfirmed
                     | Capability::DocumentPreview
@@ -6190,39 +6144,6 @@ mod tests {
         assert_eq!(first.revision, second.revision);
         assert_ne!(first.observed_at, "");
         assert_ne!(second.expires_at, "");
-    }
-
-    #[test]
-    fn external_send_is_not_enabled_by_draft_permission_or_without_a_paired_browser() {
-        let broker = ComputerUseBroker::new();
-        let mut settings = ComputerUseSettings {
-            enabled: true,
-            browser_semantic: true,
-            communication_handoff: true,
-            ..Default::default()
-        };
-        for communication_send in [false, true] {
-            settings.communication_send = communication_send;
-            let readiness = broker.readiness(&settings, false, false);
-            let sending = readiness
-                .capabilities
-                .iter()
-                .find(|item| item.capability == Capability::BrowserExternalSendConfirmed)
-                .unwrap();
-            assert!(!sending.ready);
-            if !communication_send {
-                assert_eq!(
-                    sending.reason,
-                    Some(ComputerUseReadinessReason::DisabledByLocalCeiling)
-                );
-            }
-            assert!(
-                !readiness
-                    .context_references
-                    .iter()
-                    .any(|item| { item.capability == Capability::BrowserExternalSendConfirmed })
-            );
-        }
     }
 
     #[test]
