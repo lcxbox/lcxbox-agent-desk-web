@@ -123,6 +123,14 @@ pub async fn create_on<C: ConnectionTrait>(
     db: &C,
     new: NewSubAgent<'_>,
 ) -> Result<(subagent_row::Model, bool), AgentStoreError> {
+    create_kind_on(db, new, false).await
+}
+
+async fn create_kind_on<C: ConnectionTrait>(
+    db: &C,
+    new: NewSubAgent<'_>,
+    fork: bool,
+) -> Result<(subagent_row::Model, bool), AgentStoreError> {
     if let Some(existing) = subagent_row::Entity::find()
         .filter(subagent_row::Column::OriginKey.eq(new.origin_key))
         .one(db)
@@ -135,10 +143,12 @@ pub async fn create_on<C: ConnectionTrait>(
         }
         return Ok((existing, false));
     }
-    let live = live_query(new.root_conversation_id, new.actor_id)
-        .count(db)
-        .await?;
-    if live >= u64::from(new.limits.max_subagents_per_root) {
+    if !fork
+        && persistent_query(new.root_conversation_id, new.actor_id)
+            .count(db)
+            .await?
+            >= u64::from(new.limits.max_subagents_per_root)
+    {
         return Err(invalid(CAPACITY));
     }
     let row = subagent_row::ActiveModel {
@@ -148,6 +158,7 @@ pub async fn create_on<C: ConnectionTrait>(
         root_conversation_id: Set(new.root_conversation_id.into()),
         child_conversation_id: Set(new.child_conversation_id.into()),
         origin_key: Set(new.origin_key.into()),
+        ephemeral_fork: Set(fork),
         name: Set(new.name.into()),
         instructions: Set(new.instructions.into()),
         creation_label_json: Set(serde_json::to_string(new.creation_label).map_err(|_| corrupt())?),
@@ -181,6 +192,21 @@ fn live_query(root: &str, actor: &str) -> sea_orm::Select<subagent_row::Entity> 
         .filter(subagent_row::Column::DeletedAtMs.is_null())
 }
 
+fn persistent_query(root: &str, actor: &str) -> sea_orm::Select<subagent_row::Entity> {
+    live_query(root, actor).filter(subagent_row::Column::EphemeralFork.eq(false))
+}
+
+pub async fn persistent_on<C: ConnectionTrait>(
+    db: &C,
+    root: &str,
+    actor: &str,
+) -> Result<Vec<subagent_row::Model>, AgentStoreError> {
+    Ok(persistent_query(root, actor)
+        .order_by_asc(subagent_row::Column::Id)
+        .all(db)
+        .await?)
+}
+
 /// The main conversation's live subagents, oldest first.
 pub async fn live_on<C: ConnectionTrait>(
     db: &C,
@@ -191,6 +217,22 @@ pub async fn live_on<C: ConnectionTrait>(
         .order_by_asc(subagent_row::Column::Id)
         .all(db)
         .await?)
+}
+
+pub mod skill_fork;
+
+/// Model-directed updates, assignments and messages only target persistent agents.
+pub async fn find_persistent_on<C: ConnectionTrait>(
+    db: &C,
+    root: &str,
+    actor: &str,
+    subagent_id: &str,
+) -> Result<subagent_row::Model, AgentStoreError> {
+    persistent_query(root, actor)
+        .filter(subagent_row::Column::SubagentId.eq(subagent_id))
+        .one(db)
+        .await?
+        .ok_or_else(|| invalid(UNKNOWN_SUBAGENT))
 }
 
 /// A live subagent of this main conversation.
@@ -698,7 +740,10 @@ pub async fn change_task_on<C: ConnectionTrait>(
         .one(db)
         .await?
         .ok_or_else(corrupt)?;
-    if change.state == SubAgentTaskState::Cancelled {
+    if ended && subagent.ephemeral_fork {
+        // A one-shot assignment must never start a second activation after cancellation.
+        void_pending_input_on(db, &subagent.subagent_id, now_ms).await?;
+    } else if change.state == SubAgentTaskState::Cancelled {
         enqueue_on(
             db,
             &subagent,

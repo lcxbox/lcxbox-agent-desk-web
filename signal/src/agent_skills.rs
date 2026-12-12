@@ -2,6 +2,7 @@
 //! account is also the platform account, so it manages both scopes.
 
 pub mod assets;
+pub mod fetch;
 
 use crate::config::ConfigConnection;
 

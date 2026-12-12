@@ -1,0 +1,1 @@
+{"type":"object","description":"Admin update request for `agent_skill_settings`.","required":["enableRemoteSkillFetch"],"properties":{"enableRemoteSkillFetch":{"type":"boolean"}},"additionalProperties":false,"x-readme-ref-name":"UpdateAgentSkillSettingsRequest"}

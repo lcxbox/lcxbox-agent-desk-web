@@ -20,6 +20,7 @@ pub(super) struct Fields {
     pub metadata: BTreeMap<String, serde_json::Value>,
     pub allowed_tools: Option<String>,
     pub disable_model_invocation: bool,
+    pub disable_model_invocation_explicit: bool,
     pub user_invocable: bool,
     pub argument_hint: Option<String>,
     pub when_to_use: Option<String>,
@@ -36,6 +37,7 @@ impl Default for Fields {
             metadata: BTreeMap::new(),
             allowed_tools: None,
             disable_model_invocation: false,
+            disable_model_invocation_explicit: false,
             user_invocable: true,
             argument_hint: None,
             when_to_use: None,
@@ -178,6 +180,7 @@ fn parse_fields(header: &str) -> Result<Fields, PackageError> {
             "disable-model-invocation" => {
                 if let Some(flag) = optional_bool(value, "disable-model-invocation")? {
                     fields.disable_model_invocation = flag;
+                    fields.disable_model_invocation_explicit = true;
                 }
             }
             "user-invocable" => {
@@ -501,8 +504,14 @@ pub(super) fn render(package: &SkillPackage) -> String {
     if let Some(value) = &package.allowed_tools {
         out.push_str(&format!("allowed-tools: {}\n", quote(value)));
     }
+    let has_openai_manifest = package
+        .resources
+        .iter()
+        .any(|r| r.path == super::openai_manifest::OPENAI_MANIFEST_PATH);
     if package.disable_model_invocation {
         out.push_str("disable-model-invocation: true\n");
+    } else if has_openai_manifest {
+        out.push_str("disable-model-invocation: false\n");
     }
     if !package.user_invocable {
         out.push_str("user-invocable: false\n");

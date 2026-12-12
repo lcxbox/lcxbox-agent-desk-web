@@ -1,0 +1,1 @@
+{"type":"object","description":"Structured GitHub repository archive fetch request (no arbitrary URLs accepted).","required":["owner","repo"],"properties":{"owner":{"type":"string"},"ref":{"type":["string","null"]},"repo":{"type":"string"},"subdir":{"type":["string","null"]}},"additionalProperties":false,"x-readme-ref-name":"GitHubSkillFetchRequest"}

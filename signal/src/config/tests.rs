@@ -85,6 +85,19 @@ async fn agent_settings_and_limits_survive_runtime_database_recreation_in_the_or
     let path = directory.path().join("runtime.sqlite");
     let url = format!("sqlite://{}?mode=rwc", path.display());
     let db = test_support::Database::connect(url.clone()).await.unwrap();
+    assert!(
+        db.config_read()
+            .await
+            .agent_skill_settings
+            .enable_remote_skill_fetch
+    );
+    db.config_context()
+        .update::<_, DbErr, _>(|cfg| {
+            cfg.agent_skill_settings.enable_remote_skill_fetch = false;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
     let original = crate::agent_data_config::settings(&db).await;
     let saved = crate::agent_data_config::update_settings(
         &db,
@@ -154,6 +167,13 @@ async fn agent_settings_and_limits_survive_runtime_database_recreation_in_the_or
         saved_policy
     );
     assert_eq!(crate::agent_data_config::settings(&rebuilt).await, saved);
+    assert!(
+        !rebuilt
+            .config_read()
+            .await
+            .agent_skill_settings
+            .enable_remote_skill_fetch
+    );
 }
 
 #[test]

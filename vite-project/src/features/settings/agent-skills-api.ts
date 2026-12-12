@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
 import {
+    getAgentSkillSettings, getMySkillCapabilities, updateAgentSkillSettings, fetchMySkillGithub, fetchPlatformSkillGithub,
+    exportMySkill, exportPlatformSkill, getMySkillIcon, getPlatformSkillIcon,
     createMySkill, createPlatformSkill, deleteMySkill, deletePlatformSkill, getMySkill, getMySkillScan, getMySkillVersion,
     getPlatformSkill, getPlatformSkillScan, getPlatformSkillVersion, inspectMySkillArchive, inspectPlatformSkillArchive,
     listMySkills, listPlatformSkills, previewMySkill, previewMySkillVersion, previewPlatformSkill,
     previewPlatformSkillVersion, updateMySkill, updatePlatformSkill,
 } from '@/services/clients';
 import type {
-    SkillArchiveInspectRequest, SkillArchiveInspection, SkillCreate, SkillDetail, SkillPreview, SkillPreviewRequest,
+    GitHubSkillFetchRequest, GitHubSkillFetchResult, SkillArchiveInspectRequest, SkillArchiveInspection, SkillCreate, SkillDetail, SkillPreview, SkillPreviewRequest,
     SkillSaved, SkillSummary, SkillUpdate, SkillVersionView,
 } from '@/services/types';
 import { deskErrorCodeEnum } from '@/services/types';
+import { RestResponseError } from '@/lib/kubb-client';
 import type { TFunction } from 'i18next';
 import { deskErrorMessage, errorCodeOf, SKILL_ERROR_KEYS } from '@/lib/desk-error-i18n';
 
@@ -17,6 +20,10 @@ export type SkillScopeKind = 'platform' | 'personal';
 
 /** The same skill operations against the platform or the personal endpoints. */
 export interface SkillApi {
+    remoteEnabled(): Promise<boolean>;
+    fetchGithub(request: GitHubSkillFetchRequest): Promise<GitHubSkillFetchResult>;
+    download(id: string, version: number, format: 'zip' | 'skill'): Promise<Blob>;
+    icon(id: string): Promise<Blob>;
     list(): Promise<SkillSummary[]>;
     detail(skillId: string): Promise<SkillDetail>;
     version(skillId: string, version: number): Promise<SkillVersionView>;
@@ -35,7 +42,24 @@ async function data<T>(response: Promise<{ success: boolean; data?: T | null }>)
     return body.data;
 }
 
+async function binary(response: Promise<unknown>): Promise<Blob> {
+    const blob = await response as Blob;
+    if (blob.type.includes('application/json')) {
+        const body = JSON.parse(await blob.text());
+        throw new RestResponseError(body.message, body.code, body.data);
+    }
+    return blob;
+}
+
+export async function setRemoteEnabled(enableRemoteSkillFetch: boolean) {
+    return (await data(updateAgentSkillSettings({ enableRemoteSkillFetch }))).enableRemoteSkillFetch;
+}
+
 const platform: SkillApi = {
+    remoteEnabled: async () => (await data(getAgentSkillSettings())).enableRemoteSkillFetch,
+    fetchGithub: request => data(fetchPlatformSkillGithub(request)),
+    download: (id, version, format) => binary(exportPlatformSkill(id, { version, format }, { responseType: 'blob' })),
+    icon: id => binary(getPlatformSkillIcon(id, { responseType: 'blob' })),
     list: () => data(listPlatformSkills()),
     detail: skillId => data(getPlatformSkill(skillId)),
     version: (skillId, version) => data(getPlatformSkillVersion(skillId, version)),
@@ -48,6 +72,10 @@ const platform: SkillApi = {
 };
 
 const personal: SkillApi = {
+    remoteEnabled: async () => (await data(getMySkillCapabilities())).remoteFetchEnabled,
+    fetchGithub: request => data(fetchMySkillGithub(request)),
+    download: (id, version, format) => binary(exportMySkill(id, { version, format }, { responseType: 'blob' })),
+    icon: id => binary(getMySkillIcon(id, { responseType: 'blob' })),
     list: () => data(listMySkills()),
     detail: skillId => data(getMySkill(skillId)),
     version: (skillId, version) => data(getMySkillVersion(skillId, version)),

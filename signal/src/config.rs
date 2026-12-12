@@ -28,7 +28,7 @@ use crate::{
     usage_retention::UsageRetentionConfig,
 };
 
-pub const SECTION_NAMES: [&str; 23] = [
+pub const SECTION_NAMES: [&str; 24] = [
     "ai_gateway",
     "approval_gateway",
     "approval_trace",
@@ -40,6 +40,7 @@ pub const SECTION_NAMES: [&str; 23] = [
     "agent_data_settings",
     "agent_user_instructions",
     "agent_bundled_skills",
+    "agent_skill_settings",
     "terminal_completion",
     "device_codes",
     "access_code_protection",
@@ -102,6 +103,22 @@ pub struct Metadata {
     pub revisions: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkillSettings {
+    pub enable_remote_skill_fetch: bool,
+    pub revision: u64,
+}
+
+impl Default for SkillSettings {
+    fn default() -> Self {
+        Self {
+            enable_remote_skill_fetch: true,
+            revision: 1,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct GlobalConfig {
     pub access_code_protection:
@@ -119,6 +136,7 @@ pub struct GlobalConfig {
     pub agent_user_instructions: desk_agent_protocol::ai_agent::user_instructions::UserInstructions,
     /// Bundled skills disabled for this deployment.
     pub agent_bundled_skills: desk_agent_protocol::ai_agent::skill::BundledSkillSettings,
+    pub agent_skill_settings: SkillSettings,
     pub terminal_completion:
         desk_diagnose_core::terminal_completion_policy::TerminalCompletionPolicy,
     pub subagent_policy: SubAgentPolicy,
@@ -156,6 +174,7 @@ impl Default for GlobalConfig {
                 desk_agent_protocol::ai_agent::user_instructions::AgentDataSettings::default(),
             agent_user_instructions: Default::default(),
             agent_bundled_skills: Default::default(),
+            agent_skill_settings: Default::default(),
             terminal_completion: Default::default(),
             subagent_policy: desk_diagnose_core::subagent::policy::initial(),
             automation_policy: AutomationPolicy::default(),

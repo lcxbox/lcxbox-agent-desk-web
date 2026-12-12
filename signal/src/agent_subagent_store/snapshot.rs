@@ -62,7 +62,7 @@ pub(crate) async fn snapshot_on<C: ConnectionTrait>(
         return Ok(Default::default());
     }
     let mut subagents = Vec::new();
-    for row in subagent_store::live_on(db, &session.conversation_id, &session.actor_id)
+    for row in subagent_store::persistent_on(db, &session.conversation_id, &session.actor_id)
         .await
         .map_err(store_error)?
     {

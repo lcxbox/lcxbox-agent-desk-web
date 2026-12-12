@@ -488,6 +488,7 @@ fn effective_targets_follow_the_main_conversation_or_a_subset() {
         AgentInputTarget::fixed("linux".into()),
     ];
     let mut row = subagent_row::Model {
+        ephemeral_fork: false,
         id: 1,
         subagent_id: "a".into(),
         actor_id: "1".into(),
@@ -519,4 +520,125 @@ fn effective_targets_follow_the_main_conversation_or_a_subset() {
         ["mac"]
     );
     assert!(resolve_device_refs(&["gone".into()], &main).is_err());
+}
+
+#[tokio::test]
+async fn explicit_forks_have_independent_slots_until_each_task_ends() {
+    use desk_agent_protocol::ai_agent::{
+        ExplicitSkillInvocation,
+        skill::{SkillExecutionContext, SkillOrigin, SkillScope},
+    };
+    use desk_diagnose_core::{
+        session::PersistedAgentSession,
+        skills::{SkillCatalog, StoredSkillEntry},
+        subagent::wait,
+    };
+    let db = db().await;
+    create(&db, "a").await.unwrap();
+    create(&db, "b").await.unwrap();
+    let mut root = PersistedAgentSession::new(
+        "root",
+        "1",
+        "",
+        1,
+        desk_agent_protocol::AgentScope {
+            granted: vec![],
+            expires_at: None,
+            policy_name: None,
+        },
+        "2026-01-01T00:00:00Z",
+    );
+    root.delegation_group_id = Some("group".into());
+    let label = label();
+    let dispatch = || skill_fork::Dispatch {
+        label: &label,
+        limits: policy::initial().limits,
+        read_context: None,
+        now_ms: 10,
+        call_id: None,
+        result_id: "explicit",
+    };
+    let mut catalog = SkillCatalog::default();
+    let mut invocations = Vec::new();
+    for name in ["first", "second", "third"] {
+        catalog.stored.push(StoredSkillEntry {
+            skill_id: name.into(),
+            scope: SkillScope::Platform,
+            name: name.into(),
+            description: name.into(),
+            version: 1,
+            origin: SkillOrigin::Imported,
+            size_bytes: 10,
+            resources: vec![],
+            disable_model_invocation: false,
+            user_invocable: true,
+            argument_hint: None,
+            when_to_use: None,
+            execution_context: SkillExecutionContext::Fork,
+        });
+        invocations.push(ExplicitSkillInvocation {
+            skill_ref: format!("platform/{name}"),
+            arguments: None,
+        });
+    }
+    root.current_turn_id = Some("first".into());
+    root.skills
+        .activate_explicit(1, &invocations[..2], &catalog)
+        .unwrap();
+    let children = skill_fork::dispatch_on(&db, &mut root, dispatch())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(children.len(), 2);
+    assert_eq!(persistent_on(&db, "root", "1").await.unwrap().len(), 2);
+    assert!(root.conversation.is_empty());
+    let wait::WaitTarget::SkillFork {
+        task_ids,
+        explicit: true,
+    } = &root.subagent_wait.as_ref().unwrap().target
+    else {
+        panic!("expected an explicit wait")
+    };
+    assert_eq!(
+        unfinished_of_on(&db, "root", task_ids).await.unwrap().len(),
+        2
+    );
+    let mut next = root.clone();
+    next.current_turn_id = Some("next".into());
+    next.skills
+        .activate_explicit(2, &invocations[2..], &catalog)
+        .unwrap();
+    assert!(
+        skill_fork::dispatch_on(&db, &mut next.clone(), dispatch())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    for (index, (row, _)) in children.iter().enumerate() {
+        let (count, updated) = cancel_unfinished_on(&db, row, None, TaskActor::SourceEnded, 11)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(updated.ended_seq, 1);
+        assert!(
+            pending(&db, MailboxDirection::ToSubAgent, &row.subagent_id)
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            unfinished_of_on(&db, "root", task_ids).await.unwrap().len(),
+            1 - index
+        );
+    }
+    wait::resolve(&mut root, wait::WaitStatus::Ready).unwrap();
+    assert!(root.conversation.is_empty());
+    assert!(root.subagent_wait.is_none());
+    assert_eq!(
+        skill_fork::dispatch_on(&db, &mut next, dispatch())
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
 }

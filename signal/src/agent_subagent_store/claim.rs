@@ -225,7 +225,9 @@ impl SubAgentStore {
                     return Ok(MailboxClaimOutcome::Idle);
                 }
             }
-            Some(WaitTarget::Updates { .. }) => return Err(invalid()),
+            Some(WaitTarget::Updates { .. } | WaitTarget::SkillFork { .. }) => {
+                return Err(invalid());
+            }
             None => None,
         };
         let pending = subagent_store::pending_on(
@@ -370,6 +372,18 @@ impl SubAgentStore {
             || !session.pending_auto_triggers.is_empty();
         if unfinished == 0 || pending_input || (waiting && !quota_exhausted) {
             return Ok(());
+        }
+        if subagent.ephemeral_fork {
+            subagent_store::cancel_unfinished_on(
+                &txn,
+                &subagent,
+                None,
+                mailbox::TaskActor::SourceEnded,
+                desk_agent_data_store::datetime::utc_now().timestamp_millis(),
+            )
+            .await
+            .map_err(store_error)?;
+            return txn.commit().await;
         }
         let unfinished_tasks = u32::try_from(unfinished).unwrap_or(u32::MAX);
         let (key, content) = if quota_exhausted {

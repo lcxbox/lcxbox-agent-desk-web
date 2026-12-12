@@ -59,7 +59,7 @@ fn validate_key(key: &str) -> Result<(&str, &str), SkillStoreError> {
     Ok((skill_id, sha256))
 }
 
-async fn resolve_root<C: ConnectionTrait>(
+pub(super) async fn resolve_root<C: ConnectionTrait>(
     db: &C,
     root_override: Option<&Path>,
 ) -> Result<Option<PathBuf>, SkillStoreError> {

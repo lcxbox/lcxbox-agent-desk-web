@@ -10,6 +10,7 @@ license.workspace = true
 schema-sync = ["sea-orm/schema-sync"]
 
 [dependencies]
+tokio = { workspace = true }
 jiff.workspace = true
 # Owner secrets at rest; the same version as the device-side bridge cipher.
 aes-gcm = "=0.10.3"
@@ -31,5 +32,4 @@ zip = { workspace = true }
 [dev-dependencies]
 desk-diagnose-core = { workspace = true, features = ["test-support"] }
 sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite", "runtime-tokio-rustls", "schema-sync"] }
-tokio = { workspace = true }
 tempfile = { workspace = true }

@@ -168,36 +168,8 @@ struct AssignedRun {
 /// A scheduled run whose main agent created a subagent, assigned it a task
 /// and answered: the run waits for the task.
 async fn assigned_run() -> AssignedRun {
-    let db = database().await;
-    let (schedule, definition) =
-        crate::schedule_store::tests::enabled_fresh_task_on(db.clone(), Some("1"), 1, None).await;
-    let queued = schedule
-        .enqueue_manual(1, &definition.schedule_id, "subagent-run")
-        .await
-        .unwrap();
-    let txn = db.begin().await.unwrap();
-    let work = ScheduleStore::claim_queued_on(&txn, &queued.run_id, "source-node", 90)
-        .await
-        .unwrap();
-    let authority = desk_agent_data_store::schedule::lock_run_authority(
-        &txn,
-        1,
-        "1",
-        &work.run_id,
-        "source-node",
-        work.lease_epoch,
-    )
-    .await
-    .unwrap();
-    let initial = ScheduleStore::insert_fresh_session_on(&txn, &authority, 1, scope())
-        .await
-        .unwrap();
-    txn.commit().await.unwrap();
-    let (root, _) = SubAgentStore::new(db.clone())
-        .initialize_scheduled_source(&initial, "source-node", work.lease_epoch, &destination())
-        .await
-        .unwrap();
-    let mut root = *root;
+    let (db, schedule, lease_epoch, mut root) = scheduled_root().await;
+
     let created = execute(
         &db,
         &mut root,
@@ -271,7 +243,7 @@ async fn assigned_run() -> AssignedRun {
                 owner: 1,
                 run_id: &root.conversation_id,
                 node_id: "source-node",
-                run_epoch: work.lease_epoch,
+                run_epoch: lease_epoch,
                 session_token: root.lease_token,
             },
             answer,
@@ -1375,4 +1347,149 @@ async fn wake_and_fresh_children_compacted_notifications_recall_and_clear_once()
             .is_some()
     );
     assert!(claim_fresh().await.is_err());
+}
+
+async fn scheduled_root() -> (
+    DatabaseConnection,
+    ScheduleStore,
+    i64,
+    PersistedAgentSession,
+) {
+    let db = database().await;
+    let (schedule, definition) =
+        crate::schedule_store::tests::enabled_fresh_task_on(db.clone(), Some("1"), 1, None).await;
+    let queued = schedule
+        .enqueue_manual(1, &definition.schedule_id, "subagent-run")
+        .await
+        .unwrap();
+    let txn = db.begin().await.unwrap();
+    let work = ScheduleStore::claim_queued_on(&txn, &queued.run_id, "source-node", 90)
+        .await
+        .unwrap();
+    let authority = desk_agent_data_store::schedule::lock_run_authority(
+        &txn,
+        1,
+        "1",
+        &work.run_id,
+        "source-node",
+        work.lease_epoch,
+    )
+    .await
+    .unwrap();
+    let initial = ScheduleStore::insert_fresh_session_on(&txn, &authority, 1, scope())
+        .await
+        .unwrap();
+    txn.commit().await.unwrap();
+    let (root, _) = SubAgentStore::new(db.clone())
+        .initialize_scheduled_source(&initial, "source-node", work.lease_epoch, &destination())
+        .await
+        .unwrap();
+
+    (db, schedule, work.lease_epoch, *root)
+}
+
+#[tokio::test]
+async fn fork_skill_commits_a_private_child_and_wakes_after_its_report() {
+    use desk_agent_protocol::ai_agent::skill::{SkillExecutionContext, SkillOrigin, SkillScope};
+    use desk_diagnose_core::skills::{SkillCatalog, StoredSkillEntry};
+    let (db, _, _, mut root) = desk_diagnose_core::future::boxed(scheduled_root).await;
+    let call = committed_call(
+        &db,
+        &mut root,
+        "fork-call",
+        "load_skill",
+        serde_json::json!({"skill_ref":"platform/checker"}),
+    )
+    .await;
+    let catalog = SkillCatalog {
+        stored: vec![StoredSkillEntry {
+            skill_id: "frozen".into(),
+            scope: SkillScope::Platform,
+            name: "checker".into(),
+            description: "Check disks".into(),
+            version: 4,
+            origin: SkillOrigin::Imported,
+            size_bytes: 10,
+            resources: vec![],
+            disable_model_invocation: false,
+            user_invocable: true,
+            argument_hint: None,
+            when_to_use: None,
+            execution_context: SkillExecutionContext::Fork,
+        }],
+        ..Default::default()
+    };
+    root.skills
+        .apply(root.input_revision, &call, &catalog)
+        .unwrap();
+    let store = SubAgentStore::new(db.clone());
+    assert!(
+        store
+            .fork_skills(&mut root, Some(&call), "fork-result")
+            .await
+            .unwrap()
+    );
+    assert!(root.skills.loaded_stored(root.input_revision).is_empty());
+    assert!(root.subagent_wait.is_some());
+    assert!(
+        subagent_store::persistent_on(&db, &root.conversation_id, "1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let row = subagent_row::Entity::find()
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.ephemeral_fork);
+    assert!(
+        subagent_store::find_persistent_on(&db, &root.conversation_id, "1", &row.subagent_id)
+            .await
+            .is_err()
+    );
+    let child = tools::child_session_on(&db, &row).await.unwrap();
+    assert_eq!(
+        child.skills.loaded_stored(child.input_revision),
+        [("frozen".into(), 4)]
+    );
+    assert_eq!(
+        child.approval_delegation_conversation_id(),
+        root.conversation_id
+    );
+    assert_eq!(
+        child.has_direct_approval_origin(),
+        root.has_direct_approval_origin()
+    );
+    assert!(child.scope_snapshot.granted.is_empty());
+    let task = task_row::Entity::find().one(&db).await.unwrap().unwrap();
+    assert_eq!(task.group_id, root.delegation_group_id.clone().unwrap());
+    assert_eq!(task.details, root.authorization_requirement().unwrap().text);
+    assert_eq!(mailbox(&db, MailboxDirection::ToSubAgent).await.len(), 1);
+    assert!(
+        wake::pending_updates_on(&db, &root)
+            .await
+            .unwrap()
+            .2
+            .is_none()
+    );
+    finish_task(&db, &row, &task).await;
+    assert_eq!(
+        wake::pending_updates_on(&db, &root).await.unwrap().2,
+        Some(desk_diagnose_core::subagent::wait::WaitStatus::Ready)
+    );
+    assert!(
+        subagent_store::pending_on(&db, MailboxDirection::ToSubAgent, &row.subagent_id, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(mailbox(&db, MailboxDirection::ToMain).await.len(), 1);
+    desk_diagnose_core::subagent::wait::resolve(
+        &mut root,
+        desk_diagnose_core::subagent::wait::WaitStatus::Ready,
+    )
+    .unwrap();
+    assert!(root.subagent_wait.is_none());
+    assert!(root.conversation.last().unwrap().text.contains("ready"));
 }

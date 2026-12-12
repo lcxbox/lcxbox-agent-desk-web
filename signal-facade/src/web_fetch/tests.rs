@@ -384,12 +384,12 @@ async fn public_http_and_https_clients_build_requests_and_private_targets_fail()
         "https://93.184.216.34:8443/docs",
     ] {
         let url = desk_diagnose_core::web_research::validate_public_url(raw, true).unwrap();
-        let client = pinned_public_client(&url).await.unwrap();
+        let client = pinned_public_client(&url, false).await.unwrap();
         assert_eq!(client.get(raw).build().unwrap().url(), &url);
     }
     for raw in ["http://127.0.0.1/", "https://10.0.0.1:8443/"] {
         assert!(
-            pinned_public_client(&url::Url::parse(raw).unwrap())
+            pinned_public_client(&url::Url::parse(raw).unwrap(), false)
                 .await
                 .is_err()
         );

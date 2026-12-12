@@ -420,6 +420,13 @@ pub(super) fn unpack(bytes: &[u8], archive_member: Option<&str>) -> Result<Unpac
             continue;
         }
         check_compression(&item)?;
+        if rel == super::openai_manifest::OPENAI_MANIFEST_PATH
+            && item.size > super::openai_manifest::MAX_OPENAI_MANIFEST_BYTES as u64
+        {
+            return Err(PackageError::InvalidField(
+                super::openai_manifest::OPENAI_MANIFEST_PATH,
+            ));
+        }
         if item.size > MAX_RESOURCE_BYTES as u64 {
             let is_bin = probe.contains(&0)
                 || matches!(std::str::from_utf8(&probe), Err(err) if err.error_len().is_some());

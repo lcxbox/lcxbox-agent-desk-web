@@ -45,7 +45,12 @@ pub fn same_arguments(
     original: &str,
     resolved: &str,
 ) -> bool {
-    if effect(tool).is_none() && tool != crate::schedule::management_tools::CANCEL {
+    if effect(tool).is_none()
+        && !matches!(
+            tool,
+            crate::schedule::management_tools::CANCEL | crate::skills::LOAD_TOOL
+        )
+    {
         return false;
     }
     match (

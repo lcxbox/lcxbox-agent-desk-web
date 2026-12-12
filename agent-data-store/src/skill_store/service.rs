@@ -133,6 +133,7 @@ pub async fn preview_on<C: ConnectionTrait + Sync>(
     let parsed = parse_input(input, current.as_ref().map(|p| p.name.as_str()))?;
     let mut preview_target = parsed.package.clone();
     let mut preview_files = preview_target.file_metas();
+    let mut preview_interface = parsed.package.interface.clone();
     if current.is_some()
         && let Some(paths) = &input.retained_asset_paths
     {
@@ -147,6 +148,13 @@ pub async fn preview_on<C: ConnectionTrait + Sync>(
             preview_target.assets.push(meta.diff_stub());
         }
         preview_files.sort_by(|a, b| a.path.cmp(&b.path));
+        preview_interface = crate::skill_package::openai_manifest::resolve_interface_for_resources(
+            &parsed.package.resources,
+            preview_target
+                .assets
+                .iter()
+                .map(|a| (a.path.as_str(), a.media_type.as_str())),
+        )?;
     } else if current.is_some()
         && input.zip_base64.is_none()
         && input.retained_asset_paths.is_none()
@@ -159,6 +167,8 @@ pub async fn preview_on<C: ConnectionTrait + Sync>(
         skipped: parsed.skipped.clone(),
         warnings: parsed.warnings.clone(),
         diff: diff_packages(current.as_ref(), &preview_target, MAX_PREVIEW_DIFF_BYTES),
+        interface: preview_interface,
+        dependencies: parsed.package.dependencies.clone(),
         scan: None,
         scan_id: None,
     };
@@ -293,6 +303,7 @@ pub async fn host_catalog_on<C: ConnectionTrait>(
             user_invocable: row.user_invocable,
             argument_hint: row.argument_hint,
             when_to_use: row.when_to_use,
+            execution_context: row.execution_context,
         })
         .collect();
     let mut contents = Vec::with_capacity(loaded.len());
@@ -434,4 +445,61 @@ pub fn toggle_bundled(
     }
     next.revision = settings.revision + 1;
     Some(next)
+}
+
+/// Builds a deterministic `.zip` / `.skill` package bytes for a stored skill version.
+pub async fn export_version_on<C: ConnectionTrait + Sync>(
+    db: &C,
+    scope_key: &str,
+    skill_id: &str,
+    version_number: Option<u64>,
+    assets: &dyn super::assets::SkillAssetStoragePort<C>,
+) -> Result<(String, Vec<u8>), SkillServiceError> {
+    let row = skill_on(db, scope_key, skill_id).await?;
+    let target_version = match version_number {
+        Some(v) => i64::try_from(v).map_err(|_| SkillStoreError::NotFound)?,
+        None => row.current_version,
+    };
+    let stored = version_on(db, skill_id, target_version)
+        .await?
+        .ok_or(SkillStoreError::NotFound)?;
+    let package = package_of(&row.name, &stored)?;
+    let blobs = assets.load_assets_on(db, skill_id, target_version).await?;
+    let zip_bytes = tokio::task::spawn_blocking(move || {
+        crate::skill_package::export::export_zip(&package, &blobs)
+    })
+    .await
+    .map_err(|_| DbErr::Custom("Skill export failed".into()))??;
+    Ok((row.name, zip_bytes))
+}
+
+/// Loads the raster image asset referenced by `interface.iconSmall` for read-only delivery.
+pub async fn load_icon_asset_on<C: ConnectionTrait + Sync>(
+    db: &C,
+    scope_key: &str,
+    skill_id: &str,
+    assets: &dyn super::assets::SkillAssetStoragePort<C>,
+) -> Result<(String, Vec<u8>), SkillServiceError> {
+    let row = skill_on(db, scope_key, skill_id).await?;
+    let current = current_of(db, &row).await?;
+    let package = package_of(&row.name, &current)?;
+    let Some(icon_path) = package
+        .interface
+        .as_ref()
+        .and_then(|info| info.icon_small.as_deref())
+    else {
+        return Err(SkillStoreError::NotFound.into());
+    };
+    let blobs = assets
+        .load_assets_on(db, skill_id, row.current_version)
+        .await?;
+    let Some(blob) = blobs.into_iter().find(|blob| {
+        blob.meta.path == icon_path
+            && crate::skill_package::openai_manifest::is_allowed_icon_media_type(
+                &blob.meta.media_type,
+            )
+    }) else {
+        return Err(SkillStoreError::NotFound.into());
+    };
+    Ok((blob.meta.media_type, blob.bytes))
 }

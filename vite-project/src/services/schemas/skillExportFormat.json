@@ -1,0 +1,1 @@
+{"type":"string","description":"Supported archive extension for exporting a stored skill version.","enum":["zip","skill"],"x-readme-ref-name":"SkillExportFormat"}

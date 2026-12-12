@@ -9,6 +9,7 @@ pub mod mcp_client;
 pub mod model;
 pub mod redaction_rules;
 pub mod service;
+pub mod skill_download;
 pub mod terminal_completion;
 pub mod web_fetch;
 pub mod web_search;

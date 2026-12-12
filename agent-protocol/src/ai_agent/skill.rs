@@ -82,7 +82,7 @@ fn default_user_invocable() -> bool {
     true
 }
 
-/// One package upload: exactly one of `zip_base64` or `skill_md`.
+/// One package upload: exactly one of `zip_base64`, `skill_md` or `fetch_id`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SkillPackageInput {
@@ -96,6 +96,8 @@ pub struct SkillPackageInput {
     pub archive_member: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_asset_paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_id: Option<String>,
 }
 
 /// Request to inspect all valid skill packages inside a `.zip` or `.skill` archive.
@@ -294,6 +296,155 @@ pub struct SkillScanAvailability {
     pub available: bool,
 }
 
+/// Display metadata parsed from `agents/openai.yaml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillInterfaceInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_small: Option<String>,
+}
+
+/// Availability status of a declared MCP server dependency.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillDependencyStatus {
+    #[default]
+    Unknown,
+    Ready,
+    Missing,
+}
+
+/// One declared MCP tool dependency normalized from `agents/openai.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillMcpDependency {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub status: SkillDependencyStatus,
+}
+
+/// Normalized runtime/tool dependency hints extracted from skill metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillDependenciesSummary {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<SkillMcpDependency>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cli_bins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_vars: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+impl SkillDependenciesSummary {
+    pub fn is_empty(&self) -> bool {
+        self.mcp_servers.is_empty()
+            && self.cli_bins.is_empty()
+            && self.env_vars.is_empty()
+            && self.notes.is_empty()
+    }
+}
+
+/// Supported archive extension for exporting a stored skill version.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillExportFormat {
+    #[default]
+    Zip,
+    Skill,
+}
+
+impl SkillExportFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Zip => "zip",
+            Self::Skill => "skill",
+        }
+    }
+
+    pub fn content_type(self) -> &'static str {
+        match self {
+            Self::Zip => "application/zip",
+            Self::Skill => "application/octet-stream",
+        }
+    }
+}
+
+/// Query parameters for downloading a deterministic `.zip` / `.skill` package.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::IntoParams,
+)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct SkillExportQuery {
+    #[serde(default)]
+    pub format: SkillExportFormat,
+    #[serde(default)]
+    pub version: Option<u64>,
+}
+
+/// Structured GitHub repository archive fetch request (no arbitrary URLs accepted).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GitHubSkillFetchRequest {
+    pub owner: String,
+    pub repo: String,
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdir: Option<String>,
+}
+
+/// Staged GitHub archive fetch result passed back via `fetchId`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubSkillFetchResult {
+    pub fetch_id: String,
+    pub repo_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_member: Option<String>,
+    pub expires_at_ms: i64,
+    pub inspection: SkillArchiveInspection,
+}
+
+/// Admin settings controlling remote skill fetching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSkillSettingsDto {
+    pub enable_remote_skill_fetch: bool,
+}
+
+impl Default for AgentSkillSettingsDto {
+    fn default() -> Self {
+        Self {
+            enable_remote_skill_fetch: true,
+        }
+    }
+}
+
+/// Admin update request for `agent_skill_settings`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateAgentSkillSettingsRequest {
+    pub enable_remote_skill_fetch: bool,
+}
+
+/// Effective remote skill import capabilities visible to personal/admin UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSkillCapabilitiesDto {
+    pub remote_fetch_enabled: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillDetail {
@@ -316,6 +467,10 @@ pub struct SkillDetail {
     pub when_to_use: Option<String>,
     #[serde(default)]
     pub execution_context: SkillExecutionContext,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<SkillInterfaceInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependencies: Option<SkillDependenciesSummary>,
     /// The canonical `SKILL.md` of the current version, as edited online.
     pub skill_md: String,
     pub files: Vec<SkillFileView>,
@@ -376,6 +531,10 @@ pub struct SkillPreview {
     pub skipped: Vec<SkillSkippedFile>,
     pub warnings: Vec<SkillWarning>,
     pub diff: Vec<SkillFileDiff>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<SkillInterfaceInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependencies: Option<SkillDependenciesSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan: Option<SkillScanResult>,
     /// Pass back on save to record the scan on the new version.

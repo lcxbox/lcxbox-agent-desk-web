@@ -74,6 +74,24 @@ The issue analysis skill helps organize reproduction conditions, select suitable
 
 Scripts and reference files are saved as readable material on the server. To run a single script (up to 64 KiB), the agent writes it unchanged into an approved directory and runs it, each step with its normal approval. When multiple skill files or binary assets are needed on the device, the agent can request writing the selected skill package into a new non-overwriting, non-executable subdirectory (`.skill-bundles/<name>-v<version>-...`) under a conversation-approved directory, presenting the bundle digest and counts for one-shot approval. After a skill update, the current message keeps the version it loaded and your next message uses the new version. The **Skills** row in context usage shows the context share; loaded skill content is limited to 192 KiB per request.
 
+### Import from GitHub and share a skill
+
+In **My skills → Import → GitHub**, enter the owner and name of a public repository. Optionally specify a branch, tag or commit and the repository-relative directory containing `SKILL.md`. Click **Fetch archive**, check the selected skills, then review, scan and save as for a local import. The directory only preselects a skill. The entire repository archive must fit within 10 MiB and download within 30 seconds. Fetch it again if the 24-hour staging period has expired.
+
+If the package contains `agents/openai.yaml`, check the commands, environment variables and MCP servers listed in the preview or details. “Not checked” means the connection has yet to be verified. Importing does not install tools, configure servers or grant device permissions.
+
+In the details view, choose **Export .zip** or **Export .skill** to share the selected version. Both formats include the saved instructions, text files and binary assets. Check those files before sharing. Scan results and approval records stay on the server.
+
+### Run a skill in a subagent
+
+When you invoke a skill with `/` or the model loads it, `context: fork` in `SKILL.md` asks the main conversation to wait for a temporary subagent’s report. The subagent uses the same device scope and approval policy. It needs separate access to approved directories and cannot reuse one-time approvals.
+
+Each main conversation can run two temporary skill tasks at once without using persistent subagent slots. The skill runs in the current conversation if delegation is unavailable, too few slots are free, the request is too long or the caller is already a subagent.
+
+### Skill storage and import settings
+
+Administrators can turn off **Allow imports from public GitHub repositories** on the platform skills page or set `enable_remote_skill_fetch = false` under `[agent_skill_settings]` in `config.toml`. Local imports still work. Staged archives in `agent-skill-fetches/` alongside the database are periodically removed after expiry. Clear this directory when deleting or rebuilding the database.
+
 Imported skills are stored in `desk_signal.db`, with saved binary assets stored alongside it in the sibling `agent-skill-assets/` directory; after removing or rebuilding that database, remove any leftover files in `agent-skill-assets/` and import the skills again. Disabled bundled skills are kept in [`[agent_bundled_skills]`](/config/config-toml#oss-global-configuration).
 
 ## Read Gitea or GitHub issues

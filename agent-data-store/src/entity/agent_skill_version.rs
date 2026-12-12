@@ -41,6 +41,10 @@ pub struct Model {
     /// `inline` or `fork`.
     pub execution_context: String,
     #[sea_orm(column_type = "Text")]
+    pub interface_json: Option<String>,
+    #[sea_orm(column_type = "Text")]
+    pub dependencies_json: Option<String>,
+    #[sea_orm(column_type = "Text")]
     pub body: String,
     /// Path, kind, language and size of each file, read by the catalog.
     #[sea_orm(column_type = "Text")]

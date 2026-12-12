@@ -63,6 +63,7 @@ fn entry(scope: SkillScope, name: &str, version: u64) -> StoredSkillEntry {
         disable_model_invocation: false,
         user_invocable: true,
         argument_hint: None,
+        execution_context: Default::default(),
         when_to_use: None,
     }
 }
@@ -1091,4 +1092,68 @@ fn load_skill_lists_binary_assets_and_blocks_inline_load() {
         "binary_asset_not_inline"
     );
     assert!(fresh.uses(1).is_empty());
+}
+
+#[test]
+fn fork_moves_only_selected_bodies_and_preserves_version_and_argument_lineage() {
+    let mut fork = entry(SkillScope::Personal, "check", 3);
+    fork.execution_context = SkillExecutionContext::Fork;
+    let mut body = content("check", 3);
+    body.body = "Examine $1".into();
+    let catalog = SkillCatalog {
+        stored: vec![fork, entry(SkillScope::Platform, "notes", 1)],
+        loaded: vec![body, content("notes", 1)],
+        ..Default::default()
+    };
+    let mut state = SkillState::default();
+    state
+        .activate_explicit(
+            7,
+            &[
+                ExplicitSkillInvocation {
+                    skill_ref: "personal/check".into(),
+                    arguments: Some("disk".into()),
+                },
+                ExplicitSkillInvocation {
+                    skill_ref: "platform/notes".into(),
+                    arguments: None,
+                },
+            ],
+            &catalog,
+        )
+        .unwrap();
+    let children = state.take_forks();
+    assert_eq!(children.len(), 1);
+    assert_eq!(state.loaded_stored(7), [("id-notes".into(), 1)]);
+    let child = &children[0];
+    assert!(!child.has_pending_fork());
+    assert_eq!(child.loaded_stored(1), [("id-check".into(), 3)]);
+    let projected = child
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap();
+    assert!(projected[0].text.contains("\"execution\":\"fork\""));
+    assert!(projected[1].text.contains("Examine disk"));
+    assert!(projected[1].data_envelope.is_some());
+    assert!(
+        !state
+            .project(7, owner_proof(), &destination(), &catalog)
+            .unwrap()
+            .iter()
+            .any(|m| m.text.contains("Examine disk"))
+    );
+    state
+        .apply(7, &load("check", Some("scripts/run.py")), &catalog)
+        .unwrap();
+    assert!(!state.has_pending_fork());
+    state.apply(7, &load("check", None), &catalog).unwrap();
+    assert!(state.has_pending_fork());
+    state.inline_forks(ForkFallback::Child);
+    assert!(!state.has_pending_fork());
+    assert!(
+        state
+            .project(7, owner_proof(), &destination(), &catalog)
+            .unwrap()
+            .iter()
+            .any(|m| m.text.contains("fork_degraded_to_inline: true"))
+    );
 }

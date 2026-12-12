@@ -446,6 +446,7 @@ fn build_subagent_wait(session: &PersistedAgentSession) -> Option<String> {
     let target = match &wait.target {
         WaitTarget::Updates { task_ids } if task_ids.is_empty() => "updates(any)".to_string(),
         WaitTarget::Updates { task_ids } => format!("updates({})", task_ids.join(",")),
+        WaitTarget::SkillFork { task_ids, .. } => format!("skill_fork({})", task_ids.join(",")),
         WaitTarget::Device { target_ref } => format!("device({target_ref})"),
     };
     Some(format!(

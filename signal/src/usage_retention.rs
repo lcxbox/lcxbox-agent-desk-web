@@ -732,6 +732,9 @@ pub async fn cleanup_once(
     if let Err(error) = crate::agent_attachment_store::cleanup(db).await {
         log::warn!("Conversation attachment cleanup failed: {error}");
     }
+    if let Err(error) = crate::agent_skills::fetch::purge(db, now.timestamp_millis()).await {
+        log::warn!("Skill archive cleanup failed: {error:?}");
+    }
     if let Err(error) = crate::agent_skills::assets::cleanup_orphan_assets(db).await {
         log::warn!("Skill asset orphan cleanup failed: {error}");
     }

@@ -10,6 +10,18 @@ use desk_diagnose_core::{
 
 #[async_trait(?Send)]
 impl SubAgentSeam for SignalAgentSessionStore {
+    async fn fork_skills(
+        &self,
+        session: &mut PersistedAgentSession,
+        call: Option<&ToolCall>,
+        result_id: &str,
+    ) -> Result<bool, AgentError> {
+        crate::agent_subagent_store::SubAgentStore::new(self.db.clone())
+            .fork_skills(session, call, result_id)
+            .await
+            .map_err(crate::agent_subagent_store::tool_error)
+    }
+
     async fn execute(
         &self,
         session: &mut PersistedAgentSession,

@@ -439,6 +439,8 @@ mod tests {
             argument_hint: None,
             when_to_use: None,
             execution_context: SkillExecutionContext::Inline,
+            interface: None,
+            dependencies: None,
             body: "Use the bundled font and guide.".into(),
             resources: vec![PackageResource {
                 path: "references/guide.md".into(),

@@ -3,15 +3,21 @@
 
 use crate::{agent_skills, config::ConfigConnection, error::DeskSignalError};
 use actix_web::{HttpResponse, delete, get, post, put, web};
+use desk_agent_data_store::skill_store::fetch;
 use desk_agent_data_store::skill_store::{
     self, PLATFORM_SCOPE,
     service::{self, SkillErrorKind, SkillServiceError},
+};
+use desk_agent_protocol::ai_agent::skill::{
+    AgentSkillCapabilitiesDto, AgentSkillSettingsDto, GitHubSkillFetchRequest,
+    GitHubSkillFetchResult, SkillExportQuery, SkillPackageInput, UpdateAgentSkillSettingsRequest,
 };
 use desk_agent_protocol::ai_agent::skill::{
     BundledSkillList, BundledSkillToggle, InvocableSkillList, SkillArchiveInspectRequest,
     SkillArchiveInspection, SkillCreate, SkillDeleteQuery, SkillDetail, SkillPreview,
     SkillPreviewRequest, SkillSaved, SkillSummary, SkillUpdate,
 };
+use desk_signal_facade::skill_download;
 use desk_utils::{error::DeskErrorCode, rest::RestResponse};
 use serde::Serialize;
 
@@ -63,7 +69,15 @@ async fn list(scope: &str) -> Result<HttpResponse, DeskSignalError> {
 
 async fn detail(scope: &str, skill_id: &str) -> Result<HttpResponse, DeskSignalError> {
     Ok(match skill_store::detail_on(db()?, scope, skill_id).await {
-        Ok(detail) => reply(detail),
+        Ok(mut detail) => {
+            desk_diagnose_core::skills::resolve_dependencies(
+                &desk_diagnose_core::skills::UnconfiguredMcpResolver,
+                scope,
+                &crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string(),
+                detail.dependencies.as_mut(),
+            );
+            reply(detail)
+        }
         Err(error) => failure(error.into()),
     })
 }
@@ -71,8 +85,19 @@ async fn detail(scope: &str, skill_id: &str) -> Result<HttpResponse, DeskSignalE
 async fn preview(
     scope: &str,
     skill_id: Option<&str>,
-    request: &SkillPreviewRequest,
+    mut request: SkillPreviewRequest,
 ) -> Result<HttpResponse, DeskSignalError> {
+    if let Err(error) = resolve_fetch(
+        db()?,
+        scope,
+        &crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string(),
+        &mut request.package,
+    )
+    .await
+    {
+        return Ok(failure(error));
+    }
+
     let db = db()?;
     let (parsed, mut preview) = match service::preview_on(
         db,
@@ -86,6 +111,12 @@ async fn preview(
         Ok(value) => value,
         Err(error) => return Ok(failure(error)),
     };
+    desk_diagnose_core::skills::resolve_dependencies(
+        &desk_diagnose_core::skills::UnconfiguredMcpResolver,
+        scope,
+        &crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string(),
+        preview.dependencies.as_mut(),
+    );
     if request.ai_scan
         && let Err(error) =
             crate::agent_skill_scan::attach(db, scope, &parsed, &mut preview, now_ms()).await
@@ -95,11 +126,22 @@ async fn preview(
     Ok(reply(preview))
 }
 
-async fn create(scope: &str, request: &SkillCreate) -> Result<HttpResponse, DeskSignalError> {
+async fn create(scope: &str, mut request: SkillCreate) -> Result<HttpResponse, DeskSignalError> {
+    if let Err(error) = resolve_fetch(
+        db()?,
+        scope,
+        &crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string(),
+        &mut request.package,
+    )
+    .await
+    {
+        return Ok(failure(error));
+    }
+
     let txn = crate::db::begin_write(db()?, crate::entity::agent_skill::Entity).await?;
     let assets_port = crate::agent_skills::assets::SignalSkillAssetPort::default();
     Ok(
-        match service::create_from_input_on(&txn, scope, request, &assets_port, now_ms()).await {
+        match service::create_from_input_on(&txn, scope, &request, &assets_port, now_ms()).await {
             Ok(saved) => {
                 txn.commit().await?;
                 reply(saved)
@@ -112,13 +154,25 @@ async fn create(scope: &str, request: &SkillCreate) -> Result<HttpResponse, Desk
 async fn update(
     scope: &str,
     skill_id: &str,
-    request: &SkillUpdate,
+    mut request: SkillUpdate,
 ) -> Result<HttpResponse, DeskSignalError> {
+    if let Some(package) = request.package.as_mut()
+        && let Err(error) = resolve_fetch(
+            db()?,
+            scope,
+            &crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string(),
+            package,
+        )
+        .await
+    {
+        return Ok(failure(error));
+    }
+
     let db = db()?;
     let txn = crate::db::begin_write(db, crate::entity::agent_skill::Entity).await?;
     let assets_port = crate::agent_skills::assets::SignalSkillAssetPort::default();
     Ok(
-        match service::update_from_input_on(&txn, scope, skill_id, request, &assets_port, now_ms())
+        match service::update_from_input_on(&txn, scope, skill_id, &request, &assets_port, now_ms())
             .await
         {
             Ok((saved, unlink_keys)) => {
@@ -178,7 +232,7 @@ pub async fn inspect_platform_skill_archive(
 pub async fn preview_platform_skill(
     body: web::Json<SkillPreviewRequest>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    preview(PLATFORM_SCOPE, None, &body).await
+    preview(PLATFORM_SCOPE, None, body.into_inner()).await
 }
 
 #[utoipa::path(tag = TAG, request_body = SkillCreate,
@@ -187,7 +241,7 @@ pub async fn preview_platform_skill(
 pub async fn create_platform_skill(
     body: web::Json<SkillCreate>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    create(PLATFORM_SCOPE, &body).await
+    create(PLATFORM_SCOPE, body.into_inner()).await
 }
 
 #[utoipa::path(tag = TAG, responses((status = 200, body = RestResponse<SkillDetail>)))]
@@ -203,7 +257,7 @@ pub async fn preview_platform_skill_version(
     path: web::Path<String>,
     body: web::Json<SkillPreviewRequest>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    preview(PLATFORM_SCOPE, Some(&path), &body).await
+    preview(PLATFORM_SCOPE, Some(&path), body.into_inner()).await
 }
 
 #[utoipa::path(tag = TAG, request_body = SkillUpdate,
@@ -213,7 +267,7 @@ pub async fn update_platform_skill(
     path: web::Path<String>,
     body: web::Json<SkillUpdate>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    update(PLATFORM_SCOPE, &path, &body).await
+    update(PLATFORM_SCOPE, &path, body.into_inner()).await
 }
 
 #[utoipa::path(tag = TAG, params(SkillDeleteQuery),
@@ -294,7 +348,7 @@ pub async fn inspect_my_skill_archive(
 pub async fn preview_my_skill(
     body: web::Json<SkillPreviewRequest>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    preview(&agent_skills::personal_scope(), None, &body).await
+    preview(&agent_skills::personal_scope(), None, body.into_inner()).await
 }
 
 #[utoipa::path(tag = TAG, request_body = SkillCreate,
@@ -303,7 +357,7 @@ pub async fn preview_my_skill(
 pub async fn create_my_skill(
     body: web::Json<SkillCreate>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    create(&agent_skills::personal_scope(), &body).await
+    create(&agent_skills::personal_scope(), body.into_inner()).await
 }
 
 #[utoipa::path(tag = TAG, responses((status = 200, body = RestResponse<SkillDetail>)))]
@@ -319,7 +373,12 @@ pub async fn preview_my_skill_version(
     path: web::Path<String>,
     body: web::Json<SkillPreviewRequest>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    preview(&agent_skills::personal_scope(), Some(&path), &body).await
+    preview(
+        &agent_skills::personal_scope(),
+        Some(&path),
+        body.into_inner(),
+    )
+    .await
 }
 
 #[utoipa::path(tag = TAG, request_body = SkillUpdate,
@@ -329,7 +388,7 @@ pub async fn update_my_skill(
     path: web::Path<String>,
     body: web::Json<SkillUpdate>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    update(&agent_skills::personal_scope(), &path, &body).await
+    update(&agent_skills::personal_scope(), &path, body.into_inner()).await
 }
 
 #[utoipa::path(tag = TAG, params(SkillDeleteQuery),
@@ -410,4 +469,231 @@ pub async fn get_my_skill_version(
 #[get("/my/ai-agent-skill-scan")]
 pub async fn get_my_skill_scan() -> Result<HttpResponse, DeskSignalError> {
     scan_availability().await
+}
+
+#[utoipa::path(tag = TAG, responses((status = 200, body = RestResponse<AgentSkillSettingsDto>)))]
+#[get("/admin/system/agent-skill-settings")]
+pub async fn get_agent_skill_settings() -> Result<HttpResponse, DeskSignalError> {
+    let db = db()?;
+    Ok(reply(AgentSkillSettingsDto {
+        enable_remote_skill_fetch: db
+            .config_read()
+            .await
+            .agent_skill_settings
+            .enable_remote_skill_fetch,
+    }))
+}
+
+#[utoipa::path(tag = TAG, request_body = UpdateAgentSkillSettingsRequest, responses((status = 200, body = RestResponse<AgentSkillSettingsDto>)))]
+#[put("/admin/system/agent-skill-settings")]
+pub async fn update_agent_skill_settings(
+    body: web::Json<UpdateAgentSkillSettingsRequest>,
+) -> Result<HttpResponse, DeskSignalError> {
+    let db = db()?;
+    let value = AgentSkillSettingsDto {
+        enable_remote_skill_fetch: body.enable_remote_skill_fetch,
+    };
+    db.config_context()
+        .update::<_, sea_orm::DbErr, _>(|config| {
+            config.agent_skill_settings.enable_remote_skill_fetch = value.enable_remote_skill_fetch;
+            Ok(Some(()))
+        })
+        .await?;
+    Ok(reply(value))
+}
+
+#[utoipa::path(tag = TAG, responses((status = 200, body = RestResponse<AgentSkillCapabilitiesDto>)))]
+#[get("/my/ai-agent-skill-capabilities")]
+pub async fn get_my_skill_capabilities() -> Result<HttpResponse, DeskSignalError> {
+    let db = db()?;
+    Ok(reply(AgentSkillCapabilitiesDto {
+        remote_fetch_enabled: db
+            .config_read()
+            .await
+            .agent_skill_settings
+            .enable_remote_skill_fetch,
+    }))
+}
+
+async fn fetch_repository(
+    db: &Db,
+    scope: &str,
+    actor: &str,
+    request: &GitHubSkillFetchRequest,
+) -> Result<HttpResponse, DeskSignalError> {
+    if !db
+        .config_read()
+        .await
+        .agent_skill_settings
+        .enable_remote_skill_fetch
+    {
+        return Ok(failed(
+            DeskErrorCode::PRECONDITION_FAILED,
+            "Remote skill imports are disabled".into(),
+        ));
+    }
+    let (repo, bytes) = match desk_signal_facade::web_fetch::github::fetch(
+        request,
+        desk_agent_data_store::skill_package::MAX_ZIP_BYTES,
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => return Ok(failed(DeskErrorCode::INVALID_PARAMS, error.message)),
+    };
+    let subdir = request.subdir.clone();
+    let (bytes, inspection) = match web::block(move || {
+        let inspection = fetch::inspect(&bytes, repo, subdir.as_deref(), now_ms());
+        (bytes, inspection)
+    })
+    .await
+    {
+        Ok(value) => value,
+        Err(_) => {
+            return Ok(failed(
+                DeskErrorCode::SYSTEM_ERROR,
+                "Archive inspection failed".into(),
+            ));
+        }
+    };
+    let result = match inspection {
+        Ok(value) => value,
+        Err(error) => return Ok(failure(error.into())),
+    };
+    if let Err(error) = agent_skills::fetch::stage(db, scope, actor, &result, bytes).await {
+        return Ok(failure(error.into()));
+    };
+    Ok(reply(result))
+}
+
+#[utoipa::path(tag = TAG, request_body = GitHubSkillFetchRequest, responses((status = 200, body = RestResponse<GitHubSkillFetchResult>)))]
+#[post("/admin/system/agent-skills/fetch-github")]
+pub async fn fetch_platform_skill_github(
+    body: web::Json<GitHubSkillFetchRequest>,
+) -> Result<HttpResponse, DeskSignalError> {
+    let db = db()?;
+    let actor = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string();
+    fetch_repository(db, PLATFORM_SCOPE, &actor, &body).await
+}
+
+#[utoipa::path(tag = TAG, params(SkillExportQuery), responses((status = 200, body = Vec<u8>, content_type = "application/octet-stream")))]
+#[get("/admin/system/agent-skills/{skill_id}/export")]
+pub async fn export_platform_skill(
+    path: web::Path<String>,
+    query: Result<web::Query<SkillExportQuery>, actix_web::Error>,
+) -> Result<HttpResponse, DeskSignalError> {
+    let db = db()?;
+    let Ok(query) = query else {
+        return Ok(failed(
+            DeskErrorCode::INVALID_PARAMS,
+            "Invalid export query".into(),
+        ));
+    };
+    Ok(
+        match service::export_version_on(
+            db,
+            PLATFORM_SCOPE,
+            &path,
+            query.version,
+            &agent_skills::assets::SignalSkillAssetPort::default(),
+        )
+        .await
+        {
+            Ok((name, bytes)) => skill_download::archive(&name, query.format, bytes),
+            Err(error) => failure(error),
+        },
+    )
+}
+
+#[utoipa::path(tag = TAG, responses((status = 200, body = Vec<u8>, content_type = "application/octet-stream")))]
+#[get("/admin/system/agent-skills/{skill_id}/icon")]
+pub async fn get_platform_skill_icon(
+    path: web::Path<String>,
+) -> Result<HttpResponse, DeskSignalError> {
+    let db = db()?;
+    Ok(
+        match service::load_icon_asset_on(
+            db,
+            PLATFORM_SCOPE,
+            &path,
+            &agent_skills::assets::SignalSkillAssetPort::default(),
+        )
+        .await
+        {
+            Ok((mime, bytes)) => skill_download::icon(mime, bytes),
+            Err(error) => failure(error),
+        },
+    )
+}
+
+#[utoipa::path(tag = TAG, request_body = GitHubSkillFetchRequest, responses((status = 200, body = RestResponse<GitHubSkillFetchResult>)))]
+#[post("/my/ai-agent-skills/fetch-github")]
+pub async fn fetch_my_skill_github(
+    body: web::Json<GitHubSkillFetchRequest>,
+) -> Result<HttpResponse, DeskSignalError> {
+    let db = db()?;
+    let actor = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string();
+    fetch_repository(db, &skill_store::personal_scope(&actor), &actor, &body).await
+}
+
+#[utoipa::path(tag = TAG, params(SkillExportQuery), responses((status = 200, body = Vec<u8>, content_type = "application/octet-stream")))]
+#[get("/my/ai-agent-skills/{skill_id}/export")]
+pub async fn export_my_skill(
+    path: web::Path<String>,
+    query: Result<web::Query<SkillExportQuery>, actix_web::Error>,
+) -> Result<HttpResponse, DeskSignalError> {
+    let db = db()?;
+    let actor = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string();
+    let Ok(query) = query else {
+        return Ok(failed(
+            DeskErrorCode::INVALID_PARAMS,
+            "Invalid export query".into(),
+        ));
+    };
+    Ok(
+        match service::export_version_on(
+            db,
+            &skill_store::personal_scope(&actor),
+            &path,
+            query.version,
+            &agent_skills::assets::SignalSkillAssetPort::default(),
+        )
+        .await
+        {
+            Ok((name, bytes)) => skill_download::archive(&name, query.format, bytes),
+            Err(error) => failure(error),
+        },
+    )
+}
+
+#[utoipa::path(tag = TAG, responses((status = 200, body = Vec<u8>, content_type = "application/octet-stream")))]
+#[get("/my/ai-agent-skills/{skill_id}/icon")]
+pub async fn get_my_skill_icon(path: web::Path<String>) -> Result<HttpResponse, DeskSignalError> {
+    let db = db()?;
+    let actor = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string();
+    Ok(
+        match service::load_icon_asset_on(
+            db,
+            &skill_store::personal_scope(&actor),
+            &path,
+            &agent_skills::assets::SignalSkillAssetPort::default(),
+        )
+        .await
+        {
+            Ok((mime, bytes)) => skill_download::icon(mime, bytes),
+            Err(error) => failure(error),
+        },
+    )
+}
+
+async fn resolve_fetch(
+    db: &Db,
+    scope: &str,
+    actor: &str,
+    input: &mut SkillPackageInput,
+) -> Result<(), SkillServiceError> {
+    fetch::resolve_on(db, scope, actor, input, now_ms(), async |id| {
+        agent_skills::fetch::read(db, id).await
+    })
+    .await
 }
