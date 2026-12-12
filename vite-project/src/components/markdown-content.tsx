@@ -152,6 +152,13 @@ const componentsWithoutLinks: Components = {
     a: ({ children }) => <span>{children}</span>,
 }
 
+// File contents use the same typography without chat actions or secret chips.
+export const fileMarkdownComponents: Components = {
+    ...componentsWithoutLinks,
+    code: ({ children }) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{children}</code>,
+    span: ({ children }) => <span>{children}</span>,
+}
+
 export const MarkdownContent = memo(function MarkdownContent({
     children,
     className = "",

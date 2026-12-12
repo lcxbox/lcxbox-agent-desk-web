@@ -51,7 +51,16 @@ Mount points, and folders that contain one, cannot be deleted. Deleting a symbol
 
 ### Preview files in the browser
 
-Select a readable filename to preview it. Wrap long lines or copy the original text from logs, Markdown and source files. Small JSON files get indentation and syntax highlighting. Text files can be up to 1 MiB and must use UTF-8 or UTF-16 with a byte order mark. Images and PDFs can be up to 16 MiB. If the mobile preview shows only the first page of a PDF, select **Open PDF in browser** to view the remaining pages.
+Select a readable filename to preview it. For Markdown, formatted JSON, CSV and TSV, switch between **Preview** and **Source** without reading the file from the device again.
+
+- Markdown displays headings, lists, code blocks and tables. Images show their alternative text and links appear as plain text.
+- JSON is indented and highlighted. Use the arrows beside the line numbers to collapse or expand objects and arrays.
+- CSV and TSV appear as tables. The first row stays visible as you scroll. Scroll horizontally to see more columns.
+- Use line numbers, wrap long lines or select **Find in file** when reading source code and logs. Press Enter for the next match or Shift + Enter for the previous one. Common programming languages, YAML, TOML and XML support syntax highlighting.
+
+The copy button copies the original text. If formatting fails or the content is too complex, you can still read the original.
+
+Text files can be up to 1 MiB and must use UTF-8 or UTF-16 with a byte order mark. Images and PDFs can be up to 16 MiB. If the mobile preview shows only the first page of a PDF, select **Open PDF in browser** to view the remaining pages.
 
 Open the controller over HTTPS or localhost to play audio and video formats your browser can decode, such as MP4, WebM and MP3. Seeking reads from the selected position on the remote device. Preview uses the file transfer permission. If approval is required, wait for the host to approve. Choose **Download** if the file exceeds the limit or the browser cannot display it.
 

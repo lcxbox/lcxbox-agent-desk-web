@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -28,13 +28,30 @@ function errorMessageKey(error: unknown, fallback = 'pages.fileManager.preview.f
     }
 }
 
-export function FilePreview({ file, prepare, close, download, trigger }: {
+const TextPreview = lazy(() => import('./text-preview'));
+
+class TextFallback extends Component<{ text: string; children: React.ReactNode }, { failed: boolean }> {
+    state = { failed: false };
+    static getDerivedStateFromError() { return { failed: true }; }
+    render() {
+        return this.state.failed ? <CodeBlock text={this.props.text} expanded format="text" /> : this.props.children;
+    }
+}
+
+interface PreviewProps {
     file: PreviewTarget;
     prepare(signal: AbortSignal): Promise<PreviewClient>;
     close(): void;
     download(): void;
     trigger: HTMLElement | null;
-}) {
+}
+
+export function FilePreview(props: PreviewProps) {
+    return <PreviewDialog key={props.file.path} {...props} />;
+}
+
+function PreviewDialog({ file, prepare, close, download, trigger }: PreviewProps) {
+    const [searching, setSearching] = useState(false);
     const { t } = useTranslation();
     const [content, setContent] = useState<Content>();
     const [bytes, setBytes] = useState(0);
@@ -95,13 +112,22 @@ export function FilePreview({ file, prepare, close, download, trigger }: {
     return <Dialog open onOpenChange={open => { if (!open) close(); }}>
         <DialogContent aria-describedby={undefined}
             className="flex h-dvh max-w-none flex-col gap-3 p-4 sm:h-[85dvh] sm:max-w-4xl"
+            onEscapeKeyDown={event => {
+                if (searching) {
+                    event.preventDefault();
+                    setSearching(false);
+                }
+            }}
             onCloseAutoFocus={event => { event.preventDefault(); trigger?.focus({ preventScroll: true }); }}>
             <DialogHeader className="min-w-0 pr-8"><DialogTitle className="truncate">{file.name}</DialogTitle></DialogHeader>
             <div className="min-h-0 flex-1 overflow-auto">
                 {!content && <p role="status">{t(waiting && !bytes ? 'pages.desk.fileUpload.awaiting_approval' : 'common.loading')} {bytes > 0 && formatBytes(bytes)}</p>}
                 {content?.type === 'error' && <p role="alert">{content.message}</p>}
-                {content?.type === 'text' && <CodeBlock text={content.text} expanded
-                    format={file.name.toLowerCase().endsWith('.json') && content.text.length <= 64 * 1024 ? 'auto' : 'text'} />}
+                {content?.type === 'text' && <TextFallback text={content.text}>
+                    <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
+                        <TextPreview name={file.name} text={content.text} searching={searching} setSearching={setSearching} />
+                    </Suspense>
+                </TextFallback>}
                 {content?.type === 'object' && (kind === 'pdf'
                     ? (navigator.pdfViewerEnabled && <iframe className="h-full w-full" title={file.name} src={content.url} />)
                     : <img alt={file.name} className="mx-auto max-h-full max-w-full object-contain" src={content.url} onError={failed} />)}
