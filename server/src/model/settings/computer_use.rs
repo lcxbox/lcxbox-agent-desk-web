@@ -1,8 +1,9 @@
 //! Device-local Computer Use capability ceiling.
 //!
 //! The master switch and the desktop and application capabilities (observe,
-//! Office, iWork, generic UI and raw input fallback) default on; the browser
-//! extension and communication switches default off until the owner opts in.
+//! Office, iWork, generic UI, raw input fallback, and browser semantic adapter)
+//! default on; the high-risk communication handoff and send switches default off
+//! until the owner opts in.
 //! Every action still needs its own authorization. The file workspace
 //! (directory approval, text files, generated documents) is not Computer Use
 //! and is not governed here. A config file keeps whatever it states: settings
@@ -30,8 +31,8 @@ pub struct ComputerUseSettings {
     pub office_semantic: bool,
     /// Allow the closed-surface macOS iWork adapters after their independent gate.
     pub iwork_semantic: bool,
-    /// Allow the built-in, closed-surface browser semantic adapter after the
-    /// Chrome extension has been installed and paired on this device.
+    /// Allow the built-in, closed-surface browser semantic adapter when the
+    /// Chrome extension connects over local Native Messaging.
     pub browser_semantic: bool,
     /// Allow reviewed communication draft handoff adapters, including Outlook
     /// (new) `mailto:` and typed Gmail/Slack Web preparation.
@@ -58,7 +59,7 @@ impl Default for ComputerUseSettings {
             observe: true,
             office_semantic: true,
             iwork_semantic: true,
-            browser_semantic: false,
+            browser_semantic: true,
             communication_handoff: false,
             communication_send: false,
             generic_semantic_ui: true,
@@ -419,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_enable_the_desktop_capabilities_but_not_browser_or_communication() {
+    fn defaults_enable_desktop_and_browser_capabilities_but_not_communication() {
         let settings = ComputerUseSettings::default();
         assert!(settings.enabled);
         assert!(settings.observe);
@@ -429,7 +430,7 @@ mod tests {
         assert!(settings.iwork_semantic);
         assert!(settings.generic_semantic_ui);
         assert!(settings.raw_input_fallback);
-        assert!(!settings.browser_semantic);
+        assert!(settings.browser_semantic);
         assert!(!settings.communication_handoff);
         assert!(!settings.communication_send);
         assert!(!settings.communication_send_enabled());

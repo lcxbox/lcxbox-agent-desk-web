@@ -1,9 +1,28 @@
-//! Explicit native Chrome test using the production WebSocket handler and broker.
+//! Explicit native Chrome test using Native Messaging stdio/IPC and the production broker.
 use super::*;
 use desk_agent_protocol::browser_control::{BrowserActionRequest, BrowserOriginKind};
 use futures_util::FutureExt;
-use std::{panic::AssertUnwindSafe, process::Stdio};
+use std::{panic::AssertUnwindSafe, path::Path, process::Stdio};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+fn resolve_server_binary() -> std::path::PathBuf {
+    if let Some(explicit) = std::env::var_os("LCXBOX_SERVER_BIN").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(explicit);
+    }
+    let test_exe = std::env::current_exe().unwrap();
+    let deps_dir = test_exe.parent().unwrap();
+    let target_dir = if deps_dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
+        deps_dir.parent().unwrap()
+    } else {
+        deps_dir
+    };
+    let bin_name = if cfg!(windows) {
+        "lcxbox-agent-desk-server.exe"
+    } else {
+        "lcxbox-agent-desk-server"
+    };
+    target_dir.join(bin_name)
+}
 
 #[actix_web::test]
 #[ignore = "requires native Chrome, Node 22 and LCXBOX_BROWSER_RUNTIME_PEER; run exact test with external timeout"]
@@ -18,7 +37,15 @@ async fn native_chrome_authenticates_and_round_trips_form_actions() {
     let script = std::env::var_os("LCXBOX_BROWSER_RUNTIME_PEER")
         .expect("set LCXBOX_BROWSER_RUNTIME_PEER to the explicit native Chrome peer script");
     let root = private_test_directory();
-    let bound = endpoint::bind(root.path(), "native-fixture").unwrap();
+    let endpoint = root.path().join("bridge.sock").to_str().unwrap().to_owned();
+    let listener = ipc_transport::bind_endpoint(&endpoint).unwrap();
+    let manifest_dir = root.path().join("NativeMessagingHosts");
+    native_manifest::register_in_dir(
+        &manifest_dir,
+        &resolve_server_binary(),
+        native_manifest::DEFAULT_EXTENSION_ID,
+    )
+    .unwrap();
     let broker = Arc::new(BrowserExtensionBroker::default());
     let identity = tokio::time::timeout(
         Duration::from_secs(5),
@@ -29,25 +56,12 @@ async fn native_chrome_authenticates_and_round_trips_form_actions() {
     .expect("requires a trusted logged-in GNOME Wayland user session");
     let binding = identity.binding();
     broker.set_linux_session_binding(Some(binding.clone()));
-    let state = BrowserExtensionEndpointState {
-        broker: Arc::clone(&broker),
-        pairing_token: Arc::new(load_or_create_pairing_token(root.path()).unwrap()),
-        device_id: Arc::new("native-fixture".into()),
-        os_session_id: Arc::new(binding),
-    };
-    let secret = state.pairing_token.as_ref().clone();
-    let server = HttpServer::new(move || {
-        App::new()
-            .app_data(web::Data::new(state.clone()))
-            .route("/browser-extension/v2", web::get().to(extension_ws_handler))
-    })
-    .workers(1)
-    .disable_signals()
-    .listen(bound.listener)
-    .unwrap()
-    .run();
-    let handle = server.handle();
-    let running = actix_web::rt::spawn(server);
+    spawn_ipc_listener(
+        Arc::clone(&broker),
+        "native-fixture".into(),
+        binding,
+        listener,
+    );
     let mut child = tokio::process::Command::new("node")
         .arg(script)
         .stdin(Stdio::piped())
@@ -58,8 +72,8 @@ async fn native_chrome_authenticates_and_round_trips_form_actions() {
         .unwrap();
     let outcome = AssertUnwindSafe(async {
         let configuration = serde_json::json!({
-            "endpoint": pairing_endpoint(root.path(), "native-fixture").unwrap(),
-            "secret": secret,
+            "endpoint": endpoint,
+            "manifest_dir": manifest_dir,
             "extension_path": Path::new(env!("CARGO_MANIFEST_DIR")).join("../browser-extension")
         });
         child
@@ -260,10 +274,6 @@ async fn native_chrome_authenticates_and_round_trips_form_actions() {
         child.kill().await.unwrap();
     }
     phase("peer_stopped");
-    handle.stop(true).await;
-    running.await.unwrap().unwrap();
-    drop(bound.lock);
-    phase("bridge_stopped");
     if let Err(error) = outcome {
         std::panic::resume_unwind(error);
     }

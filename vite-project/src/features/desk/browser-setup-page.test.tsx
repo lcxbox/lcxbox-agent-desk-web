@@ -22,7 +22,7 @@ describe('browser setup guide navigation', () => {
             .toHaveAttribute('href', '/desk/device/device-a/agent?conversation=run-1');
         expect(screen.getByRole('link', { name: /browserTakeoverAction/ }))
             .toHaveAttribute('href', '/desk/device/device-a/control');
-        expect(screen.getAllByRole('listitem')).toHaveLength(4);
+        expect(screen.getAllByRole('listitem')).toHaveLength(3);
     });
 
     it.each(['https://example.com', '/desk/other-device/agent', undefined])(

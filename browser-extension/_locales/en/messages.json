@@ -5,14 +5,8 @@
   "extensionDescription": {
     "message": "Connects the local LCXBOX AI agent to explicitly approved browser pages."
   },
-  "bridgeUrlLabel": {
-    "message": "Local bridge URL"
-  },
-  "pairingCodeLabel": {
-    "message": "Pairing code"
-  },
-  "pairButton": {
-    "message": "Pair this browser"
+  "reconnectButton": {
+    "message": "Reconnect"
   },
   "allowSiteButton": {
     "message": "Allow current site"
@@ -26,11 +20,17 @@
   "connection_disconnected": {
     "message": "Not connected"
   },
-  "pairingCodeRequired": {
-    "message": "Enter the pairing code shown by LCXBOX."
+  "connectionHint_host_not_registered": {
+    "message": "Native messaging host is not registered. Enable browser agent control in LCXBOX settings or run lcxbox-agent-desk-server browser-host register."
   },
-  "pairingSaved": {
-    "message": "Saved. The extension is connecting to this device."
+  "connectionHint_host_disconnected": {
+    "message": "LCXBOX desktop service is not running or closed the connection."
+  },
+  "reconnectTriggered": {
+    "message": "Reconnecting to LCXBOX…"
+  },
+  "reconnectFailed": {
+    "message": "Could not trigger reconnect. Check Chrome extension settings."
   },
   "noActivePage": {
     "message": "No active web page is available."
@@ -60,11 +60,5 @@
   },
   "webOnly": {
     "message": "Only HTTP or HTTPS sites can be added."
-  },
-  "pairingInvalid": {
-    "message": "Enter the exact local bridge URL and pairing code shown by LCXBOX."
-  },
-  "pairingSaveFailed": {
-    "message": "Could not save pairing settings. Try again."
   }
 }

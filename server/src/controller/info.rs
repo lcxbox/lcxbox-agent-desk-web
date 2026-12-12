@@ -152,22 +152,11 @@ pub async fn query_server_info(
 ) -> Result<HttpResponse, DeskError> {
     #[cfg(not(target_os = "linux"))]
     let _ = &coordinator;
-    let (startup_mode, initialized, wayland_default_mode, local_device_id) = {
+    let (startup_mode, initialized, wayland_default_mode) = {
         let settings = settings.read().await;
         let mode = settings.args.startup_mode.clone();
         let init = settings.user.login_password_hash.is_some();
-        let local_device_id = matches!(
-            mode,
-            StartupMode::Default | StartupMode::DeskServer | StartupMode::ServiceDaemon
-        )
-        .then(|| settings.system.get_client_id().ok())
-        .flatten();
-        (
-            mode,
-            init,
-            settings.desk.wayland_control_mode.clone(),
-            local_device_id,
-        )
+        (mode, init, settings.desk.wayland_control_mode.clone())
     };
     #[cfg(not(target_os = "linux"))]
     let _ = &wayland_default_mode;
@@ -226,7 +215,6 @@ pub async fn query_server_info(
     let wayland_portal = None;
 
     let info = ServerInfo {
-        local_device_id,
         platform: std::env::consts::OS.to_string(),
         startup_mode,
         api_version: SERVER_API_VERSION,
@@ -543,7 +531,7 @@ mod tests {
     }
 
     #[actix_web::test]
-    async fn server_info_reports_only_the_actual_local_host_identity() {
+    async fn server_info_reports_startup_mode_for_each_host_role() {
         for mode in [
             StartupMode::Default,
             StartupMode::DeskServer,
@@ -552,7 +540,6 @@ mod tests {
         ] {
             let mut settings = Settings::default();
             settings.args.startup_mode = mode.clone();
-            let expected_id = settings.system.get_or_generate_client_id();
             let settings = std::sync::Arc::new(SharedSettings::from(settings));
             let coordinator =
                 crate::model::settings_coordinator::SettingsCoordinator::from_settings(
@@ -574,11 +561,7 @@ mod tests {
             let body: RestResponse<ServerInfo> = test::read_body_json(response).await;
             assert!(body.success);
             let info = body.data.unwrap();
-            if mode == StartupMode::Signaling {
-                assert!(info.local_device_id.is_none());
-            } else {
-                assert_eq!(info.local_device_id.as_deref(), Some(expected_id.as_str()));
-            }
+            assert_eq!(info.startup_mode, mode);
         }
     }
 

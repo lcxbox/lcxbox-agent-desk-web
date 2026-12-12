@@ -17,6 +17,6 @@ jobs:
           node-version: '22.16.0'
       # These tests use Node's built-in runner and mocked Chrome APIs. They do
       # not connect to a browser, desktop session or real bridge endpoint.
-      - name: Check extension protocol, crypto and connection lifecycle
+      - name: Check extension protocol, framing and connection lifecycle
         working-directory: browser-extension
         run: timeout --signal=TERM --kill-after=5s 120s npm test

@@ -229,7 +229,9 @@ test("exact send reuses one stored receipt without dispatching a second click", 
 
 test("manifest keeps tab access user-scoped and excludes privileged browser surfaces", async () => {
     const manifest = JSON.parse(await readFile(new URL("../manifest.json", import.meta.url), "utf8"));
-    assert.deepEqual([...manifest.permissions].sort(), ["activeTab", "alarms", "scripting", "storage"]);
+    assert.deepEqual([...manifest.permissions].sort(), ["activeTab", "alarms", "nativeMessaging", "scripting", "storage"]);
+    assert.equal(typeof manifest.key, "string");
+    assert.ok(Buffer.from(manifest.key, "base64").length > 64);
     for (const forbidden of ["tabs", "debugger", "cookies", "history", "webRequest", "downloads"]) {
         assert.equal(manifest.permissions.includes(forbidden), false);
     }

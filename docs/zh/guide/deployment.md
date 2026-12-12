@@ -95,7 +95,7 @@ server 内置信令、STUN 与 TURN。跨 NAT 连接时：
 
 ## 本地 Computer Use 应用策略
 
-Computer Use 总开关及桌面与应用能力在被控端 **设置 → 本地 AI 策略 → Computer Use** 中设置，owner、同源与 revision 检查与下文相同。配置文件中对应 `[computer_use]` 段：新配置的 `enabled`、`observe`、`office_semantic`、`iwork_semantic`、`generic_semantic_ui` 与 `raw_input_fallback` 默认为 `true`（缺少该键也按 `true` 读取），浏览器扩展与消息相关的 `browser_semantic`、`communication_handoff`、`communication_send` 默认为 `false`，已有文件中写明的值（如 `enabled = false`）保持不变。文件操作和撤销命令造成的文件修改不受这一段影响。
+Computer Use 总开关及桌面与应用能力在被控端 **设置 → 本地 AI 策略 → Computer Use** 中设置，owner、同源与 revision 检查与下文相同。配置文件中对应 `[computer_use]` 段：新配置的 `enabled`、`observe`、`office_semantic`、`iwork_semantic`、`generic_semantic_ui`、`raw_input_fallback` 与 `browser_semantic` 默认为 `true`（缺少该键也按 `true` 读取），消息草稿与发送相关的 `communication_handoff`、`communication_send` 默认为 `false`，已有文件中写明的值（如 `enabled = false`）保持不变。文件操作和撤销命令造成的文件修改不受这一段影响。
 
 被控端的 **设置 → 本地 AI 策略 → 应用限制 → 高级** 提供可选的完整可执行路径限制。读取和保存要求设备自己网页控制台上的 owner 登录态，且请求同源（`Origin` 与 `Host` 一致，含端口）；控制台可在本机或其他电脑上打开。Manager 和访问码会话不能修改，也没有信令通道代理此策略。
 

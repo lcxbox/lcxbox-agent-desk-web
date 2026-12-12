@@ -207,30 +207,23 @@ impl WorkerSession {
             crate::worker::agent::file_reference_store::reset_worker_incarnation();
             crate::worker::agent::terminal_reference_store::reset_worker_incarnation();
         }
-        // Portable/DeskServer mode passes a broker whose loopback extension
-        // bridge is already owned by the host process. A ServiceDaemon worker
-        // is a separate interactive-user process and owns its broker, so it
-        // must also own the bridge. Replacing the worker closes the old socket;
+        // Portable/DeskServer mode passes a broker whose extension bridge is
+        // already owned by the host process. A ServiceDaemon worker is a
+        // separate interactive-user process and owns its broker, so it must
+        // also own the bridge. Replacing the worker closes the old IPC socket;
         // the MV3 service worker reconnects to the new bridge and receives a
         // fresh connection revision, invalidating every old page/surface ref.
         if owns_computer_use_broker && worker_profile == WorkerProfile::SessionUser {
-            if let Some(data_root) = worker_data_dir.as_deref() {
-                let browser_device_id = shared_settings
-                    .read()
-                    .await
-                    .system
-                    .get_client_id()
-                    .map_err(|error| std::io::Error::other(error.to_string()))?;
-                computer_use_broker.start_browser_extension_bridge(
-                    data_root,
-                    browser_device_id,
-                    init_payload.os_session_id.to_string(),
-                );
-            } else {
-                warn!(
-                    "SessionWorker Init omitted data_dir; the Chrome extension bridge remains unavailable"
-                );
-            }
+            let browser_device_id = shared_settings
+                .read()
+                .await
+                .system
+                .get_client_id()
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            computer_use_broker.start_browser_extension_bridge(
+                browser_device_id,
+                init_payload.os_session_id.to_string(),
+            );
         }
         // The input-ownership monitor runs only inside input windows that
         // approved Computer Use reads and actions open, and only while the

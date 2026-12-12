@@ -33,6 +33,6 @@ Only `browser` and `server` are signaling roles. Host credentials authenticate `
 
 Node credentials stay in the handshake query and are never part of connection metadata. The private host registration carries the client identity, verified shell names, PTY support, runtime ceiling and agent settings. Shell names use CSV only in the URL query; public capabilities use an array. Source repository URLs are not reported.
 
-A server connection has a stable `device_id`: OSS uses the persisted client identity, and Manager uses the registered device UUID. This identifier does not authorize access. Per-connection `connection_id` changes after reconnect. Local browser pairing additionally requires the HTTP server's `ServerInfo.local_device_id` to match the target; central services, unavailable info, and unknown identities do not enable pairing.
+A server connection has a stable `device_id`: OSS uses the persisted client identity, and Manager uses the registered device UUID. This identifier does not authorize access. Per-connection `connection_id` changes after reconnect. Chrome extension attachment uses local Chrome Native Messaging rather than WebSocket pairing.
 
 Browser desktop, file and terminal connections share one client build report. `ServerInfo.ai_agent.device_settings` declares whether this HTTP host implements device AI settings updates; clients do not infer that capability from the presence of a device ID.

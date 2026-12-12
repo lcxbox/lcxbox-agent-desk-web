@@ -1,26 +1,21 @@
-//! Device-local wire contract for the paired LCXBOX Chrome extension.
+//! Device-local wire contract for the LCXBOX Chrome extension over Native Messaging.
 //!
 //! Shared Browser actions are converted here only after the worker has
 //! validated them. Uploads replace the edge-only ObjectRef with exact verified
 //! bytes; native paths and raw browser scripting never exist on this wire.
 
-mod crypto;
 mod dispatch;
-mod endpoint;
+pub mod ipc_transport;
 #[cfg(all(test, target_os = "linux"))]
 mod native_chrome;
-pub mod pairing;
-#[cfg(all(test, target_os = "linux"))]
-mod pairing_http;
-mod private_file;
+pub mod native_host;
+pub mod native_manifest;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
 use base64::Engine as _;
 use desk_agent_protocol::browser_control::{
     BROWSER_CONTROL_SCHEMA_VERSION, BrowserAction, BrowserActionOutcome, BrowserActionResult,
@@ -35,10 +30,8 @@ use tokio::sync::{mpsc, oneshot};
 const MAX_EXTENSION_REQUEST_ID_BYTES: usize = 256;
 const MAX_EXTENSION_VERSION_BYTES: usize = 64;
 const MAX_PROFILE_INCARCATION_BYTES: usize = 256;
-const MAX_PAIRING_TOKEN_BYTES: usize = 256;
 const BROWSER_EXTENSION_CALL_TIMEOUT: Duration = Duration::from_secs(35);
 pub(crate) const BROWSER_EXTENSION_VERSION: &str = "0.1.0";
-const PAIRING_TOKEN_FILE: &str = "browser-extension-pairing-token-v2";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,7 +39,6 @@ pub(super) struct BrowserExtensionHello {
     pub schema_version: u16,
     #[serde(rename = "type")]
     pub message_type: BrowserExtensionHelloType,
-    pub pairing_token: String,
     pub extension_version: String,
     pub browser_version: String,
     pub profile_incarnation: String,
@@ -62,7 +54,6 @@ impl BrowserExtensionHello {
     pub(super) fn validate(&self) -> Result<(), BrowserExtensionBridgeError> {
         if self.schema_version != BROWSER_CONTROL_SCHEMA_VERSION
             || self.message_type != BrowserExtensionHelloType::Hello
-            || !bounded_secret(&self.pairing_token, MAX_PAIRING_TOKEN_BYTES)
             || !bounded_id(&self.extension_version, MAX_EXTENSION_VERSION_BYTES)
             || !valid_browser_version(&self.browser_version)
             || !bounded_id(&self.profile_incarnation, MAX_PROFILE_INCARCATION_BYTES)
@@ -605,7 +596,6 @@ impl BrowserExtensionBroker {
             schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
             adapter: adapter.clone(),
             adapter_enabled: true,
-            user_authorized: true,
             connected: true,
             interactive_session_unlocked: true,
             tools: vec![
@@ -1023,269 +1013,187 @@ fn fail_pending(state: &mut BrowserExtensionState, error: BrowserExtensionBridge
     }
 }
 
-#[derive(Clone)]
-struct BrowserExtensionEndpointState {
-    broker: Arc<BrowserExtensionBroker>,
-    pairing_token: Arc<String>,
-    device_id: Arc<String>,
-    os_session_id: Arc<String>,
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserExtensionKeepalive {
+    schema_version: u16,
+    #[serde(rename = "type")]
+    message_type: BrowserExtensionKeepaliveType,
 }
 
-pub(super) fn start_loopback_bridge(
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BrowserExtensionKeepaliveType {
+    Keepalive,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum InboundExtensionFrame {
+    Response(BrowserExtensionResponse),
+    Keepalive(BrowserExtensionKeepalive),
+}
+
+pub(super) fn start_native_bridge(
     broker: Arc<BrowserExtensionBroker>,
-    data_root: &Path,
     device_id: String,
     os_session_id: String,
 ) -> std::io::Result<()> {
-    let bound = endpoint::bind(data_root, &device_id)?;
-    let pairing_token = load_or_create_pairing_token(data_root)?;
-    let state = BrowserExtensionEndpointState {
-        broker,
-        pairing_token: Arc::new(pairing_token),
-        device_id: Arc::new(device_id),
-        os_session_id: Arc::new(os_session_id),
-    };
-    let server = HttpServer::new(move || {
-        App::new()
-            .app_data(web::Data::new(state.clone()))
-            .route("/browser-extension/v2", web::get().to(extension_ws_handler))
-    })
-    .disable_signals()
-    .listen(bound.listener)?
-    .run();
-    actix_web::rt::spawn(async move {
-        let _owner_lock = bound.lock;
-        if let Err(error) = server.await {
-            log::warn!("Browser extension endpoint stopped: {error}");
-        }
-    });
+    if (!cfg!(test) || std::env::var_os(native_manifest::MANIFEST_DIR_ENV).is_some())
+        && let Err(error) = native_manifest::register_current_executable()
+    {
+        log::warn!("Native messaging manifest registration skipped: {error}");
+    }
+    let listener = ipc_transport::bind_default()?;
+    spawn_ipc_listener(broker, device_id, os_session_id, listener);
     Ok(())
 }
 
-async fn extension_ws_handler(
-    state: web::Data<BrowserExtensionEndpointState>,
-    request: HttpRequest,
-    payload: web::Payload,
-) -> Result<HttpResponse, actix_web::Error> {
-    if !request
-        .headers()
-        .get(actix_web::http::header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(valid_extension_origin)
-    {
-        return Ok(HttpResponse::Forbidden().finish());
-    }
-    let (response, session, stream) = actix_ws::handle(&request, payload)?;
-    actix_web::rt::spawn(run_extension_session(
-        state.into_inner(),
-        session,
-        stream.max_frame_size(16 * 1024 * 1024),
-    ));
-    Ok(response)
+pub(super) fn spawn_ipc_listener(
+    broker: Arc<BrowserExtensionBroker>,
+    device_id: String,
+    os_session_id: String,
+    mut listener: ipc_transport::IpcListener,
+) {
+    let device_id = Arc::new(device_id);
+    let os_session_id = Arc::new(os_session_id);
+    tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok(stream) => {
+                    tokio::spawn(run_ipc_session(
+                        Arc::clone(&broker),
+                        Arc::clone(&device_id),
+                        Arc::clone(&os_session_id),
+                        stream,
+                    ));
+                }
+                Err(error) => {
+                    log::warn!("Browser extension IPC listener stopped: {error}");
+                    break;
+                }
+            }
+        }
+    });
 }
 
-async fn run_extension_session(
-    state: Arc<BrowserExtensionEndpointState>,
-    mut session: actix_ws::Session,
-    mut stream: actix_ws::MessageStream,
+async fn run_ipc_session(
+    broker: Arc<BrowserExtensionBroker>,
+    device_id: Arc<String>,
+    os_session_id: Arc<String>,
+    stream: ipc_transport::IpcStream,
 ) {
-    use futures_util::StreamExt as _;
-
     #[cfg(target_os = "linux")]
     let os_session_id = match super::linux_desktop::resolve().await {
         Ok(identity)
-            if state.broker.linux_session_binding().as_deref()
-                == Some(identity.binding().as_str()) =>
+            if broker.linux_session_binding().as_deref() == Some(identity.binding().as_str()) =>
         {
             identity.binding()
         }
-        _ => {
-            let _ = session.close(None).await;
-            return;
-        }
+        _ => return,
     };
     #[cfg(not(target_os = "linux"))]
-    let os_session_id = state.os_session_id.to_string();
+    let os_session_id = os_session_id.to_string();
+
+    let (mut reader, mut writer) = tokio::io::split(stream);
     let handshake = async {
-        let first = stream.next().await;
-        let Some(Ok(actix_ws::Message::Text(text))) = first else {
-            return None;
-        };
-        if text.len() > 4096 {
+        let frame = ipc_transport::read_frame(&mut reader).await.ok()??;
+        if frame.len() > 4096 {
             return None;
         }
-        let client: crypto::ClientHello = serde_json::from_str(&text).ok()?;
-        let hello = BrowserExtensionHello {
-            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
-            message_type: BrowserExtensionHelloType::Hello,
-            pairing_token: state.pairing_token.to_string(),
-            extension_version: client.extension_version.clone(),
-            browser_version: client.browser_version.clone(),
-            profile_incarnation: client.profile_incarnation.clone(),
-        };
+        let hello: BrowserExtensionHello = serde_json::from_slice(&frame).ok()?;
         hello.validate().ok()?;
-        let server_nonce =
-            base64::engine::general_purpose::STANDARD.encode(rand::random::<[u8; 32]>());
-        let (handshake, challenge) = crypto::Handshake::new(
-            &state.pairing_token,
-            &client,
-            server_nonce,
-            &state.device_id,
-            &os_session_id,
-        )
-        .ok()?;
-        session
-            .text(serde_json::to_string(&challenge).ok()?)
-            .await
-            .ok()?;
-        let Some(Ok(actix_ws::Message::Text(text))) = stream.next().await else {
-            return None;
-        };
-        if text.len() > 4096 {
-            return None;
-        }
-        let cipher = handshake.finish(serde_json::from_str(&text).ok()?).ok()?;
-        Some((hello, cipher))
+        Some(hello)
     };
-    let Ok(Some((hello, mut cipher))) =
-        tokio::time::timeout(Duration::from_secs(10), handshake).await
-    else {
-        let _ = session.close(None).await;
+    let Ok(Some(hello)) = tokio::time::timeout(Duration::from_secs(10), handshake).await else {
         return;
     };
+
     let (outbound_tx, mut outbound_rx) = mpsc::channel(dispatch::CAPACITY);
-    let revision = match state
-        .broker
-        .attach(&state.device_id, &os_session_id, &hello, outbound_tx)
-    {
-        Ok(revision) => revision,
-        Err(_) => {
-            let _ = session.close(None).await;
-            return;
-        }
+    let Ok(revision) = broker.attach(&device_id, &os_session_id, &hello, outbound_tx) else {
+        return;
     };
     log::info!(
         "[browser-extension] attached device={} os_session={} revision={} extension_version={} browser_version={} profile_incarnation={}",
-        state.device_id,
-        state.os_session_id,
+        device_id,
+        os_session_id,
         revision,
         hello.extension_version,
         hello.browser_version,
         hello.profile_incarnation
     );
+
     let ack = format!(
         r#"{{"schema_version":{},"type":"hello_ack"}}"#,
         BROWSER_CONTROL_SCHEMA_VERSION
     );
-    let Ok(ack) = cipher.seal(&ack) else {
-        state.broker.detach(revision);
-        let _ = session.close(None).await;
-        return;
-    };
     if !matches!(
-        tokio::time::timeout(Duration::from_secs(5), session.text(ack)).await,
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            ipc_transport::write_frame(&mut writer, ack.as_bytes()),
+        )
+        .await,
         Ok(Ok(()))
     ) {
-        state.broker.detach(revision);
+        broker.detach(revision);
         return;
     }
+
     loop {
         tokio::select! {
             outbound = outbound_rx.recv() => {
                 let Some(outbound) = outbound else { break };
-                if state.broker.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).connection.as_ref().is_none_or(|connection| connection.revision != revision) { break; }
-                if !outbound.try_begin() { state.broker.reject_queued(&outbound); continue; }
-                let Ok(encrypted) = cipher.seal(&outbound) else { break; };
-                if !matches!(tokio::time::timeout(Duration::from_secs(5), session.text(encrypted)).await, Ok(Ok(()))) { break; }
+                if broker
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .connection
+                    .as_ref()
+                    .is_none_or(|connection| connection.revision != revision)
+                {
+                    break;
+                }
+                if !outbound.try_begin() {
+                    broker.reject_queued(&outbound);
+                    continue;
+                }
+                if !matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        ipc_transport::write_frame(&mut writer, outbound.as_bytes()),
+                    )
+                    .await,
+                    Ok(Ok(()))
+                ) {
+                    break;
+                }
             }
-            inbound = stream.next() => {
+            inbound = ipc_transport::read_frame(&mut reader) => {
                 match inbound {
-                    Some(Ok(actix_ws::Message::Text(text))) => {
-                        let Ok(text) = cipher.open(&text) else { break; };
-                        if let Ok(response) = serde_json::from_str::<BrowserExtensionResponse>(&text) {
-                            state.broker.complete_for_revision(revision, response);
+                    Ok(Some(frame)) => {
+                        match serde_json::from_slice::<InboundExtensionFrame>(&frame) {
+                            Ok(InboundExtensionFrame::Response(response)) => {
+                                broker.complete_for_revision(revision, response);
+                            }
+                            Ok(InboundExtensionFrame::Keepalive(keepalive))
+                                if keepalive.schema_version == BROWSER_CONTROL_SCHEMA_VERSION
+                                    && keepalive.message_type == BrowserExtensionKeepaliveType::Keepalive => {}
+                            Ok(InboundExtensionFrame::Keepalive(_)) | Err(_) => break,
                         }
                     }
-                    Some(Ok(actix_ws::Message::Ping(bytes))) => {
-                        if !matches!(tokio::time::timeout(Duration::from_secs(5), session.pong(&bytes)).await, Ok(Ok(()))) { break; }
-                    }
-                    Some(Ok(actix_ws::Message::Close(_))) | None | Some(Err(_)) => break,
-                    Some(Ok(_)) => {}
+                    Ok(None) | Err(_) => break,
                 }
             }
         }
     }
-    state.broker.detach(revision);
+
+    broker.detach(revision);
     log::info!(
         "[browser-extension] detached device={} os_session={} revision={}",
-        state.device_id,
-        state.os_session_id,
+        device_id,
+        os_session_id,
         revision
     );
-}
-
-fn load_or_create_pairing_token(data_root: &Path) -> std::io::Result<String> {
-    let path = data_root.join(PAIRING_TOKEN_FILE);
-    let token_lock = private_file::open(&data_root.join("browser-pairing-token.lock"), true, 128)?;
-    token_lock
-        .try_lock()
-        .map_err(|_| std::io::Error::other("browser pairing token is busy"))?;
-    match private_file::read(&path, MAX_PAIRING_TOKEN_BYTES as u64).and_then(|bytes| {
-        String::from_utf8(bytes)
-            .map_err(|_| std::io::Error::other("invalid browser pairing token encoding"))
-    }) {
-        Ok(token) if bounded_secret(token.trim(), MAX_PAIRING_TOKEN_BYTES) => {
-            return Ok(token.trim().to_string());
-        }
-        Ok(_) => {
-            return Err(std::io::Error::other(
-                "browser extension pairing token is malformed",
-            ));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let token = format!("{}{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-    private_file::write(&path, token.as_bytes())?;
-    Ok(token)
-}
-
-pub(crate) fn pairing_endpoint(data_root: &Path, device_id: &str) -> std::io::Result<String> {
-    endpoint::url(data_root, device_id)
-}
-
-pub(crate) fn read_pairing_token(data_root: &Path) -> std::io::Result<String> {
-    let token = String::from_utf8(private_file::read(
-        &data_root.join(PAIRING_TOKEN_FILE),
-        MAX_PAIRING_TOKEN_BYTES as u64,
-    )?)
-    .map_err(|_| std::io::Error::other("invalid browser pairing token encoding"))?;
-    let token = token.trim();
-    if !bounded_secret(token, MAX_PAIRING_TOKEN_BYTES) {
-        return Err(std::io::Error::other(
-            "browser extension pairing token is malformed",
-        ));
-    }
-    Ok(token.to_string())
-}
-
-fn valid_extension_origin(origin: &str) -> bool {
-    let Some(extension_id) = origin.strip_prefix("chrome-extension://") else {
-        return false;
-    };
-    extension_id.len() == 32 && extension_id.bytes().all(|byte| matches!(byte, b'a'..=b'p'))
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |difference, (left, right)| {
-            difference | (left ^ right)
-        })
-        == 0
 }
 
 fn now_unix_ms() -> Result<u64, BrowserExtensionBridgeError> {
@@ -1320,10 +1228,6 @@ fn bounded_id(value: &str, maximum: usize) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))
-}
-
-fn bounded_secret(value: &str, maximum: usize) -> bool {
-    value.len() >= 16 && value.len() <= maximum && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1573,7 +1477,6 @@ mod tests {
         BrowserExtensionHello {
             schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
             message_type: BrowserExtensionHelloType::Hello,
-            pairing_token: "strong-pairing-token-1234".into(),
             extension_version: BROWSER_EXTENSION_VERSION.into(),
             browser_version: "151.0.1".into(),
             profile_incarnation: "profile-1".into(),
@@ -1943,25 +1846,94 @@ mod tests {
         }
     }
 
-    #[test]
-    fn websocket_origin_accepts_only_a_chrome_extension_id() {
-        assert!(valid_extension_origin(
-            "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
-        ));
-        assert!(!valid_extension_origin("https://mail.google.com"));
-        assert!(!valid_extension_origin("chrome-extension://../../escape"));
-    }
+    #[tokio::test]
+    async fn ipc_session_attaches_ignores_keepalive_and_round_trips_open_action() {
+        let dir = private_test_directory();
+        #[cfg(unix)]
+        let endpoint = dir.path().join("bridge.sock").to_str().unwrap().to_owned();
+        #[cfg(target_os = "windows")]
+        let endpoint = format!(r"\\.\pipe\lcxbox-browser-session-{}", uuid::Uuid::new_v4());
 
-    #[test]
-    fn pairing_token_is_durable_and_high_entropy() {
-        let directory = private_test_directory();
-        let first = load_or_create_pairing_token(directory.path()).unwrap();
-        let second = load_or_create_pairing_token(directory.path()).unwrap();
+        let broker = Arc::new(bound_test_broker());
+        let listener = ipc_transport::bind_endpoint(&endpoint).unwrap();
+        spawn_ipc_listener(
+            Arc::clone(&broker),
+            "device-1".into(),
+            "session-1".into(),
+            listener,
+        );
 
-        assert_eq!(first, second);
-        assert_eq!(first.len(), 72);
-        assert!(bounded_secret(&first, MAX_PAIRING_TOKEN_BYTES));
-        assert_eq!(read_pairing_token(directory.path()).unwrap(), first);
+        let mut client = ipc_transport::connect_endpoint(&endpoint).await.unwrap();
+        let hello = serde_json::to_vec(&extension_hello()).unwrap();
+        ipc_transport::write_frame(&mut client, &hello)
+            .await
+            .unwrap();
+        let ack_raw = ipc_transport::read_frame(&mut client)
+            .await
+            .unwrap()
+            .unwrap();
+        let ack: serde_json::Value = serde_json::from_slice(&ack_raw).unwrap();
+        assert_eq!(ack["type"], "hello_ack");
+
+        // Keepalive frames are silently accepted and do not drop the session.
+        ipc_transport::write_frame(&mut client, br#"{"schema_version":1,"type":"keepalive"}"#)
+            .await
+            .unwrap();
+
+        let surface = broker.surface_ref().unwrap();
+        let request = BrowserActionRequest {
+            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+            call_id: "call-ipc-1".into(),
+            action: BrowserAction::OpenPage {
+                target: BrowserNavigationTarget {
+                    url: "https://example.test/".into(),
+                    origin: BrowserOrigin {
+                        kind: BrowserOriginKind::Https,
+                        host_ascii: "example.test".into(),
+                        port: 443,
+                    },
+                },
+            },
+        };
+        let task_broker = Arc::clone(&broker);
+        let task_surface = surface.clone();
+        let task_request = request.clone();
+        let task =
+            tokio::spawn(async move { task_broker.execute(&task_surface, &task_request).await });
+
+        let outbound_raw = ipc_transport::read_frame(&mut client)
+            .await
+            .unwrap()
+            .unwrap();
+        let outbound: serde_json::Value = serde_json::from_slice(&outbound_raw).unwrap();
+        assert_eq!(outbound["request_id"], "call-ipc-1");
+
+        let reply = serde_json::json!({
+            "schema_version": BROWSER_CONTROL_SCHEMA_VERSION,
+            "type": "response",
+            "request_id": "call-ipc-1",
+            "ok": true,
+            "result": {
+                "page": {
+                    "page_id": "tab-42",
+                    "page_incarnation": "doc-42",
+                    "origin": {
+                        "kind": "https",
+                        "host_ascii": "example.test",
+                        "port": 443
+                    },
+                    "document_revision": 1,
+                    "url_sha256": "a".repeat(64)
+                }
+            },
+            "error_code": null
+        });
+        ipc_transport::write_frame(&mut client, &serde_json::to_vec(&reply).unwrap())
+            .await
+            .unwrap();
+
+        let opened = task.await.unwrap().unwrap();
+        assert_eq!(opened.page.page_id, "tab-42");
     }
 
     #[test]
