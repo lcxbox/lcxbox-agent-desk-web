@@ -26,6 +26,7 @@ fn input() -> SkillPackageInput {
         }],
         archive_member: None,
         retained_asset_paths: None,
+        fetch_id: None,
     }
 }
 

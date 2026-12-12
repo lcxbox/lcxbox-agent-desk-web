@@ -1,0 +1,1 @@
+{"type":"object","description":"Effective remote skill import capabilities visible to personal/admin UI.","required":["remoteFetchEnabled"],"properties":{"remoteFetchEnabled":{"type":"boolean"}},"x-readme-ref-name":"AgentSkillCapabilitiesDto"}

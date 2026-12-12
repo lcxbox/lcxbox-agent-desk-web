@@ -273,6 +273,7 @@ async fn import_rules_names_and_size_apply_to_proposals() {
             files: vec![],
             archive_member: None,
             retained_asset_paths: None,
+            fetch_id: None,
         },
         None,
     )
@@ -418,6 +419,7 @@ async fn update_from_manual(db: &DatabaseConnection, name: &str, skill_id: &str,
             files: vec![],
             archive_member: None,
             retained_asset_paths: None,
+            fetch_id: None,
         },
         Some(name),
     )
@@ -471,6 +473,7 @@ async fn updating_a_loaded_skill_keeps_the_old_version_for_this_input() {
             disable_model_invocation: false,
             user_invocable: true,
             argument_hint: None,
+            execution_context: Default::default(),
             when_to_use: None,
         }],
         loaded: vec![],
@@ -819,6 +822,7 @@ async fn only_agent_written_versions_can_be_removed() {
             files: vec![],
             archive_member: None,
             retained_asset_paths: None,
+            fetch_id: None,
         },
         Some("imported"),
     )
@@ -998,4 +1002,70 @@ async fn proposals_created_in_the_same_millisecond_list_in_a_stable_order() {
         .collect::<Vec<_>>();
     assert_eq!(first, expected);
     assert_eq!(ids(list_on(&db, ACTOR, None).await.unwrap()), first);
+}
+
+#[tokio::test]
+async fn ai_update_proposal_preserves_openai_manifest_interface_dependencies_and_explicit_false() {
+    let db = db().await;
+    let scope = personal_scope(ACTOR);
+    let package = parse_input(
+        &SkillPackageInput {
+            zip_base64: None,
+            skill_md: Some(
+                "---\nname: sprint-kit\ndescription: Sprint helpers\ndisable-model-invocation: false\n---\nv1\n"
+                    .into(),
+            ),
+            files: vec![SkillFileInput {
+                path: "agents/openai.yaml".into(),
+                text: "interface:\n  display_name: Sprint Kit\ndependencies:\n  tools:\n    - type: mcp\n      value: linear\npolicy:\n  invocation: explicit\n"
+                    .into(),
+            }],
+            archive_member: None,
+            retained_asset_paths: None,
+            fetch_id: None,
+        },
+        None,
+    )
+    .unwrap()
+    .package;
+    let created = create_on(
+        &db,
+        &scope,
+        &package,
+        &VersionSource::manual(SkillOrigin::Imported, None),
+        &crate::skill_store::assets::NoopSkillAssetStoragePort,
+        1,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !detail_on(&db, &scope, &created.skill_id)
+            .await
+            .unwrap()
+            .disable_model_invocation
+    );
+
+    let mut update_args = args("sprint-kit", "v2 improved");
+    update_args["base"] = serde_json::json!({"skill_ref":"personal/sprint-kit","version":1});
+    let call_id = "call-oai";
+    let (_, waiting) = propose(&db, call_id, update_args, true).await.unwrap();
+    decide(&db, &waiting, true, SkillDecider::Owner).await;
+
+    let detail = detail_on(&db, &scope, &created.skill_id).await.unwrap();
+    assert_eq!(detail.summary.current_version, 2);
+    assert!(!detail.disable_model_invocation);
+    assert_eq!(
+        detail
+            .interface
+            .as_ref()
+            .and_then(|i| i.display_name.as_deref()),
+        Some("Sprint Kit")
+    );
+    assert_eq!(
+        detail
+            .dependencies
+            .as_ref()
+            .map(|d| d.mcp_servers[0].name.as_str()),
+        Some("linear")
+    );
 }

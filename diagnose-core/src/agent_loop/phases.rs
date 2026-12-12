@@ -276,6 +276,14 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         && deps.model.command_completion_event_id().is_none()
     {
         session.skills.reset_for_input(session.input_revision);
+        if session.skills.has_pending_fork()
+            && let Some(outcome) = crate::future::phase(|| {
+                super::dispatch_skill_forks(deps, session, None, (state.mint)())
+            })
+            .await?
+        {
+            return Ok(PhaseResult::Complete(Some(outcome)));
+        }
         let request = crate::skills::catalog_request(session);
         let catalog =
             crate::future::phase(|| deps.session_seam.skill_catalog(session, &request)).await?;

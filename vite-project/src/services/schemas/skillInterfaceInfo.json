@@ -1,0 +1,1 @@
+{"type":"object","description":"Display metadata parsed from `agents/openai.yaml`.","properties":{"brandColor":{"type":["string","null"]},"displayName":{"type":["string","null"]},"iconSmall":{"type":["string","null"]},"shortDescription":{"type":["string","null"]}},"x-readme-ref-name":"SkillInterfaceInfo"}

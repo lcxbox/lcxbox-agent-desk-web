@@ -43,7 +43,7 @@ pub async fn fetch_public_web_page(
     let requested_url = validated.initial_url().as_str().to_string();
     let mut current = validated.initial_url().clone();
     for redirect_count in 0..=MAX_REDIRECTS {
-        let client = pinned_public_client(&current).await?;
+        let client = pinned_public_client(&current, false).await?;
         let request = client
             .get(current.as_str())
             .header(
@@ -422,7 +422,10 @@ fn validated_redirect(
     Ok(next)
 }
 
-async fn pinned_public_client(url: &url::Url) -> Result<reqwest::Client, AgentError> {
+async fn pinned_public_client(
+    url: &url::Url,
+    strict_tls: bool,
+) -> Result<reqwest::Client, AgentError> {
     let host = url
         .host_str()
         .ok_or_else(|| invalid("Web Research URL has no host"))?;
@@ -431,8 +434,13 @@ async fn pinned_public_client(url: &url::Url) -> Result<reqwest::Client, AgentEr
         .await
         .map_err(|_| transport("Web Research DNS lookup failed"))?
         .filter(|address| {
-            desk_utils::ssrf::check_transport(address.ip(), false, url.scheme() == "https", false)
-                .is_ok()
+            desk_utils::ssrf::check_transport(
+                address.ip(),
+                false,
+                url.scheme() == "https",
+                strict_tls,
+            )
+            .is_ok()
         })
         .collect::<Vec<_>>();
     if addresses.is_empty() {
@@ -440,7 +448,13 @@ async fn pinned_public_client(url: &url::Url) -> Result<reqwest::Client, AgentEr
             "Web Research target did not resolve to a permitted public address",
         ));
     }
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder();
+    let builder = if strict_tls {
+        builder.no_proxy().https_only(true)
+    } else {
+        builder
+    };
+    builder
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10))
         .resolve_to_addrs(host, &addresses)
@@ -472,3 +486,5 @@ fn internal(message: impl Into<String>) -> AgentError {
 
 #[cfg(test)]
 mod tests;
+
+pub mod github;

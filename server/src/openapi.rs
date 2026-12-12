@@ -70,6 +70,7 @@ use desk_input_injection::model::data_channel::{KeyboardEventData, MouseEventDat
     // Not referenced by any body: `RestResponse.code` is a bare `i32` on the
     // wire. Publishing the enum anyway is what lets the generated client expose
     // named constants instead of the numbers being mirrored by hand.
+    desk_agent_protocol::ai_agent::skill::SkillExportFormat,
     DeskErrorCode,
     desk_signal_facade::model::model_metrics::MetricGroupSort,
                 desk_signal_facade::model::model_metrics::MetricRecordKind,

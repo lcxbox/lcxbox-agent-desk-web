@@ -5038,3 +5038,37 @@ pub(crate) fn select_context_request_anchors(
 fn clone_context_request(template: &ModelRequest) -> Box<ModelRequest> {
     Box::new(template.clone())
 }
+
+async fn dispatch_skill_forks(
+    deps: &LoopDeps<'_>,
+    session: &mut PersistedAgentSession,
+    call: Option<&crate::chat::ToolCall>,
+    receipt_id: String,
+) -> Result<Option<LoopOutcome>, AgentError> {
+    use crate::skills::ForkFallback;
+    let reason = if !session.agent_role.can_create_subagents() {
+        ForkFallback::Child
+    } else if session.authorization_requirement().is_none_or(|message| {
+        message.text.chars().count() > crate::subagent::MAX_TASK_DETAILS_CHARS
+    }) {
+        // Keep the full requirement in the parent when it cannot fit in an assignment.
+        ForkFallback::Unavailable
+    } else if let Some(seam) = deps.session_seam.subagents(session)
+        && session.delegation_group_id.is_some()
+    {
+        if seam.fork_skills(session, call, &receipt_id).await? {
+            let wait = session
+                .subagent_wait
+                .as_ref()
+                .ok_or_else(|| crate::subagent::invalid("Missing skill wait"))?;
+            return Ok(Some(LoopOutcome::SubAgentsWaiting {
+                wait_id: wait.wait_id.clone(),
+            }));
+        }
+        ForkFallback::Capacity
+    } else {
+        ForkFallback::Unavailable
+    };
+    session.skills.inline_forks(reason);
+    Ok(None)
+}

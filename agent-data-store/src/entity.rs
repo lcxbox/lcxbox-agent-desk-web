@@ -35,6 +35,7 @@ pub mod agent_search_document;
 pub mod agent_search_term;
 pub mod agent_secret;
 pub mod agent_skill;
+pub mod agent_skill_fetch;
 pub mod agent_skill_proposal;
 pub mod agent_skill_scan;
 pub mod agent_skill_scope;
@@ -89,6 +90,7 @@ pub fn register_schema(schema: sea_orm::SchemaBuilder) -> sea_orm::SchemaBuilder
         .register(agent_schedule_run::Entity)
         .register(agent_task_budget_reservation::Entity)
         .register(agent_skill::Entity)
+        .register(agent_skill_fetch::Entity)
         .register(agent_skill_version::Entity)
         .register(agent_skill_scope::Entity)
         .register(agent_skill_proposal::Entity)

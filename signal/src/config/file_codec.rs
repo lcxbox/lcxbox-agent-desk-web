@@ -46,6 +46,10 @@ fn raw(config: &GlobalConfig) -> Result<Map<String, Value>, DbErr> {
             "agent_bundled_skills".into(),
             value(&config.agent_bundled_skills)?,
         ),
+        (
+            "agent_skill_settings".into(),
+            value(&config.agent_skill_settings)?,
+        ),
         ("subagent_policy".into(), value(&config.subagent_policy)?),
         (
             "automation_policy".into(),
@@ -237,6 +241,8 @@ impl<'de> Deserialize<'de> for GlobalConfig {
             .map_err(serde::de::Error::custom)?,
             agent_bundled_skills: decode(take("agent_bundled_skills"), "agent_bundled_skills")
                 .map_err(serde::de::Error::custom)?,
+            agent_skill_settings: decode(take("agent_skill_settings"), "agent_skill_settings")
+                .map_err(serde::de::Error::custom)?,
             context_management: decode(take("context_management"), "context_management")
                 .map_err(serde::de::Error::custom)?,
             terminal_completion: decode(take("terminal_completion"), "terminal_completion")
@@ -392,6 +398,7 @@ pub(super) fn revision(config: &GlobalConfig, key: &str) -> String {
         "agent_data_settings" => config.agent_data_settings.revision.to_string(),
         "agent_user_instructions" => config.agent_user_instructions.revision.to_string(),
         "agent_bundled_skills" => config.agent_bundled_skills.revision.to_string(),
+        "agent_skill_settings" => config.agent_skill_settings.revision.to_string(),
         "device_codes" => config.device_codes.revision.to_string(),
         "access_code_protection" => config.access_code_protection.revision.to_string(),
         "terminal_completion" => config.terminal_completion.revision.to_string(),
@@ -466,6 +473,7 @@ pub(super) fn advance_revision(
             "agent_data_settings" => config.agent_data_settings.revision = next,
             "agent_user_instructions" => config.agent_user_instructions.revision = next,
             "agent_bundled_skills" => config.agent_bundled_skills.revision = next,
+            "agent_skill_settings" => config.agent_skill_settings.revision = next,
             "device_codes" => config.device_codes.revision = next,
             "access_code_protection" => config.access_code_protection.revision = next,
             "terminal_completion" => config.terminal_completion.revision = next,

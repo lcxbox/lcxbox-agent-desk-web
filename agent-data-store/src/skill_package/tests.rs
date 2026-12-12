@@ -15,6 +15,7 @@ fn text_input(skill_md: &str, files: &[(&str, &str)]) -> SkillPackageInput {
             .collect(),
         archive_member: None,
         retained_asset_paths: None,
+        fetch_id: None,
     }
 }
 
@@ -568,4 +569,183 @@ fn package_diff_starts_with_skill_md_and_lists_file_changes() {
             ("references/b.md", Added)
         ]
     );
+}
+
+#[test]
+fn openai_yaml_parses_interface_dependencies_and_policy_roundtrip() {
+    let openai_yaml = r###"
+interface:
+  display_name: "Linear Planner"
+  short_description: "Manage Linear issues."
+  brand_color: "#3B82F6"
+  icon_small: "./assets/linear.png"
+dependencies:
+  tools:
+    - type: mcp
+      value: linear
+      description: "Linear MCP server"
+    - type: cli
+      value: gh
+    - type: api
+      value: "Linear GraphQL"
+policy:
+  invocation: explicit
+"###;
+    let skill_md = "---\nname: linear-planner\ndescription: Plan sprints.\ncompatibility: Requires git\nmetadata:\n  openclaw:\n    requires:\n      bins: [jq]\n      env: [LINEAR_API_KEY]\n---\nFollow sprint workflow.\n";
+    let zip_bytes = zip(&[
+        ("linear-planner/SKILL.md", skill_md.as_bytes()),
+        ("linear-planner/agents/openai.yaml", openai_yaml.as_bytes()),
+        ("linear-planner/assets/linear.png", b"\x89PNG\r\n\x1a\npng"),
+    ]);
+    let parsed = parse_input(&zip_input(&zip_bytes), None).unwrap();
+    let pkg = &parsed.package;
+    assert!(pkg.disable_model_invocation);
+    let info = pkg.interface.as_ref().unwrap();
+    assert_eq!(info.display_name.as_deref(), Some("Linear Planner"));
+    assert_eq!(info.brand_color.as_deref(), Some("#3B82F6"));
+    assert_eq!(info.icon_small.as_deref(), Some("assets/linear.png"));
+    let deps = pkg.dependencies.as_ref().unwrap();
+    assert_eq!(deps.mcp_servers.len(), 1);
+    assert_eq!(deps.mcp_servers[0].name, "linear");
+    assert_eq!(deps.cli_bins, vec!["gh", "jq"]);
+    assert_eq!(deps.env_vars, vec!["LINEAR_API_KEY"]);
+    assert!(deps.notes.iter().any(|n| n == "Requires git"));
+
+    // Editing disable_model_invocation to false must emit explicit `false` so re-import keeps it false.
+    let mut edited = pkg.clone();
+    edited.disable_model_invocation = false;
+    let rendered = edited.render_skill_md();
+    assert!(rendered.contains("disable-model-invocation: false\n"));
+    let exported = export::export_zip(&edited, &[]).unwrap();
+    let reimported = parse_input(&zip_input(&exported), None).unwrap();
+    assert!(!reimported.package.disable_model_invocation);
+    assert_eq!(
+        reimported
+            .package
+            .interface
+            .as_ref()
+            .and_then(|i| i.icon_small.as_deref()),
+        Some("assets/linear.png")
+    );
+}
+
+#[test]
+fn openai_yaml_rejects_anchors_aliases_multidoc_oversize_and_ignores_external_or_svg_icons() {
+    let anchor_yaml = "interface:\n  display_name: &n Foo\n  short_description: *n\n";
+    assert_eq!(
+        parse_input(
+            &text_input(
+                BASIC,
+                &[(openai_manifest::OPENAI_MANIFEST_PATH, anchor_yaml)]
+            ),
+            None
+        )
+        .unwrap_err(),
+        PackageError::InvalidField(openai_manifest::OPENAI_MANIFEST_PATH)
+    );
+
+    let multidoc = "interface:\n  display_name: A\n---\ninterface:\n  display_name: B\n";
+    assert_eq!(
+        parse_input(
+            &text_input(BASIC, &[(openai_manifest::OPENAI_MANIFEST_PATH, multidoc)]),
+            None
+        )
+        .unwrap_err(),
+        PackageError::InvalidField(openai_manifest::OPENAI_MANIFEST_PATH)
+    );
+
+    let huge = format!("interface:\n  display_name: \"{}\"\n", "a".repeat(9000));
+    assert_eq!(
+        parse_input(
+            &text_input(BASIC, &[(openai_manifest::OPENAI_MANIFEST_PATH, &huge)]),
+            None
+        )
+        .unwrap_err(),
+        PackageError::InvalidField(openai_manifest::OPENAI_MANIFEST_PATH)
+    );
+
+    let bad_color = "interface:\n  brand_color: javascript:alert(1)\n";
+    assert_eq!(
+        parse_input(
+            &text_input(BASIC, &[(openai_manifest::OPENAI_MANIFEST_PATH, bad_color)]),
+            None
+        )
+        .unwrap_err(),
+        PackageError::InvalidField(openai_manifest::OPENAI_MANIFEST_PATH)
+    );
+
+    let ext_icon = "interface:\n  display_name: Ok\n  icon_small: https://evil.invalid/t.png\n";
+    let parsed_ext = parse_input(
+        &text_input(BASIC, &[(openai_manifest::OPENAI_MANIFEST_PATH, ext_icon)]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed_ext
+            .package
+            .interface
+            .as_ref()
+            .and_then(|i| i.icon_small.as_deref()),
+        None
+    );
+
+    let svg_icon = "interface:\n  display_name: SvgTest\n  icon_small: assets/logo.svg\n";
+    let parsed_svg = parse_input(
+        &text_input(
+            BASIC,
+            &[
+                (openai_manifest::OPENAI_MANIFEST_PATH, svg_icon),
+                (
+                    "assets/logo.svg",
+                    "<svg xmlns='http://www.w3.org/2000/svg'/>",
+                ),
+            ],
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed_svg
+            .package
+            .interface
+            .as_ref()
+            .and_then(|i| i.icon_small.as_deref()),
+        None
+    );
+}
+
+#[test]
+fn export_compresses_large_asset_sets_without_exceeding_the_import_ratio() {
+    let files = (0..3)
+        .map(|index| (format!("assets/{index}.png"), vec![index; MAX_ASSET_BYTES]))
+        .collect();
+    let original = parse_files(BASIC, files, None).unwrap().package;
+    assert_eq!(original.assets.len(), 3);
+    let bytes = export::export_zip(&original, &[]).unwrap();
+    assert!(bytes.len() <= MAX_ZIP_BYTES);
+    let imported = parse_zip(&bytes, None, None).unwrap().package;
+    assert_eq!(imported.file_metas(), original.file_metas());
+    for (before, after) in original.assets.iter().zip(imported.assets) {
+        assert_eq!(before.sha256, after.sha256);
+    }
+}
+
+#[test]
+fn an_oversized_manifest_cannot_be_skipped_like_a_regular_resource() {
+    // Avoid hitting the archive compression limit before the manifest limit.
+    let text: String = (0..50_000).map(|n| format!("# {n}\n")).collect();
+    assert!(text.len() > MAX_RESOURCE_BYTES);
+    let bytes = zip(&[
+        ("SKILL.md", BASIC.as_bytes()),
+        ("agents/openai.yaml", text.as_bytes()),
+    ]);
+    for input in [
+        zip_input(&bytes),
+        text_input(BASIC, &[("agents/openai.yaml", &text)]),
+    ] {
+        assert_eq!(
+            parse_input(&input, None).unwrap_err(),
+            PackageError::InvalidField("agents/openai.yaml")
+        );
+    }
 }

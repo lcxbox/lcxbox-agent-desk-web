@@ -1105,6 +1105,26 @@ export type AgentSecretView = {
     secretRef: string;
 };
 
+/**
+ * @description Effective remote skill import capabilities visible to personal/admin UI.
+*/
+export type AgentSkillCapabilitiesDto = {
+    /**
+     * @type boolean
+    */
+    remoteFetchEnabled: boolean;
+};
+
+/**
+ * @description Admin settings controlling remote skill fetching.
+*/
+export type AgentSkillSettingsDto = {
+    /**
+     * @type boolean
+    */
+    enableRemoteSkillFetch: boolean;
+};
+
 export type AgentUploadDto = {
     /**
      * @type string
@@ -9179,6 +9199,86 @@ export type FileTransferMessage = ((DownloadRequest & {
 });
 
 /**
+ * @description Structured GitHub repository archive fetch request (no arbitrary URLs accepted).
+*/
+export type GitHubSkillFetchRequest = {
+    /**
+     * @type string
+    */
+    owner: string;
+    /**
+     * @type string,null
+    */
+    ref?: string | null;
+    /**
+     * @type string
+    */
+    repo: string;
+    /**
+     * @type string,null
+    */
+    subdir?: string | null;
+};
+
+export type SkillArchiveEntry = {
+    /**
+     * @type string
+    */
+    description: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    fileCount: number;
+    /**
+     * @type string
+    */
+    memberRoot: string;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    sizeBytes: number;
+};
+
+export type SkillArchiveInspection = {
+    /**
+     * @type array
+    */
+    entries: SkillArchiveEntry[];
+};
+
+/**
+ * @description Staged GitHub archive fetch result passed back via `fetchId`.
+*/
+export type GitHubSkillFetchResult = {
+    /**
+     * @type integer, int64
+    */
+    expiresAtMs: number;
+    /**
+     * @type string
+    */
+    fetchId: string;
+    /**
+     * @type object
+    */
+    inspection: SkillArchiveInspection;
+    /**
+     * @type string
+    */
+    repoRef: string;
+    /**
+     * @type string,null
+    */
+    suggestedMember?: string | null;
+};
+
+/**
  * @description `None` disables only that goal budget. Transport, storage and permission\nsafety limits remain in force.
 */
 export type GoalBudgetLimits = {
@@ -13049,6 +13149,56 @@ export type RestResponseAgentProcessingStatus = {
     success: boolean;
 };
 
+export type RestResponseAgentSkillCapabilitiesDto = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @description Effective remote skill import capabilities visible to personal/admin UI.
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean
+        */
+        remoteFetchEnabled: boolean;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseAgentSkillSettingsDto = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @description Admin settings controlling remote skill fetching.
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean
+        */
+        enableRemoteSkillFetch: boolean;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseAgentSourceResolution = {
     /**
      * @type integer, int32
@@ -15637,6 +15787,47 @@ export type RestResponseFileRecoveryPolicyDto = {
     success: boolean;
 };
 
+export type RestResponseGitHubSkillFetchResult = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @description Staged GitHub archive fetch result passed back via `fetchId`.
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type integer, int64
+        */
+        expiresAtMs: number;
+        /**
+         * @type string
+        */
+        fetchId: string;
+        /**
+         * @type object
+        */
+        inspection: SkillArchiveInspection;
+        /**
+         * @type string
+        */
+        repoRef: string;
+        /**
+         * @type string,null
+        */
+        suggestedMember?: string | null;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseGoalBudgetPolicy = {
     /**
      * @type integer, int32
@@ -17418,31 +17609,6 @@ export type RestResponseServiceOperationStatus = {
     success: boolean;
 };
 
-export type SkillArchiveEntry = {
-    /**
-     * @type string
-    */
-    description: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    fileCount: number;
-    /**
-     * @type string
-    */
-    memberRoot: string;
-    /**
-     * @type string
-    */
-    name: string;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    sizeBytes: number;
-};
-
 export type RestResponseSkillArchiveInspection = {
     /**
      * @type integer, int32
@@ -17467,6 +17633,60 @@ export type RestResponseSkillArchiveInspection = {
     success: boolean;
 };
 
+export const skillDependencyStatusEnum = {
+    unknown: "unknown",
+    ready: "ready",
+    missing: "missing"
+} as const;
+
+export type SkillDependencyStatusEnumKey = (typeof skillDependencyStatusEnum)[keyof typeof skillDependencyStatusEnum];
+
+/**
+ * @description Availability status of a declared MCP server dependency.
+*/
+export type SkillDependencyStatus = SkillDependencyStatusEnumKey;
+
+/**
+ * @description One declared MCP tool dependency normalized from `agents/openai.yaml`.
+*/
+export type SkillMcpDependency = {
+    /**
+     * @type string,null
+    */
+    description?: string | null;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @description Availability status of a declared MCP server dependency.
+     * @type string | undefined
+    */
+    status?: SkillDependencyStatus;
+};
+
+/**
+ * @description Normalized runtime/tool dependency hints extracted from skill metadata.
+*/
+export type SkillDependenciesSummary = {
+    /**
+     * @type array | undefined
+    */
+    cliBins?: string[];
+    /**
+     * @type array | undefined
+    */
+    envVars?: string[];
+    /**
+     * @type array | undefined
+    */
+    mcpServers?: SkillMcpDependency[];
+    /**
+     * @type array | undefined
+    */
+    notes?: string[];
+};
+
 export const skillExecutionContextEnum = {
     inline: "inline",
     fork: "fork"
@@ -17478,6 +17698,28 @@ export type SkillExecutionContextEnumKey = (typeof skillExecutionContextEnum)[ke
  * @description Execution context declared by a skill package.
 */
 export type SkillExecutionContext = SkillExecutionContextEnumKey;
+
+/**
+ * @description Display metadata parsed from `agents/openai.yaml`.
+*/
+export type SkillInterfaceInfo = {
+    /**
+     * @type string,null
+    */
+    brandColor?: string | null;
+    /**
+     * @type string,null
+    */
+    displayName?: string | null;
+    /**
+     * @type string,null
+    */
+    iconSmall?: string | null;
+    /**
+     * @type string,null
+    */
+    shortDescription?: string | null;
+};
 
 export const skillOriginEnum = {
     imported: "imported",
@@ -17643,6 +17885,7 @@ export type RestResponseSkillDetail = {
          * @type string,null
         */
         compatibility?: string | null;
+        dependencies?: (null | SkillDependenciesSummary);
         /**
          * @type boolean | undefined
         */
@@ -17656,6 +17899,7 @@ export type RestResponseSkillDetail = {
          * @type array
         */
         files: SkillFileView[];
+        interface?: (null | SkillInterfaceInfo);
         /**
          * @type string,null
         */
@@ -17758,6 +18002,7 @@ export type RestResponseSkillPreview = {
      * @type object | undefined
     */
     data?: {
+        dependencies?: (null | SkillDependenciesSummary);
         /**
          * @type array
         */
@@ -17766,6 +18011,7 @@ export type RestResponseSkillPreview = {
          * @type array
         */
         files: SkillFileMeta[];
+        interface?: (null | SkillInterfaceInfo);
         /**
          * @type string
         */
@@ -21000,21 +21246,18 @@ export type SkillArchiveInspectRequest = {
     zipBase64: string;
 };
 
-export type SkillArchiveInspection = {
-    /**
-     * @type array
-    */
-    entries: SkillArchiveEntry[];
-};
-
 /**
- * @description One package upload: exactly one of `zip_base64` or `skill_md`.
+ * @description One package upload: exactly one of `zip_base64`, `skill_md` or `fetch_id`.
 */
 export type SkillPackageInput = {
     /**
      * @type string,null
     */
     archiveMember?: string | null;
+    /**
+     * @type string,null
+    */
+    fetchId?: string | null;
     /**
      * @type array | undefined
     */
@@ -21035,7 +21278,7 @@ export type SkillPackageInput = {
 
 export type SkillCreate = {
     /**
-     * @description One package upload: exactly one of `zip_base64` or `skill_md`.
+     * @description One package upload: exactly one of `zip_base64`, `skill_md` or `fetch_id`.
      * @type object
     */
     package: SkillPackageInput;
@@ -21063,6 +21306,7 @@ export type SkillDetail = {
      * @type string,null
     */
     compatibility?: string | null;
+    dependencies?: (null | SkillDependenciesSummary);
     /**
      * @type boolean | undefined
     */
@@ -21076,6 +21320,7 @@ export type SkillDetail = {
      * @type array
     */
     files: SkillFileView[];
+    interface?: (null | SkillInterfaceInfo);
     /**
      * @type string,null
     */
@@ -21109,6 +21354,18 @@ export type SkillDetail = {
     whenToUse?: string | null;
 };
 
+export const skillExportFormatEnum = {
+    zip: "zip",
+    skill: "skill"
+} as const;
+
+export type SkillExportFormatEnumKey = (typeof skillExportFormatEnum)[keyof typeof skillExportFormatEnum];
+
+/**
+ * @description Supported archive extension for exporting a stored skill version.
+*/
+export type SkillExportFormat = SkillExportFormatEnumKey;
+
 export const skillManualOriginEnum = {
     imported: "imported",
     edited: "edited"
@@ -21125,6 +21382,7 @@ export type SkillManualOrigin = SkillManualOriginEnumKey;
  * @description Validation result and changes of a package that was not saved.
 */
 export type SkillPreview = {
+    dependencies?: (null | SkillDependenciesSummary);
     /**
      * @type array
     */
@@ -21133,6 +21391,7 @@ export type SkillPreview = {
      * @type array
     */
     files: SkillFileMeta[];
+    interface?: (null | SkillInterfaceInfo);
     /**
      * @type string
     */
@@ -21162,7 +21421,7 @@ export type SkillPreviewRequest = {
     */
     aiScan?: boolean;
     /**
-     * @description One package upload: exactly one of `zip_base64` or `skill_md`.
+     * @description One package upload: exactly one of `zip_base64`, `skill_md` or `fetch_id`.
      * @type object
     */
     package: SkillPackageInput;
@@ -21756,6 +22015,16 @@ export type UpdateAgentApprovalMode = {
     session: string;
 };
 
+/**
+ * @description Admin update request for `agent_skill_settings`.
+*/
+export type UpdateAgentSkillSettingsRequest = {
+    /**
+     * @type boolean
+    */
+    enableRemoteSkillFetch: boolean;
+};
+
 export type UpdateAutomationPolicy = {
     /**
      * @description Omitted keeps the stored switch.
@@ -22164,6 +22433,27 @@ export type GetPlatformSkillScanQuery = {
     Errors: any;
 };
 
+export type GetAgentSkillSettings200 = RestResponseAgentSkillSettingsDto;
+
+export type GetAgentSkillSettingsQueryResponse = GetAgentSkillSettings200;
+
+export type GetAgentSkillSettingsQuery = {
+    Response: GetAgentSkillSettings200;
+    Errors: any;
+};
+
+export type UpdateAgentSkillSettings200 = RestResponseAgentSkillSettingsDto;
+
+export type UpdateAgentSkillSettingsMutationRequest = UpdateAgentSkillSettingsRequest;
+
+export type UpdateAgentSkillSettingsMutationResponse = UpdateAgentSkillSettings200;
+
+export type UpdateAgentSkillSettingsMutation = {
+    Response: UpdateAgentSkillSettings200;
+    Request: UpdateAgentSkillSettingsMutationRequest;
+    Errors: any;
+};
+
 export type ListPlatformSkills200 = RestResponseVecSkillSummary;
 
 export type ListPlatformSkillsQueryResponse = ListPlatformSkills200;
@@ -22182,6 +22472,18 @@ export type CreatePlatformSkillMutationResponse = CreatePlatformSkill200;
 export type CreatePlatformSkillMutation = {
     Response: CreatePlatformSkill200;
     Request: CreatePlatformSkillMutationRequest;
+    Errors: any;
+};
+
+export type FetchPlatformSkillGithub200 = RestResponseGitHubSkillFetchResult;
+
+export type FetchPlatformSkillGithubMutationRequest = GitHubSkillFetchRequest;
+
+export type FetchPlatformSkillGithubMutationResponse = FetchPlatformSkillGithub200;
+
+export type FetchPlatformSkillGithubMutation = {
+    Response: FetchPlatformSkillGithub200;
+    Request: FetchPlatformSkillGithubMutationRequest;
     Errors: any;
 };
 
@@ -22269,6 +22571,54 @@ export type DeletePlatformSkillMutation = {
     Response: DeletePlatformSkill200;
     PathParams: DeletePlatformSkillPathParams;
     QueryParams: DeletePlatformSkillQueryParams;
+    Errors: any;
+};
+
+export type ExportPlatformSkillPathParams = {
+    /**
+     * @type string
+    */
+    skill_id: string;
+};
+
+export type ExportPlatformSkillQueryParams = {
+    /**
+     * @description Supported archive extension for exporting a stored skill version.
+     * @type string | undefined
+    */
+    format?: SkillExportFormat;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int64
+    */
+    version?: number;
+};
+
+export type ExportPlatformSkill200 = number[];
+
+export type ExportPlatformSkillQueryResponse = ExportPlatformSkill200;
+
+export type ExportPlatformSkillQuery = {
+    Response: ExportPlatformSkill200;
+    PathParams: ExportPlatformSkillPathParams;
+    QueryParams: ExportPlatformSkillQueryParams;
+    Errors: any;
+};
+
+export type GetPlatformSkillIconPathParams = {
+    /**
+     * @type string
+    */
+    skill_id: string;
+};
+
+export type GetPlatformSkillIcon200 = number[];
+
+export type GetPlatformSkillIconQueryResponse = GetPlatformSkillIcon200;
+
+export type GetPlatformSkillIconQuery = {
+    Response: GetPlatformSkillIcon200;
+    PathParams: GetPlatformSkillIconPathParams;
     Errors: any;
 };
 
@@ -25681,6 +26031,15 @@ export type UpdateAgentDataSettingsMutation = {
     Errors: any;
 };
 
+export type GetMySkillCapabilities200 = RestResponseAgentSkillCapabilitiesDto;
+
+export type GetMySkillCapabilitiesQueryResponse = GetMySkillCapabilities200;
+
+export type GetMySkillCapabilitiesQuery = {
+    Response: GetMySkillCapabilities200;
+    Errors: any;
+};
+
 export type GetMySkillScan200 = RestResponseSkillScanAvailability;
 
 export type GetMySkillScanQueryResponse = GetMySkillScan200;
@@ -25708,6 +26067,18 @@ export type CreateMySkillMutationResponse = CreateMySkill200;
 export type CreateMySkillMutation = {
     Response: CreateMySkill200;
     Request: CreateMySkillMutationRequest;
+    Errors: any;
+};
+
+export type FetchMySkillGithub200 = RestResponseGitHubSkillFetchResult;
+
+export type FetchMySkillGithubMutationRequest = GitHubSkillFetchRequest;
+
+export type FetchMySkillGithubMutationResponse = FetchMySkillGithub200;
+
+export type FetchMySkillGithubMutation = {
+    Response: FetchMySkillGithub200;
+    Request: FetchMySkillGithubMutationRequest;
     Errors: any;
 };
 
@@ -25795,6 +26166,54 @@ export type DeleteMySkillMutation = {
     Response: DeleteMySkill200;
     PathParams: DeleteMySkillPathParams;
     QueryParams: DeleteMySkillQueryParams;
+    Errors: any;
+};
+
+export type ExportMySkillPathParams = {
+    /**
+     * @type string
+    */
+    skill_id: string;
+};
+
+export type ExportMySkillQueryParams = {
+    /**
+     * @description Supported archive extension for exporting a stored skill version.
+     * @type string | undefined
+    */
+    format?: SkillExportFormat;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int64
+    */
+    version?: number;
+};
+
+export type ExportMySkill200 = number[];
+
+export type ExportMySkillQueryResponse = ExportMySkill200;
+
+export type ExportMySkillQuery = {
+    Response: ExportMySkill200;
+    PathParams: ExportMySkillPathParams;
+    QueryParams: ExportMySkillQueryParams;
+    Errors: any;
+};
+
+export type GetMySkillIconPathParams = {
+    /**
+     * @type string
+    */
+    skill_id: string;
+};
+
+export type GetMySkillIcon200 = number[];
+
+export type GetMySkillIconQueryResponse = GetMySkillIcon200;
+
+export type GetMySkillIconQuery = {
+    Response: GetMySkillIcon200;
+    PathParams: GetMySkillIconPathParams;
     Errors: any;
 };
 

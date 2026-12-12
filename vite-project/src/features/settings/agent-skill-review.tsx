@@ -57,6 +57,7 @@ export function ScanReport({ scan, recorded = false }: { scan: SkillScanResult |
 export function SkillPreviewReport({ preview, scanRequested, showChanges }: { preview: SkillPreview; scanRequested: boolean; showChanges: boolean }) {
     const { t } = useTranslation();
     return <div className="space-y-4">
+        <SkillMetadata value={preview} />
         {scanRequested && <ScanReport scan={preview.scan} />}
         <section className="space-y-2">
             <p className="text-sm font-medium">{t(`${prefix}files`)}</p>
@@ -95,4 +96,24 @@ export function SkillDiffList({ diff }: { diff: SkillFileDiff[] }) {
             {file.truncated && <p className="text-xs text-muted-foreground">{t(`${prefix}diffTruncated`)}</p>}
         </div>)}
     </div>;
+}
+
+export function SkillMetadata({ value }: { value: Pick<SkillPreview, 'interface' | 'dependencies'> }) {
+    const { t } = useTranslation();
+    const { interface: info, dependencies: deps } = value;
+    if (!info && !deps) return null;
+    return <section className="space-y-1 break-words rounded-md border p-3 text-sm">
+        {info?.displayName && <p className="flex items-center gap-2 font-medium">
+            {info.brandColor && <span className="size-3 rounded-full" style={{ backgroundColor: info.brandColor }} />}
+            {info.displayName}
+        </p>}
+        {info?.shortDescription && <p>{info.shortDescription}</p>}
+        {deps?.mcpServers?.map(server => <p key={server.name}>
+            {t(`${prefix}mcp`, { name: server.name })} · {t(`${prefix}dependency.${server.status ?? 'unknown'}`)}
+            {server.description && <> — {server.description}</>}
+        </p>)}
+        {!!deps?.cliBins?.length && <p>{t(`${prefix}cli`, { names: deps.cliBins.join(', ') })}</p>}
+        {!!deps?.envVars?.length && <p>{t(`${prefix}env`, { names: deps.envVars.join(', ') })}</p>}
+        {deps?.notes?.map(note => <p key={note} className="text-muted-foreground">{note}</p>)}
+    </section>;
 }

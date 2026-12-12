@@ -1622,9 +1622,40 @@ pub(super) async fn run<M: FnMut() -> String>(
             ToolEffect::SkillLoading => {
                 crate::future::phase(|| async {
                     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
-                    let result = session
-                        .skills
-                        .apply(session.input_revision, call, skill_catalog);
+                    let mut next = session.skills.clone();
+                    let mut result = next.apply(session.input_revision, call, skill_catalog);
+                    if result.is_ok() && next.has_pending_fork() && calls.len() != 1 {
+                        result = Err(crate::subagent::invalid(
+                            "Load a fork skill in a separate step without other calls.",
+                        ));
+                    } else if result.is_ok() {
+                        session.skills = next;
+                        if session.skills.has_pending_fork() {
+                            if let Some(outcome) = crate::future::phase(|| {
+                                super::dispatch_skill_forks(
+                                    deps,
+                                    session,
+                                    Some(call),
+                                    (state.mint)(),
+                                )
+                            })
+                            .await?
+                            {
+                                tool_observation.preflight_result(&result);
+                                finish_tool(session, &call.id, true, sink);
+                                return Ok(Some(outcome));
+                            }
+                            if let Ok((text, _)) = &mut result {
+                                let mut receipt: serde_json::Value = serde_json::from_str(text)
+                                    .map_err(|_| {
+                                        crate::subagent::invalid("Invalid skill receipt")
+                                    })?;
+                                receipt["fork_degraded_to_inline"] = serde_json::json!(true);
+                                receipt["reason"] = serde_json::json!(session.skills.fork_reason());
+                                *text = receipt.to_string();
+                            }
+                        }
+                    }
                     tool_observation.preflight_result(&result);
                     let ok = result.is_ok();
                     let parent = parent_envelope;

@@ -18,6 +18,10 @@ pub enum WaitTarget {
     Updates {
         task_ids: Vec<String>,
     },
+    SkillFork {
+        task_ids: Vec<String>,
+        explicit: bool,
+    },
     Device {
         target_ref: String,
     },
@@ -50,7 +54,7 @@ impl SubAgentWait {
             return Err("invalid subagent wait");
         }
         match &self.target {
-            WaitTarget::Updates { task_ids }
+            WaitTarget::Updates { task_ids } | WaitTarget::SkillFork { task_ids, .. }
                 if task_ids.len() <= super::tools::MAX_WAIT_TASKS
                     && task_ids.iter().all(|id| valid_id(id)) =>
             {
@@ -66,6 +70,9 @@ impl SubAgentWait {
         match &self.target {
             WaitTarget::Updates { task_ids } => {
                 task_ids.is_empty() || task_id.is_none_or(|id| task_ids.iter().any(|t| t == id))
+            }
+            WaitTarget::SkillFork { task_ids, .. } => {
+                task_id.is_some_and(|id| task_ids.iter().any(|t| t == id))
             }
             WaitTarget::Device { .. } => false,
         }
@@ -91,6 +98,11 @@ pub fn resolve(
     if status == WaitStatus::Waiting {
         return Err(invalid("a resolved wait needs a final status"));
     }
+    if matches!(wait.target, WaitTarget::SkillFork { explicit: true, .. }) {
+        // Explicit invocations have no assistant call or tool receipt. The
+        // mailbox notification supplies their result to the resumed turn.
+        return Ok(wait);
+    }
     let covered = session.is_checkpoint_covered(&wait.result_message_id);
     let Some(index) = session.conversation.iter().position(|message| {
         message.message_id == wait.result_message_id
@@ -108,6 +120,7 @@ pub fn resolve(
         .ok_or_else(|| invalid("the wait receipt is unlabelled"))?;
     let text = wait.receipt_text(status);
     let tool = match wait.target {
+        WaitTarget::SkillFork { .. } => crate::skills::LOAD_TOOL,
         WaitTarget::Updates { .. } => super::tools::WAIT_UPDATES,
         WaitTarget::Device { .. } => super::tools::WAIT_DEVICE,
     };

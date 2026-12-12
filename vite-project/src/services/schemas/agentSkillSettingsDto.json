@@ -1,0 +1,1 @@
+{"type":"object","description":"Admin settings controlling remote skill fetching.","required":["enableRemoteSkillFetch"],"properties":{"enableRemoteSkillFetch":{"type":"boolean"}},"x-readme-ref-name":"AgentSkillSettingsDto"}

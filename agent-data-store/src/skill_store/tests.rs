@@ -32,6 +32,7 @@ fn parsed(name: &str, body: &str) -> ParsedPackage {
             }],
             archive_member: None,
             retained_asset_paths: None,
+            fetch_id: None,
         },
         None,
     )
@@ -387,6 +388,7 @@ mod service_tests {
             files: vec![],
             archive_member: None,
             retained_asset_paths: None,
+            fetch_id: None,
         }
     }
 
@@ -789,4 +791,189 @@ async fn binary_assets_retain_prune_and_report_unreferenced_cleanup_keys() {
         &crate::skill_package::sha256_hex(b"\x00\x01\x00\x00FONT"),
     );
     assert_eq!(deleted_keys, vec![font_key]);
+}
+
+#[tokio::test]
+async fn export_version_and_icon_asset_preserve_openai_manifest_and_assets_deterministically() {
+    use base64::Engine as _;
+    use std::io::Write;
+
+    let db = db().await;
+    let port = InMemoryAssetPort::default();
+    let scope = personal_scope("11");
+    let png_bytes = b"\x89PNG\r\n\x1a\nICON_DATA".to_vec();
+    let openai_yaml = "interface:\n  display_name: Brand Design\n  brand_color: \"#10B981\"\n  icon_small: assets/icon.png\ndependencies:\n  tools:\n    - type: mcp\n      value: figma\npolicy:\n  allow_implicit_invocation: false\n";
+    let mut raw_zip = std::io::Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut raw_zip);
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("brand-kit/SKILL.md", opts).unwrap();
+        w.write_all(b"---\nname: brand-kit\ndescription: Brand rules\n---\nApply brand colors.\n")
+            .unwrap();
+        w.start_file("brand-kit/agents/openai.yaml", opts).unwrap();
+        w.write_all(openai_yaml.as_bytes()).unwrap();
+        w.start_file("brand-kit/assets/icon.png", opts).unwrap();
+        w.write_all(&png_bytes).unwrap();
+        w.finish().unwrap();
+    }
+    let created = service::create_from_input_on(
+        &db,
+        &scope,
+        &desk_agent_protocol::ai_agent::skill::SkillCreate {
+            package: SkillPackageInput {
+                zip_base64: Some(
+                    base64::engine::general_purpose::STANDARD.encode(raw_zip.into_inner()),
+                ),
+                ..Default::default()
+            },
+            scan_id: None,
+        },
+        &port,
+        10,
+    )
+    .await
+    .unwrap();
+    let id = created.skill.skill_id.clone();
+
+    let detail = detail_on(&db, &scope, &id).await.unwrap();
+    assert!(detail.disable_model_invocation);
+    assert_eq!(
+        detail
+            .interface
+            .as_ref()
+            .and_then(|i| i.icon_small.as_deref()),
+        Some("assets/icon.png")
+    );
+    assert_eq!(
+        detail
+            .dependencies
+            .as_ref()
+            .map(|d| d.mcp_servers[0].name.as_str()),
+        Some("figma")
+    );
+
+    // Deterministic export twice yields identical bytes and clean re-import.
+    let (export_name_1, bytes_1) = service::export_version_on(&db, &scope, &id, None, &port)
+        .await
+        .unwrap();
+    let (_, bytes_2) = service::export_version_on(&db, &scope, &id, Some(1), &port)
+        .await
+        .unwrap();
+    assert_eq!(export_name_1, "brand-kit");
+    assert_eq!(bytes_1, bytes_2);
+
+    let (media_type, icon_bytes) = service::load_icon_asset_on(&db, &scope, &id, &port)
+        .await
+        .unwrap();
+    assert_eq!(media_type, "image/png");
+    assert_eq!(icon_bytes, png_bytes);
+
+    // Re-importing exported ZIP into another scope preserves interface & dependencies without internal fields.
+    let (_, preview_reimport) = service::preview_on(
+        &db,
+        &personal_scope("12"),
+        None,
+        &SkillPackageInput {
+            zip_base64: Some(base64::engine::general_purpose::STANDARD.encode(&bytes_1)),
+            ..Default::default()
+        },
+        &port,
+    )
+    .await
+    .unwrap();
+    assert_eq!(preview_reimport.interface, detail.interface);
+    assert_eq!(preview_reimport.dependencies, detail.dependencies);
+
+    // Online edit retaining assets/icon.png keeps icon_small and emits explicit disable-model-invocation: false.
+    let edit_pkg = SkillPackageInput {
+        skill_md: Some(
+            "---\nname: brand-kit\ndescription: Brand rules\n---\nUpdated copy.\n".into(),
+        ),
+        files: vec![SkillFileInput {
+            path: "agents/openai.yaml".into(),
+            text: openai_yaml.into(),
+        }],
+        retained_asset_paths: Some(vec!["assets/icon.png".into()]),
+        ..Default::default()
+    };
+    let (_, edit_preview) = service::preview_on(&db, &scope, Some(&id), &edit_pkg, &port)
+        .await
+        .unwrap();
+    assert_eq!(
+        edit_preview
+            .interface
+            .as_ref()
+            .and_then(|i| i.icon_small.as_deref()),
+        Some("assets/icon.png")
+    );
+    service::update_from_input_on(
+        &db,
+        &scope,
+        &id,
+        &desk_agent_protocol::ai_agent::skill::SkillUpdate {
+            expected_revision: 1,
+            enabled: None,
+            package: Some(edit_pkg),
+            origin: Some(desk_agent_protocol::ai_agent::skill::SkillManualOrigin::Edited),
+            scan_id: None,
+        },
+        &port,
+        11,
+    )
+    .await
+    .unwrap();
+    let updated_detail = detail_on(&db, &scope, &id).await.unwrap();
+    assert_eq!(
+        updated_detail
+            .interface
+            .as_ref()
+            .and_then(|i| i.icon_small.as_deref()),
+        Some("assets/icon.png")
+    );
+}
+
+#[tokio::test]
+async fn staged_archives_are_actor_scope_and_time_bound_and_reusable_for_scans() {
+    let db = db().await;
+    let bytes = crate::skill_package::export::export_zip(&package("notes", "hello"), &[]).unwrap();
+    let staged = fetch::inspect(&bytes, "test/notes@HEAD".into(), None, 100).unwrap();
+    fetch::stage_on(&db, PLATFORM_SCOPE, "alice", &staged, Some(bytes))
+        .await
+        .unwrap();
+    let input = SkillPackageInput {
+        fetch_id: Some(staged.fetch_id.clone()),
+        ..Default::default()
+    };
+    let read = async |_| unreachable!();
+    for (scope, actor, now) in [
+        (PLATFORM_SCOPE, "bob", 101),
+        ("personal", "alice", 101),
+        (PLATFORM_SCOPE, "alice", staged.expires_at_ms),
+    ] {
+        assert!(
+            fetch::resolve_on(&db, scope, actor, &mut input.clone(), now, read)
+                .await
+                .is_err()
+        );
+    }
+    let mut mixed = input.clone();
+    mixed.skill_md = Some("x".into());
+    assert!(
+        fetch::resolve_on(&db, PLATFORM_SCOPE, "alice", &mut mixed, 101, read)
+            .await
+            .is_err()
+    );
+    for _ in 0..2 {
+        let mut resolved = input.clone();
+        fetch::resolve_on(&db, PLATFORM_SCOPE, "alice", &mut resolved, 101, read)
+            .await
+            .unwrap();
+        assert_eq!(parse_input(&resolved, None).unwrap().package.name, "notes");
+    }
+    fetch::purge_on(&db, staged.expires_at_ms).await.unwrap();
+    assert!(
+        fetch::resolve_on(&db, PLATFORM_SCOPE, "alice", &mut input.clone(), 101, read)
+            .await
+            .is_err()
+    );
 }

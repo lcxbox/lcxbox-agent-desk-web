@@ -5,10 +5,11 @@ use crate::entity::{
     agent_skill as skill, agent_skill_proposal as proposal, agent_skill_scan as scan,
     agent_skill_scope as scope, agent_skill_version as version,
 };
-use crate::skill_package::{PackageResource, ParsedPackage, SkillPackage};
+use crate::skill_package::{PackageResource, ParsedPackage, SkillPackage, openai_manifest};
 use desk_agent_protocol::ai_agent::skill::{
-    SkillDecisionSource, SkillDetail, SkillExecutionContext, SkillFileMeta, SkillFileView,
-    SkillOrigin, SkillScope, SkillSummary, SkillVersionInfo,
+    SkillDecisionSource, SkillDependenciesSummary, SkillDetail, SkillExecutionContext,
+    SkillFileMeta, SkillFileView, SkillInterfaceInfo, SkillOrigin, SkillScope, SkillSummary,
+    SkillVersionInfo,
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DbErr, EntityTrait, QueryFilter, QueryOrder,
@@ -215,6 +216,18 @@ fn version_row(
     }
     metas.sort_by(|a, b| a.path.cmp(&b.path));
     let retained_bytes: u64 = retained_assets.iter().map(|a| a.size_bytes).sum();
+    let interface = if !retained_assets.is_empty() {
+        openai_manifest::resolve_interface_for_resources(
+            &package.resources,
+            retained_assets
+                .iter()
+                .map(|a| (a.path.as_str(), a.media_type.as_str())),
+        )
+        .ok()
+        .flatten()
+    } else {
+        package.interface.clone()
+    };
     version::ActiveModel {
         skill_id: Set(skill_id.into()),
         version: Set(number),
@@ -232,6 +245,8 @@ fn version_row(
         argument_hint: Set(package.argument_hint.clone()),
         when_to_use: Set(package.when_to_use.clone()),
         execution_context: Set(execution_context_name(package.execution_context).into()),
+        interface_json: Set(interface.as_ref().map(json)),
+        dependencies_json: Set(package.dependencies.as_ref().map(json)),
         body: Set(package.body.clone()),
         resource_index_json: Set(json(&metas)),
         resources_json: Set(json(&package.resources)),
@@ -256,6 +271,18 @@ pub fn package_of(name: &str, row: &version::Model) -> Result<SkillPackage, Skil
         argument_hint: row.argument_hint.clone(),
         when_to_use: row.when_to_use.clone(),
         execution_context: parse_execution_context(&row.execution_context),
+        interface: row
+            .interface_json
+            .as_deref()
+            .map(serde_json::from_str::<SkillInterfaceInfo>)
+            .transpose()
+            .map_err(|_| invalid_row())?,
+        dependencies: row
+            .dependencies_json
+            .as_deref()
+            .map(serde_json::from_str::<SkillDependenciesSummary>)
+            .transpose()
+            .map_err(|_| invalid_row())?,
         body: row.body.clone(),
         resources: serde_json::from_str::<Vec<PackageResource>>(&row.resources_json)
             .map_err(|_| invalid_row())?,
@@ -382,6 +409,8 @@ pub async fn detail_on<C: ConnectionTrait>(
         argument_hint: package.argument_hint.clone(),
         when_to_use: package.when_to_use.clone(),
         execution_context: package.execution_context,
+        interface: package.interface.clone(),
+        dependencies: package.dependencies.clone(),
         skill_md: package.render_skill_md(),
         files: package
             .resources
@@ -725,6 +754,7 @@ pub struct CatalogRow {
     pub user_invocable: bool,
     pub argument_hint: Option<String>,
     pub when_to_use: Option<String>,
+    pub execution_context: SkillExecutionContext,
 }
 
 /// Enabled skills of the given scopes, without file contents.
@@ -753,6 +783,7 @@ pub async fn catalog_on<C: ConnectionTrait>(
                 version::Column::UserInvocable,
                 version::Column::ArgumentHint,
                 version::Column::WhenToUse,
+                version::Column::ExecutionContext,
             ])
             .into_tuple::<(
                 String,
@@ -763,6 +794,7 @@ pub async fn catalog_on<C: ConnectionTrait>(
                 bool,
                 Option<String>,
                 Option<String>,
+                String,
             )>()
             .one(db)
             .await?
@@ -780,6 +812,7 @@ pub async fn catalog_on<C: ConnectionTrait>(
             user_invocable: current.5,
             argument_hint: current.6,
             when_to_use: current.7,
+            execution_context: parse_execution_context(&current.8),
         });
     }
     Ok(out)
@@ -867,6 +900,7 @@ pub async fn save_manual_on<C: ConnectionTrait + Sync>(
 
 pub mod assets;
 pub mod bundle;
+pub mod fetch;
 pub mod proposals;
 pub mod service;
 

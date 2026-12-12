@@ -26,8 +26,8 @@ pub use desk_agent_data_store::entity::agent_secret;
 pub use desk_agent_data_store::entity::agent_upload;
 
 pub use desk_agent_data_store::entity::{
-    agent_decision_resume, agent_skill, agent_skill_proposal, agent_skill_scan, agent_skill_scope,
-    agent_skill_version,
+    agent_decision_resume, agent_skill, agent_skill_fetch, agent_skill_proposal, agent_skill_scan,
+    agent_skill_scope, agent_skill_version,
 };
 
 pub mod agent_file_recovery_cleanup;

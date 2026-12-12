@@ -14,10 +14,10 @@ import type {
     BundledSkillList, BundledSkillView, SkillDetail, SkillProposalView, SkillSummary, SkillVersionInfo, SkillVersionView,
 } from '@/services/types';
 import { SkillProposalCards } from '@/features/desk/agent-skill-proposal-card';
-import { isSkillConflict, skillApi, skillErrorText, type SkillApi, type SkillScopeKind } from './agent-skills-api';
+import { setRemoteEnabled, isSkillConflict, skillApi, skillErrorText, type SkillApi, type SkillScopeKind } from './agent-skills-api';
 import { AgentSkillEditor } from './agent-skill-editor';
 import { AgentSkillImportDialog } from './agent-skill-import-dialog';
-import { ScanReport, scanNeedsConfirmation, SkillDiffList, SkillFileList } from './agent-skill-review';
+import { SkillMetadata, ScanReport, scanNeedsConfirmation, SkillDiffList, SkillFileList } from './agent-skill-review';
 
 import { PageTitle } from '@/features/layout/shell-header';
 const prefix = 'pages.agentSkills.';
@@ -66,8 +66,34 @@ function SkillRow({ name, description, badges, enabled, busy, onToggle, onOpen }
     </li>;
 }
 
-function SkillVersionHistory({ api, skillId, current, versions }: {
-    api: SkillApi; skillId: string; current: number; versions: SkillVersionInfo[];
+function SkillExport({ api, skillId, name, version }: {
+    api: SkillApi; skillId: string; name: string; version: number;
+}) {
+    const { t } = useTranslation();
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const download = async (format: 'zip' | 'skill') => {
+        if (busy) return;
+        setBusy(true); setError('');
+        try {
+            const blob = await api.download(skillId, version, format);
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = `${name}.${format}`;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        } catch (cause) { setError(skillErrorText(t, cause)); }
+        finally { setBusy(false); }
+    };
+    return <div className="ml-auto flex flex-wrap items-center gap-2">
+        {error && <span role="alert" className="text-sm text-destructive">{error}</span>}
+        {(['zip', 'skill'] as const).map(format => <Button key={format} size="sm" variant="outline"
+            disabled={busy} onClick={() => void download(format)}>{t(`${prefix}export`, { format })}</Button>)}
+    </div>;
+}
+
+function SkillVersionHistory({ api, skillId, name, current, versions }: {
+    api: SkillApi; skillId: string; name: string; current: number; versions: SkillVersionInfo[];
 }) {
     const { t, i18n } = useTranslation();
     const [selected, setSelected] = useState<SkillVersionView | null>(null);
@@ -102,6 +128,10 @@ function SkillVersionHistory({ api, skillId, current, versions }: {
         </ul>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {selected && <div aria-label={t(`${prefix}versionValue`, { version: selected.info.version })} role="region" className="space-y-3 rounded-md border p-3">
+            <div className="flex flex-wrap items-center gap-2">
+                <span>{t(`${prefix}versionValue`, { version: selected.info.version })}</span>
+                <SkillExport key={selected.info.version} api={api} skillId={skillId} name={name} version={selected.info.version} />
+            </div>
             {selected.info.scan && <ScanReport scan={selected.info.scan} recorded />}
             <p className="text-sm font-medium">{t(`${prefix}diffToCurrent`)}</p>
             <SkillDiffList diff={selected.diffToCurrent} />
@@ -144,6 +174,16 @@ function SkillDetailDialog({ api, skillId, onClose, onEdit, onUpload, onChanged,
             setError({ text: skillErrorText(t, cause), conflict: isSkillConflict(cause) });
         }
     };
+    const [icon, setIcon] = useState<string>();
+    useEffect(() => {
+        if (!detail?.interface?.iconSmall) return;
+        let live = true;
+        let url: string | undefined;
+        api.icon(skillId).then(blob => {
+            if (live) { url = URL.createObjectURL(blob); setIcon(url); }
+        }).catch(() => undefined);
+        return () => { live = false; if (url) URL.revokeObjectURL(url); };
+    }, [api, detail, skillId]);
     const skill = detail?.summary;
     const formatMeta = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
     const facts: [string, string | null | undefined][] = detail ? [
@@ -164,7 +204,12 @@ function SkillDetailDialog({ api, skillId, onClose, onEdit, onUpload, onChanged,
                 <DialogTitle className="font-mono">{skill?.name ?? t(`${prefix}loading`)}</DialogTitle>
             </DialogHeader>
             {skill && detail && <div className="space-y-4">
-                <div className="flex flex-wrap gap-2"><SkillBadges skill={skill} /></div>
+                <div className="flex flex-wrap items-center gap-2">
+                    {icon && <img className="size-8 rounded" src={icon} alt="" />}
+                    <SkillBadges skill={skill} />
+                    <SkillExport api={api} skillId={skillId} name={skill.name} version={skill.currentVersion} />
+                </div>
+                <SkillMetadata value={detail} />
                 <p className="whitespace-pre-wrap text-sm">{skill.description}</p>
                 <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
                     {facts.filter(([, value]) => value).map(([label, value]) => <div key={label} className="contents">
@@ -182,7 +227,7 @@ function SkillDetailDialog({ api, skillId, onClose, onEdit, onUpload, onChanged,
                 <Disclosure title={<span className="text-sm font-medium">SKILL.md</span>}>
                     <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-3 text-xs">{detail.skillMd}</pre>
                 </Disclosure>
-                <SkillVersionHistory api={api} skillId={skillId} current={detail.summary.currentVersion} versions={detail.versions} />
+                <SkillVersionHistory api={api} skillId={skillId} name={skill.name} current={detail.summary.currentVersion} versions={detail.versions} />
             </div>}
             {error && <div role="alert" className="space-y-2 text-sm text-destructive">
                 <p>{error.text}</p>
@@ -289,6 +334,12 @@ export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
         replaceMany(Array.isArray(skillOrSkills) ? skillOrSkills : [skillOrSkills]);
         if (!keepOpen) setOverlay(null);
     };
+    const [remote, setRemote] = useState<boolean>();
+    useEffect(() => {
+        let live = true;
+        api.remoteEnabled().then(value => { if (live) setRemote(value); }).catch(() => undefined);
+        return () => { live = false; };
+    }, [api]);
     const reload = () => { void load(); };
     const bundledView = overlay?.kind === 'bundled' ? bundled?.skills.find(skill => skill.name === overlay.name) : undefined;
     const empty = skills != null && !skills.length && !bundled?.skills.length;
@@ -302,6 +353,12 @@ export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
             </div>
         </div>
         <p className="text-sm text-muted-foreground">{t(`${prefix}${scope}.scope`)}</p>
+        {scope === 'platform' && remote != null && <label className="flex items-center justify-between gap-3 text-sm">
+            {t(`${prefix}remoteEnabled`)}
+            <Switch checked={remote} disabled={busy} onCheckedChange={enabled => void mutate(async () => {
+                setRemote(await setRemoteEnabled(enabled));
+            })} />
+        </label>}
         {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-destructive">
             <span>{error.text}</span>
             {error.conflict && <Button variant="outline" size="sm" onClick={reload}>{t(`${prefix}reload`)}</Button>}
@@ -324,7 +381,7 @@ export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
             onEdit={detail => setOverlay({ kind: 'edit', detail })} onUpload={base => setOverlay({ kind: 'import', base })}
             onChanged={reload} onConflict={reload} />}
         {bundledView && <BundledSkillDialog skill={bundledView} onClose={() => setOverlay(null)} />}
-        {overlay?.kind === 'import' && <AgentSkillImportDialog api={api} base={overlay.base}
+        {overlay?.kind === 'import' && <AgentSkillImportDialog api={api} remoteEnabled={remote === true} base={overlay.base}
             onClose={() => setOverlay(null)} onSaved={saved} onConflict={reload} />}
         {overlay?.kind === 'edit' && <AgentSkillEditor api={api} detail={overlay.detail}
             onClose={() => setOverlay(null)} onSaved={saved} onConflict={reload} />}

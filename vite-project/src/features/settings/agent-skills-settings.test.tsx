@@ -5,6 +5,8 @@ import { deskErrorCodeEnum } from '@/services/types';
 import { AgentSkillsSettings } from './agent-skills-settings';
 
 const api = vi.hoisted(() => ({
+    getMySkillCapabilities: vi.fn(), getAgentSkillSettings: vi.fn(), updateAgentSkillSettings: vi.fn(),
+    fetchMySkillGithub: vi.fn(), fetchPlatformSkillGithub: vi.fn(), exportMySkill: vi.fn(), getMySkillIcon: vi.fn(),
     listPlatformSkills: vi.fn(), inspectPlatformSkillArchive: vi.fn(), previewPlatformSkill: vi.fn(), createPlatformSkill: vi.fn(), getPlatformSkill: vi.fn(),
     previewPlatformSkillVersion: vi.fn(), updatePlatformSkill: vi.fn(), deletePlatformSkill: vi.fn(),
     listBundledSkills: vi.fn(), setBundledSkill: vi.fn(),
@@ -38,6 +40,8 @@ const preview = (extra: object = {}) => ({
 
 beforeEach(() => {
     vi.resetAllMocks();
+    api.getMySkillCapabilities.mockResolvedValue(ok({ remoteFetchEnabled: true }));
+    api.getAgentSkillSettings.mockResolvedValue(ok({ enableRemoteSkillFetch: true }));
     api.listMySkills.mockResolvedValue(ok([summary]));
     api.getMySkillScan.mockResolvedValue(ok({ available: true }));
     api.listAiAgentSkillProposals.mockResolvedValue(ok([]));
@@ -58,6 +62,46 @@ async function startImport() {
 }
 
 describe('agent skill management', () => {
+    it('downloads the requested format and version from the current or historical view', async () => {
+        api.getMySkill.mockResolvedValue(ok(detail));
+        api.getMySkillVersion.mockResolvedValue(ok({ info: detail.versions[1], skillMd: 'Old', files: [], diffToCurrent: [] }));
+        api.exportMySkill.mockResolvedValue(new Blob(['archive'], { type: 'application/zip' }));
+        const names: string[] = [];
+        const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+            names.push(this.download);
+        });
+        const original = URL.createObjectURL;
+        URL.createObjectURL = () => 'blob:skill';
+        try {
+            render(<AgentSkillsSettings scope="personal" />);
+            fireEvent.click(await screen.findByRole('button', { name: 'log-triage' }));
+            fireEvent.click(await screen.findByRole('button', { name: 'Export .skill' }));
+            await waitFor(() => expect(names).toEqual(['log-triage.skill']));
+            expect(api.exportMySkill).toHaveBeenCalledWith('s1', { version: 2, format: 'skill' }, { responseType: 'blob' });
+            fireEvent.click(screen.getByRole('button', { name: 'v1' }));
+            const older = await screen.findByRole('region', { name: 'v1' });
+            fireEvent.click(within(older).getByRole('button', { name: 'Export .zip' }));
+            await waitFor(() => expect(names).toEqual(['log-triage.skill', 'log-triage.zip']));
+            expect(api.exportMySkill).toHaveBeenLastCalledWith('s1', { version: 1, format: 'zip' }, { responseType: 'blob' });
+        } finally {
+            click.mockRestore();
+            URL.createObjectURL = original;
+        }
+    });
+
+    it('disables GitHub imports on the platform without disabling local upload', async () => {
+        api.updateAgentSkillSettings.mockResolvedValue(ok({ enableRemoteSkillFetch: false }));
+        api.getPlatformSkillScan.mockResolvedValue(ok({ available: false }));
+        render(<AgentSkillsSettings scope="platform" />);
+        const toggle = await screen.findByRole('switch', { name: 'Allow imports from public GitHub repositories' });
+        fireEvent.click(toggle);
+        await waitFor(() => expect(toggle).not.toBeChecked());
+        expect(api.updateAgentSkillSettings).toHaveBeenCalledWith({ enableRemoteSkillFetch: false });
+        fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+        expect(await screen.findByTestId('skill-zip-input')).toBeInTheDocument();
+        expect(screen.queryByRole('tab', { name: 'GitHub' })).toBeNull();
+    });
+
     it('explains the scope and shows origin and decision source', async () => {
         render(<AgentSkillsSettings scope="personal" />);
         expect(await screen.findByText('log-triage')).toBeInTheDocument();
@@ -354,4 +398,38 @@ describe('agent skill management', () => {
         fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(api.updateMySkill).toHaveBeenCalledWith('s1', { expectedRevision: 7, package: expectedPkg, origin: 'edited' }));
     });
+});
+
+it('uses a scoped GitHub fetch id through preview and save and renders dependency hints', async () => {
+    const root = 'skills-main/tools/notes';
+    api.fetchMySkillGithub.mockResolvedValue(ok({ fetchId: 'staged', suggestedMember: root,
+        inspection: { entries: [root, 'skills-main/tools/other'].map(memberRoot => ({
+            memberRoot, name: memberRoot.split('/').pop(), description: 'A tool', fileCount: 1,
+        })) } }));
+    api.previewMySkill.mockResolvedValue(ok(preview({ scanId: 'checked', interface: { displayName: 'Notes kit' },
+        dependencies: { cliBins: ['jq'], mcpServers: [{ name: 'tracker', status: 'unknown' }] } })));
+    api.createMySkill.mockResolvedValue(ok({ skill: summary }));
+    render(<AgentSkillsSettings scope="personal" />);
+    await screen.findByText('log-triage');
+    fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name: 'GitHub' }));
+    fireEvent.change(screen.getByLabelText('Repository owner'), { target: { value: 'owner' } });
+    fireEvent.change(screen.getByLabelText('Repository name'), { target: { value: 'skills' } });
+    fireEvent.click(screen.getByText('Fetch archive'));
+    expect(await screen.findByRole('checkbox', { name: 'notes' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'other' })).not.toBeChecked();
+    fireEvent.click(screen.getByText('Check'));
+    expect(await screen.findByText('Notes kit')).toBeInTheDocument();
+    expect(screen.getByText(/Commands needed: jq/)).toBeInTheDocument();
+    expect(screen.getByText(/MCP server tracker/)).toBeInTheDocument();
+    const pkg = { fetchId: 'staged', archiveMember: root };
+    expect(api.previewMySkill).toHaveBeenCalledWith({ package: pkg, aiScan: true });
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(api.createMySkill).toHaveBeenCalledWith({ package: pkg, scanId: 'checked' }));
+});
+
+it('hides GitHub import when remote fetch is disabled', async () => {
+    api.getMySkillCapabilities.mockResolvedValue(ok({ remoteFetchEnabled: false }));
+    const dialog = await startImport();
+    expect(within(dialog).queryByRole('tab', { name: 'GitHub' })).toBeNull();
 });

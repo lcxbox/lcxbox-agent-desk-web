@@ -14,6 +14,17 @@ pub struct ToolReceipt {
 
 #[async_trait(?Send)]
 pub trait SubAgentSeam {
+    /// Atomically persist the child tasks and the parent's wait. A false
+    /// result leaves the held state unchanged and selects inline execution.
+    async fn fork_skills(
+        &self,
+        _session: &mut PersistedAgentSession,
+        _call: Option<&ToolCall>,
+        _result_id: &str,
+    ) -> Result<bool, AgentError> {
+        Ok(false)
+    }
+
     /// Run one subagent tool. The store binds the root, actor, device and
     /// role, uses the conversation, turn and call id as the replay key, and
     /// commits the labelled tool result and the updated session together with

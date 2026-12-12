@@ -12,8 +12,8 @@ use desk_agent_protocol::{
     ai_agent::{
         ExplicitSkillInvocation, MAX_EXPLICIT_SKILL_ARGUMENTS_BYTES, MAX_EXPLICIT_SKILLS_PER_ASK,
         skill::{
-            InvocableSkillDto, InvocableSkillScope, SkillFileMeta, SkillOrigin, SkillResourceKind,
-            SkillScope,
+            InvocableSkillDto, InvocableSkillScope, SkillExecutionContext, SkillFileMeta,
+            SkillOrigin, SkillResourceKind, SkillScope,
         },
     },
     data_lineage::{
@@ -428,6 +428,7 @@ pub struct SkillResource {
 /// A visible platform or personal skill, without contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredSkillEntry {
+    pub execution_context: SkillExecutionContext,
     pub skill_id: String,
     pub scope: SkillScope,
     pub name: String,
@@ -536,6 +537,8 @@ impl SkillCatalog {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredUse {
+    fork_pending: bool,
+    fork_fallback: Option<ForkFallback>,
     skill_ref: String,
     skill_id: String,
     version: u64,
@@ -967,6 +970,8 @@ impl SkillState {
                             return Err(invalid());
                         }
                         SkillUse::Stored(StoredUse {
+                            fork_pending: entry.execution_context == SkillExecutionContext::Fork,
+                            fork_fallback: None,
                             skill_ref,
                             skill_id: entry.skill_id.clone(),
                             version: entry.version,
@@ -1240,6 +1245,8 @@ impl SkillState {
                     };
                     let root = SkillRoot::of_entry(entry);
                     let stored_use = StoredUse {
+                        fork_pending: entry.execution_context == SkillExecutionContext::Fork,
+                        fork_fallback: None,
                         skill_ref: canonical_ref,
                         skill_id: entry.skill_id.clone(),
                         version: entry.version,
@@ -1358,6 +1365,8 @@ impl SkillState {
                 source: entry.scope,
                 description: Stored::new(description, root),
                 version: entry.version,
+                execution: (entry.execution_context == SkillExecutionContext::Fork)
+                    .then_some("fork"),
                 ai_authored: (entry.origin == SkillOrigin::AiAuthored).then_some(true),
                 note: loaded
                     .filter(|loaded| *loaded != entry.version)
@@ -1501,6 +1510,13 @@ fn stored_messages(
                 stored.version
             ),
         };
+        let header = match stored.fork_fallback {
+            Some(reason) => format!(
+                "{header}fork_degraded_to_inline: true ({})\n",
+                reason.as_str()
+            ),
+            None => header,
+        };
         if let Some(args) = stored.activation.explicit_arguments() {
             use crate::model_content::{ModelContent, Stored, StoredRoot, StoredTextSource};
             let body_with_header = format!("{header}{}", content.body);
@@ -1612,6 +1628,8 @@ crate::model_receipt! {
         version: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         ai_authored: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        execution: Option<&'static str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         note: Option<crate::model_content::ConstText>,
     }
@@ -1900,3 +1918,105 @@ pub mod authoring;
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkFallback {
+    Child,
+    Unavailable,
+    Capacity,
+}
+
+impl ForkFallback {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Child => "already_in_subagent",
+            Self::Unavailable => "delegation_unavailable",
+            Self::Capacity => "fork_capacity",
+        }
+    }
+}
+
+impl SkillState {
+    pub fn has_pending_fork(&self) -> bool {
+        self.uses
+            .iter()
+            .any(|u| matches!(u,SkillUse::Stored(s) if s.body_loaded && s.fork_pending))
+    }
+
+    pub fn fork_reason(&self) -> Option<ForkFallback> {
+        self.uses.iter().rev().find_map(|u| match u {
+            SkillUse::Stored(s) => s.fork_fallback,
+            _ => None,
+        })
+    }
+
+    pub fn inline_forks(&mut self, reason: ForkFallback) {
+        for u in &mut self.uses {
+            if let SkillUse::Stored(s) = u
+                && s.body_loaded
+                && s.fork_pending
+            {
+                s.fork_pending = false;
+                s.fork_fallback = Some(reason);
+            }
+        }
+    }
+
+    /// Move each activated body into its own initial child input. Resource-only
+    /// reads and inline skills stay with the parent.
+    pub fn take_forks(&mut self) -> Vec<Self> {
+        let mut children = Vec::new();
+        self.uses.retain(|u| {
+            let SkillUse::Stored(s) = u else { return true };
+            if !s.body_loaded || !s.fork_pending {
+                return true;
+            }
+            let mut child = s.clone();
+            child.fork_pending = false;
+            child.load_call_id = None;
+            children.push(Self {
+                input_revision: 1,
+                uses: vec![SkillUse::Stored(child)],
+            });
+            false
+        });
+        children
+    }
+}
+
+/// Read-only, caller-scoped view of configured MCP connections. No probe
+/// or connection is made when a skill is inspected.
+pub trait McpDependencyResolver {
+    fn status(
+        &self,
+        scope: &str,
+        actor: &str,
+        name: &str,
+    ) -> desk_agent_protocol::ai_agent::skill::SkillDependencyStatus;
+}
+
+pub struct UnconfiguredMcpResolver;
+impl McpDependencyResolver for UnconfiguredMcpResolver {
+    fn status(
+        &self,
+        _scope: &str,
+        _actor: &str,
+        _name: &str,
+    ) -> desk_agent_protocol::ai_agent::skill::SkillDependencyStatus {
+        desk_agent_protocol::ai_agent::skill::SkillDependencyStatus::Unknown
+    }
+}
+
+pub fn resolve_dependencies(
+    resolver: &dyn McpDependencyResolver,
+    scope: &str,
+    actor: &str,
+    summary: Option<&mut desk_agent_protocol::ai_agent::skill::SkillDependenciesSummary>,
+) {
+    if let Some(summary) = summary {
+        for server in &mut summary.mcp_servers {
+            server.status = resolver.status(scope, actor, &server.name);
+        }
+    }
+}

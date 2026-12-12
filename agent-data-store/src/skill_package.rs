@@ -1,13 +1,16 @@
 //! Validation of Agent Skills packages (`SKILL.md` plus text files) before storage.
 //! Every upload, online edit and model proposal goes through this one parser.
 
-mod archive;
+pub(crate) mod archive;
 pub mod diff;
+pub mod export;
 mod frontmatter;
+pub mod openai_manifest;
 
 use desk_agent_protocol::ai_agent::skill::{
-    SkillArchiveInspection, SkillExecutionContext, SkillFileMeta, SkillPackageInput,
-    SkillResourceKind, SkillSkipReason, SkillSkippedFile, SkillWarning,
+    SkillArchiveInspection, SkillDependenciesSummary, SkillExecutionContext, SkillFileMeta,
+    SkillInterfaceInfo, SkillPackageInput, SkillResourceKind, SkillSkipReason, SkillSkippedFile,
+    SkillWarning,
 };
 use desk_diagnose_core::redaction::{CredentialSeverity, classify_credentials};
 use sha2::{Digest, Sha256};
@@ -96,6 +99,8 @@ pub struct SkillPackage {
     pub argument_hint: Option<String>,
     pub when_to_use: Option<String>,
     pub execution_context: SkillExecutionContext,
+    pub interface: Option<SkillInterfaceInfo>,
+    pub dependencies: Option<SkillDependenciesSummary>,
     pub body: String,
     pub resources: Vec<PackageResource>,
     pub assets: Vec<PackageAsset>,
@@ -206,6 +211,9 @@ pub fn parse_input(
     input: &SkillPackageInput,
     expected_name: Option<&str>,
 ) -> Result<ParsedPackage, PackageError> {
+    if input.fetch_id.is_some() {
+        return Err(PackageError::MissingInput);
+    }
     match (&input.zip_base64, &input.skill_md) {
         (Some(zip), None) if input.files.is_empty() => {
             if input
@@ -258,7 +266,7 @@ fn parse_files(
     files: Vec<(String, Vec<u8>)>,
     expected_name: Option<&str>,
 ) -> Result<ParsedPackage, PackageError> {
-    let (fields, body) = frontmatter::parse(skill_md)?;
+    let (mut fields, body) = frontmatter::parse(skill_md)?;
     validate_name(&fields.name)?;
     if desk_diagnose_core::skills::bundled_names().contains(&fields.name.as_str()) {
         return Err(PackageError::ReservedName);
@@ -336,6 +344,13 @@ fn parse_files(
             skipped.push(skip(path, SkillSkipReason::UnsupportedBinary));
             continue;
         };
+        if path == openai_manifest::OPENAI_MANIFEST_PATH
+            && text.len() > openai_manifest::MAX_OPENAI_MANIFEST_BYTES
+        {
+            return Err(PackageError::InvalidField(
+                openai_manifest::OPENAI_MANIFEST_PATH,
+            ));
+        }
         if text.len() > MAX_RESOURCE_BYTES {
             skipped.push(skip(path, SkillSkipReason::TooLarge));
             continue;
@@ -370,6 +385,30 @@ fn parse_files(
     }
     resources.sort_by(|a, b| a.path.cmp(&b.path));
     assets.sort_by(|a, b| a.path.cmp(&b.path));
+    let manifest = resources
+        .iter()
+        .find(|r| r.path == openai_manifest::OPENAI_MANIFEST_PATH)
+        .map(|r| openai_manifest::parse(&r.text))
+        .transpose()?;
+    if let Some(ref parsed_manifest) = manifest
+        && parsed_manifest.policy_explicit
+        && !fields.disable_model_invocation_explicit
+    {
+        fields.disable_model_invocation = true;
+    }
+    let interface = manifest.as_ref().and_then(|m| {
+        openai_manifest::finalize_interface(
+            m,
+            assets
+                .iter()
+                .map(|a| (a.path.as_str(), a.media_type.as_str())),
+        )
+    });
+    let dependencies = openai_manifest::normalize_dependencies(
+        manifest.as_ref(),
+        &fields.metadata,
+        fields.compatibility.as_deref(),
+    );
     Ok(ParsedPackage {
         package: SkillPackage {
             name: fields.name,
@@ -383,6 +422,8 @@ fn parse_files(
             argument_hint: fields.argument_hint,
             when_to_use: fields.when_to_use,
             execution_context: fields.execution_context,
+            interface,
+            dependencies,
             body,
             resources,
             assets,

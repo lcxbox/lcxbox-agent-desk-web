@@ -146,6 +146,66 @@ fn committed_receipt(
 }
 
 impl SubAgentStore {
+    async fn begin_tool(
+        &self,
+        _held: &PersistedAgentSession,
+    ) -> Result<DatabaseTransaction, DbErr> {
+        desk_diagnose_core::future::boxed(|| async {
+            crate::db::begin_write(&self.db, session_row::Entity).await
+        })
+        .await
+    }
+
+    pub async fn fork_skills(
+        &self,
+        held: &mut PersistedAgentSession,
+        call: Option<&ToolCall>,
+        result_id: &str,
+    ) -> Result<bool, DbErr> {
+        let txn = self.begin_tool(held).await?;
+        let label = match call {
+            Some(call) => caller_label(held, call)?,
+            None => held
+                .authorization_requirement()
+                .and_then(|m| m.data_envelope.clone())
+                .ok_or_else(invalid)?,
+        };
+        let now = desk_agent_data_store::datetime::utc_now();
+        let limits = crate::subagent_policy::read(&txn)
+            .await
+            .map_err(|_| invalid())?
+            .limits;
+        let read_context = source_read_context_on(&txn, held).await?;
+        let mut next = Box::new(held.clone());
+        let Some(children) = boxed(|| {
+            subagent_store::skill_fork::dispatch_on(
+                &txn,
+                &mut next,
+                subagent_store::skill_fork::Dispatch {
+                    label: &label,
+                    limits,
+                    read_context,
+                    now_ms: now.timestamp_millis(),
+                    call_id: call.map(|c| c.id.as_str()),
+                    result_id,
+                },
+            )
+        })
+        .await
+        .map_err(store_error)?
+        else {
+            return Ok(false);
+        };
+        let targets = held.admitted_agent_request_targets().unwrap_or_default();
+        for (row, skills) in children {
+            boxed(|| insert_child_session_on(&txn, held, &row, targets, Some(skills), now)).await?;
+        }
+        next.version = boxed(|| session::write_child_session_on(&txn, &next, now)).await?;
+        boxed(|| async { txn.commit().await }).await?;
+        *held = *next;
+        Ok(true)
+    }
+
     pub async fn execute_tool(
         &self,
         held: &mut PersistedAgentSession,
@@ -162,10 +222,7 @@ impl SubAgentStore {
         {
             return Err(invalid());
         }
-        let txn = desk_diagnose_core::future::boxed(|| async {
-            crate::db::begin_write(&self.db, session_row::Entity).await
-        })
-        .await?;
+        let txn = self.begin_tool(held).await?;
         if let Some(receipt) = committed_receipt(held, call)? {
             desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
             return Ok(receipt);
@@ -294,13 +351,13 @@ async fn run_operation(
             .await
             .map_err(store_error)?;
             if created {
-                insert_child_session_on(txn, session, &row, &main_targets, now).await?;
+                insert_child_session_on(txn, session, &row, &main_targets, None,now).await?;
             }
             summary_json(session, &row, 0)
         })
         .await?,
         Operation::Update(request) => boxed(|| async move {
-            let row = subagent_store::find_on(txn, &root, &actor, &request.subagent_id)
+            let row = subagent_store::find_persistent_on(txn, &root, &actor, &request.subagent_id)
                 .await
                 .map_err(store_error)?;
             let main_targets = session
@@ -336,7 +393,7 @@ async fn run_operation(
         .await?,
         Operation::List => boxed(|| async move {
             let mut items = Vec::new();
-            for row in subagent_store::live_on(txn, &root, &actor)
+            for row in subagent_store::persistent_on(txn, &root, &actor)
                 .await
                 .map_err(store_error)?
             {
@@ -358,7 +415,7 @@ async fn run_operation(
         })
         .await?,
         Operation::Assign(request) => boxed(|| async move {
-            let row = subagent_store::find_on(txn, &root, &actor, &request.subagent_id)
+            let row = subagent_store::find_persistent_on(txn, &root, &actor, &request.subagent_id)
                 .await
                 .map_err(store_error)?;
             let group_id = session
@@ -425,7 +482,7 @@ async fn run_operation(
             task_id,
             text,
         } => boxed(|| async move {
-            let row = subagent_store::find_on(txn, &root, &actor, &subagent_id)
+            let row = subagent_store::find_persistent_on(txn, &root, &actor, &subagent_id)
                 .await
                 .map_err(store_error)?;
             let read_context = source_read_context_on(txn, session).await?;
@@ -595,11 +652,12 @@ async fn insert_child_session_on(
     root: &PersistedAgentSession,
     row: &desk_agent_data_store::entity::agent_subagent::Model,
     main_targets: &[desk_diagnose_core::dynamic_run::AgentInputTarget],
+    skills: Option<desk_diagnose_core::skills::SkillState>,
     now: sea_orm::prelude::DateTimeUtc,
 ) -> Result<(), DbErr> {
     let identity = SubAgentIdentity::of_root(&row.subagent_id, root).map_err(|_| invalid())?;
     let targets = subagent_store::effective_targets(row, main_targets).map_err(store_error)?;
-    let child = PersistedAgentSession::new_subagent(
+    let mut child = PersistedAgentSession::new_subagent(
         &row.child_conversation_id,
         root,
         identity,
@@ -607,6 +665,9 @@ async fn insert_child_session_on(
         now.to_rfc3339(),
     )
     .map_err(|_| invalid())?;
+    if let Some(skills) = skills {
+        child.skills = skills;
+    }
     session_row::ActiveModel {
         conversation_id: Set(row.child_conversation_id.clone()),
         actor_id: Set(root.actor_id.clone()),
@@ -681,7 +742,7 @@ pub(crate) async fn first_dispatch_on(
     .await
     .map_err(store_error)?;
     if created {
-        insert_child_session_on(txn, work, &row, &main_targets, now).await?;
+        insert_child_session_on(txn, work, &row, &main_targets, None, now).await?;
     }
     let group_id = work.delegation_group_id.clone().ok_or_else(invalid)?;
     let read_context = source_read_context_on(txn, work).await?;

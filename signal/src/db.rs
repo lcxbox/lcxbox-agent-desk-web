@@ -237,7 +237,7 @@ pub async fn init_db(
         .await
 }
 
-const SIGNAL_SCHEMA_VERSION: i32 = 72;
+const SIGNAL_SCHEMA_VERSION: i32 = 73;
 const SCHEMA_LOCK_TABLE: &str = "signal_schema_init_lock";
 const LEGACY_SCHEMA_LOCK_TABLE: &str = "signal_schema_migration_lock";
 
@@ -331,6 +331,7 @@ async fn create_latest_schema<C: ConnectionTrait + crate::config::ConfigConnecti
     create_entity(db, &schema, crate::entity::agent_skill::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_skill_version::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_skill_asset::Entity).await?;
+    create_entity(db, &schema, crate::entity::agent_skill_fetch::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_skill_scope::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_skill_proposal::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_skill_scan::Entity).await?;
@@ -721,6 +722,7 @@ async fn validate_latest_schema<C: ConnectionTrait + crate::config::ConfigConnec
     check_entity!(agent_approval_trace_part);
     check_entity!(agent_attachment);
     check_entity!(agent_skill_asset);
+    check_entity!(agent_skill_fetch);
     check_entity!(agent_file_recovery_cleanup);
     check_entity!(agent_file_recovery_scope);
     check_entity!(agent_exec_task);
@@ -919,6 +921,7 @@ mod tests {
             "idx_agent_approval_review_claim",
             "agent_attachment",
             "agent_skill_asset",
+            "agent_skill_fetch",
             "agent_file_recovery_cleanup",
             "agent_file_recovery_scope",
             "agent_exec_task",

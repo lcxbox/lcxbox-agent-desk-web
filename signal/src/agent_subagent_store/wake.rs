@@ -44,6 +44,9 @@ fn wait_status(
     let Some(wait) = &session.subagent_wait else {
         return (!entries.is_empty()).then_some(WaitStatus::Ready);
     };
+    if let WaitTarget::SkillFork { .. } = &wait.target {
+        return unfinished.is_empty().then_some(WaitStatus::Ready);
+    }
     if entries
         .iter()
         .any(|entry| wait.matches_update(entry.payload.content.task_id()))
@@ -62,7 +65,7 @@ fn wait_status(
 }
 
 /// Pending updates for a main conversation and whether they end its wait.
-async fn pending_updates_on<C: ConnectionTrait>(
+pub(super) async fn pending_updates_on<C: ConnectionTrait>(
     db: &C,
     session: &PersistedAgentSession,
 ) -> Result<
@@ -86,7 +89,9 @@ async fn pending_updates_on<C: ConnectionTrait>(
         .map_err(store_error)?;
     let entries = mailbox::page(&claimed).to_vec();
     let watched = match session.subagent_wait.as_ref().map(|wait| &wait.target) {
-        Some(WaitTarget::Updates { task_ids }) => task_ids.as_slice(),
+        Some(WaitTarget::Updates { task_ids } | WaitTarget::SkillFork { task_ids, .. }) => {
+            task_ids.as_slice()
+        }
         _ => &[],
     };
     let unfinished = subagent_store::unfinished_of_on(db, &session.conversation_id, watched)

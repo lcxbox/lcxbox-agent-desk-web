@@ -1,5 +1,4 @@
-//! A persistent subagent of one main conversation. It has no terminal state;
-//! deleting it, or its main conversation, ends it.
+//! A persistent subagent or a single-task skill worker of a main conversation.
 
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -22,6 +21,8 @@ pub struct Model {
     /// Identifies the creating tool call or workbench dispatch, for replay.
     #[sea_orm(unique_key = "origin_key")]
     pub origin_key: String,
+    #[sea_orm(default_value = false)]
+    pub ephemeral_fork: bool,
     pub name: String,
     pub instructions: String,
     /// The data label of the creating call or dispatch, which the host's own

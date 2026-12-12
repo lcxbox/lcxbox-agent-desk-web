@@ -7,7 +7,10 @@ use crate::schedule::{
     ScheduleStoreError, ToolReceipt, authority_now, commit_tool_receipt_on, lock_tool_call_on,
     session::{OrgMode, ScheduleHostStores, SessionKey},
 };
-use crate::skill_package::{diff::diff_packages, parse_input, validate_name};
+use crate::skill_package::{
+    PackageResource, diff::diff_packages, openai_manifest::OPENAI_MANIFEST_PATH, parse_input,
+    validate_name,
+};
 use desk_agent_protocol::ai_agent::skill::{
     SkillFileInput, SkillPackageInput, SkillProposalKind, SkillProposalStatus, SkillProposalView,
 };
@@ -188,6 +191,30 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         }
         (Some(_), _) => return Err(rejected(authoring::BASE_CHANGED)),
     };
+    let mut proposal_files = draft.files.clone();
+    if !proposal_files
+        .iter()
+        .any(|file| file.path == OPENAI_MANIFEST_PATH)
+        && let Some((_, old)) = &base
+        && let Some(manifest) = old
+            .resources
+            .iter()
+            .find(|resource| resource.path == OPENAI_MANIFEST_PATH)
+    {
+        proposal_files.push(SkillFileInput {
+            path: manifest.path.clone(),
+            text: manifest.text.clone(),
+        });
+    }
+    let manifest_stub = proposal_files
+        .iter()
+        .find(|file| file.path == OPENAI_MANIFEST_PATH)
+        .map(|file| PackageResource {
+            path: file.path.clone(),
+            kind: desk_agent_protocol::ai_agent::skill::SkillResourceKind::Other,
+            language: None,
+            text: file.text.clone(),
+        });
     let rendered = SkillPackage {
         name: draft.name.clone(),
         description: draft.description.clone(),
@@ -209,8 +236,10 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
             .as_ref()
             .map(|(_, old)| old.execution_context)
             .unwrap_or_default(),
+        interface: base.as_ref().and_then(|(_, old)| old.interface.clone()),
+        dependencies: base.as_ref().and_then(|(_, old)| old.dependencies.clone()),
         body: draft.body.clone(),
-        resources: Vec::new(),
+        resources: manifest_stub.into_iter().collect(),
         assets: Vec::new(),
     }
     .render_skill_md();
@@ -218,9 +247,10 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         &SkillPackageInput {
             zip_base64: None,
             skill_md: Some(rendered),
-            files: draft.files.clone(),
+            files: proposal_files,
             archive_member: None,
             retained_asset_paths: None,
+            fetch_id: None,
         },
         Some(&draft.name),
     )
@@ -485,6 +515,7 @@ fn canonical_input(package: &SkillPackage) -> SkillPackageInput {
             .collect(),
         archive_member: None,
         retained_asset_paths: None,
+        fetch_id: None,
     }
 }
 

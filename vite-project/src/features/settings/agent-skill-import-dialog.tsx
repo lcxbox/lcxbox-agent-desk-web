@@ -4,6 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -16,7 +17,7 @@ import { scanNeedsConfirmation, SkillPreviewReport, warningsNeedConfirmation } f
 
 const prefix = 'pages.agentSkills.';
 
-type ArchiveState = { zipBase64: string; entries: SkillArchiveEntry[] };
+type ArchiveState = { source: SkillPackageInput; entries: SkillArchiveEntry[] };
 type CheckedItem = { key: string; preview: SkillPreview; pkg: SkillPackageInput; scan: boolean };
 
 /**
@@ -24,15 +25,17 @@ type CheckedItem = { key: string; preview: SkillPreview; pkg: SkillPackageInput;
  * or uploads a new version of `base`. Packages are always validated (and
  * optionally AI-scanned) by the preview endpoint before saving.
  */
-export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict }: {
+export function AgentSkillImportDialog({ api, base, remoteEnabled, onClose, onSaved, onConflict }: {
     api: SkillApi;
     base?: SkillSummary;
+    remoteEnabled: boolean;
     onClose(): void;
     onSaved(skills: SkillSummary | SkillSummary[], keepOpen?: boolean): void;
     onConflict(): void;
 }) {
     const { t } = useTranslation();
-    const [mode, setMode] = useState<'zip' | 'text'>('zip');
+    const [mode, setMode] = useState<'zip' | 'text' | 'github'>('zip');
+    const [repo, setRepo] = useState({ owner: '', repo: '', ref: '', subdir: '' });
     const [file, setFile] = useState<File | null>(null);
     const [archive, setArchive] = useState<ArchiveState | null>(null);
     const [inspecting, setInspecting] = useState(false);
@@ -47,7 +50,7 @@ export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict
     const fileInput = useRef<HTMLInputElement>(null);
     const inspectEpoch = useRef(0);
 
-    const ready = mode === 'zip'
+    const ready = mode !== 'text'
         ? !!archive && !inspecting && selectedRoots.length > 0
         : !!skillMd.trim();
     const edit = () => { setChecked(null); setError(null); };
@@ -65,7 +68,7 @@ export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict
             const zipBase64 = await fileBase64(next);
             const result = await api.inspectArchive({ zipBase64 });
             if (token !== inspectEpoch.current) return;
-            setArchive({ zipBase64, entries: result.entries });
+            setArchive({ source: { zipBase64 }, entries: result.entries });
             if (result.entries.length === 1) {
                 setSelectedRoots([result.entries[0].memberRoot]);
             } else if (base) {
@@ -74,6 +77,28 @@ export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict
             } else {
                 setSelectedRoots(result.entries.map(entry => entry.memberRoot));
             }
+        } catch (cause) {
+            if (token === inspectEpoch.current) fail(cause);
+        } finally {
+            if (token === inspectEpoch.current) setInspecting(false);
+        }
+    };
+
+    const fetchRepository = async () => {
+        const token = ++inspectEpoch.current;
+        setInspecting(true);
+        edit();
+        setArchive(null);
+        try {
+            const result = await api.fetchGithub({
+                owner: repo.owner.trim(), repo: repo.repo.trim(),
+                ref: repo.ref.trim() || undefined, subdir: repo.subdir.trim() || undefined,
+            });
+            if (token !== inspectEpoch.current) return;
+            const { entries } = result.inspection;
+            setArchive({ source: { fetchId: result.fetchId }, entries });
+            const target = result.suggestedMember ?? entries.find(entry => entry.name === base?.name)?.memberRoot;
+            setSelectedRoots(target ? [target] : entries.length === 1 ? [entries[0].memberRoot] : []);
         } catch (cause) {
             if (token === inspectEpoch.current) fail(cause);
         } finally {
@@ -105,8 +130,8 @@ export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict
                 const results: CheckedItem[] = [];
                 for (const entry of ordered) {
                     const pkg: SkillPackageInput = archive.entries.length > 1 || entry.memberRoot !== ''
-                        ? { zipBase64: archive.zipBase64, archiveMember: entry.memberRoot }
-                        : { zipBase64: archive.zipBase64 };
+                        ? { ...archive.source, archiveMember: entry.memberRoot }
+                        : archive.source;
                     const preview = await api.preview({ package: pkg, aiScan: scan }, base?.skillId);
                     results.push({ key: entry.memberRoot || entry.name, preview, pkg, scan });
                 }
@@ -159,10 +184,14 @@ export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict
             <DialogHeader>
                 <DialogTitle>{base ? t(`${prefix}uploadVersionTitle`, { name: base.name }) : t(`${prefix}importTitle`)}</DialogTitle>
             </DialogHeader>
-            <Tabs value={mode} onValueChange={value => { if (value === 'zip' || value === 'text') { setMode(value); edit(); } }}>
+            <Tabs value={mode} onValueChange={value => { if (value === 'zip' || value === 'text' || value === 'github') {
+                    ++inspectEpoch.current;
+                    setInspecting(false); setArchive(null); setFile(null); setSelectedRoots([]); setMode(value); edit();
+                } }}>
                 <TabsList>
                     <TabsTrigger value="zip" disabled={busy}>{t(`${prefix}zipTab`)}</TabsTrigger>
                     <TabsTrigger value="text" disabled={busy}>{t(`${prefix}textTab`)}</TabsTrigger>
+                    {remoteEnabled && <TabsTrigger value="github" disabled={busy}>{t(`${prefix}github`)}</TabsTrigger>}
                 </TabsList>
                 <TabsContent value="zip" className="space-y-3">
                     <div className="flex items-center gap-3">
@@ -173,40 +202,52 @@ export function AgentSkillImportDialog({ api, base, onClose, onSaved, onConflict
                         <input ref={fileInput} type="file" accept=".zip,.skill,application/zip" className="hidden" data-testid="skill-zip-input"
                             onChange={event => { void pickArchive(event.target.files?.[0] ?? null); event.target.value = ''; }} />
                     </div>
-                    {entries.length > 1 && <section aria-label={t(`${prefix}archiveSkills`)} className="space-y-2 rounded-md border p-3">
-                        <div className="flex items-center justify-between gap-2">
-                            <span className="text-sm font-medium">{t(`${prefix}archiveSkillsCount`, { count: entries.length })}</span>
-                            {!base && <Button type="button" variant="ghost" size="sm" disabled={busy}
-                                onClick={() => { edit(); setSelectedRoots(allSelected ? [] : entries.map(entry => entry.memberRoot)); }}>
-                                {t(allSelected ? `${prefix}deselectAll` : `${prefix}selectAll`)}
-                            </Button>}
-                        </div>
-                        <ul className="divide-y text-sm">
-                            {entries.map(entry => {
-                                const isChecked = selectedRoots.includes(entry.memberRoot);
-                                const id = `skill-member-${entry.memberRoot || entry.name}`;
-                                return <li key={entry.memberRoot || entry.name} className="flex items-start gap-2.5 py-2 first:pt-0 last:pb-0">
-                                    <Checkbox id={id} checked={isChecked} disabled={busy}
-                                        aria-label={entry.name}
-                                        onCheckedChange={value => toggleMember(entry.memberRoot, value === true)} />
-                                    <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer space-y-0.5">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <span className="font-mono text-xs font-medium">{entry.name}</span>
-                                            {entry.memberRoot && <Badge variant="outline" className="font-mono text-[11px]">{entry.memberRoot}</Badge>}
-                                            <span className="text-xs text-muted-foreground">{t(`${prefix}archiveFilesCount`, { count: entry.fileCount })}</span>
-                                        </div>
-                                        <p className="line-clamp-2 text-xs text-muted-foreground">{entry.description}</p>
-                                    </label>
-                                </li>;
-                            })}
-                        </ul>
-                    </section>}
                 </TabsContent>
+                {remoteEnabled && <TabsContent value="github" className="space-y-3">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                        {(['owner', 'repo', 'ref', 'subdir'] as const).map(key => <label key={key} className="space-y-1 text-sm">
+                            <span>{t(`${prefix}repository.${key}`)}</span>
+                            <Input value={repo[key]} disabled={busy || inspecting} onChange={event => {
+                                setRepo({ ...repo, [key]: event.target.value }); setArchive(null); setSelectedRoots([]); edit();
+                            }} />
+                        </label>)}
+                    </div>
+                    <Button variant="outline" disabled={busy || inspecting || !repo.owner.trim() || !repo.repo.trim()}
+                        onClick={() => void fetchRepository()}>{t(inspecting ? `${prefix}loading` : `${prefix}fetchRepository`)}</Button>
+                </TabsContent>}
                 <TabsContent value="text">
                     <Textarea aria-label="SKILL.md" rows={12} className="font-mono text-xs" disabled={busy} value={skillMd}
                         placeholder={t(`${prefix}skillMdPlaceholder`)} onChange={event => { setSkillMd(event.target.value); edit(); }} />
                 </TabsContent>
             </Tabs>
+            {(entries.length > 1 || (mode === 'github' && entries.length > 0)) && <section aria-label={t(`${prefix}archiveSkills`)} className="space-y-2 rounded-md border p-3">
+                <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium">{t(`${prefix}archiveSkillsCount`, { count: entries.length })}</span>
+                    {!base && <Button type="button" variant="ghost" size="sm" disabled={busy}
+                        onClick={() => { edit(); setSelectedRoots(allSelected ? [] : entries.map(entry => entry.memberRoot)); }}>
+                        {t(allSelected ? `${prefix}deselectAll` : `${prefix}selectAll`)}
+                    </Button>}
+                </div>
+                <ul className="divide-y text-sm">
+                    {entries.map(entry => {
+                        const isChecked = selectedRoots.includes(entry.memberRoot);
+                        const id = `skill-member-${entry.memberRoot || entry.name}`;
+                        return <li key={entry.memberRoot || entry.name} className="flex items-start gap-2.5 py-2 first:pt-0 last:pb-0">
+                            <Checkbox id={id} checked={isChecked} disabled={busy}
+                                aria-label={entry.name}
+                                onCheckedChange={value => toggleMember(entry.memberRoot, value === true)} />
+                            <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-mono text-xs font-medium">{entry.name}</span>
+                                    {entry.memberRoot && <Badge variant="outline" className="font-mono text-[11px]">{entry.memberRoot}</Badge>}
+                                    <span className="text-xs text-muted-foreground">{t(`${prefix}archiveFilesCount`, { count: entry.fileCount })}</span>
+                                </div>
+                                <p className="line-clamp-2 text-xs text-muted-foreground">{entry.description}</p>
+                            </label>
+                        </li>;
+                    })}
+                </ul>
+            </section>}
             <div className="flex items-center gap-3">
                 <Switch id="skill-import-scan" checked={scan} disabled={busy || !scanAvailable} aria-describedby={scanAvailable ? undefined : 'skill-import-scan-unavailable'} onCheckedChange={value => { setScan(value); edit(); }} />
                 <Label htmlFor="skill-import-scan">{t(`${prefix}aiScan`)}</Label>
