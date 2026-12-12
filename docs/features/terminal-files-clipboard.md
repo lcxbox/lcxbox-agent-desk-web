@@ -49,7 +49,7 @@ When the host finds that the current location may have no trash (for example a n
 
 Mount points, and folders that contain one, cannot be deleted. Deleting a symbolic link removes only the link; on Linux, a link that is not on the same device as the trash can only be deleted permanently.
 
-### Preview files in the browser
+### Preview files
 
 Select a readable filename to preview it. For Markdown, formatted JSON, CSV and TSV, switch between **Preview** and **Source** without reading the file from the device again.
 
@@ -63,6 +63,12 @@ The copy button copies the original text. If formatting fails or the content is 
 Text files can be up to 1 MiB and must use UTF-8 or UTF-16 with a byte order mark. Images and PDFs can be up to 16 MiB. If the mobile preview shows only the first page of a PDF, select **Open PDF in browser** to view the remaining pages.
 
 Open the controller over HTTPS or localhost to play audio and video formats your browser can decode, such as MP4, WebM and MP3. Seeking reads from the selected position on the remote device. Preview uses the file transfer permission. If approval is required, wait for the host to approve. Choose **Download** if the file exceeds the limit or the browser cannot display it.
+
+In the iOS and Android apps, tap a supported text file in the file manager to preview it. You can read formatted Markdown, JSON and tables or search source code and logs. Use the download button to save a copy. Download other file types to open them.
+
+**When you reopen a file**, the device must be online and checks your access again. If the file is unchanged and still cached, the device sends only a confirmation. If it changed, you receive the new content. If the file was deleted or access is denied, the old content stays hidden. Downloads always fetch the file from the device.
+
+Each page keeps up to eight previews in memory and removes the least recently used files first. Browsers and desktop apps can cache up to 24 MiB of text, images and PDFs per page. The mobile apps can cache up to 8 MiB of text. Leaving the page clears its cache.
 
 ### Drop files onto the remote desktop
 

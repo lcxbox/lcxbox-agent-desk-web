@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type DeviceFileLinkTarget } from '@/components/markdown-device-file-links';
+import { usePreviewCache, type PreviewCache } from '@/features/file-manager/preview-cache';
 import { FilePreview, type PreviewTarget } from '@/features/file-manager/file-preview';
 import { useFileTransfer, type TransferProgress } from '@/features/file-manager/use-file-transfer';
 import { SessionTargetDialog } from '@/features/desk/session-target-selection';
@@ -40,18 +41,21 @@ const TRANSFER_ERROR_CODE_TO_KEY: ErrorCodeKeyMap = {
     [deskErrorCodeEnum.NOT_IMPLEMENTED_YET]: 'pages.desk.fileUpload.unsupported',
 };
 
-function slotKeyOf(spec: Pick<SlotSpec, 'connectionId' | 'sessionTargetId'>): string {
-    return `${spec.connectionId}:${spec.sessionTargetId ?? ''}`;
+function slotKeyOf(spec: ResolvedDevicePreviewTarget): string {
+    const { connectionId, orgId, sessionTargetId } = spec;
+    return JSON.stringify([connectionId, orgId, sessionTargetId === undefined, sessionTargetId]);
 }
 
 function AgentFilePreviewSlot({
     slot,
+    cache,
     openTarget,
     trigger,
     onCloseModal,
     onRetire,
 }: {
     slot: SlotSpec;
+    cache: PreviewCache;
     openTarget: PreviewTarget | null;
     trigger: HTMLElement | null;
     onCloseModal: () => void;
@@ -126,6 +130,7 @@ function AgentFilePreviewSlot({
         <>
             {openTarget && (
                 <FilePreview
+                    cache={cache}
                     file={openTarget}
                     prepare={preparePreview}
                     close={onCloseModal}
@@ -215,12 +220,14 @@ export function AgentFilePreviewHost({
     onCloseModal: () => void;
     onRetire: (slotKey: string) => void;
 }) {
+    const cache = usePreviewCache();
     if (slots.length === 0) return null;
     return (
         <>
             {slots.map(slot => (
                 <AgentFilePreviewSlot
                     key={slot.key}
+                    cache={cache}
                     slot={slot}
                     openTarget={active?.slotKey === slot.key ? active.target : null}
                     trigger={active?.slotKey === slot.key ? active.trigger : null}

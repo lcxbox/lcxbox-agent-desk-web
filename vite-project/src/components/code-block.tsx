@@ -21,9 +21,10 @@ function highlight(text: string, renderText: (value: string, index?: number) => 
 
 const plainText = (value: string) => value;
 
-export function CodeBlock({ text, label, format = 'auto', testId, renderText = plainText, expanded = false }: {
+export function CodeBlock({ text, label, format = 'auto', testId, renderText = plainText, expanded = false, showCopy = true }: {
     renderText?: (value: string, index?: number) => ReactNode;
     expanded?: boolean;
+    showCopy?: boolean;
     text: string;
     label?: string;
     format?: 'auto' | 'text';
@@ -49,10 +50,10 @@ export function CodeBlock({ text, label, format = 'auto', testId, renderText = p
             </div>
             <div className="flex shrink-0 items-center gap-1">
                 <Button type="button" variant="ghost" size="icon" className="agent-detail-icon size-7" aria-label={wrapLabel} title={wrapLabel} aria-pressed={wrap} onClick={() => setWrap(!wrap)}><WrapText className="size-3.5" /></Button>
-                <Button type="button" variant="ghost" size="icon" className="agent-detail-icon size-7" aria-label={copyLabel} title={copyLabel} onClick={async () => {
+                {showCopy && <Button type="button" variant="ghost" size="icon" className="agent-detail-icon size-7" aria-label={copyLabel} title={copyLabel} onClick={async () => {
                     try { await navigator.clipboard.writeText(text); setCopyState('copied'); }
                     catch { setCopyState('failed'); }
-                }}>{copyState === 'copied' ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}</Button>
+                }}>{copyState === 'copied' ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}</Button>}
             </div>
         </div>
         <pre data-testid={testId} tabIndex={0} aria-label={label} className={`agent-scrollbar m-0 ${expanded ? '' : 'max-h-80'} overflow-auto p-3 font-mono text-xs leading-relaxed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${wrap ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre [overflow-wrap:normal]'}`}><code>{content}</code></pre>

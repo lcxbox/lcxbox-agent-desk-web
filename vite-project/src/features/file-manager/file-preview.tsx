@@ -7,6 +7,7 @@ import { formatBytes } from '@/lib/utils';
 import { deskErrorCodeEnum } from '@/services/types';
 import { errorCodeOf } from '@/lib/desk-error-i18n';
 import { decodePreviewText, previewLimit, type PreviewFormat } from './preview-format';
+import type { PreviewCache } from './preview-cache';
 import type { PreviewClient } from './preview-client';
 import { mediaSource, prepareMediaWorker } from './preview-media';
 
@@ -39,6 +40,7 @@ class TextFallback extends Component<{ text: string; children: React.ReactNode }
 }
 
 interface PreviewProps {
+    cache?: PreviewCache;
     file: PreviewTarget;
     prepare(signal: AbortSignal): Promise<PreviewClient>;
     close(): void;
@@ -50,7 +52,7 @@ export function FilePreview(props: PreviewProps) {
     return <PreviewDialog key={props.file.path} {...props} />;
 }
 
-function PreviewDialog({ file, prepare, close, download, trigger }: PreviewProps) {
+function PreviewDialog({ file, cache, prepare, close, download, trigger }: PreviewProps) {
     const [searching, setSearching] = useState(false);
     const { t } = useTranslation();
     const [content, setContent] = useState<Content>();
@@ -81,7 +83,7 @@ function PreviewDialog({ file, prepare, close, download, trigger }: PreviewProps
             const limit = previewLimit(kind);
             if (file.size != null && file.size > limit) throw new RangeError();
             const client = await prepare(signal);
-            const blob = await client.blob(file.path, mime, limit, signal, setBytes, () => setWaiting(true));
+            const blob = await client.blob(file.path, mime, limit, signal, setBytes, () => setWaiting(true), cache);
             signal.throwIfAborted();
             if (kind === 'text') {
                 failureKey = 'pages.fileManager.preview.encoding';
@@ -100,7 +102,7 @@ function PreviewDialog({ file, prepare, close, download, trigger }: PreviewProps
             setContent({ type: 'error', message: t(errorMessageKey(error, failureKey)) });
         });
         return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
-    }, [file, kind, mime, prepare, t]);
+    }, [cache, file, kind, mime, prepare, t]);
     const failed = () => setContent({ type: 'error', message: t('pages.fileManager.preview.failed') });
     const player = content?.type === 'media' && {
         src: content.source.url, controls: true, preload: 'metadata',

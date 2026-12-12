@@ -50,6 +50,7 @@ import { useToast } from "@/hooks/use-toast"
 import { deskErrorCodeEnum, startupModeEnum, type StartupMode } from "@/services/types"
 import { deskErrorMessage, errorCodeOf, type ErrorCodeKeyMap } from "@/lib/desk-error-i18n"
 import { FilePreview, type PreviewTarget } from './file-preview'
+import { usePreviewCache } from './preview-cache'
 import { previewFormat } from './preview-format'
 import { SessionTargetDialog } from "@/features/desk/session-target-selection"
 
@@ -102,6 +103,7 @@ function FileListContent({ orgId }: { orgId?: number }) {
     const pageSize = 100
     const fileInputRef = useRef<HTMLInputElement>(null)
     const { toast } = useToast()
+    const previewCache = usePreviewCache()
     const [preview, setPreview] = useState<(PreviewTarget & { trigger: HTMLButtonElement }) | null>(null)
     // The host's startup mode, asked of the host itself rather than of the
     // server this browser is connected to: that server may be a manager or a
@@ -393,7 +395,7 @@ function FileListContent({ orgId }: { orgId?: number }) {
 
     return (
         <div className="space-y-4 h-full flex flex-col">
-            {preview && <FilePreview file={preview} prepare={preparePreview} trigger={preview.trigger}
+            {preview && <FilePreview cache={previewCache} file={preview} prepare={preparePreview} trigger={preview.trigger}
                 close={() => setPreview(null)} download={() => void downloadFile(preview.path, preview.name)} />}
             <SessionTargetDialog
                 targets={sessionTargets}

@@ -5,6 +5,7 @@ use desk_ipc_protocol::message::MediaCodec;
 use desk_signal_facade::model::security_settings::SecuritySettings;
 use tempfile::TempDir;
 
+mod conditional;
 mod drop_upload;
 mod preview;
 
@@ -855,6 +856,8 @@ async fn download_emits_response_chunks_and_complete() {
     let (d, mut rx) = dispatcher();
     d.start_connection(&start_payload("c1")).await;
     let req = DownloadRequest {
+        preview_limit: None,
+        if_preview_sha256: None,
         transfer_id: "00000000-0000-0000-0000-000000000001".into(),
         file_path: file_path.to_string_lossy().to_string(),
     };
@@ -882,7 +885,9 @@ async fn download_emits_response_chunks_and_complete() {
             assert!(!body.is_empty());
         } else {
             let m: FileTransferMessage = serde_json::from_slice(&p.data).unwrap();
-            if matches!(m, FileTransferMessage::TransferComplete(_)) {
+            if let FileTransferMessage::TransferComplete(done) = m {
+                assert!(done.preview_sha256.is_none());
+                assert!(done.preview_unchanged.is_none());
                 saw_complete = true;
                 break;
             }
@@ -948,6 +953,8 @@ async fn download_response_advertises_240kib_chunk_size() {
     let (d, mut rx) = dispatcher();
     d.start_connection(&start_payload("c1")).await;
     let req = DownloadRequest {
+        preview_limit: None,
+        if_preview_sha256: None,
         transfer_id: "00000000-0000-0000-0000-000000000020".into(),
         file_path: file_path.to_string_lossy().to_string(),
     };
@@ -1109,6 +1116,8 @@ async fn upload_of_an_empty_file_completes_with_no_chunks() {
 
     // The controller sends no chunks at all, then says it is done.
     let complete = FileTransferMessage::TransferComplete(TransferComplete {
+        preview_sha256: None,
+        preview_unchanged: None,
         transfer_id: transfer_id.clone(),
         resolved_file_name: None,
         resolved_target_dir: None,
@@ -1315,6 +1324,8 @@ async fn cancel_download_stops_emitting_chunks() {
             .insert(TransferKey::new("c1", &transfer_id));
     }
     let req = DownloadRequest {
+        preview_limit: None,
+        if_preview_sha256: None,
         transfer_id: transfer_id.clone(),
         file_path: file_path.to_string_lossy().to_string(),
     };
@@ -1355,6 +1366,8 @@ async fn a_cancel_arriving_before_the_stream_starts_is_still_honoured() {
     d.handle_command(FileTransferPayload {
         connection_id: "c1".into(),
         data: serde_json::to_vec(&FileTransferMessage::DownloadRequest(DownloadRequest {
+            preview_limit: None,
+            if_preview_sha256: None,
             transfer_id: transfer_id.clone(),
             file_path: file_path.to_string_lossy().to_string(),
         }))
@@ -1527,6 +1540,7 @@ async fn a_download_whose_read_fails_mid_stream_reports_why() {
             transfer_id,
             FailingReader { ok_reads: 1 },
             DownloadPlan {
+                preview: None,
                 file_name: "payload.bin".into(),
                 file_size: 4096,
                 chunk_size: FILE_TRANSFER_CHUNK_SIZE_TX,
@@ -2136,6 +2150,8 @@ async fn download_missing_file_emits_transfer_error() {
     let (d, mut rx) = dispatcher();
     d.start_connection(&start_payload("c1")).await;
     let req = DownloadRequest {
+        preview_limit: None,
+        if_preview_sha256: None,
         transfer_id: "00000000-0000-0000-0000-000000000004".into(),
         file_path: "/definitely/not/here.txt".into(),
     };
@@ -2222,6 +2238,8 @@ async fn download_blocks_when_file_lane_full() {
     let (d, mut rx) = dispatcher_with_file_cap(Some(true), 2);
     d.start_connection(&start_payload("c1")).await;
     let req = DownloadRequest {
+        preview_limit: None,
+        if_preview_sha256: None,
         transfer_id: "00000000-0000-0000-0000-000000000010".into(),
         file_path: file_path.to_string_lossy().to_string(),
     };
@@ -2515,6 +2533,8 @@ async fn a_download_that_cannot_open_its_file_reports_why() {
     d.serve_download(
         "c1".into(),
         DownloadRequest {
+            preview_limit: None,
+            if_preview_sha256: None,
             transfer_id: transfer_id.clone(),
             file_path: file_path.to_string_lossy().to_string(),
         },
@@ -2584,6 +2604,8 @@ async fn a_download_clears_its_own_cancel_when_it_stops() {
     d.serve_download(
         "c1".into(),
         DownloadRequest {
+            preview_limit: None,
+            if_preview_sha256: None,
             transfer_id: transfer_id.clone(),
             file_path: file_path.to_string_lossy().to_string(),
         },

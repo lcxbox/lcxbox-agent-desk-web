@@ -10,11 +10,7 @@ const TRANSFER_ID_SIZE = 36;
 const CHUNK_INDEX_SIZE = 4;
 const BINARY_HEADER_SIZE = TRANSFER_ID_SIZE + CHUNK_INDEX_SIZE;
 
-export interface DownloadRequest {
-    type: 'download_request';
-    transfer_id: string;
-    file_path: string;
-}
+export type DownloadRequest = Extract<WireFileTransferMessage, { type: 'download_request' }>;
 
 export interface DownloadResponse {
     type: 'download_response';
@@ -51,12 +47,7 @@ export interface UploadStateChanged {
     phase: 'awaiting_approval' | 'preparing';
 }
 
-export interface TransferComplete {
-    type: 'transfer_complete';
-    transfer_id: string;
-    resolved_file_name?: string;
-    resolved_target_dir?: string;
-}
+export type TransferComplete = Extract<WireFileTransferMessage, { type: 'transfer_complete' }>;
 
 export interface TransferError {
     type: 'transfer_error';

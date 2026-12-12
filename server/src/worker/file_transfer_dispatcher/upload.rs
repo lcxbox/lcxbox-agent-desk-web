@@ -277,6 +277,8 @@ impl FileTransferDispatcher {
                     .emit_text(
                         connection_id,
                         FileTransferMessage::TransferComplete(TransferComplete {
+                            preview_sha256: None,
+                            preview_unchanged: None,
                             transfer_id: transfer_id.to_owned(),
                             resolved_file_name: destination
                                 .file_name()

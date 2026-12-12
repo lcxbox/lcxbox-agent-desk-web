@@ -24,10 +24,11 @@ const DataTable = memo(function DataTable({ rows }: { rows: string[][] }) {
     </div>;
 });
 
-export default function TextPreview({ name, text, searching, setSearching }: {
+export default function TextPreview({ name, text, searching, setSearching, showCopy = true }: {
     name: string;
     text: string;
     searching: boolean;
+    showCopy?: boolean;
     setSearching(open: boolean): void;
 }) {
     const { t } = useTranslation();
@@ -48,7 +49,7 @@ export default function TextPreview({ name, text, searching, setSearching }: {
         wasSearching.current = searching;
     }, [searching]);
 
-    if (view.kind === 'literal') return <CodeBlock text={text} expanded format="text" />;
+    if (view.kind === 'literal') return <CodeBlock text={text} expanded format="text" showCopy={showCopy} />;
     const code = source || view.kind === 'source' || view.kind === 'json';
     const findLabel = t('pages.fileManager.preview.find');
     const copyLabel = t(copy === 'copied' ? 'pages.aiAgent.codeBlock.copied' : 'pages.aiAgent.codeBlock.copy');
@@ -82,11 +83,11 @@ export default function TextPreview({ name, text, searching, setSearching }: {
                     <Button type="button" variant="ghost" size="icon" className="size-8 aria-pressed:bg-accent" aria-label={wrapLabel}
                         title={wrapLabel} aria-pressed={wrap} onClick={() => setWrap(!wrap)}><WrapText /></Button>
                 </>}
-                <Button type="button" variant="ghost" size="icon" className="size-8" aria-label={copyLabel} title={copyLabel}
+                {showCopy && <Button type="button" variant="ghost" size="icon" className="size-8" aria-label={copyLabel} title={copyLabel}
                     onClick={async () => {
                         try { await navigator.clipboard.writeText(text); setCopy('copied'); }
                         catch { setCopy('failed'); }
-                    }}>{copy === 'copied' ? <Check /> : <Copy />}</Button>
+                    }}>{copy === 'copied' ? <Check /> : <Copy />}</Button>}
             </div>
         </div>
         {copy !== 'idle' && <p role="status" className={copy === 'copied' ? 'sr-only' : 'px-3 py-1 text-xs text-destructive'}>
