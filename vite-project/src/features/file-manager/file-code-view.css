@@ -1,0 +1,34 @@
+.file-code-view .cm-editor {
+    height: 100%;
+    color: hsl(var(--foreground));
+    background: hsl(var(--background));
+    font-size: 13px;
+}
+.file-code-view .cm-editor.cm-focused {
+    outline: none;
+}
+.file-code-view .cm-scroller {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    line-height: 1.65;
+}
+.file-code-view .cm-content { padding: 10px 0; }
+.file-code-view .cm-line { padding: 0 12px; }
+.file-code-view .cm-gutters {
+    color: hsl(var(--muted-foreground));
+    background: hsl(var(--muted) / .45);
+    border-color: hsl(var(--border));
+}
+.file-code-view .cm-foldPlaceholder {
+    color: hsl(var(--primary));
+    background: hsl(var(--muted));
+    border-color: hsl(var(--border));
+}
+.file-code-view .cm-editor .cm-selectionBackground,
+.file-code-view .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+    background-color: hsl(var(--primary) / .22);
+}
+.file-code-view .tok-keyword, .file-code-view .tok-bool, .file-code-view .tok-atom { @apply text-violet-700 dark:text-violet-300; }
+.file-code-view .tok-propertyName, .file-code-view .tok-typeName, .file-code-view .tok-className { @apply text-sky-700 dark:text-sky-300; }
+.file-code-view .tok-string, .file-code-view .tok-string2 { @apply text-emerald-700 dark:text-emerald-300; }
+.file-code-view .tok-number, .file-code-view .tok-macroName, .file-code-view .tok-definition { @apply text-amber-700 dark:text-amber-300; }
+.file-code-view .tok-comment, .file-code-view .tok-meta { @apply text-muted-foreground; }
