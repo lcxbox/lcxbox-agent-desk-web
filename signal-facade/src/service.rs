@@ -3,6 +3,7 @@ pub mod file_recovery;
 pub mod lease_heartbeat;
 pub mod model_metrics;
 pub mod schedule_management;
+pub mod staged_computer_payload;
 use std::{
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -1340,6 +1341,13 @@ impl<U: SignalingUser> SignalingHandler<U> {
                     );
                 }
             }
+            SignalingType::ComputerActionPayloadStaged => {
+                // Staged payload acks belong strictly to the central staging waiter.
+                if signaling_model.to_connection_id.is_none() {
+                    staged_computer_payload::global_hub()
+                        .on_payload_staged(&self.connection_state, &signaling_model);
+                }
+            }
 
             SignalingType::FileRecoveryManaged => {
                 // Recovery material is consumed only by an authenticated central waiter.
@@ -1408,7 +1416,8 @@ impl<U: SignalingUser> SignalingHandler<U> {
             | SignalingType::SelectAiAgentSession
             | SignalingType::RequestDocumentPreviewPage
             | SignalingType::ManageScheduledTasks
-            | SignalingType::ManageFileRecovery => {
+            | SignalingType::ManageFileRecovery
+            | SignalingType::StageComputerActionPayload => {
                 let to_forward = if let Some(authorizer) = self.control_authorizer.clone() {
                     match authorizer
                         .authorize(

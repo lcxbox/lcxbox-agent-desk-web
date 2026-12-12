@@ -39,23 +39,25 @@ pub async fn review_proposal_on<C: ConnectionTrait>(
 
 /// Apply the reviewer's verdict to the exact reviewed revision in the
 /// caller's review-settlement transaction.
-pub async fn decide_by_ai_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
+pub async fn decide_by_ai_on<C: ConnectionTrait + Sync, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
     owner: &str,
     proposal: &ReviewedProposal,
     approve: bool,
     ai: &desk_diagnose_core::proposal_review::provenance::AiDecisionReason,
-) -> Result<(), ScheduleStoreError> {
+    assets: &dyn crate::skill_store::assets::SkillAssetStoragePort<C>,
+) -> Result<Vec<String>, ScheduleStoreError> {
     match proposal {
         ReviewedProposal::Schedule(proposal) => {
-            crate::schedule::decide_by_ai_on(host, txn, owner, proposal, approve, ai).await
+            crate::schedule::decide_by_ai_on(host, txn, owner, proposal, approve, ai).await?;
+            Ok(Vec::new())
         }
         ReviewedProposal::Skill(proposal) => {
             if proposal.owner_id != owner {
                 return Err(ScheduleStoreError::Conflict);
             }
-            crate::skill_store::proposals::decide_by_ai_on(host, txn, proposal, approve, ai)
+            crate::skill_store::proposals::decide_by_ai_on(host, txn, proposal, approve, ai, assets)
                 .await
                 .map_err(Into::into)
         }

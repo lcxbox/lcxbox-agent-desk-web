@@ -4658,6 +4658,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
                     command_confirmation: None,
                     selected_device_target: None,
                     launch_confirmation: None,
+                    skill_materialize_confirmation: None,
                     item_id: "read-file".into(),
                     provider_id: "file.read".into(),
                     tool_name: "read_text_file".into(),
@@ -4796,7 +4797,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
         long.loaded_capability_detail_utf8_bytes
     );
     assert_eq!(short.loaded_capability_count, long.loaded_capability_count);
-    assert_eq!(long.capability_registry_count, 62);
+    assert_eq!(long.capability_registry_count, 63);
     assert!(long.conversation_message_count > short.conversation_message_count);
     assert!(long.session_snapshot_json_bytes > short.session_snapshot_json_bytes);
     println!(
@@ -8626,6 +8627,7 @@ fn browser_permission_references_must_match_unexpired_verified_edge_evidence() {
             command_confirmation: None,
             selected_device_target: None,
             launch_confirmation: None,
+            skill_materialize_confirmation: None,
             item_id: "activate-compose".into(),
             provider_id: "browser.element.activate".into(),
             tool_name: "browser_activate_element".into(),
@@ -9060,6 +9062,7 @@ async fn exercise_scheduled_permission_pause() {
             command_confirmation: None,
             selected_device_target: None,
             launch_confirmation: None,
+            skill_materialize_confirmation: None,
             suggested_ttl_seconds: 60,
             suggested_max_uses: 1,
             reason: "Approve this exact read".into(),

@@ -146,6 +146,7 @@ pub const WEB_RESEARCH_FETCH_CAPABILITY_ID: &str = "web.research.fetch";
 pub const WEB_RESEARCH_SEARCH_CAPABILITY_ID: &str = "web.research.search";
 pub const BRAVE_WEB_SEARCH_CONNECTOR_ID: &str = crate::web_research::BRAVE_WEB_SEARCH_CONNECTOR_ID;
 pub const FILE_ARTIFACT_CREATE_CAPABILITY_ID: &str = "file.artifact.create";
+pub const SKILL_BUNDLE_MATERIALIZE_CAPABILITY_ID: &str = "skill.bundle.materialize";
 pub const TEXT_FILE_UPDATE_CAPABILITY_ID: &str = "file.text.update";
 pub const TEXT_FILE_DELETE_CAPABILITY_ID: &str = "file.text.delete";
 pub const RESTORE_CHANGES_CAPABILITY_ID: &str = "file.changes.restore";
@@ -799,6 +800,11 @@ pub fn provider_readiness_reports(
             Capability::FileArtifactCreateConfirmed => (
                 FILE_ARTIFACT_PROVIDER_ID,
                 FILE_ARTIFACT_CREATE_CAPABILITY_ID,
+                FILE_ARTIFACT_ADAPTER_ID,
+            ),
+            Capability::SkillBundleMaterializeConfirmed => (
+                FILE_ARTIFACT_PROVIDER_ID,
+                SKILL_BUNDLE_MATERIALIZE_CAPABILITY_ID,
                 FILE_ARTIFACT_ADAPTER_ID,
             ),
             Capability::FilePatchConfirmed => (TEXT_FILE_PROVIDER_ID, TEXT_FILE_UPDATE_CAPABILITY_ID, windows_text::adapter_for_os(&readiness.os)),
@@ -1463,6 +1469,46 @@ fn create_text_artifact_tool() -> RegisteredTool {
             }),
         },
         required_device_capability: Some(Capability::FileArtifactCreateConfirmed),
+        effect: ToolEffect::Mutating,
+    }
+}
+
+fn materialize_skill_bundle_tool() -> RegisteredTool {
+    RegisteredTool {
+        spec: ToolSpec {
+            name: crate::tool_names::MATERIALIZE_SKILL_BUNDLE.into(),
+            description: "Materialize one loaded or accessible skill package (and optionally its static binary assets) into a newly created unique subdirectory under an owner-approved conversation directory. Never overwrites existing files, never runs scripts, and returns the new subdirectory handle dN plus a summary.".into(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "skill_ref": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "description": "Skill reference from the catalog, such as platform/<name>, personal/<name>, or <name>."
+                    },
+                    "include_assets": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Whether to include stored binary assets (fonts, images, document templates) in the materialized directory."
+                    },
+                    "paths": {
+                        "type": "array",
+                        "maxItems": 384,
+                        "default": [],
+                        "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 240
+                        },
+                        "description": "Optional relative file paths within the skill package to materialize; leave empty to materialize the whole skill bundle."
+                    }
+                },
+                "required": ["skill_ref"],
+                "additionalProperties": false
+            }),
+        },
+        required_device_capability: Some(Capability::SkillBundleMaterializeConfirmed),
         effect: ToolEffect::Mutating,
     }
 }
@@ -2136,7 +2182,8 @@ fn provider_for_tool(
 ) -> ProviderDescriptor {
     crate::provider_preflight::text_file::selection::add_schema(&mut tool);
     if (crate::provider_preflight::ArtifactCallPreflight::supports(tool.name())
-        || tool.name() == crate::tool_names::CONVERT_DOCUMENT)
+        || tool.name() == crate::tool_names::CONVERT_DOCUMENT
+        || tool.name() == crate::tool_names::MATERIALIZE_SKILL_BUNDLE)
         && let Some(properties) = tool
             .spec
             .parameters_schema
@@ -2978,20 +3025,37 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         vec![AuthorizationResourceKind::ExternalQuery],
         search_public_web_tool(),
     );
-    let file_artifact = provider_for_tool(
-        TargetBinding::RequestDevice,
-        crate::tool_exposure::ExposureRequirement::NoAttachment,
-        FILE_ARTIFACT_PROVIDER_ID,
-        FILE_ARTIFACT_CREATE_CAPABILITY_ID,
-        "agent.capability.fileArtifactCreate",
-        vec![FILE_ARTIFACT_ADAPTER_ID.into()],
-        ExecutionLocality::Edge,
-        CapabilityEffect::WriteArtifact,
-        1,
-        Vec::new(),
-        vec![CapabilityDataCategory::UserRequest],
-        vec![AuthorizationResourceKind::FreshObjectReference],
-        create_text_artifact_tool(),
+    let file_artifact = merge_provider_capabilities(
+        provider_for_tool(
+            TargetBinding::RequestDevice,
+            crate::tool_exposure::ExposureRequirement::NoAttachment,
+            FILE_ARTIFACT_PROVIDER_ID,
+            FILE_ARTIFACT_CREATE_CAPABILITY_ID,
+            "agent.capability.fileArtifactCreate",
+            vec![FILE_ARTIFACT_ADAPTER_ID.into()],
+            ExecutionLocality::Edge,
+            CapabilityEffect::WriteArtifact,
+            1,
+            Vec::new(),
+            vec![CapabilityDataCategory::UserRequest],
+            vec![AuthorizationResourceKind::FreshObjectReference],
+            create_text_artifact_tool(),
+        ),
+        provider_for_tool(
+            TargetBinding::RequestDevice,
+            crate::tool_exposure::ExposureRequirement::NoAttachment,
+            FILE_ARTIFACT_PROVIDER_ID,
+            SKILL_BUNDLE_MATERIALIZE_CAPABILITY_ID,
+            "agent.capability.skillBundleMaterialize",
+            vec![FILE_ARTIFACT_ADAPTER_ID.into()],
+            ExecutionLocality::Edge,
+            CapabilityEffect::WriteArtifact,
+            1,
+            Vec::new(),
+            vec![CapabilityDataCategory::UserRequest],
+            vec![AuthorizationResourceKind::FreshObjectReference],
+            materialize_skill_bundle_tool(),
+        ),
     );
     let mut text_tools = crate::provider_preflight::text_file::registered_tools().into_iter();
     let text_files = merge_provider_capabilities(
@@ -3563,6 +3627,7 @@ pub fn ai_agent_edge_adapter_registry() -> EdgeAdapterRegistry {
             adapter_version: FILE_ARTIFACT_ADAPTER_VERSION.into(),
             capability_ids: vec![
                 FILE_ARTIFACT_CREATE_CAPABILITY_ID.into(),
+                SKILL_BUNDLE_MATERIALIZE_CAPABILITY_ID.into(),
                 LOCAL_COMMUNICATION_DRAFT_CREATE_CAPABILITY_ID.into(),
             ],
             limits: providers
@@ -3738,6 +3803,7 @@ const EXEC: &[&str] = &[
 ];
 const ARTIFACT: &[&str] = &[
     crate::tool_names::CREATE_TEXT_FILE,
+    crate::tool_names::MATERIALIZE_SKILL_BUNDLE,
     "create_workbook",
     "create_formula_workbook",
     "create_word_report",
@@ -3755,6 +3821,7 @@ const FILE_OPS: &[&str] = &[
     crate::provider_preflight::text_file::DELETE_TEXT_TOOL,
     crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL,
     crate::tool_names::CREATE_TEXT_FILE,
+    crate::tool_names::MATERIALIZE_SKILL_BUNDLE,
     "create_workbook",
     "create_formula_workbook",
     "create_word_report",
@@ -4215,6 +4282,7 @@ mod tests {
                 command_confirmation: None,
                 selected_device_target: None,
                 launch_confirmation: None,
+                skill_materialize_confirmation: None,
                 suggested_ttl_seconds: 300,
                 suggested_max_uses: 1,
                 reason: "Search for the owner's query".into(),
@@ -4447,7 +4515,7 @@ mod tests {
     #[test]
     fn registry_contains_reads_preview_and_bounded_artifact_create() {
         let tools = ai_agent_provider_registry().registered_tools();
-        assert_eq!(tools.len(), 62);
+        assert_eq!(tools.len(), 63);
         assert_eq!(
             tools
                 .iter()
@@ -4472,6 +4540,7 @@ mod tests {
                     EXECUTE_BACKGROUND_INPUT_TOOL,
                     "exec_command",
                     "launch_application",
+                    "materialize_skill_bundle",
                     EXECUTE_CONFIRMED_RAW_INPUT_TOOL,
                     EXECUTE_CONFIRMED_UI_ACTION_TOOL,
                     "patch_live_presentation_slide",
@@ -4781,6 +4850,7 @@ mod tests {
             WEB_RESEARCH_FETCH_CAPABILITY_ID,
             WEB_RESEARCH_SEARCH_CAPABILITY_ID,
             FILE_ARTIFACT_CREATE_CAPABILITY_ID,
+            SKILL_BUNDLE_MATERIALIZE_CAPABILITY_ID,
             DOCUMENT_PREVIEW_CAPABILITY_ID,
             DOCUMENT_CONVERT_CAPABILITY_ID,
             LOCAL_COMMUNICATION_DRAFT_CREATE_CAPABILITY_ID,
@@ -4841,6 +4911,7 @@ mod tests {
         preview.effect = ToolEffect::ActionPreview;
         legacy.push(preview);
         legacy.push(create_text_artifact_tool());
+        legacy.push(materialize_skill_bundle_tool());
         legacy.extend(crate::provider_preflight::text_file::registered_tools());
         legacy.push(create_local_message_draft_tool());
         legacy.push(prepare_outlook_new_handoff_tool());
@@ -4921,7 +4992,9 @@ mod tests {
         assert_eq!(projected.len(), legacy.len());
         for (actual, expected) in projected.iter().zip(&legacy) {
             let mut spec = actual.spec.clone();
-            if crate::provider_preflight::ArtifactCallPreflight::supports(actual.name()) {
+            if crate::provider_preflight::ArtifactCallPreflight::supports(actual.name())
+                || actual.name() == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+            {
                 let selector = spec.parameters_schema["properties"]
                     .as_object_mut()
                     .unwrap()
@@ -5112,6 +5185,7 @@ mod tests {
                 "search_text_files",
                 "launch_application",
                 "list_applications",
+                "materialize_skill_bundle",
                 PREVIEW_COMPUTER_ACTION_TOOL,
                 "preview_document",
                 "read_container_list",
@@ -5168,6 +5242,7 @@ mod tests {
                 "search_text_files",
                 "launch_application",
                 "list_applications",
+                "materialize_skill_bundle",
                 PREVIEW_COMPUTER_ACTION_TOOL,
                 "preview_document",
                 "read_container_list",

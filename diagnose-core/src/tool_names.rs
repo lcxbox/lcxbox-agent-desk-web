@@ -8,6 +8,7 @@ pub const INSPECT_DESKTOP_SESSION: &str = "inspect_desktop_session";
 pub const INSPECT_DESKTOP_UI: &str = "inspect_desktop_ui";
 pub const INSPECT_FILES: &str = "inspect_files";
 pub const INSPECT_SPREADSHEETS: &str = "inspect_spreadsheets";
+pub const MATERIALIZE_SKILL_BUNDLE: &str = "materialize_skill_bundle";
 pub const PREVIEW_DOCUMENT: &str = "preview_document";
 pub const PREVIEW_SPREADSHEET_MERGE: &str = "preview_spreadsheet_merge";
 pub const READ_CURRENT_SCREEN: &str = "read_current_screen";

@@ -1237,7 +1237,7 @@ mod tests {
         use std::pin::Pin;
         use std::sync::{Arc, Mutex};
 
-        const AI_FRAMES: [SignalingType; 19] = [
+        const AI_FRAMES: [SignalingType; 20] = [
             SignalingType::InvokeAgentCapability,
             SignalingType::AskTerminalAiAgent,
             SignalingType::CancelTerminalAiAgent,
@@ -1246,6 +1246,7 @@ mod tests {
             SignalingType::ControlExecution,
             SignalingType::ResolveExecution,
             SignalingType::DispatchComputerAction,
+            SignalingType::StageComputerActionPayload,
             SignalingType::CancelComputerAction,
             SignalingType::QueryComputerActionState,
             SignalingType::AskAiAgent,

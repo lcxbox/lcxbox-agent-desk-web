@@ -2106,6 +2106,8 @@ pub struct GrantRequestItemDto {
     pub browser_action_confirmation: Option<BrowserActionConfirmationDto>,
     pub command_confirmation: Option<CommandConfirmationDto>,
     pub launch_confirmation: Option<LaunchConfirmationDto>,
+    pub skill_materialize_confirmation:
+        Option<desk_agent_protocol::computer_use::SkillBundleMaterializeConfirmationDto>,
     pub application_scope: Option<desk_agent_protocol::computer_use::UiApplicationScope>,
     pub text_file_confirmation: Option<TextFileConfirmationDto>,
     pub restore_changes_confirmation: Option<RestoreChangesConfirmationDto>,
@@ -2521,6 +2523,15 @@ impl From<desk_diagnose_core::dynamic_run::PermissionRequest> for PermissionRequ
                             target_session_id: binding.subject().session_id.clone(),
                             one_shot: true,
                         });
+                    let skill_materialize_confirmation = item
+                        .skill_materialize_confirmation
+                        .as_ref()
+                        .filter(|_| {
+                            item.tool_name
+                                == desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE
+                                && item.validate().is_ok()
+                        })
+                        .map(|binding| binding.confirmation.clone());
                     let command_confirmation =
                         item.command_confirmation
                             .as_ref()
@@ -2579,6 +2590,7 @@ impl From<desk_diagnose_core::dynamic_run::PermissionRequest> for PermissionRequ
                         browser_action_confirmation,
                         command_confirmation,
                         launch_confirmation,
+                        skill_materialize_confirmation,
                         text_file_confirmation: None,
                         restore_changes_confirmation: None,
                     }
@@ -3173,6 +3185,7 @@ mod tests {
                 canonical_input_digest_sha256: Some(digest),
                 command_confirmation: None,
                 launch_confirmation: None,
+                skill_materialize_confirmation: None,
                 selected_device_target: None,
                 suggested_ttl_seconds: 300,
                 suggested_max_uses: 1,
@@ -4075,6 +4088,7 @@ mod command_snapshot_card_tests {
             command_confirmation: None,
             selected_device_target: None,
             launch_confirmation: None,
+            skill_materialize_confirmation: None,
             suggested_ttl_seconds: 60,
             suggested_max_uses: 1,
             reason: "requested".into(),
@@ -4120,6 +4134,43 @@ mod command_snapshot_card_tests {
             json["items"][0]["commandConfirmation"]["snapshot"]["roots"][0]["path"],
             "/work/repo"
         );
+    }
+
+    #[test]
+    fn skill_materialize_confirmation_projects_summary_without_raw_bytes() {
+        let mut entry = item(
+            desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE,
+            desk_diagnose_core::ai_agent::FILE_ARTIFACT_PROVIDER_ID,
+            r#"{"directory_request_id":"dir1","include_assets":true,"paths":[],"skill_ref":"platform/brand-kit"}"#.into(),
+        );
+        entry.resource_scope = vec!["object:file_dir".into()];
+        entry.operation_scope = vec!["write_artifact".into()];
+        entry.suggested_max_uses = 1;
+        entry.skill_materialize_confirmation = Some(
+            desk_diagnose_core::skill_materialize::SkillMaterializeConfirmationBinding {
+                skill_id: "sk-1".into(),
+                confirmation:
+                    desk_agent_protocol::computer_use::SkillBundleMaterializeConfirmationDto {
+                        skill_name: "brand-kit".into(),
+                        skill_version: 2,
+                        target_directory_label: "/work/brand".into(),
+                        include_assets: true,
+                        bundle_sha256: "b".repeat(64),
+                        file_count: 3,
+                        asset_count: 1,
+                        total_bytes: 2048,
+                        sample_paths: vec!["SKILL.md".into(), "assets/font.ttf".into()],
+                    },
+            },
+        );
+        let dto = PermissionRequestDto::from(request(entry));
+        let json = serde_json::to_value(&dto).unwrap();
+        let conf = &json["items"][0]["skillMaterializeConfirmation"];
+        assert_eq!(conf["skillName"], "brand-kit");
+        assert_eq!(conf["skillVersion"], 2);
+        assert_eq!(conf["targetDirectoryLabel"], "/work/brand");
+        assert_eq!(conf["fileCount"], 3);
+        assert_eq!(conf["assetCount"], 1);
     }
 
     #[test]

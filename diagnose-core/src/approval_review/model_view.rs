@@ -363,4 +363,53 @@ mod tests {
             ])
         );
     }
+
+    #[test]
+    fn reviewer_view_projects_skill_materialize_confirmation_without_file_bytes() {
+        let mut candidate = crate::approval_review::tests::candidate();
+        candidate.risk = CapabilityRiskTier::R2;
+        candidate.tool_name = crate::tool_names::MATERIALIZE_SKILL_BUNDLE.into();
+        candidate.descriptor_json = json!({
+            "tool_name": crate::tool_names::MATERIALIZE_SKILL_BUNDLE,
+            "description": "Materialize skill bundle",
+            "effect": "write_artifact",
+            "risk_tier": "r2",
+        })
+        .to_string();
+        candidate.action_json = json!({
+            "skill_materialize_confirmation": {
+                "skillName": "canvas-design",
+                "skillVersion": 2,
+                "targetDirectoryLabel": "/Users/alice/work",
+                "includeAssets": true,
+                "bundleSha256": "a".repeat(64),
+                "fileCount": 3,
+                "assetCount": 2,
+                "totalBytes": 8192,
+                "samplePaths": ["SKILL.md", "assets/Inter.ttf"]
+            },
+            "exact_input": {"skill_ref": "platform/canvas-design", "directory_request_id": "dreq1"},
+            "resource_scope": ["object:directory:1"],
+            "operation_scope": ["write_artifact:fresh_object_reference"],
+            "export_destinations": []
+        })
+        .to_string();
+        let view = ReviewModelView::from_candidate(&candidate).unwrap();
+        let encoded = serde_json::to_value(&view).unwrap();
+        let action: Value = serde_json::from_str(encoded["action_json"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            action["skill_materialize_confirmation"]["skillName"],
+            "canvas-design"
+        );
+        assert_eq!(
+            action["skill_materialize_confirmation"]["targetDirectoryLabel"],
+            "/Users/alice/work"
+        );
+        assert_eq!(action["skill_materialize_confirmation"]["assetCount"], 2);
+        assert!(
+            action["skill_materialize_confirmation"]
+                .get("bytes")
+                .is_none()
+        );
+    }
 }

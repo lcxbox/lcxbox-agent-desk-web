@@ -24,7 +24,7 @@ const summary = {
 const detail = {
     summary, compatibility: 'Linux', license: 'MIT', metadata: { team: 'ops' },
     skillMd: '---\nname: log-triage\ndescription: Triage service logs\n---\nRead logs.',
-    files: [{ path: 'references/a.md', kind: 'reference', sizeBytes: 3, text: 'old' }],
+    files: [{ path: 'references/a.md', kind: 'reference', isBinary: false, sizeBytes: 3, text: 'old' }],
     versions: [
         { version: 2, origin: 'ai_authored', sizeBytes: 90, createdAtMs: 0 },
         { version: 1, origin: 'imported', sizeBytes: 80, createdAtMs: 0,
@@ -32,8 +32,8 @@ const detail = {
     ],
 };
 const preview = (extra: object = {}) => ({
-    name: 'new-skill', files: [{ path: 'scripts/run.sh', kind: 'script', language: 'shell', sizeBytes: 12 }],
-    skipped: [{ path: 'assets/logo.png', reason: 'binary' }], warnings: [], diff: [], ...extra,
+    name: 'new-skill', files: [{ path: 'scripts/run.sh', kind: 'script', language: 'shell', isBinary: false, sizeBytes: 12 }],
+    skipped: [{ path: 'assets/logo.png', reason: 'unsupported_binary' }], warnings: [], diff: [], ...extra,
 });
 
 beforeEach(() => {
@@ -75,7 +75,7 @@ describe('agent skill management', () => {
         fireEvent.click(within(dialog).getByRole('button', { name: 'Check' }));
         expect(await within(dialog).findByText('scripts/run.sh:4')).toBeInTheDocument();
         expect(within(dialog).getByText(/uploads credentials/)).toBeInTheDocument();
-        expect(within(dialog).getByText('Not saved assets/logo.png: binary file')).toBeInTheDocument();
+        expect(within(dialog).getByText('Not saved assets/logo.png: unsupported binary file')).toBeInTheDocument();
         expect(api.previewMySkill).toHaveBeenCalledWith({ package: { skillMd: '---\nname: new-skill\n---' }, aiScan: true });
         expect(within(dialog).queryByRole('button', { name: 'Save' })).toBeNull();
         api.createMySkill.mockResolvedValue(ok({ skill: { ...summary, skillId: 's2', name: 'new-skill', origin: 'imported' },
@@ -316,5 +316,42 @@ describe('agent skill management', () => {
         fireEvent.click(within(section).getByRole('button', { name: 'Approve' }));
         await waitFor(() => expect(api.listMySkills).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(screen.queryByRole('region', { name: 'Skill proposals awaiting your decision' })).toBeNull());
+    });
+
+    it('displays binary assets in detail view and sends retainedAssetPaths when toggling assets in editor', async () => {
+        api.getMySkill.mockResolvedValue(ok({
+            ...detail,
+            assets: [
+                { path: 'assets/font.ttf', kind: 'asset', isBinary: true, mediaType: 'font/ttf', sizeBytes: 2048 },
+                { path: 'assets/logo.png', kind: 'asset', isBinary: true, mediaType: 'image/png', sizeBytes: 1024 },
+            ],
+        }));
+        render(<AgentSkillsSettings scope="personal" />);
+        fireEvent.click(await screen.findByRole('button', { name: 'log-triage' }));
+        let dialog = await screen.findByRole('dialog');
+        expect(await within(dialog).findByText('font/ttf')).toBeInTheDocument();
+        expect(within(dialog).getByText('image/png')).toBeInTheDocument();
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Edit online' }));
+        dialog = await screen.findByRole('dialog', { name: 'Edit log-triage' });
+        const logoSwitch = within(dialog).getByRole('switch', { name: 'Retain binary asset assets/logo.png' });
+        expect(logoSwitch).toBeChecked();
+        fireEvent.click(logoSwitch);
+        expect(logoSwitch).not.toBeChecked();
+
+        api.previewMySkillVersion.mockResolvedValue(ok(preview({
+            skipped: [],
+            diff: [{ path: 'assets/logo.png', change: 'removed', truncated: false, hunks: [] }],
+        })));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Review changes' }));
+        const expectedPkg = {
+            skillMd: detail.skillMd,
+            files: [{ path: 'references/a.md', text: 'old' }],
+            retainedAssetPaths: ['assets/font.ttf'],
+        };
+        await waitFor(() => expect(api.previewMySkillVersion).toHaveBeenCalledWith('s1', { package: expectedPkg, aiScan: false }));
+        api.updateMySkill.mockResolvedValue(ok({ skill: { ...summary, origin: 'edited', revision: 8 }, files: [], skipped: [], warnings: [] }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+        await waitFor(() => expect(api.updateMySkill).toHaveBeenCalledWith('s1', { expectedRevision: 7, package: expectedPkg, origin: 'edited' }));
     });
 });

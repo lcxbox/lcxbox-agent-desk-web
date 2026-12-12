@@ -23,6 +23,7 @@ export function SkillFileList({ files }: { files: SkillFileMeta[] }) {
         {files.map(file => <li key={file.path} className="flex flex-wrap items-center gap-2 px-3 py-1.5">
             <span className="min-w-0 flex-1 break-all font-mono text-xs">{file.path}</span>
             <Badge variant="secondary">{t(`${prefix}kind.${file.kind}`)}</Badge>
+            {file.isBinary && <Badge variant="outline">{file.mediaType ?? t(`${prefix}binaryAsset`)}</Badge>}
             {file.language && <Badge variant="outline">{file.language}</Badge>}
             <span className="text-xs tabular-nums text-muted-foreground">
                 {t(`${prefix}bytes`, { value: new Intl.NumberFormat(i18n.language).format(file.sizeBytes) })}

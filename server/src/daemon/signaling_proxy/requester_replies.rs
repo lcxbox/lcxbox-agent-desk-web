@@ -7,7 +7,8 @@ use super::*;
 use crate::daemon::reply_routes::Route;
 use crate::daemon::worker_manager::RetiredWorker;
 use desk_ipc_protocol::message::{
-    FileRecoveryReplyPayload, RemoteReadCompletedPayload, RemoteReadResult,
+    ComputerActionPayloadStagedIpc, FileRecoveryReplyPayload, RemoteReadCompletedPayload,
+    RemoteReadResult,
 };
 
 pub(super) fn relay_file_recovery_managed(route: Option<Route>, payload: FileRecoveryReplyPayload) {
@@ -75,6 +76,40 @@ pub(super) fn relay_computer<T: serde::Serialize>(
     relay_reply(ctx, id, route, browser.as_deref(), |original| {
         typed_signaling_text(original, kind, browser.clone(), body)
     });
+}
+
+pub(super) fn relay_computer_action_payload_staged(
+    route: Option<Route>,
+    payload: ComputerActionPayloadStagedIpc,
+) {
+    let Some(route) = route else {
+        debug!("[SignalingProxy] dropping a staged payload reply nobody waits for");
+        return;
+    };
+    let text = if let Some(message) = payload.error_message {
+        SignalingModel::error(
+            &route.request_id,
+            SignalingType::ComputerActionPayloadStaged,
+            None,
+            payload.connection_id,
+            desk_utils::error::DeskErrorCode::INVALID_PARAMS,
+            &message,
+        )
+        .ok()
+        .and_then(|frame| serde_json::to_string(&frame).ok())
+    } else if let Some(staged) = payload.staged {
+        typed_signaling_text(
+            &route.request_id,
+            SignalingType::ComputerActionPayloadStaged,
+            payload.connection_id,
+            &staged,
+        )
+    } else {
+        None
+    };
+    if let Some(text) = text {
+        let _ = route.connection.send(text);
+    }
 }
 
 /// End the dispatches a departed worker instance never answered, telling each

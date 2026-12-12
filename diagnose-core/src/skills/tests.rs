@@ -57,6 +57,8 @@ fn entry(scope: SkillScope, name: &str, version: u64) -> StoredSkillEntry {
             kind: SkillResourceKind::Script,
             language: Some("python".into()),
             size_bytes: 9,
+            is_binary: false,
+            media_type: None,
         }],
         disable_model_invocation: false,
         user_invocable: true,
@@ -81,6 +83,7 @@ fn content(name: &str, version: u64) -> StoredSkillContent {
             language: Some("python".into()),
             text: "print(1)\n".into(),
         }],
+        assets: Vec::new(),
         authored: None,
     }
 }
@@ -1018,4 +1021,74 @@ fn single_pass_argument_expansion_prevents_recursive_injection_and_registers_lin
         .unwrap();
     assert!(bundled_msgs[1].text.contains("case-42"));
     assert_eq!(bundled_msgs[1].stored_roots.len(), 1);
+}
+
+#[test]
+fn load_skill_lists_binary_assets_and_blocks_inline_load() {
+    let binary_meta = SkillFileMeta {
+        path: "assets/Inter.ttf".into(),
+        kind: SkillResourceKind::Asset,
+        language: None,
+        size_bytes: 4096,
+        is_binary: true,
+        media_type: Some("font/ttf".into()),
+    };
+    let mut stored_entry = entry(SkillScope::Platform, "canvas-design", 1);
+    stored_entry.size_bytes = 18 + 9 + 4096;
+    stored_entry.resources.push(binary_meta.clone());
+    let mut stored_content = content("canvas-design", 1);
+    stored_content.assets = vec![binary_meta];
+    let catalog = SkillCatalog {
+        stored: vec![stored_entry],
+        loaded: vec![stored_content],
+        disabled_bundled: Vec::new(),
+    };
+
+    let mut state = SkillState::default();
+    let (receipt, _) = state
+        .apply(1, &load("platform/canvas-design", None), &catalog)
+        .unwrap();
+    let parsed_receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
+    let files = parsed_receipt["files"].as_array().unwrap();
+    assert!(
+        files
+            .iter()
+            .any(|f| f["path"] == "assets/Inter.ttf" && f["isBinary"] == true)
+    );
+    let bytes_before = state.loaded_bytes(&catalog);
+
+    // Attempting to inline a binary asset returns binary_asset_not_inline and consumes no budget.
+    let (bin_receipt, _) = state
+        .apply(
+            1,
+            &load("platform/canvas-design", Some("assets/Inter.ttf")),
+            &catalog,
+        )
+        .unwrap();
+    let bin_json: serde_json::Value = serde_json::from_str(&bin_receipt).unwrap();
+    assert_eq!(bin_json["status"], "binary_asset_not_inline");
+    assert_eq!(state.loaded_bytes(&catalog), bytes_before);
+    let projected = state
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap();
+    assert!(
+        !projected
+            .iter()
+            .any(|msg| msg.text.contains("Inter.ttf") && msg.role == ChatRole::UntrustedOutput)
+    );
+
+    // Requesting a binary asset as the very first call does not leave a phantom empty skill entry.
+    let mut fresh = SkillState::default();
+    let (fresh_bin, _) = fresh
+        .apply(
+            1,
+            &load("platform/canvas-design", Some("assets/Inter.ttf")),
+            &catalog,
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&fresh_bin).unwrap()["status"],
+        "binary_asset_not_inline"
+    );
+    assert!(fresh.uses(1).is_empty());
 }

@@ -48,6 +48,9 @@ impl From<SkillStoreError> for SkillProposalError {
             SkillStoreError::NotFound => Self::Store(ScheduleStoreError::NotFound),
             SkillStoreError::Conflict => Self::Store(ScheduleStoreError::Conflict),
             SkillStoreError::NameTaken => Self::Rejected(authoring::NAME_TAKEN.into()),
+            SkillStoreError::InvalidAssetSelection => {
+                Self::Rejected("invalid binary asset selection".into())
+            }
             SkillStoreError::Limit(what) => Self::Rejected(format!("too many {what}")),
         }
     }
@@ -208,6 +211,7 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
             .unwrap_or_default(),
         body: draft.body.clone(),
         resources: Vec::new(),
+        assets: Vec::new(),
     }
     .render_skill_md();
     let parsed = parse_input(
@@ -216,6 +220,7 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
             skill_md: Some(rendered),
             files: draft.files.clone(),
             archive_member: None,
+            retained_asset_paths: None,
         },
         Some(&draft.name),
     )
@@ -479,6 +484,7 @@ fn canonical_input(package: &SkillPackage) -> SkillPackageInput {
             })
             .collect(),
         archive_member: None,
+        retained_asset_paths: None,
     }
 }
 
@@ -626,7 +632,7 @@ fn store_error(error: SkillStoreError) -> ScheduleStoreError {
 /// scope marks it conflicted instead. Every final state releases its pending
 /// slot, and the receipt is written into the proposing turn while it waits.
 #[allow(clippy::too_many_arguments)]
-pub async fn decide_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
+pub async fn decide_on<C: ConnectionTrait + Sync, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
     actor_id: &str,
@@ -634,7 +640,8 @@ pub async fn decide_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     expected_revision: Option<i64>,
     approve: bool,
     decider: &SkillDecider,
-) -> Result<proposal::Model, SkillProposalError> {
+    assets: &dyn super::assets::SkillAssetStoragePort<C>,
+) -> Result<(proposal::Model, Vec<String>), SkillProposalError> {
     let row = proposal::Entity::find()
         .filter(proposal::Column::ProposalId.eq(proposal_id))
         .filter(proposal::Column::ActorId.eq(actor_id))
@@ -655,10 +662,10 @@ pub async fn decide_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     }
     let now = authority_now(txn).await?;
     let scope = personal_scope(actor_id);
-    let (status, version) = if !approve {
-        (SkillProposalStatus::Rejected, None)
+    let ((status, version), unlink_keys) = if !approve {
+        ((SkillProposalStatus::Rejected, None), Vec::new())
     } else {
-        approve_on(txn, &scope, &row, now).await?
+        approve_on(txn, &scope, &row, assets, now).await?
     };
     // Only fixed server text is kept as a reason; an AI reviewer's free text
     // may come from material that cannot be kept, so only its closed code is.
@@ -719,19 +726,21 @@ pub async fn decide_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         .await?
         .ok_or(ScheduleStoreError::NotFound)?;
     write_receipt_on(host, txn, &decided, status, version, decider, now).await?;
-    Ok(decided)
+    Ok((decided, unlink_keys))
 }
 
 /// Writes the approved version, or reports why it conflicts.
-async fn approve_on<C: ConnectionTrait>(
+async fn approve_on<C: ConnectionTrait + Sync>(
     txn: &C,
     scope: &str,
     row: &proposal::Model,
+    assets: &dyn super::assets::SkillAssetStoragePort<C>,
     now: i64,
-) -> Result<(SkillProposalStatus, Option<(String, u64)>), SkillProposalError> {
+) -> Result<((SkillProposalStatus, Option<(String, u64)>), Vec<String>), SkillProposalError> {
     let kind = parse_kind(&row.kind);
     if is_removal(kind) {
-        return Ok((approve_removal_on(txn, scope, row, kind, now).await?, None));
+        let (status, unlink_keys) = approve_removal_on(txn, scope, row, kind, assets, now).await?;
+        return Ok(((status, None), unlink_keys));
     }
     let input = stored_input(row)?;
     let package = parse_input(&input, Some(&row.name))
@@ -746,6 +755,12 @@ async fn approve_on<C: ConnectionTrait>(
     let saved = match (&row.base_skill_id, row.base_version) {
         (Some(skill_id), Some(base_version)) => match skill_on(txn, scope, skill_id).await {
             Ok(current) if current.current_version == base_version => {
+                let retained_paths: Vec<String> = assets
+                    .list_asset_metas_on(txn, skill_id, base_version)
+                    .await?
+                    .into_iter()
+                    .map(|m| m.path)
+                    .collect();
                 update_on(
                     txn,
                     scope,
@@ -753,24 +768,31 @@ async fn approve_on<C: ConnectionTrait>(
                     current.revision as u64,
                     None,
                     Some((&package, &source)),
+                    (!retained_paths.is_empty()).then_some(retained_paths.as_slice()),
+                    assets,
                     now,
                 )
                 .await
             }
             Ok(_) | Err(SkillStoreError::NotFound) => {
-                return Ok((SkillProposalStatus::Conflicted, None));
+                return Ok(((SkillProposalStatus::Conflicted, None), Vec::new()));
             }
             Err(error) => return Err(error.into()),
         },
-        _ => create_on(txn, scope, &package, &source, now).await,
+        _ => create_on(txn, scope, &package, &source, assets, now)
+            .await
+            .map(|summary| (summary, Vec::new())),
     };
     match saved {
-        Ok(summary) => Ok((
-            SkillProposalStatus::Approved,
-            Some((summary.skill_id, summary.current_version)),
+        Ok((summary, unlink_keys)) => Ok((
+            (
+                SkillProposalStatus::Approved,
+                Some((summary.skill_id, summary.current_version)),
+            ),
+            unlink_keys,
         )),
         Err(SkillStoreError::NameTaken | SkillStoreError::Limit(_)) => {
-            Ok((SkillProposalStatus::Conflicted, None))
+            Ok(((SkillProposalStatus::Conflicted, None), Vec::new()))
         }
         Err(error) => Err(error.into()),
     }
@@ -778,40 +800,49 @@ async fn approve_on<C: ConnectionTrait>(
 
 /// Disables or deletes the proposed skill when it is still the reviewed,
 /// agent-written version; otherwise the proposal conflicts.
-async fn approve_removal_on<C: ConnectionTrait>(
+async fn approve_removal_on<C: ConnectionTrait + Sync>(
     txn: &C,
     scope: &str,
     row: &proposal::Model,
     kind: SkillProposalKind,
+    assets: &dyn super::assets::SkillAssetStoragePort<C>,
     now: i64,
-) -> Result<SkillProposalStatus, SkillProposalError> {
+) -> Result<(SkillProposalStatus, Vec<String>), SkillProposalError> {
     let (Some(skill_id), Some(base_version)) = (&row.base_skill_id, row.base_version) else {
-        return Ok(SkillProposalStatus::Conflicted);
+        return Ok((SkillProposalStatus::Conflicted, Vec::new()));
     };
     let current = match skill_on(txn, scope, skill_id).await {
         Ok(current) => current,
-        Err(SkillStoreError::NotFound) => return Ok(SkillProposalStatus::Conflicted),
+        Err(SkillStoreError::NotFound) => return Ok((SkillProposalStatus::Conflicted, Vec::new())),
         Err(error) => return Err(error.into()),
     };
     if current.current_version != base_version
         || (kind == SkillProposalKind::Disable && !current.enabled)
         || !agent_written_on(txn, &current, kind).await?
     {
-        return Ok(SkillProposalStatus::Conflicted);
+        return Ok((SkillProposalStatus::Conflicted, Vec::new()));
     }
     let revision = current.revision as u64;
     let changed = match kind {
-        SkillProposalKind::Disable => {
-            update_on(txn, scope, skill_id, revision, Some(false), None, now)
-                .await
-                .map(drop)
-        }
-        _ => delete_on(txn, scope, skill_id, revision).await,
+        SkillProposalKind::Disable => update_on(
+            txn,
+            scope,
+            skill_id,
+            revision,
+            Some(false),
+            None,
+            None,
+            assets,
+            now,
+        )
+        .await
+        .map(|(_, keys)| keys),
+        _ => delete_on(txn, scope, skill_id, revision, assets).await,
     };
     match changed {
-        Ok(()) => Ok(SkillProposalStatus::Approved),
+        Ok(unlink_keys) => Ok((SkillProposalStatus::Approved, unlink_keys)),
         Err(SkillStoreError::Conflict | SkillStoreError::NotFound) => {
-            Ok(SkillProposalStatus::Conflicted)
+            Ok((SkillProposalStatus::Conflicted, Vec::new()))
         }
         Err(error) => Err(error.into()),
     }
@@ -946,14 +977,15 @@ async fn write_receipt_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
 
 /// The AI reviewer's verdict on the exact reviewed revision, in the caller's
 /// review-settlement transaction.
-pub async fn decide_by_ai_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
+pub async fn decide_by_ai_on<C: ConnectionTrait + Sync, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
     proposal: &SkillProposal,
     approve: bool,
     ai: &desk_diagnose_core::proposal_review::provenance::AiDecisionReason,
-) -> Result<(), SkillProposalError> {
-    decide_on(
+    assets: &dyn super::assets::SkillAssetStoragePort<C>,
+) -> Result<Vec<String>, SkillProposalError> {
+    let (_, unlink_keys) = decide_on(
         host,
         txn,
         &proposal.owner_id,
@@ -961,9 +993,10 @@ pub async fn decide_by_ai_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         Some(proposal.revision),
         approve,
         &SkillDecider::Ai(ai.clone()),
+        assets,
     )
     .await?;
-    Ok(())
+    Ok(unlink_keys)
 }
 
 /// Proposals of `actor_id`, newest first: only undecided ones, or every

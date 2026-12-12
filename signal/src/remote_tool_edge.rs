@@ -776,6 +776,7 @@ pub struct SignalAiAgentToolState {
     readiness_revision: u64,
     exec_tools: crate::agent_exec::SignalAgentTools,
     model_egress_policy: Option<desk_diagnose_core::model_egress::ModelEgressPolicy>,
+    skill_assets: crate::agent_skills::assets::SignalSkillAssetPort,
     original_input: OnceLock<object_read::OriginalInput>,
     verified_read_labels: Mutex<HashMap<String, VerifiedReadLabel>>,
     observation: desk_diagnose_core::model_observability::tool::ToolObservationSlot,
@@ -838,9 +839,9 @@ fn semantic_action_target_kind(action: &ComputerActionKind) -> Option<ObjectKind
         ComputerActionKind::File(
             FilePatchAction::UpdateText { .. } | FilePatchAction::DeleteText { .. },
         ) => Some(ObjectKind::File),
-        ComputerActionKind::File(FilePatchAction::RestoreChanges { .. }) => {
-            Some(ObjectKind::Directory)
-        }
+        ComputerActionKind::File(
+            FilePatchAction::RestoreChanges { .. } | FilePatchAction::MaterializeSkillBundle { .. },
+        ) => Some(ObjectKind::Directory),
         ComputerActionKind::UiInApplication { .. } => Some(ObjectKind::UiElement),
         ComputerActionKind::BackgroundInput { .. } => Some(ObjectKind::Window),
         ComputerActionKind::RawInput(_) => Some(ObjectKind::Application),
@@ -863,6 +864,8 @@ struct SemanticBindings {
     launch: Option<Box<desk_agent_protocol::application_launch::LaunchApprovalBinding>>,
     iwork: Option<Box<desk_diagnose_core::provider_preflight::IworkCallPreflight>>,
     text: Option<Box<desk_diagnose_core::provider_preflight::text_file::TextMutationPreflight>>,
+    skill_materialize:
+        Option<Box<desk_diagnose_core::skill_materialize::SkillMaterializePreflight>>,
     ui: Option<Box<desk_diagnose_core::provider_preflight::UiCallPreflight>>,
     background: Option<Box<desk_diagnose_core::provider_preflight::BackgroundInputCallPreflight>>,
     output: Option<Box<desk_diagnose_core::provider_preflight::WaylandOutputInputPreflight>>,
@@ -942,6 +945,7 @@ impl SignalAiAgentTools {
             readiness_revision,
             exec_tools,
             model_egress_policy: None,
+            skill_assets: Default::default(),
             original_input: OnceLock::new(),
             verified_read_labels: Mutex::new(HashMap::new()),
             observation: Default::default(),
@@ -2678,6 +2682,105 @@ impl SignalAiAgentTools {
         self.file_recovery_registration().await.map(Some)
     }
 
+    #[expect(clippy::too_many_arguments)]
+    async fn stage_skill_bundle(
+        &self,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
+        audience: &str,
+        plan: &SealedComputerActionPlan,
+        skill_id: &str,
+        version: u64,
+        include_assets: bool,
+        paths: &[String],
+        bundle_sha256: &str,
+    ) -> Result<(), AgentError> {
+        use desk_agent_data_store::skill_store::SkillStoreError;
+        use desk_signal_facade::service::staged_computer_payload::{
+            StageBundleRequest, StagePayloadError, stage_bundle_authorized,
+        };
+        let scopes = desk_agent_data_store::skill_store::service::visible_scopes(
+            &self.actor_id,
+            desk_diagnose_core::skills::personal_visible(session),
+        );
+        let disabled = crate::agent_skills::disabled_bundled(&self.db).await;
+        let bundle_bytes = desk_agent_data_store::skill_store::bundle::pack_approved_bundle_on(
+            &self.db,
+            &scopes,
+            &disabled,
+            &self.skill_assets,
+            skill_id,
+            version,
+            include_assets,
+            paths,
+            bundle_sha256,
+        )
+        .await
+        .map_err(|err| match err {
+            SkillStoreError::NotFound => error(
+                AgentErrorKind::PermissionDenied,
+                "approved skill bundle version is no longer available",
+                false,
+                true,
+            ),
+            SkillStoreError::Conflict => error(
+                AgentErrorKind::PermissionDenied,
+                "approved skill bundle content changed before dispatch",
+                false,
+                true,
+            ),
+            _ => error(
+                AgentErrorKind::Internal,
+                "failed to pack skill bundle",
+                false,
+                false,
+            ),
+        })?;
+        stage_bundle_authorized(
+            &self.connections,
+            StageBundleRequest {
+                connection_id: &self.target_connection_id,
+                actor_user_id: self.actor_id.parse().ok(),
+                device_id: None,
+                session_id: &self.run_id,
+                audience,
+                issuer: "signal",
+                capability_id: desk_diagnose_core::ai_agent::SKILL_BUNDLE_MATERIALIZE_CAPABILITY_ID,
+                work_id: &plan.work_id,
+                action_request_id: &plan.action_request_id,
+                execution_generation: &plan.execution_generation,
+                payload_sha256: bundle_sha256,
+                payload_bytes: &bundle_bytes,
+            },
+        )
+        .await
+        .map_err(|err| match err {
+            StagePayloadError::Offline => error(
+                AgentErrorKind::TargetOffline,
+                "target host went offline while staging skill bundle",
+                false,
+                true,
+            ),
+            StagePayloadError::Timeout => error(
+                AgentErrorKind::TransportError,
+                "timed out waiting for edge to stage skill bundle",
+                false,
+                true,
+            ),
+            StagePayloadError::Capacity => error(
+                AgentErrorKind::Internal,
+                "staging queue is busy",
+                true,
+                true,
+            ),
+            StagePayloadError::InvalidRequest | StagePayloadError::Rejected => error(
+                AgentErrorKind::PermissionDenied,
+                "target host rejected staged skill bundle",
+                false,
+                true,
+            ),
+        })
+    }
+
     /// Register this conversation's backup namespace on the target device for
     /// the owner who acts here.
     async fn file_recovery_registration(
@@ -2737,6 +2840,47 @@ impl SignalAiAgentTools {
                 return Ok(ExecOutcome::GrantRequired {
                     input_mismatch: false,
                 });
+            }
+        }
+        if call.name == desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE {
+            let _ =
+                desk_diagnose_core::skill_materialize::SkillMaterializeArgs::parse_from_call(call)?;
+            let session =
+                desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
+                    .await?;
+            let now_unix_ms =
+                u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| {
+                    error(
+                        AgentErrorKind::Internal,
+                        "system clock predates the Unix epoch",
+                        false,
+                        false,
+                    )
+                })?;
+            if desk_diagnose_core::capability_grant::on_no_grant(session.trigger_origin, false)
+                != desk_diagnose_core::capability_grant::NoGrant::Unavailable
+                && let Ok(target) = desk_diagnose_core::file_scope::select_device_directory(
+                    &session,
+                    &self.target_device_id,
+                    call,
+                    now_unix_ms,
+                )
+            {
+                let scope = desk_diagnose_core::capability_grant::fresh_object_resource_scope(
+                    std::slice::from_ref(&target),
+                );
+                if desk_diagnose_core::skill_materialize::approved_confirmation_on_device(
+                    &session,
+                    &self.target_device_id,
+                    call,
+                    &scope,
+                )
+                .is_err()
+                {
+                    return Ok(ExecOutcome::GrantRequired {
+                        input_mismatch: false,
+                    });
+                }
             }
         }
         let execution =
@@ -2827,6 +2971,33 @@ impl SignalAiAgentTools {
             };
         Ok::<_, AgentError>(shared_text.map(Box::new))
         }).await?;
+        let shared_skill_materialize = desk_diagnose_core::future::phase(|| async {
+            let shared_skill_materialize = if call.name
+                == desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE
+            {
+                let session = desk_diagnose_core::future::boxed(|| async {
+                    self.authoritative_session().await
+                })
+                .await?;
+                Some(
+                    desk_diagnose_core::skill_materialize::SkillMaterializePreflight::from_device_session(
+                        &self.provider_registry,
+                        ProductSurface::OssPersonalOwner,
+                        &session,
+                        &self.target_device_id,
+                        call,
+                        now_unix_ms,
+                    )
+                    .inspect_err(|error| {
+                        self.observed(call).input_error(error);
+                    })?,
+                )
+            } else {
+                None
+            };
+            Ok::<_, AgentError>(shared_skill_materialize.map(Box::new))
+        })
+        .await?;
         let shared_ui = desk_diagnose_core::future::phase(|| async {
             let shared_ui = if call.name == EXECUTE_CONFIRMED_UI_ACTION_TOOL {
                 Some(
@@ -2912,6 +3083,7 @@ impl SignalAiAgentTools {
             launch: shared_launch,
             iwork: shared_iwork,
             text: shared_text,
+            skill_materialize: shared_skill_materialize,
             ui: shared_ui,
             background: shared_background,
             output: shared_output,
@@ -3022,6 +3194,7 @@ impl SignalAiAgentTools {
         let shared_launch = &shared.launch;
         let shared_iwork = &shared.iwork;
         let shared_text = &shared.text;
+        let shared_skill_materialize = &shared.skill_materialize;
         let shared_ui = &shared.ui;
         let shared_background = &shared.background;
         let shared_output = &shared.output;
@@ -3085,6 +3258,24 @@ impl SignalAiAgentTools {
                             input.required_capability(),
                             ComputerUseAdapterKind::FileSystem,
                             action_name,
+                        )
+                    }))
+                })
+                .await?
+            }
+            desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE => {
+                desk_diagnose_core::future::boxed(|| async {
+                    Ok::<_, AgentError>(Box::new({
+                        let input = shared_skill_materialize
+                            .as_ref()
+                            .expect("skill materialize preflight");
+                        (
+                            input.target().clone(),
+                            vec![input.target().clone()],
+                            input.action().clone(),
+                            input.required_capability(),
+                            ComputerUseAdapterKind::FileSystem,
+                            "materialize skill bundle",
                         )
                     }))
                 })
@@ -3412,6 +3603,7 @@ impl SignalAiAgentTools {
             let shared_launch = &shared.launch;
             let shared_iwork = &shared.iwork;
             let shared_text = &shared.text;
+            let shared_skill_materialize = &shared.skill_materialize;
             let shared_ui = &shared.ui;
             let shared_background = &shared.background;
             let shared_output = &shared.output;
@@ -3464,6 +3656,8 @@ impl SignalAiAgentTools {
             } else if let Some(preflight) = &shared_output {
                 preflight.grant_call(&subject)?
             } else if let Some(preflight) = &shared_text {
+                preflight.grant_call(&subject)?
+            } else if let Some(preflight) = &shared_skill_materialize {
                 preflight.grant_call(&subject)?
             } else if let Some(preflight) = &shared_iwork {
                 preflight.grant_call(&subject)?
@@ -3892,6 +4086,29 @@ impl SignalAiAgentTools {
                 false,
             )
         })?;
+        if let ComputerActionKind::File(FilePatchAction::MaterializeSkillBundle {
+            skill_id,
+            version,
+            include_assets,
+            paths,
+            bundle_sha256,
+            ..
+        }) = &plan.actions[0].action
+        {
+            desk_diagnose_core::future::boxed(|| {
+                self.stage_skill_bundle(
+                    &session,
+                    &audience,
+                    &plan,
+                    skill_id,
+                    *version,
+                    *include_assets,
+                    paths,
+                    bundle_sha256,
+                )
+            })
+            .await?;
+        }
         let authz = AuthorizationBlock {
             file_recovery_registration: registration,
             version: AUTHORIZATION_BLOCK_VERSION,
@@ -6746,6 +6963,57 @@ impl ToolSeam for SignalAiAgentTools {
         self.directory_for_request_device(session, target_ref, candidate)
             .await
     }
+    async fn resolve_skill_materialize_candidate(
+        &self,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
+        request: &desk_diagnose_core::skill_materialize::SkillMaterializePreflightInput,
+    ) -> Result<
+        desk_diagnose_core::skill_materialize::SkillMaterializeConfirmationBinding,
+        AgentError,
+    > {
+        let scopes = desk_agent_data_store::skill_store::service::visible_scopes(
+            &self.actor_id,
+            desk_diagnose_core::skills::personal_visible(session),
+        );
+        let disabled = crate::agent_skills::disabled_bundled(&self.db).await;
+        let resolved = desk_diagnose_core::future::boxed(|| async {
+            desk_agent_data_store::skill_store::bundle::resolve_materialize_bundle_on(
+                &self.db,
+                &scopes,
+                &disabled,
+                &self.skill_assets,
+                request,
+            )
+            .await
+        })
+        .await
+        .map_err(|err| {
+            use desk_agent_data_store::skill_store::SkillStoreError;
+            match err {
+                SkillStoreError::NotFound => {
+                    error(AgentErrorKind::InvalidInput, "skill not found", false, true)
+                }
+                SkillStoreError::InvalidAssetSelection | SkillStoreError::Limit(_) => error(
+                    AgentErrorKind::InvalidInput,
+                    "invalid skill bundle selection",
+                    false,
+                    true,
+                ),
+                _ => error(
+                    AgentErrorKind::Internal,
+                    "skill bundle resolution unavailable",
+                    false,
+                    true,
+                ),
+            }
+        })?;
+        Ok(
+            desk_diagnose_core::skill_materialize::SkillMaterializeConfirmationBinding {
+                skill_id: resolved.skill_id,
+                confirmation: resolved.confirmation,
+            },
+        )
+    }
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         match self.read_outcome(call).await? {
             ReadOutcome::Completed { output, .. } => Ok(output),
@@ -6864,6 +7132,7 @@ impl ToolSeam for SignalAiAgentTools {
                 | desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL
                 | desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL
                 | RESTORE_CHANGES_TOOL
+                | desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE
                 | "launch_application"
         ) {
             return self.authorize_and_execute_semantic_action(call, ctx).await;

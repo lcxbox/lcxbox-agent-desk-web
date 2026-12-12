@@ -2,8 +2,10 @@
 //! byte limits and are never written to disk.
 
 use super::{
-    MAX_BODY_BYTES, MAX_FRONTMATTER_BYTES, MAX_RESOURCE_BYTES, MAX_RESOURCES, MAX_UNPACKED_BYTES,
-    MAX_ZIP_BYTES, PackageError, SKILL_FILE, frontmatter, skip, text_file, validate_name,
+    MAX_ASSET_BYTES, MAX_ASSETS, MAX_ASSETS_TOTAL_BYTES, MAX_BODY_BYTES, MAX_FRONTMATTER_BYTES,
+    MAX_RESOURCE_BYTES, MAX_RESOURCES, MAX_UNPACKED_BYTES, MAX_ZIP_BYTES, PackageError, SKILL_FILE,
+    frontmatter, has_executable_extension, is_executable_magic, known_unsupported_binary_extension,
+    skip, static_asset_media_type, text_file, validate_name,
 };
 use desk_agent_protocol::ai_agent::skill::{
     SkillArchiveEntry, SkillArchiveInspection, SkillSkipReason, SkillSkippedFile,
@@ -56,53 +58,6 @@ pub(super) fn ignored(name: &str) -> bool {
             "__MACOSX" | ".git" | "__pycache__" | "node_modules" | "venv" | ".venv"
         )
     })
-}
-
-fn known_binary_extension(path: &str) -> bool {
-    let Some((_, ext)) = path.rsplit_once('.') else {
-        return false;
-    };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png"
-            | "jpg"
-            | "jpeg"
-            | "gif"
-            | "webp"
-            | "ico"
-            | "bmp"
-            | "tiff"
-            | "pdf"
-            | "woff"
-            | "woff2"
-            | "ttf"
-            | "otf"
-            | "eot"
-            | "zip"
-            | "tar"
-            | "gz"
-            | "tgz"
-            | "bz2"
-            | "xz"
-            | "7z"
-            | "wasm"
-            | "so"
-            | "dylib"
-            | "dll"
-            | "exe"
-            | "bin"
-            | "class"
-            | "jar"
-            | "mp3"
-            | "mp4"
-            | "wav"
-            | "ogg"
-            | "sqlite"
-            | "db"
-            | "xlsx"
-            | "docx"
-            | "pptx"
-    )
 }
 
 type OpenedArchive<'a> = (zip::ZipArchive<std::io::Cursor<&'a [u8]>>, Vec<ZipFileRef>);
@@ -376,7 +331,9 @@ pub(super) fn unpack(bytes: &[u8], archive_member: Option<&str>) -> Result<Unpac
     };
     let mut seen_paths = BTreeSet::new();
     let mut accepted_resources = 0usize;
+    let mut accepted_assets = 0usize;
     let mut total = 0usize;
+    let mut assets_total = 0usize;
     let mut skill_md = None;
 
     for item in selected {
@@ -407,27 +364,69 @@ pub(super) fn unpack(bytes: &[u8], archive_member: Option<&str>) -> Result<Unpac
                 .push(skip(rel, SkillSkipReason::InvalidPath));
             continue;
         }
-        if known_binary_extension(&rel) {
-            unpacked.skipped.push(skip(rel, SkillSkipReason::Binary));
-            continue;
+        if has_executable_extension(&rel) {
+            return Err(PackageError::ExecutableBinary(rel));
         }
-        check_compression(&item)?;
-        if item.size > MAX_RESOURCE_BYTES as u64 {
-            // Probe head for NUL/invalid UTF-8 so large binary files report `Binary` rather than `TooLarge`.
+        // Probe header magic before size-skipping so disguised executables never bypass rejection.
+        let mut probe = Vec::new();
+        {
             let entry = archive
                 .by_index(item.index)
                 .map_err(|_| PackageError::InvalidZip)?;
-            let mut probe = Vec::new();
             entry
                 .take(4096)
                 .read_to_end(&mut probe)
                 .map_err(|_| PackageError::InvalidZip)?;
+        }
+        if is_executable_magic(&probe) {
+            return Err(PackageError::ExecutableBinary(rel));
+        }
+        if static_asset_media_type(&rel).is_some() {
+            if item.size > MAX_ASSET_BYTES as u64 {
+                unpacked.skipped.push(skip(rel, SkillSkipReason::TooLarge));
+                continue;
+            }
+            check_compression(&item)?;
+            let entry = archive
+                .by_index(item.index)
+                .map_err(|_| PackageError::InvalidZip)?;
+            let mut data = Vec::new();
+            entry
+                .take(MAX_ASSET_BYTES as u64 + 1)
+                .read_to_end(&mut data)
+                .map_err(|_| PackageError::InvalidZip)?;
+            if data.len() > MAX_ASSET_BYTES {
+                unpacked.skipped.push(skip(rel, SkillSkipReason::TooLarge));
+                continue;
+            }
+            if accepted_assets >= MAX_ASSETS {
+                unpacked
+                    .skipped
+                    .push(skip(rel, SkillSkipReason::TooManyFiles));
+                continue;
+            }
+            assets_total += data.len();
+            if assets_total > MAX_ASSETS_TOTAL_BYTES {
+                return Err(PackageError::UnpackedTooLarge);
+            }
+            accepted_assets += 1;
+            unpacked.files.push((rel, data));
+            continue;
+        }
+        if known_unsupported_binary_extension(&rel) {
+            unpacked
+                .skipped
+                .push(skip(rel, SkillSkipReason::UnsupportedBinary));
+            continue;
+        }
+        check_compression(&item)?;
+        if item.size > MAX_RESOURCE_BYTES as u64 {
             let is_bin = probe.contains(&0)
                 || matches!(std::str::from_utf8(&probe), Err(err) if err.error_len().is_some());
             unpacked.skipped.push(skip(
                 rel,
                 if is_bin {
-                    SkillSkipReason::Binary
+                    SkillSkipReason::UnsupportedBinary
                 } else {
                     SkillSkipReason::TooLarge
                 },
@@ -447,7 +446,7 @@ pub(super) fn unpack(bytes: &[u8], archive_member: Option<&str>) -> Result<Unpac
             unpacked.skipped.push(skip(
                 rel,
                 if is_bin {
-                    SkillSkipReason::Binary
+                    SkillSkipReason::UnsupportedBinary
                 } else {
                     SkillSkipReason::TooLarge
                 },
@@ -456,7 +455,9 @@ pub(super) fn unpack(bytes: &[u8], archive_member: Option<&str>) -> Result<Unpac
         }
         // Binary check happens BEFORE adding to `total` text quota.
         let Some(text) = text_file(data) else {
-            unpacked.skipped.push(skip(rel, SkillSkipReason::Binary));
+            unpacked
+                .skipped
+                .push(skip(rel, SkillSkipReason::UnsupportedBinary));
             continue;
         };
         if accepted_resources >= MAX_RESOURCES {

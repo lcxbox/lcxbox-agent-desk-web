@@ -55,6 +55,7 @@ pub(crate) fn permission_input_mode(capability: &CapabilityDescriptor) -> &'stat
             | CapabilityEffect::ExecuteCommand
             | CapabilityEffect::LaunchApplication
     ) || crate::provider_preflight::ArtifactCallPreflight::supports(&capability.tool_spec.name)
+        || capability.tool_spec.name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::is_exact_r3_file_mutation(
             &capability.tool_spec.name,
         )
@@ -929,6 +930,7 @@ pub fn build_permission_request(
             command_confirmation,
             selected_device_target: None,
             launch_confirmation: None,
+            skill_materialize_confirmation: None,
             suggested_ttl_seconds: item
                 .suggested_ttl_seconds
                 .unwrap_or(300)
@@ -938,6 +940,7 @@ pub fn build_permission_request(
                 || exact_command
                 || exact_outlook_handoff
                 || exact_semantic_action
+                || item.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
             {
                 1
             } else {
@@ -1133,6 +1136,7 @@ pub(crate) fn same_permission_action(
         && left.canonical_input_digest_sha256 == right.canonical_input_digest_sha256
         && left.command_confirmation == right.command_confirmation
         && left.launch_confirmation == right.launch_confirmation
+        && left.skill_materialize_confirmation == right.skill_materialize_confirmation
 }
 
 /// Locate the direct agent call that proposed `request_id`: the request's
@@ -1477,7 +1481,7 @@ mod tests {
             .filter(|capability| {
                 crate::provider_preflight::ArtifactCallPreflight::supports(
                     &capability.tool_spec.name,
-                )
+                ) || capability.tool_spec.name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
             })
         {
             checked += 1;
@@ -2896,6 +2900,7 @@ mod tests {
                 command_confirmation: None,
                 selected_device_target: None,
                 launch_confirmation: None,
+                skill_materialize_confirmation: None,
                 item_id: "activate".into(),
                 provider_id: grant.provider_id.clone(),
                 tool_name: grant.tool_name.clone(),

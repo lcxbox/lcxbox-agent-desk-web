@@ -3558,6 +3558,49 @@ export type RestoreChangesConfirmationDto = {
     sourceResultCallId: string;
 };
 
+export type SkillBundleMaterializeConfirmationDto = {
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    assetCount: number;
+    /**
+     * @type string
+    */
+    bundleSha256: string;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    fileCount: number;
+    /**
+     * @type boolean
+    */
+    includeAssets: boolean;
+    /**
+     * @type array | undefined
+    */
+    samplePaths?: string[];
+    /**
+     * @type string
+    */
+    skillName: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    skillVersion: number;
+    /**
+     * @type string
+    */
+    targetDirectoryLabel: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    totalBytes: number;
+};
+
 /**
  * @description One exact edit, matched in the result of the edits before it.
 */
@@ -3855,6 +3898,7 @@ export type GrantRequestItemDto = {
      * @type string,null
     */
     selectedReadDeviceRef?: string | null;
+    skillMaterializeConfirmation?: (null | SkillBundleMaterializeConfirmationDto);
     /**
      * @minLength 0
      * @type integer, int32
@@ -6452,6 +6496,10 @@ export type SkillResourceKind = SkillResourceKindEnumKey;
 
 export type SkillFileMeta = {
     /**
+     * @type boolean
+    */
+    isBinary: boolean;
+    /**
      * @description Display classification of a package file, from its top-level directory.
      * @type string
     */
@@ -6460,6 +6508,10 @@ export type SkillFileMeta = {
      * @type string,null
     */
     language?: string | null;
+    /**
+     * @type string,null
+    */
+    mediaType?: string | null;
     /**
      * @type string
     */
@@ -17584,6 +17636,10 @@ export type RestResponseSkillDetail = {
         */
         argumentHint?: string | null;
         /**
+         * @type array | undefined
+        */
+        assets?: SkillFileMeta[];
+        /**
          * @type string,null
         */
         compatibility?: string | null;
@@ -17643,7 +17699,7 @@ export type RestResponseSkillDetail = {
 };
 
 export const skillSkipReasonEnum = {
-    binary: "binary",
+    unsupported_binary: "unsupported_binary",
     too_large: "too_large",
     invalid_path: "invalid_path",
     too_many_files: "too_many_files"
@@ -17906,6 +17962,10 @@ export type RestResponseSkillVersionView = {
      * @type object | undefined
     */
     data?: {
+        /**
+         * @type array | undefined
+        */
+        assets?: SkillFileMeta[];
         /**
          * @description Changes from this version to the current version.
          * @type array
@@ -20960,6 +21020,10 @@ export type SkillPackageInput = {
     */
     files?: SkillFileInput[];
     /**
+     * @type array,null
+    */
+    retainedAssetPaths?: string[] | null;
+    /**
      * @type string,null
     */
     skillMd?: string | null;
@@ -20991,6 +21055,10 @@ export type SkillDetail = {
      * @type string,null
     */
     argumentHint?: string | null;
+    /**
+     * @type array | undefined
+    */
+    assets?: SkillFileMeta[];
     /**
      * @type string,null
     */
@@ -21170,6 +21238,10 @@ export type SkillUpdate = {
  * @description The content of one retained version and its changes to the current version.
 */
 export type SkillVersionView = {
+    /**
+     * @type array | undefined
+    */
+    assets?: SkillFileMeta[];
     /**
      * @description Changes from this version to the current version.
      * @type array

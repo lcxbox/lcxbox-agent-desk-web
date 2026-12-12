@@ -104,4 +104,5 @@ Model results retain business text, outcomes, times, coverage and usable referen
 | `fetch_public_web_page` | `FetchOutput` | 1 | inline | externalized_attachment |
 | `search_public_web` | `SearchOutput` | 1 | inline | externalized_attachment |
 | `create_local_message_draft` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
+| `materialize_skill_bundle` | `ComputerActionCompleted<MaterializedSkillBundleOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `prepare_outlook_draft` | `CommunicationDraftHandoff` | 1 | inline | background_completion | externalized_attachment |

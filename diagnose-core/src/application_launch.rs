@@ -413,6 +413,7 @@ mod tests {
             command_confirmation: None,
             selected_device_target: None,
             launch_confirmation: Some(binding),
+            skill_materialize_confirmation: None,
             suggested_ttl_seconds: 120,
             suggested_max_uses: 1,
             reason: "Start the requested app".into(),

@@ -1,6 +1,8 @@
 //! Standalone-signal host for platform and personal skills. The single local
 //! account is also the platform account, so it manages both scopes.
 
+pub mod assets;
+
 use crate::config::ConfigConnection;
 
 /// Bundled skills disabled in `config.toml`.
@@ -168,7 +170,7 @@ pub async fn decide_proposal(
     )
     .await
     .map_err(ProposalDecisionError::Backend)?;
-    let decided = proposals::decide_on(
+    let (decided, unlink_keys) = proposals::decide_on(
         &crate::schedule_store::SignalScheduleHost,
         &txn,
         &actor,
@@ -176,6 +178,7 @@ pub async fn decide_proposal(
         Some(expected),
         decision.approve,
         &SkillDecider::Owner,
+        &assets::SignalSkillAssetPort::default(),
     )
     .await
     .map_err(|error| match error {
@@ -189,6 +192,7 @@ pub async fn decide_proposal(
         .await
         .map_err(|_| ProposalDecisionError::Conflict)?;
     txn.commit().await.map_err(ProposalDecisionError::Backend)?;
+    assets::unlink_asset_keys(db, None, &unlink_keys).await;
     Ok(view)
 }
 
@@ -255,6 +259,7 @@ mod tests {
         let txn = crate::db::begin_write(&db, desk_agent_data_store::entity::agent_skill::Entity)
             .await
             .unwrap();
+        let assets_port = assets::SignalSkillAssetPort::default();
         service::create_from_input_on(
             &txn,
             PLATFORM_SCOPE,
@@ -267,6 +272,7 @@ mod tests {
                 },
                 scan_id: None,
             },
+            &assets_port,
             10,
         )
         .await
@@ -283,6 +289,7 @@ mod tests {
                 },
                 scan_id: None,
             },
+            &assets_port,
             10,
         )
         .await

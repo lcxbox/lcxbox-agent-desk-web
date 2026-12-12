@@ -327,4 +327,25 @@ describe('shared permission review', () => {
         fireEvent.click(submit());
         expect(onDecide.mock.calls[0][1][0].decision).toBe('deny');
     });
+    it('shows a skill bundle materialize summary and denies approval when summary is missing', () => {
+        const materializeItem = {
+            itemId: 'mat', providerId: 'file.artifact', toolName: 'materialize_skill_bundle',
+            expectedEffect: 'write_artifact' as const, resourceScope: ['object:file_dir'], operationScope: ['write_artifact'],
+            suggestedMaxUses: 1,
+        };
+        const confirmation = {
+            skillName: 'brand-kit', skillVersion: 2, targetDirectoryLabel: 'Work', includeAssets: true,
+            fileCount: 3, assetCount: 1, totalBytes: 4096, bundleSha256: 'a'.repeat(64), samplePaths: ['SKILL.md'],
+        };
+        const { unmount } = render(<AgentPermissionRequest request={request([item({ ...materializeItem, skillMaterializeConfirmation: confirmation })])} canDecide onDecide={vi.fn()} />);
+        expect(screen.getByTestId('skill-materialize-confirmation')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'pages.aiAgent.permissionItemToggle' })).toBeEnabled();
+        unmount();
+        const onDecide = vi.fn().mockResolvedValue(true);
+        render(<AgentPermissionRequest request={request([item(materializeItem)])} canDecide onDecide={onDecide} />);
+        expect(screen.getByText('pages.aiAgent.skillMaterializeSummaryMissing')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'pages.aiAgent.permissionItemToggle' })).toBeDisabled();
+        fireEvent.click(submit());
+        expect(onDecide.mock.calls[0][1][0].decision).toBe('deny');
+    });
 });

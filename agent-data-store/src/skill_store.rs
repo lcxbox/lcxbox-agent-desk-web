@@ -41,6 +41,7 @@ pub enum SkillStoreError {
     /// The skill or scope changed since the caller read it.
     Conflict,
     NameTaken,
+    InvalidAssetSelection,
     Limit(&'static str),
     Backend(DbErr),
 }
@@ -204,9 +205,16 @@ fn version_row(
     skill_id: &str,
     number: i64,
     package: &SkillPackage,
+    retained_assets: &[assets::StoredSkillAssetMeta],
     source: &VersionSource,
     now_ms: i64,
 ) -> version::ActiveModel {
+    let mut metas = package.file_metas();
+    for asset in retained_assets {
+        metas.push(asset.file_meta());
+    }
+    metas.sort_by(|a, b| a.path.cmp(&b.path));
+    let retained_bytes: u64 = retained_assets.iter().map(|a| a.size_bytes).sum();
     version::ActiveModel {
         skill_id: Set(skill_id.into()),
         version: Set(number),
@@ -225,15 +233,15 @@ fn version_row(
         when_to_use: Set(package.when_to_use.clone()),
         execution_context: Set(execution_context_name(package.execution_context).into()),
         body: Set(package.body.clone()),
-        resource_index_json: Set(json(&package.file_metas())),
+        resource_index_json: Set(json(&metas)),
         resources_json: Set(json(&package.resources)),
-        size_bytes: Set(package.size_bytes() as i64),
+        size_bytes: Set((package.size_bytes() + retained_bytes) as i64),
         created_at_ms: Set(now_ms),
         ..Default::default()
     }
 }
 
-/// Rebuilds the validated package of a stored version.
+/// Rebuilds the validated text package of a stored version.
 pub fn package_of(name: &str, row: &version::Model) -> Result<SkillPackage, SkillStoreError> {
     Ok(SkillPackage {
         name: name.into(),
@@ -251,6 +259,7 @@ pub fn package_of(name: &str, row: &version::Model) -> Result<SkillPackage, Skil
         body: row.body.clone(),
         resources: serde_json::from_str::<Vec<PackageResource>>(&row.resources_json)
             .map_err(|_| invalid_row())?,
+        assets: Vec::new(),
     })
 }
 
@@ -358,6 +367,10 @@ pub async fn detail_on<C: ConnectionTrait>(
         .into_iter()
         .map(|v| version_info(&v))
         .collect();
+    let asset_metas: Vec<SkillFileMeta> = resource_index_of(&current)?
+        .into_iter()
+        .filter(|m| m.is_binary)
+        .collect();
     Ok(SkillDetail {
         summary: summary_of(db, &row, &current).await?,
         compatibility: package.compatibility.clone(),
@@ -378,6 +391,7 @@ pub async fn detail_on<C: ConnectionTrait>(
                 text: r.text.clone(),
             })
             .collect(),
+        assets: asset_metas,
         versions,
     })
 }
@@ -396,17 +410,34 @@ fn version_info(row: &version::Model) -> SkillVersionInfo {
 }
 
 /// One retained version with its changes to the current version.
-pub async fn version_view_on<C: ConnectionTrait>(
+pub async fn version_view_on<C: ConnectionTrait + Sync>(
     db: &C,
     scope_key: &str,
     skill_id: &str,
     number: u64,
+    assets: &dyn assets::SkillAssetStoragePort<C>,
 ) -> Result<desk_agent_protocol::ai_agent::skill::SkillVersionView, SkillStoreError> {
-    let (row, current) = current_package_on(db, scope_key, skill_id).await?;
+    let (row, mut current) = current_package_on(db, scope_key, skill_id).await?;
     let stored = version_on(db, skill_id, number as i64)
         .await?
         .ok_or(SkillStoreError::NotFound)?;
-    let package = package_of(&row.name, &stored)?;
+    let mut package = package_of(&row.name, &stored)?;
+    current.assets = assets
+        .list_asset_metas_on(db, skill_id, row.current_version)
+        .await?
+        .into_iter()
+        .map(|a| a.diff_stub())
+        .collect();
+    package.assets = assets
+        .list_asset_metas_on(db, skill_id, number as i64)
+        .await?
+        .into_iter()
+        .map(|a| a.diff_stub())
+        .collect();
+    let stored_assets: Vec<SkillFileMeta> = resource_index_of(&stored)?
+        .into_iter()
+        .filter(|m| m.is_binary)
+        .collect();
     Ok(desk_agent_protocol::ai_agent::skill::SkillVersionView {
         info: version_info(&stored),
         skill_md: package.render_skill_md(),
@@ -418,6 +449,7 @@ pub async fn version_view_on<C: ConnectionTrait>(
                 text: r.text.clone(),
             })
             .collect(),
+        assets: stored_assets,
         diff_to_current: crate::skill_package::diff::diff_packages(
             Some(&package),
             &current,
@@ -451,11 +483,12 @@ pub async fn find_by_name_on<C: ConnectionTrait>(
 }
 
 /// Creates an enabled skill with its first version.
-pub async fn create_on<C: ConnectionTrait>(
+pub async fn create_on<C: ConnectionTrait + Sync>(
     db: &C,
     scope_key: &str,
     package: &SkillPackage,
     source: &VersionSource,
+    assets: &dyn assets::SkillAssetStoragePort<C>,
     now_ms: i64,
 ) -> Result<SkillSummary, SkillStoreError> {
     if find_by_name_on(db, scope_key, &package.name)
@@ -488,24 +521,33 @@ pub async fn create_on<C: ConnectionTrait>(
     })
     .exec_without_returning(db)
     .await?;
-    version::Entity::insert(version_row(&skill_id, 1, package, source, now_ms))
+    version::Entity::insert(version_row(&skill_id, 1, package, &[], source, now_ms))
         .exec_without_returning(db)
         .await?;
+    if !package.assets.is_empty() {
+        assets
+            .store_assets_on(db, &skill_id, 1, &package.assets, now_ms)
+            .await?;
+    }
     let row = skill_on(db, scope_key, &skill_id).await?;
     let current = current_of(db, &row).await?;
     summary_of(db, &row, &current).await
 }
 
 /// Changes `enabled`, stores a new version, or both, under the caller's revision.
-pub async fn update_on<C: ConnectionTrait>(
+/// Returns the updated summary plus any unreferenced asset keys to unlink post-commit.
+#[expect(clippy::too_many_arguments)]
+pub async fn update_on<C: ConnectionTrait + Sync>(
     db: &C,
     scope_key: &str,
     skill_id: &str,
     expected_revision: u64,
     enabled: Option<bool>,
     new_version: Option<(&SkillPackage, &VersionSource)>,
+    retained_asset_paths: Option<&[String]>,
+    assets: &dyn assets::SkillAssetStoragePort<C>,
     now_ms: i64,
-) -> Result<SkillSummary, SkillStoreError> {
+) -> Result<(SkillSummary, Vec<String>), SkillStoreError> {
     let row = skill_on(db, scope_key, skill_id).await?;
     if row.revision as u64 != expected_revision {
         return Err(SkillStoreError::Conflict);
@@ -540,27 +582,61 @@ pub async fn update_on<C: ConnectionTrait>(
     if changed.rows_affected != 1 {
         return Err(SkillStoreError::Conflict);
     }
+    let mut unlink_keys = Vec::new();
     if let Some((package, source)) = new_version {
-        version::Entity::insert(version_row(skill_id, next_version, package, source, now_ms))
-            .exec_without_returning(db)
-            .await?;
-        version::Entity::delete_many()
-            .filter(version::Column::SkillId.eq(skill_id))
-            .filter(version::Column::Version.lte(next_version - RETAINED_VERSIONS))
-            .exec(db)
-            .await?;
+        let retained = if !package.assets.is_empty() {
+            assets
+                .store_assets_on(db, skill_id, next_version, &package.assets, now_ms)
+                .await?;
+            Vec::new()
+        } else if let Some(paths) = retained_asset_paths {
+            assets
+                .retain_assets_on(
+                    db,
+                    skill_id,
+                    row.current_version,
+                    next_version,
+                    paths,
+                    now_ms,
+                )
+                .await?
+        } else {
+            Vec::new()
+        };
+        version::Entity::insert(version_row(
+            skill_id,
+            next_version,
+            package,
+            &retained,
+            source,
+            now_ms,
+        ))
+        .exec_without_returning(db)
+        .await?;
+        let evicted_lte = next_version - RETAINED_VERSIONS;
+        if evicted_lte > 0 {
+            unlink_keys = assets
+                .delete_versions_lte_on(db, skill_id, evicted_lte)
+                .await?;
+            version::Entity::delete_many()
+                .filter(version::Column::SkillId.eq(skill_id))
+                .filter(version::Column::Version.lte(evicted_lte))
+                .exec(db)
+                .await?;
+        }
     }
     let row = skill_on(db, scope_key, skill_id).await?;
     let current = current_of(db, &row).await?;
-    summary_of(db, &row, &current).await
+    Ok((summary_of(db, &row, &current).await?, unlink_keys))
 }
 
-pub async fn delete_on<C: ConnectionTrait>(
+pub async fn delete_on<C: ConnectionTrait + Sync>(
     db: &C,
     scope_key: &str,
     skill_id: &str,
     expected_revision: u64,
-) -> Result<(), SkillStoreError> {
+    assets: &dyn assets::SkillAssetStoragePort<C>,
+) -> Result<Vec<String>, SkillStoreError> {
     let row = skill_on(db, scope_key, skill_id).await?;
     if row.revision as u64 != expected_revision {
         return Err(SkillStoreError::Conflict);
@@ -573,6 +649,9 @@ pub async fn delete_on<C: ConnectionTrait>(
     if removed.rows_affected != 1 {
         return Err(SkillStoreError::Conflict);
     }
+    let unlink_keys = assets
+        .delete_skill_assets_on(db, &[skill_id.to_owned()])
+        .await?;
     version::Entity::delete_many()
         .filter(version::Column::SkillId.eq(skill_id))
         .exec(db)
@@ -586,14 +665,16 @@ pub async fn delete_on<C: ConnectionTrait>(
             pending: 0,
         },
     )
-    .await
+    .await?;
+    Ok(unlink_keys)
 }
 
 /// Removes every personal skill, version, proposal and counter of an account.
-pub async fn delete_personal_skills_on<C: ConnectionTrait>(
+pub async fn delete_personal_skills_on<C: ConnectionTrait + Sync>(
     db: &C,
     actor_id: &str,
-) -> Result<(), SkillStoreError> {
+    assets: &dyn assets::SkillAssetStoragePort<C>,
+) -> Result<Vec<String>, SkillStoreError> {
     let scope_key = personal_scope(actor_id);
     let ids: Vec<String> = skill::Entity::find()
         .filter(skill::Column::ScopeKey.eq(&scope_key))
@@ -602,7 +683,9 @@ pub async fn delete_personal_skills_on<C: ConnectionTrait>(
         .into_tuple()
         .all(db)
         .await?;
+    let mut unlink_keys = Vec::new();
     if !ids.is_empty() {
+        unlink_keys = assets.delete_skill_assets_on(db, &ids).await?;
         version::Entity::delete_many()
             .filter(version::Column::SkillId.is_in(ids))
             .exec(db)
@@ -624,7 +707,7 @@ pub async fn delete_personal_skills_on<C: ConnectionTrait>(
         .filter(scope::Column::ScopeKey.eq(&scope_key))
         .exec(db)
         .await?;
-    Ok(())
+    Ok(unlink_keys)
 }
 
 /// One enabled skill as listed in a conversation catalog.
@@ -743,22 +826,28 @@ pub async fn scan_summary_on<C: ConnectionTrait>(
 }
 
 /// Saves an upload or edit: a new skill, or a new version of `skill_id`.
-pub async fn save_manual_on<C: ConnectionTrait>(
+#[expect(clippy::too_many_arguments)]
+pub async fn save_manual_on<C: ConnectionTrait + Sync>(
     db: &C,
     scope_key: &str,
     parsed: &ParsedPackage,
     target: Option<(&str, u64)>,
     origin: SkillOrigin,
     scan_id: Option<&str>,
+    retained_asset_paths: Option<&[String]>,
+    assets: &dyn assets::SkillAssetStoragePort<C>,
     now_ms: i64,
-) -> Result<SkillSummary, SkillStoreError> {
+) -> Result<(SkillSummary, Vec<String>), SkillStoreError> {
     let scan = match scan_id {
         Some(id) => scan_summary_on(db, scope_key, id, now_ms).await?,
         None => None,
     };
     let source = VersionSource::manual(origin, scan);
     match target {
-        None => create_on(db, scope_key, &parsed.package, &source, now_ms).await,
+        None => Ok((
+            create_on(db, scope_key, &parsed.package, &source, assets, now_ms).await?,
+            Vec::new(),
+        )),
         Some((skill_id, revision)) => {
             update_on(
                 db,
@@ -767,6 +856,8 @@ pub async fn save_manual_on<C: ConnectionTrait>(
                 revision,
                 None,
                 Some((&parsed.package, &source)),
+                retained_asset_paths,
+                assets,
                 now_ms,
             )
             .await
@@ -774,6 +865,8 @@ pub async fn save_manual_on<C: ConnectionTrait>(
     }
 }
 
+pub mod assets;
+pub mod bundle;
 pub mod proposals;
 pub mod service;
 

@@ -883,6 +883,7 @@ fn detect_schema_field<'a>(
     if tool == crate::tool_names::INSPECT_FILES
         || tool == crate::tool_names::SEARCH_TEXT_FILES
         || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+        || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
     {
         let required = matches!(
             tool,

@@ -884,6 +884,7 @@ impl Capability {
             Capability::ApplicationLaunchConfirmed => "application.launch.confirmed",
             Capability::DocumentPreview => "document.preview",
             Capability::DocumentConvertConfirmed => "document.convert.confirmed",
+            Capability::SkillBundleMaterializeConfirmed => "skill.bundle.materialize.confirmed",
         }
     }
 }

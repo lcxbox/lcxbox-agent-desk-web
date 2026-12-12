@@ -719,27 +719,47 @@ pub(super) async fn build_request(
                                 Ok(request)
                             }));
     let request = match request {
-        // A launch request binds to current readiness: planning never
+        // Launch and skill-bundle requests bind to current host state: planning never
         // creates one ahead of the calls before it.
         Ok(request)
             if planning
-                && request
-                    .items
-                    .iter()
-                    .any(|item| item.tool_name == "launch_application") =>
+                && request.items.iter().any(|item| {
+                    item.tool_name == "launch_application"
+                        || item.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
+                }) =>
         {
             Err(crate::subagent::invalid(
-                "a launch request is created when its call runs",
+                "launch and skill materialization requests are created when the call runs",
             ))
         }
-        Ok(mut request) => crate::application_launch::bind_permission_request(
-            &mut request,
-            session,
-            authority.map_or(0, |snapshot| snapshot.readiness_revision),
-            deps.tools,
-        )
-        .await
-        .map(|()| request),
+        Ok(mut request) => {
+            match crate::application_launch::bind_permission_request(
+                &mut request,
+                session,
+                authority.map_or(0, |snapshot| snapshot.readiness_revision),
+                deps.tools,
+            )
+            .await
+            {
+                Ok(()) => {
+                    let now = desk_utils::datetime::parse_rfc3339(&request.created_at)
+                        .ok()
+                        .and_then(|time| {
+                            u64::try_from(desk_utils::datetime::unix_millis(time)).ok()
+                        })
+                        .unwrap_or(0);
+                    crate::skill_materialize::bind_permission_request(
+                        &mut request,
+                        session,
+                        deps.tools,
+                        now,
+                    )
+                    .await
+                    .map(|()| request)
+                }
+                Err(error) => Err(error),
+            }
+        }
         Err(error) => Err(error),
     };
     let request = match (request, deps.provider_registry) {

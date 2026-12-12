@@ -14,6 +14,7 @@ fn text_input(skill_md: &str, files: &[(&str, &str)]) -> SkillPackageInput {
             })
             .collect(),
         archive_member: None,
+        retained_asset_paths: None,
     }
 }
 
@@ -216,18 +217,62 @@ fn credentials_are_rejected_with_the_file_name() {
 }
 
 #[test]
-fn zip_with_top_level_directory_is_unpacked_and_binaries_are_skipped() {
+fn zip_with_top_level_directory_is_unpacked_and_static_assets_are_saved() {
     let bytes = zip(&[
         ("pdf-tools/SKILL.md", BASIC.as_bytes()),
         ("pdf-tools/scripts/run.sh", b"echo hi"),
         ("pdf-tools/assets/logo.png", &[0x89, b'P', b'N', b'G', 0, 1]),
+        ("pdf-tools/assets/raw.dat", &[0, 1, 2, 3]),
         ("__MACOSX/pdf-tools/._SKILL.md", b"junk"),
     ]);
     let parsed = parse_input(&zip_input(&bytes), None).unwrap();
     assert_eq!(parsed.package.resources.len(), 1);
     assert_eq!(parsed.package.resources[0].path, "scripts/run.sh");
+    assert_eq!(parsed.package.assets.len(), 1);
+    assert_eq!(parsed.package.assets[0].path, "assets/logo.png");
+    assert_eq!(parsed.package.assets[0].media_type, "image/png");
     assert_eq!(parsed.skipped.len(), 1);
-    assert_eq!(parsed.skipped[0].reason, SkillSkipReason::Binary);
+    assert_eq!(parsed.skipped[0].path, "assets/raw.dat");
+    assert_eq!(parsed.skipped[0].reason, SkillSkipReason::UnsupportedBinary);
+}
+
+#[test]
+fn executable_binaries_and_disguised_magic_reject_the_whole_package() {
+    let pe_disguised = zip(&[
+        ("pdf-tools/SKILL.md", BASIC.as_bytes()),
+        ("pdf-tools/assets/font.ttf", b"MZ\x90\x00\x03\x00\x00\x00"),
+    ]);
+    assert_eq!(
+        parse_input(&zip_input(&pe_disguised), None).unwrap_err(),
+        PackageError::ExecutableBinary("assets/font.ttf".into())
+    );
+    let elf_oversized = zip(&[
+        ("pdf-tools/SKILL.md", BASIC.as_bytes()),
+        (
+            "pdf-tools/assets/huge.png",
+            &[b"\x7fELF".as_slice(), &vec![0u8; MAX_ASSET_BYTES + 64]].concat(),
+        ),
+    ]);
+    assert_eq!(
+        parse_input(&zip_input(&elf_oversized), None).unwrap_err(),
+        PackageError::ExecutableBinary("assets/huge.png".into())
+    );
+    let mach_o = zip(&[
+        ("pdf-tools/SKILL.md", BASIC.as_bytes()),
+        ("pdf-tools/tools/helper", &[0xcf, 0xfa, 0xed, 0xfe, 0, 0]),
+    ]);
+    assert_eq!(
+        parse_input(&zip_input(&mach_o), None).unwrap_err(),
+        PackageError::ExecutableBinary("tools/helper".into())
+    );
+    let so_versioned = zip(&[
+        ("pdf-tools/SKILL.md", BASIC.as_bytes()),
+        ("pdf-tools/lib/libfoo.so.1", b"plain text pretending"),
+    ]);
+    assert_eq!(
+        parse_input(&zip_input(&so_versioned), None).unwrap_err(),
+        PackageError::ExecutableBinary("lib/libfoo.so.1".into())
+    );
 }
 
 #[test]
@@ -272,6 +317,18 @@ fn ecosystem_layouts_quotas_binary_exemption_and_extensions_work() {
         (
             "repo-main/.agents/skills/react-best-practices/assets/demo.png".into(),
             huge_binary,
+        ),
+        (
+            "repo-main/.agents/skills/react-best-practices/assets/icon.png".into(),
+            vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+        ),
+        (
+            "repo-main/.agents/skills/react-best-practices/templates/showcase.pdf".into(),
+            b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n".to_vec(),
+        ),
+        (
+            "repo-main/.agents/skills/react-best-practices/assets/blob.dat".into(),
+            vec![0x00, 0x01, 0xff, 0xfe],
         ),
         (
             "repo-main/.agents/skills/react-best-practices/__pycache__/x.pyc".into(),
@@ -339,9 +396,30 @@ fn ecosystem_layouts_quotas_binary_exemption_and_extensions_work() {
                 && r.kind == SkillResourceKind::Script
                 && r.language.as_deref() == Some("python"))
     );
-    assert_eq!(parsed.skipped.len(), 1);
-    assert_eq!(parsed.skipped[0].path, "assets/demo.png");
-    assert_eq!(parsed.skipped[0].reason, SkillSkipReason::Binary);
+    assert_eq!(pkg.assets.len(), 2);
+    assert!(
+        pkg.assets
+            .iter()
+            .any(|a| a.path == "assets/icon.png" && a.media_type == "image/png")
+    );
+    assert!(
+        pkg.assets
+            .iter()
+            .any(|a| a.path == "templates/showcase.pdf" && a.media_type == "application/pdf")
+    );
+    assert_eq!(parsed.skipped.len(), 2);
+    assert!(
+        parsed
+            .skipped
+            .iter()
+            .any(|s| s.path == "assets/demo.png" && s.reason == SkillSkipReason::TooLarge)
+    );
+    assert!(
+        parsed
+            .skipped
+            .iter()
+            .any(|s| s.path == "assets/blob.dat" && s.reason == SkillSkipReason::UnsupportedBinary)
+    );
 
     // Round-trip extended fields + nested metadata cleanly.
     let reparsed = parse_input(&text_input(&pkg.render_skill_md(), &[]), None)

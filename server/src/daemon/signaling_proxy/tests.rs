@@ -1155,6 +1155,26 @@ fn computer_action_stop_requires_a_wrapper_and_exact_audience() {
     ));
 }
 
+#[test]
+fn stage_computer_action_payload_requires_wrapper_and_exact_audience() {
+    let mut bare = bare_ai_model("stage-1");
+    bare.signaling_type = SignalingType::StageComputerActionPayload;
+    assert!(matches!(
+        gate_authz_frame(bare, "dev-1", NOW),
+        AuthzGateOutcome::Drop(_)
+    ));
+    let mut wrapped = wrapped_ai_model("stage-1", "dev-1");
+    wrapped.signaling_type = SignalingType::StageComputerActionPayload;
+    assert!(matches!(
+        gate_authz_frame(wrapped.clone(), "other-device", NOW),
+        AuthzGateOutcome::Drop(_)
+    ));
+    assert!(matches!(
+        gate_authz_frame(wrapped, "dev-1", NOW),
+        AuthzGateOutcome::Pass(_, Some(_))
+    ));
+}
+
 // A ConfirmExec carrying the operator-promoted agent command, wrapped by the
 // central brain exactly as `control_authorizer::build_wrapper_outcome` emits
 // it. Gating it proves the Terminal AI Agent exec path is reachable on the

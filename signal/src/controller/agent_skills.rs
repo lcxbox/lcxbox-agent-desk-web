@@ -74,11 +74,18 @@ async fn preview(
     request: &SkillPreviewRequest,
 ) -> Result<HttpResponse, DeskSignalError> {
     let db = db()?;
-    let (parsed, mut preview) =
-        match service::preview_on(db, scope, skill_id, &request.package).await {
-            Ok(value) => value,
-            Err(error) => return Ok(failure(error)),
-        };
+    let (parsed, mut preview) = match service::preview_on(
+        db,
+        scope,
+        skill_id,
+        &request.package,
+        &crate::agent_skills::assets::SignalSkillAssetPort::default(),
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => return Ok(failure(error)),
+    };
     if request.ai_scan
         && let Err(error) =
             crate::agent_skill_scan::attach(db, scope, &parsed, &mut preview, now_ms()).await
@@ -90,8 +97,9 @@ async fn preview(
 
 async fn create(scope: &str, request: &SkillCreate) -> Result<HttpResponse, DeskSignalError> {
     let txn = crate::db::begin_write(db()?, crate::entity::agent_skill::Entity).await?;
+    let assets_port = crate::agent_skills::assets::SignalSkillAssetPort::default();
     Ok(
-        match service::create_from_input_on(&txn, scope, request, now_ms()).await {
+        match service::create_from_input_on(&txn, scope, request, &assets_port, now_ms()).await {
             Ok(saved) => {
                 txn.commit().await?;
                 reply(saved)
@@ -106,11 +114,16 @@ async fn update(
     skill_id: &str,
     request: &SkillUpdate,
 ) -> Result<HttpResponse, DeskSignalError> {
-    let txn = crate::db::begin_write(db()?, crate::entity::agent_skill::Entity).await?;
+    let db = db()?;
+    let txn = crate::db::begin_write(db, crate::entity::agent_skill::Entity).await?;
+    let assets_port = crate::agent_skills::assets::SignalSkillAssetPort::default();
     Ok(
-        match service::update_from_input_on(&txn, scope, skill_id, request, now_ms()).await {
-            Ok(saved) => {
+        match service::update_from_input_on(&txn, scope, skill_id, request, &assets_port, now_ms())
+            .await
+        {
+            Ok((saved, unlink_keys)) => {
                 txn.commit().await?;
+                crate::agent_skills::assets::unlink_asset_keys(db, None, &unlink_keys).await;
                 reply(saved)
             }
             Err(error) => failure(error),
@@ -123,11 +136,15 @@ async fn remove(
     skill_id: String,
     expected_revision: u64,
 ) -> Result<HttpResponse, DeskSignalError> {
-    let txn = crate::db::begin_write(db()?, crate::entity::agent_skill::Entity).await?;
+    let db = db()?;
+    let txn = crate::db::begin_write(db, crate::entity::agent_skill::Entity).await?;
+    let assets_port = crate::agent_skills::assets::SignalSkillAssetPort::default();
     Ok(
-        match skill_store::delete_on(&txn, scope, &skill_id, expected_revision).await {
-            Ok(()) => {
+        match skill_store::delete_on(&txn, scope, &skill_id, expected_revision, &assets_port).await
+        {
+            Ok(unlink_keys) => {
                 txn.commit().await?;
+                crate::agent_skills::assets::unlink_asset_keys(db, None, &unlink_keys).await;
                 reply(skill_id)
             }
             Err(error) => failure(error.into()),
@@ -338,7 +355,15 @@ async fn version_view(
     version: u64,
 ) -> Result<HttpResponse, DeskSignalError> {
     Ok(
-        match skill_store::version_view_on(db()?, scope, skill_id, version).await {
+        match skill_store::version_view_on(
+            db()?,
+            scope,
+            skill_id,
+            version,
+            &crate::agent_skills::assets::SignalSkillAssetPort::default(),
+        )
+        .await
+        {
             Ok(view) => reply(view),
             Err(error) => failure(error.into()),
         },

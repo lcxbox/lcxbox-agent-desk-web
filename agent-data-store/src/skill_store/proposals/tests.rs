@@ -272,6 +272,7 @@ async fn import_rules_names_and_size_apply_to_proposals() {
             skill_md: Some("---\nname: notes\ndescription: Notes\n---\nv1".into()),
             files: vec![],
             archive_member: None,
+            retained_asset_paths: None,
         },
         None,
     )
@@ -282,6 +283,7 @@ async fn import_rules_names_and_size_apply_to_proposals() {
         &scope,
         &package,
         &VersionSource::manual(SkillOrigin::Imported, None),
+        &crate::skill_store::assets::NoopSkillAssetStoragePort,
         1,
     )
     .await
@@ -306,7 +308,7 @@ async fn decide(
     decider: SkillDecider,
 ) -> (proposal::Model, Recorder) {
     let host = host(paused(waiting), true);
-    let row = decide_on(
+    let (row, _) = decide_on(
         &host,
         db,
         ACTOR,
@@ -314,6 +316,7 @@ async fn decide(
         Some(1),
         approve,
         &decider,
+        &crate::skill_store::assets::NoopSkillAssetStoragePort,
     )
     .await
     .unwrap();
@@ -414,18 +417,21 @@ async fn update_from_manual(db: &DatabaseConnection, name: &str, skill_id: &str,
             )),
             files: vec![],
             archive_member: None,
+            retained_asset_paths: None,
         },
         Some(name),
     )
     .unwrap()
     .package;
-    let summary = update_on(
+    let (summary, _) = update_on(
         db,
         &personal_scope(ACTOR),
         skill_id,
         revision,
         None,
         Some((&package, &VersionSource::manual(SkillOrigin::Edited, None))),
+        None,
+        &crate::skill_store::assets::NoopSkillAssetStoragePort,
         2,
     )
     .await
@@ -608,6 +614,7 @@ async fn a_decision_waits_until_the_proposing_turn_has_paused() {
             Some(1),
             true,
             &SkillDecider::Owner,
+            &crate::skill_store::assets::NoopSkillAssetStoragePort,
         )
         .await
         .is_err()
@@ -668,6 +675,7 @@ async fn a_proposal_saved_by_one_instance_is_decided_by_another() {
             Some(1),
             true,
             &SkillDecider::Owner,
+            &crate::skill_store::assets::NoopSkillAssetStoragePort,
         )
         .await,
         Err(SkillProposalError::Store(ScheduleStoreError::Conflict))
@@ -810,6 +818,7 @@ async fn only_agent_written_versions_can_be_removed() {
             skill_md: Some("---\nname: imported\ndescription: Imported\n---\nby owner".into()),
             files: vec![],
             archive_member: None,
+            retained_asset_paths: None,
         },
         Some("imported"),
     )
@@ -820,6 +829,7 @@ async fn only_agent_written_versions_can_be_removed() {
         &personal_scope(ACTOR),
         &package,
         &VersionSource::manual(SkillOrigin::Imported, None),
+        &crate::skill_store::assets::NoopSkillAssetStoragePort,
         1,
     )
     .await

@@ -237,6 +237,7 @@ pub enum ServiceToWorker {
     /// Daemon → worker: an immutable, exact-owner-approved Computer Use plan.
     /// This variant is the only IPC lane that can carry Computer Use mutation.
     ComputerActionPlan(ComputerActionPlanPayload),
+    StageComputerActionPayload(StageComputerActionPayloadIpc),
     ManageFileRecovery(FileRecoveryRequestPayload),
     FileRecoveryQuotaReplied(FileRecoveryQuotaReply),
 
@@ -564,6 +565,7 @@ pub enum WorkerToService {
 
     /// Worker → daemon: response to a generation-fenced state query.
     ComputerActionStateReported(ComputerActionStateReportedPayload),
+    ComputerActionPayloadStaged(ComputerActionPayloadStagedIpc),
     FileRecoveryManaged(FileRecoveryReplyPayload),
     FileRecoveryQuotaRequested(FileRecoveryQuotaRequest),
 
@@ -702,6 +704,7 @@ impl WorkerToService {
             Self::ComputerActionStarted(payload) => payload.connection_id.as_deref(),
             Self::ComputerActionCompleted(payload) => payload.connection_id.as_deref(),
             Self::ComputerActionStateReported(payload) => payload.connection_id.as_deref(),
+            Self::ComputerActionPayloadStaged(payload) => payload.connection_id.as_deref(),
             Self::FileRecoveryManaged(payload) => payload.connection_id.as_deref(),
             Self::ExecutionCompleted(payload) => payload.connection_id.as_deref(),
             Self::ExecSpawnReport(payload) => payload.connection_id.as_deref(),

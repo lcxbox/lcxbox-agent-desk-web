@@ -1764,6 +1764,7 @@ mod tests {
                     },
                 ),
                 launch_confirmation: None,
+                skill_materialize_confirmation: None,
                 item_id: "inspect-directory".into(),
                 provider_id: "file.workspace".into(),
                 tool_name: "inspect_workbook_directory".into(),

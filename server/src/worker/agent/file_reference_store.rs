@@ -43,6 +43,14 @@ mod linux_publish;
 #[cfg(target_os = "macos")]
 mod macos_publish;
 pub(crate) mod publication;
+#[path = "file_reference_store/skill_bundle.rs"]
+pub(crate) mod skill_bundle;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "file_reference_store/skill_bundle_unix.rs"]
+mod skill_bundle_unix;
+#[cfg(windows)]
+#[path = "file_reference_store/skill_bundle_windows.rs"]
+mod skill_bundle_windows;
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[path = "file_reference_store/command_changes.rs"]

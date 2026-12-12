@@ -150,6 +150,35 @@ pub fn diff_packages(
             &mut budget,
         ));
     }
+    let mut asset_paths: Vec<&str> = new.assets.iter().map(|a| a.path.as_str()).collect();
+    if let Some(old) = old {
+        asset_paths.extend(old.assets.iter().map(|a| a.path.as_str()));
+    }
+    asset_paths.sort_unstable();
+    asset_paths.dedup();
+    fn asset_sha<'a>(package: Option<&'a SkillPackage>, path: &str) -> Option<&'a str> {
+        package.and_then(|p| {
+            p.assets
+                .iter()
+                .find(|a| a.path == path)
+                .map(|a| a.sha256.as_str())
+        })
+    }
+    for path in asset_paths {
+        let change = match (asset_sha(old, path), asset_sha(Some(new), path)) {
+            (Some(a), Some(b)) if a == b => continue,
+            (None, None) => continue,
+            (None, Some(_)) => SkillFileChange::Added,
+            (Some(_), None) => SkillFileChange::Removed,
+            (Some(_), Some(_)) => SkillFileChange::Modified,
+        };
+        out.push(SkillFileDiff {
+            path: path.into(),
+            change,
+            hunks: Vec::new(),
+            truncated: false,
+        });
+    }
     out
 }
 

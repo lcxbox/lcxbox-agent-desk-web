@@ -381,6 +381,11 @@ catalog!(
         InlineBackgroundOrAttachment
     ),
     (
+        "materialize_skill_bundle",
+        "ComputerActionCompleted<MaterializedSkillBundleOutput>",
+        InlineBackgroundOrAttachment
+    ),
+    (
         "prepare_outlook_draft",
         "CommunicationDraftHandoff",
         InlineBackgroundOrAttachment
@@ -471,7 +476,7 @@ mod tests {
         ] {
             assert!(for_tool(builtin).is_some());
         }
-        assert_eq!(ALL.len(), 93);
+        assert_eq!(ALL.len(), 94);
     }
 
     #[test]

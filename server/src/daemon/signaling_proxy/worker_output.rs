@@ -1198,6 +1198,9 @@ pub(in crate::daemon) async fn handle_worker_message(
                 &payload.state,
             );
         }
+        WorkerToService::ComputerActionPayloadStaged(payload) => {
+            requester_replies::relay_computer_action_payload_staged(requester_route, payload);
+        }
         WorkerToService::ComputerUseReadinessUpdated(payload) => {
             let mut readiness = payload.readiness;
             readiness.unattended_command_execution =

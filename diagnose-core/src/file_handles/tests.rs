@@ -712,3 +712,68 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
     assert_eq!(search_json["files_scanned"], 12);
     assert_eq!(search_json["files_matched"], 1);
 }
+
+#[test]
+fn materialize_skill_bundle_assigns_single_subdirectory_handle_and_avoids_256_handle_limit() {
+    use desk_agent_protocol::computer_use::{
+        ComputerActionCompleted, ComputerActionOutput, ComputerActionResultClass,
+        ComputerActionStepFact, MaterializedSkillBundleOutput,
+    };
+
+    let mut s = session();
+    let root = crate::file_model_input::tests::approve_directory(&mut s, "root-grant");
+    let completed = ComputerActionCompleted {
+        work_id: "w1".into(),
+        action_request_id: "req1".into(),
+        execution_generation: "gen1".into(),
+        result: ComputerActionResultClass::Verified,
+        facts: vec![ComputerActionStepFact {
+            index: 0,
+            changed: true,
+            verified: true,
+            summary: "materialized 384 files".into(),
+        }],
+        message: Some("materialized".into()),
+        output: Some(ComputerActionOutput::SkillBundleMaterialized(
+            MaterializedSkillBundleOutput {
+                directory: root,
+                subdirectory_name: ".skill-bundles/canvas-design-v4-ab12cd34".into(),
+                skill_name: "canvas-design".into(),
+                skill_version: 4,
+                bundle_sha256: "a".repeat(64),
+                file_count: 384,
+                asset_count: 128,
+                total_bytes: 14 * 1024 * 1024,
+                sample_paths: vec!["SKILL.md".into(), "assets/Inter.ttf".into()],
+            },
+        )),
+    };
+    let mut msg = observed(
+        &mut s,
+        crate::tool_names::MATERIALIZE_SKILL_BUNDLE,
+        "mat-1",
+        json!({"skill_ref": "platform/canvas-design", "directory": "d1"}),
+        json!({"skill_ref": "platform/canvas-design", "directory_request_id": "root-grant"}),
+        serde_json::to_value(&completed).unwrap(),
+    );
+    // Only the single new subdirectory handle `d2` is registered (no per-file `fN` handles).
+    assert_eq!(s.ui_references.files.handles.len(), 2);
+    assert_eq!(
+        s.ui_references.directory_alias_for_message(&msg.message_id),
+        Some("d2")
+    );
+    assert_eq!(
+        s.ui_references.files.handles["d2"].name.as_deref(),
+        Some(".skill-bundles/canvas-design-v4-ab12cd34")
+    );
+
+    crate::ui_model_ids::project_result_view(&mut msg, Some(&s.ui_references));
+    let projected: Value = serde_json::from_str(&msg.text).unwrap();
+    assert_eq!(projected["output"]["value"]["directory_handle"], "d2");
+    assert_eq!(projected["output"]["value"]["file_count"], 384);
+    assert!(
+        projected["output"]["value"]["directory"]
+            .get("snapshot_id")
+            .is_none()
+    );
+}

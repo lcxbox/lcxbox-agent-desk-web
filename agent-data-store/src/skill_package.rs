@@ -10,6 +10,7 @@ use desk_agent_protocol::ai_agent::skill::{
     SkillResourceKind, SkillSkipReason, SkillSkippedFile, SkillWarning,
 };
 use desk_diagnose_core::redaction::{CredentialSeverity, classify_credentials};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_FRONTMATTER_BYTES: usize = 8 * 1024;
@@ -26,8 +27,11 @@ pub const MAX_METADATA_JSON_BYTES: usize = 8 * 1024;
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_RESOURCE_BYTES: usize = 256 * 1024;
 pub const MAX_RESOURCES: usize = 256;
-pub const MAX_ZIP_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_ZIP_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_UNPACKED_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ASSET_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ASSETS: usize = 128;
+pub const MAX_ASSETS_TOTAL_BYTES: usize = 12 * 1024 * 1024;
 const LONG_BODY_LINES: usize = 500;
 const SKILL_FILE: &str = "SKILL.md";
 
@@ -49,6 +53,31 @@ impl PackageResource {
             kind: self.kind,
             language: self.language.clone(),
             size_bytes: self.text.len() as u64,
+            is_binary: false,
+            media_type: None,
+        }
+    }
+}
+
+/// One validated static binary asset of a package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageAsset {
+    pub path: String,
+    pub kind: SkillResourceKind,
+    pub media_type: String,
+    pub sha256: String,
+    pub bytes: Vec<u8>,
+}
+
+impl PackageAsset {
+    pub fn meta(&self) -> SkillFileMeta {
+        SkillFileMeta {
+            path: self.path.clone(),
+            kind: self.kind,
+            language: None,
+            size_bytes: self.bytes.len() as u64,
+            is_binary: true,
+            media_type: Some(self.media_type.clone()),
         }
     }
 }
@@ -69,15 +98,25 @@ pub struct SkillPackage {
     pub execution_context: SkillExecutionContext,
     pub body: String,
     pub resources: Vec<PackageResource>,
+    pub assets: Vec<PackageAsset>,
 }
 
 impl SkillPackage {
     pub fn size_bytes(&self) -> u64 {
-        (self.body.len() + self.resources.iter().map(|r| r.text.len()).sum::<usize>()) as u64
+        (self.body.len()
+            + self.resources.iter().map(|r| r.text.len()).sum::<usize>()
+            + self.assets.iter().map(|a| a.bytes.len()).sum::<usize>()) as u64
     }
 
     pub fn file_metas(&self) -> Vec<SkillFileMeta> {
-        self.resources.iter().map(PackageResource::meta).collect()
+        let mut metas: Vec<SkillFileMeta> = self
+            .resources
+            .iter()
+            .map(PackageResource::meta)
+            .chain(self.assets.iter().map(PackageAsset::meta))
+            .collect();
+        metas.sort_by(|a, b| a.path.cmp(&b.path));
+        metas
     }
 
     /// The canonical `SKILL.md` used for display, online editing and diffs.
@@ -110,6 +149,8 @@ pub enum PackageError {
     InvalidField(&'static str),
     BodyEmpty,
     BodyTooLarge,
+    /// The package contains an executable binary, which is rejected outright.
+    ExecutableBinary(String),
     /// The file (or `SKILL.md`) contains a credential.
     Credentials(String),
 }
@@ -140,6 +181,9 @@ impl PackageError {
             Self::InvalidField(field) => format!("invalid {field}"),
             Self::BodyEmpty => "SKILL.md has no instructions".into(),
             Self::BodyTooLarge => format!("SKILL.md exceeds {MAX_BODY_BYTES} bytes"),
+            Self::ExecutableBinary(path) => {
+                format!("{path} is an executable binary and cannot be imported")
+            }
             Self::Credentials(path) => format!("{path} contains a credential"),
         }
     }
@@ -164,6 +208,13 @@ pub fn parse_input(
 ) -> Result<ParsedPackage, PackageError> {
     match (&input.zip_base64, &input.skill_md) {
         (Some(zip), None) if input.files.is_empty() => {
+            if input
+                .retained_asset_paths
+                .as_ref()
+                .is_some_and(|paths| !paths.is_empty())
+            {
+                return Err(PackageError::InvalidField("retained_asset_paths"));
+            }
             use base64::Engine as _;
             if zip.len() > MAX_ZIP_BYTES.div_ceil(3) * 4 {
                 return Err(PackageError::ZipTooLarge);
@@ -235,17 +286,54 @@ fn parse_files(
     }
     let mut skipped = Vec::new();
     let mut resources: Vec<PackageResource> = Vec::new();
+    let mut assets: Vec<PackageAsset> = Vec::new();
     let mut total = skill_md.len();
+    let mut assets_total = 0usize;
     for (path, bytes) in files {
         if archive::ignored(&path) {
             continue;
         }
-        if !valid_path(&path) || path == SKILL_FILE || resources.iter().any(|r| r.path == path) {
+        if !valid_path(&path)
+            || path == SKILL_FILE
+            || resources.iter().any(|r| r.path == path)
+            || assets.iter().any(|a| a.path == path)
+        {
             skipped.push(skip(path, SkillSkipReason::InvalidPath));
             continue;
         }
+        match classify_binary(&path, &bytes)? {
+            BinaryDisposition::StaticAsset(media_type) => {
+                if bytes.len() > MAX_ASSET_BYTES {
+                    skipped.push(skip(path, SkillSkipReason::TooLarge));
+                    continue;
+                }
+                if assets.len() == MAX_ASSETS {
+                    skipped.push(skip(path, SkillSkipReason::TooManyFiles));
+                    continue;
+                }
+                assets_total += bytes.len();
+                if assets_total > MAX_ASSETS_TOTAL_BYTES {
+                    return Err(PackageError::UnpackedTooLarge);
+                }
+                let kind = classify_asset_kind(&path);
+                let sha256 = sha256_hex(&bytes);
+                assets.push(PackageAsset {
+                    path,
+                    kind,
+                    media_type: media_type.to_owned(),
+                    sha256,
+                    bytes,
+                });
+                continue;
+            }
+            BinaryDisposition::Unsupported => {
+                skipped.push(skip(path, SkillSkipReason::UnsupportedBinary));
+                continue;
+            }
+            BinaryDisposition::TextOrOther => {}
+        }
         let Some(text) = text_file(bytes) else {
-            skipped.push(skip(path, SkillSkipReason::Binary));
+            skipped.push(skip(path, SkillSkipReason::UnsupportedBinary));
             continue;
         };
         if text.len() > MAX_RESOURCE_BYTES {
@@ -281,6 +369,7 @@ fn parse_files(
         });
     }
     resources.sort_by(|a, b| a.path.cmp(&b.path));
+    assets.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(ParsedPackage {
         package: SkillPackage {
             name: fields.name,
@@ -296,10 +385,147 @@ fn parse_files(
             execution_context: fields.execution_context,
             body,
             resources,
+            assets,
         },
         skipped,
         warnings,
     })
+}
+
+pub(crate) enum BinaryDisposition {
+    StaticAsset(&'static str),
+    Unsupported,
+    TextOrOther,
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(crate) fn has_executable_extension(path: &str) -> bool {
+    let base = path.rsplit('/').next().unwrap_or(path);
+    let lower = base.to_ascii_lowercase();
+    if lower.contains(".so.") {
+        let suffix = lower.split_once(".so.").map(|(_, tail)| tail).unwrap_or("");
+        if !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return true;
+        }
+    }
+    let Some((_, ext)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext,
+        "exe"
+            | "dll"
+            | "so"
+            | "dylib"
+            | "sys"
+            | "drv"
+            | "msi"
+            | "dmg"
+            | "pkg"
+            | "app"
+            | "bin"
+            | "com"
+            | "scr"
+            | "elf"
+            | "o"
+            | "a"
+            | "out"
+            | "wasm"
+            | "class"
+            | "jar"
+    )
+}
+
+pub(crate) fn is_executable_magic(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"\x7fELF") || bytes.starts_with(b"MZ") {
+        return true;
+    }
+    if bytes.len() >= 4
+        && matches!(
+            &bytes[..4],
+            [0xfe, 0xed, 0xfa, 0xce]
+                | [0xfe, 0xed, 0xfa, 0xcf]
+                | [0xce, 0xfa, 0xed, 0xfe]
+                | [0xcf, 0xfa, 0xed, 0xfe]
+                | [0xca, 0xfe, 0xba, 0xbe]
+        )
+    {
+        return true;
+    }
+    // Reject non-UTF8 or NUL-containing binary payloads disguised with a shebang.
+    bytes.starts_with(b"#!") && (bytes.contains(&0) || std::str::from_utf8(bytes).is_err())
+}
+
+pub(crate) fn static_asset_media_type(path: &str) -> Option<&'static str> {
+    let (_, ext) = path.rsplit_once('.')?;
+    Some(match ext.to_ascii_lowercase().as_str() {
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        _ => return None,
+    })
+}
+
+pub(crate) fn known_unsupported_binary_extension(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "bmp"
+            | "tiff"
+            | "eot"
+            | "zip"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "7z"
+            | "mp3"
+            | "mp4"
+            | "wav"
+            | "ogg"
+            | "sqlite"
+            | "db"
+    )
+}
+
+pub(crate) fn classify_binary(path: &str, bytes: &[u8]) -> Result<BinaryDisposition, PackageError> {
+    if has_executable_extension(path) || is_executable_magic(bytes) {
+        return Err(PackageError::ExecutableBinary(path.to_owned()));
+    }
+    if let Some(media_type) = static_asset_media_type(path) {
+        return Ok(BinaryDisposition::StaticAsset(media_type));
+    }
+    if known_unsupported_binary_extension(path) {
+        return Ok(BinaryDisposition::Unsupported);
+    }
+    Ok(BinaryDisposition::TextOrOther)
+}
+
+fn classify_asset_kind(path: &str) -> SkillResourceKind {
+    match path.split('/').next() {
+        Some("references" | "rules") => SkillResourceKind::Reference,
+        Some("assets" | "templates" | "template") => SkillResourceKind::Asset,
+        _ => SkillResourceKind::Asset,
+    }
 }
 
 fn skip(path: String, reason: SkillSkipReason) -> SkillSkippedFile {
