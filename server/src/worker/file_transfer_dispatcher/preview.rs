@@ -23,7 +23,7 @@ impl Drop for OpenRead {
     }
 }
 
-async fn open_regular(path: &std::path::Path) -> std::io::Result<(File, u64)> {
+pub(super) async fn open_regular(path: &std::path::Path) -> std::io::Result<(File, u64)> {
     if !tokio::fs::metadata(path).await?.is_file() {
         return Err(Error::new(
             ErrorKind::InvalidInput,

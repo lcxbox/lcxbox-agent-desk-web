@@ -1,4 +1,31 @@
 use super::*;
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncSeekExt};
+
+const MAX_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(super) struct PreviewDownload {
+    pub(super) limit: u64,
+    pub(super) generation: u64,
+}
+
+// Fill the advertised chunk even on short reads. Check EOF after the
+// announced size so a growing file never gets a completion for its prefix.
+async fn preview_chunk(
+    file: &mut (impl AsyncRead + Unpin),
+    buf: &mut [u8],
+    remaining: u64,
+) -> std::io::Result<usize> {
+    if remaining == 0 {
+        if file.read(&mut buf[..1]).await? != 0 {
+            return Err(std::io::Error::other("File grew during preview"));
+        }
+        return Ok(0);
+    }
+    let n = remaining.min(buf.len() as u64) as usize;
+    file.read_exact(&mut buf[..n]).await
+}
 
 /// What one download announces to the browser and streams against, settled
 /// before the first chunk goes out.
@@ -7,6 +34,7 @@ pub(super) struct DownloadPlan {
     pub(super) file_size: u64,
     pub(super) chunk_size: usize,
     pub(super) total_chunks: u64,
+    pub(super) preview: Option<PreviewDownload>,
 }
 
 impl FileTransferDispatcher {
@@ -61,43 +89,42 @@ impl FileTransferDispatcher {
         req: DownloadRequest,
     ) -> std::io::Result<()> {
         let path = PathBuf::from(&req.file_path);
-        if !path.exists() || !path.is_file() {
-            if let Err(e) = self
-                .emit_text(
-                    &connection_id,
-                    FileTransferMessage::TransferError(TransferError {
-                        transfer_id: req.transfer_id.clone(),
-                        error_code: DeskErrorCode::FILE_PATH_NOT_FOUND,
-                        message: format!("File not found: {}", req.file_path),
-                    }),
-                )
-                .await
-            {
-                warn!(
-                    "[FileTransferDispatcher] {}: failed to emit TransferError for {}: {e}",
-                    connection_id, req.transfer_id
-                );
-            }
+        let preview = req.preview_limit.map(|limit| PreviewDownload {
+            limit: limit.min(MAX_PREVIEW_BYTES),
+            generation: self
+                .policy
+                .capability(SecurityPermissionType::FileTransfer)
+                .generation,
+        });
+        if preview.is_some() && !self.permission_for(&connection_id, false).await {
+            self.fail_transfer(
+                &connection_id,
+                &req.transfer_id,
+                DeskErrorCode::PERMISSION_ERROR,
+                "File transfer denied".into(),
+            )
+            .await;
             return Ok(());
         }
-        // A file can pass the check above and still be unreadable a moment
-        // later — removed, or on a mount whose permissions changed. Reporting
-        // it is what lets the browser show why; returning the error alone would
-        // leave the transfer on screen until the watchdog gives up on it.
-        let metadata = match tokio::fs::metadata(&path).await {
-            Ok(metadata) => metadata,
+        let (mut file, file_size) = match preview::open_regular(&path).await {
+            Ok(opened) => opened,
             Err(error) => {
+                let code = match error.kind() {
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput => {
+                        DeskErrorCode::FILE_PATH_NOT_FOUND
+                    }
+                    _ => DeskErrorCode::SYSTEM_ERROR,
+                };
                 self.fail_transfer(
                     &connection_id,
                     &req.transfer_id,
-                    DeskErrorCode::SYSTEM_ERROR,
-                    format!("Could not read {}: {error}", req.file_path),
+                    code,
+                    format!("Could not open {}: {error}", req.file_path),
                 )
                 .await;
                 return Ok(());
             }
         };
-        let file_size = metadata.len();
         let file_name = path
             .file_name()
             .unwrap_or_default()
@@ -105,20 +132,6 @@ impl FileTransferDispatcher {
             .to_string();
         let chunk_size = FILE_TRANSFER_CHUNK_SIZE_TX;
         let total_chunks = file_size.div_ceil(chunk_size as u64);
-        let file = match tokio::fs::File::open(&path).await {
-            Ok(file) => file,
-            Err(error) => {
-                self.fail_transfer(
-                    &connection_id,
-                    &req.transfer_id,
-                    DeskErrorCode::SYSTEM_ERROR,
-                    format!("Could not open {}: {error}", req.file_path),
-                )
-                .await;
-                return Ok(());
-            }
-        };
-
         if !self
             .start_activity(
                 &connection_id,
@@ -142,14 +155,121 @@ impl FileTransferDispatcher {
             return Ok(());
         }
 
+        if let (Some(settings), Some(expected)) = (preview, req.if_preview_sha256)
+            && file_size <= settings.limit
+        {
+            let key = TransferKey::new(&connection_id, &req.transfer_id);
+            match self
+                .validate_preview(&key, &mut file, file_size, settings, &expected)
+                .await
+            {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) => {
+                    self.fail_download(
+                        &connection_id,
+                        &req.transfer_id,
+                        DeskErrorCode::SYSTEM_ERROR,
+                        error.to_string(),
+                    )
+                    .await;
+                    return Err(error);
+                }
+            }
+        }
         let plan = DownloadPlan {
             file_name,
             file_size,
             chunk_size,
             total_chunks,
+            preview,
         };
         self.stream_download(&connection_id, &req.transfer_id, file, plan)
             .await
+    }
+
+    /// Return true if validation ended this transfer. A mismatch rewinds the
+    /// same handle so a path replacement cannot redirect the pending download.
+    async fn validate_preview(
+        &self,
+        key: &TransferKey,
+        file: &mut tokio::fs::File,
+        size: u64,
+        settings: PreviewDownload,
+        expected: &str,
+    ) -> std::io::Result<bool> {
+        let mut digest = Sha256::new();
+        let mut buf = vec![0; FILE_TRANSFER_CHUNK_SIZE_TX];
+        let mut remaining = size;
+        if self.download_stopped(key, Some(settings)).await {
+            return Ok(true);
+        }
+        loop {
+            let n = preview_chunk(file, &mut buf, remaining).await?;
+            if self.download_stopped(key, Some(settings)).await {
+                return Ok(true);
+            }
+            if n == 0 {
+                break;
+            }
+            remaining -= n as u64;
+            digest.update(&buf[..n]);
+        }
+        let actual = format!("{:x}", digest.finalize());
+        if expected != actual {
+            file.rewind().await?;
+            return Ok(false);
+        }
+        self.complete_download(
+            &key.connection_id,
+            &key.transfer_id,
+            Some(actual),
+            Some(true),
+        )
+        .await;
+        Ok(true)
+    }
+
+    async fn fail_download(
+        &self,
+        connection_id: &str,
+        transfer_id: &str,
+        code: DeskErrorCode,
+        message: String,
+    ) {
+        self.fail_transfer(connection_id, transfer_id, code, message)
+            .await;
+        self.finish_activity(connection_id, transfer_id, FileTransferOutcome::Failed)
+            .await;
+    }
+
+    async fn download_stopped(&self, key: &TransferKey, preview: Option<PreviewDownload>) -> bool {
+        if self.inner.lock().await.cancelled_transfers.remove(key) {
+            self.finish_activity(
+                &key.connection_id,
+                &key.transfer_id,
+                FileTransferOutcome::Cancelled,
+            )
+            .await;
+            return true;
+        }
+        if let Some(settings) = preview
+            && settings.generation
+                != self
+                    .policy
+                    .capability(SecurityPermissionType::FileTransfer)
+                    .generation
+        {
+            self.fail_download(
+                &key.connection_id,
+                &key.transfer_id,
+                DeskErrorCode::PERMISSION_ERROR,
+                "File transfer permission changed".into(),
+            )
+            .await;
+            return true;
+        }
+        false
     }
 
     /// Stream one download's chunks over the file lane.
@@ -174,7 +294,12 @@ impl FileTransferDispatcher {
             file_size,
             chunk_size,
             total_chunks,
+            preview,
         } = plan;
+        let key = TransferKey::new(connection_id, transfer_id);
+        if preview.is_some() && self.download_stopped(&key, preview).await {
+            return Ok(());
+        }
         if let Err(e) = self
             .emit_text(
                 connection_id,
@@ -196,6 +321,20 @@ impl FileTransferDispatcher {
                 .await;
             return Ok(());
         }
+        // The metadata frame lets a controller with no directory entry show
+        // the size error before any bytes have been sent.
+        if preview.is_some_and(|p| file_size > p.limit) {
+            self.fail_download(
+                connection_id,
+                transfer_id,
+                DeskErrorCode::INVALID_PARAMS,
+                "Preview size limit exceeded".into(),
+            )
+            .await;
+            return Ok(());
+        }
+        let mut digest = preview.map(|_| Sha256::new());
+        let mut remaining = file_size;
         let mut buf = vec![0u8; chunk_size];
         let mut chunk_index: u32 = 0;
         let mut window = DownloadWindow::default();
@@ -204,43 +343,40 @@ impl FileTransferDispatcher {
             transfer_id, total_chunks
         );
         loop {
-            // Check cancel flag before doing more IO.
-            let cancelled = {
-                let mut inner = self.inner.lock().await;
-                inner
-                    .cancelled_transfers
-                    .remove(&TransferKey::new(connection_id, transfer_id))
-            };
-            if cancelled {
-                info!(
-                    "[FileTransferDispatcher] download {} cancelled",
-                    transfer_id
-                );
-                self.finish_activity(connection_id, transfer_id, FileTransferOutcome::Cancelled)
-                    .await;
+            if self.download_stopped(&key, preview).await {
                 return Ok(());
             }
             let iter_start = Instant::now();
             let read_start = Instant::now();
-            let n = match file.read(&mut buf).await {
+            let read = if preview.is_some() {
+                preview_chunk(&mut file, &mut buf, remaining).await
+            } else {
+                file.read(&mut buf).await
+            };
+            let n = match read {
                 Ok(value) => value,
                 Err(error) => {
                     // The browser has a half-written file and no reason yet to
                     // stop waiting for the rest of it; say what went wrong
                     // before the activity ends.
-                    self.fail_transfer(
+                    self.fail_download(
                         connection_id,
                         transfer_id,
                         DeskErrorCode::SYSTEM_ERROR,
                         format!("Read failed at chunk {chunk_index}: {error}"),
                     )
                     .await;
-                    self.finish_activity(connection_id, transfer_id, FileTransferOutcome::Failed)
-                        .await;
                     return Err(error);
                 }
             };
             let read_elapsed = read_start.elapsed();
+            if let Some(hash) = &mut digest {
+                if self.download_stopped(&key, preview).await {
+                    return Ok(());
+                }
+                hash.update(&buf[..n]);
+                remaining -= n as u64;
+            }
             if n == 0 {
                 break;
             }
@@ -287,32 +423,40 @@ impl FileTransferDispatcher {
         if let Some(line) = window.flush_line(transfer_id, "ft-metrics") {
             info!("{line}");
         }
-        if let Err(e) = self
-            .emit_text(
-                connection_id,
-                FileTransferMessage::TransferComplete(TransferComplete {
-                    transfer_id: transfer_id.to_string(),
-                    resolved_file_name: None,
-                    resolved_target_dir: None,
-                }),
-            )
-            .await
-        {
-            warn!(
-                "[FileTransferDispatcher] {}: TransferComplete emit failed for {}: {e}",
-                connection_id, transfer_id
-            );
-            self.finish_activity(connection_id, transfer_id, FileTransferOutcome::Failed)
-                .await;
-            return Ok(());
-        }
-        self.finish_activity(connection_id, transfer_id, FileTransferOutcome::Completed)
+        let checksum = digest.map(|hash| format!("{:x}", hash.finalize()));
+        self.complete_download(connection_id, transfer_id, checksum, None)
             .await;
-        info!(
-            "[FileTransferDispatcher] download {} completed: {} bytes, {} chunks",
-            transfer_id, file_size, chunk_index
-        );
         Ok(())
+    }
+
+    async fn complete_download(
+        &self,
+        connection_id: &str,
+        transfer_id: &str,
+        preview_sha256: Option<String>,
+        preview_unchanged: Option<bool>,
+    ) {
+        let message = FileTransferMessage::TransferComplete(TransferComplete {
+            transfer_id: transfer_id.to_string(),
+            resolved_file_name: None,
+            resolved_target_dir: None,
+            preview_sha256,
+            preview_unchanged,
+        });
+        let outcome = match self.emit_text(connection_id, message).await {
+            Ok(()) => {
+                info!("[FileTransferDispatcher] download {transfer_id} completed");
+                FileTransferOutcome::Completed
+            }
+            Err(e) => {
+                warn!(
+                    "[FileTransferDispatcher] {connection_id}: TransferComplete emit failed for {transfer_id}: {e}"
+                );
+                FileTransferOutcome::Failed
+            }
+        };
+        self.finish_activity(connection_id, transfer_id, outcome)
+            .await;
     }
 
     /// Emit a JSON-encoded control message over the file lane. Returns

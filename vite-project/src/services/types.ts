@@ -7910,6 +7910,17 @@ export type DownloadRequest = {
     */
     file_path: string;
     /**
+     * @description Version of the exact preview bytes retained by this controller.
+     * @type string,null
+    */
+    if_preview_sha256?: string | null;
+    /**
+     * @description Bounded preview only. Omit for an ordinary download.
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    preview_limit?: number | null;
+    /**
      * @type string
     */
     transfer_id: string;
@@ -8966,6 +8977,16 @@ export type UploadStateChanged = {
 };
 
 export type TransferComplete = {
+    /**
+     * @description SHA-256 of the preview content in lowercase hexadecimal.
+     * @type string,null
+    */
+    preview_sha256?: string | null;
+    /**
+     * @description A matching conditional preview completes without metadata or chunks.
+     * @type boolean,null
+    */
+    preview_unchanged?: boolean | null;
     /**
      * @type string,null
     */

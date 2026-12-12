@@ -152,6 +152,7 @@ interface RemoteAccessInit {
 /** A live signaling session: the socket plus the host's initialization payload. */
 interface SignalingSession {
     ws: WebSocket;
+    previewScope?: string;
     init: RemoteAccessInit;
 }
 
@@ -466,7 +467,7 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
     // Handle incoming DataChannel messages
     const setupDataChannelHandlers = useCallback((dc: RTCDataChannel) => {
         dc.binaryType = 'arraybuffer';
-        const preview = new PreviewClient(dc);
+        const preview = new PreviewClient(dc, sessionRef.current?.previewScope);
         previewClient.current = preview;
         dc.onclose = () => preview.dispose();
         uploadController.current?.dispose();
@@ -696,12 +697,13 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
         const ws = prepared ?? new WebSocket(url.toString());
         wsRef.current = ws;
 
+        let previewScope: string | undefined;
         const settle = (init: RemoteAccessInit) => {
             if (sessionAttemptRef.current !== attempt) return;
             sessionAttemptRef.current = null;
             if (attempt.timeout) clearTimeout(attempt.timeout);
             diagnostics.endStage('session');
-            const session: SignalingSession = { ws, init };
+            const session: SignalingSession = { ws, init, previewScope };
             sessionRef.current = session;
             attempt.resolve(session);
         };
@@ -737,6 +739,10 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
             if (fixedSessionTargetId || sessionTargetIdRef.current) {
                 signaling_data.session_target_id = fixedSessionTargetId || sessionTargetIdRef.current;
             }
+            // Scope the candidate to the actual admission, including a retried session selection.
+            previewScope = grant?.grantSessionId ? undefined : JSON.stringify([
+                deskId, orgId, fixedSessionTargetId === undefined ? 'select' : 'fixed', signaling_data.session_target_id,
+            ]);
             ws.send(JSON.stringify({
                 request_id: uuidv4(),
                 signaling_type: SIGNALING_TYPE_CODE_REQUEST_REMOTE_ACCESS,

@@ -106,6 +106,8 @@ fn completion_fields_follow_message_role() {
         ("client-upload-end", None),
     ] {
         let message = FileTransferMessage::TransferComplete(TransferComplete {
+            preview_sha256: None,
+            preview_unchanged: None,
             transfer_id: id.into(),
             resolved_file_name: name.map(str::to_owned),
             resolved_target_dir: None,
@@ -381,6 +383,8 @@ async fn both_completion_paths_hold_the_destination_through_file_sync() {
             text(
                 "c1",
                 FileTransferMessage::TransferComplete(TransferComplete {
+                    preview_sha256: None,
+                    preview_unchanged: None,
                     transfer_id: id.into(),
                     resolved_file_name: None,
                     resolved_target_dir: None,
@@ -488,6 +492,8 @@ async fn a_lost_completion_reply_does_not_undo_publication_or_report_it_as_faile
             text(
                 "c1",
                 FileTransferMessage::TransferComplete(TransferComplete {
+                    preview_sha256: None,
+                    preview_unchanged: None,
                     transfer_id: id.into(),
                     resolved_file_name: None,
                     resolved_target_dir: None,

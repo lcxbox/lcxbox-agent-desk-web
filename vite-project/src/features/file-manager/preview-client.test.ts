@@ -43,7 +43,7 @@ describe('file preview', () => {
                 client.accept({ transferId: id, chunkIndex: 0, chunkData: new Uint8Array([1, 2, 3]) });
                 expect(progress).toHaveBeenCalledWith(3);
             }
-            client.accept({ type: 'transfer_complete', transfer_id: id });
+            client.accept({ type: 'transfer_complete', transfer_id: id, preview_sha256: 'a'.repeat(64) });
             expect((await promise).size).toBe(file_size);
         }
     });

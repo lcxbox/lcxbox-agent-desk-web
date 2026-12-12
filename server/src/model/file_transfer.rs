@@ -34,6 +34,12 @@ pub enum FileTransferMessage {
 pub struct DownloadRequest {
     pub transfer_id: String,
     pub file_path: String,
+    /// Bounded preview only. Omit for an ordinary download.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_limit: Option<u64>,
+    /// Version of the exact preview bytes retained by this controller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_preview_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -105,6 +111,12 @@ pub struct TransferComplete {
     pub resolved_file_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_target_dir: Option<String>,
+    /// SHA-256 of the preview content in lowercase hexadecimal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_sha256: Option<String>,
+    /// A matching conditional preview completes without metadata or chunks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_unchanged: Option<bool>,
 }
 
 /// Terminal failure of one transfer.
