@@ -58,7 +58,15 @@ fn entry(scope: SkillScope, name: &str, version: u64) -> StoredSkillEntry {
             language: Some("python".into()),
             size_bytes: 9,
         }],
+        disable_model_invocation: false,
+        user_invocable: true,
+        argument_hint: None,
+        when_to_use: None,
     }
+}
+
+fn owner_proof() -> Option<(&'static str, u64)> {
+    Some(("owner", 1))
 }
 
 fn content(name: &str, version: u64) -> StoredSkillContent {
@@ -80,7 +88,9 @@ fn content(name: &str, version: u64) -> StoredSkillContent {
 #[test]
 fn discovers_metadata_and_loads_instructions_and_reference_separately() {
     let mut state = SkillState::default();
-    let before = state.project(1, &destination(), &bundled()).unwrap();
+    let before = state
+        .project(1, owner_proof(), &destination(), &bundled())
+        .unwrap();
     assert_eq!(before.len(), 1);
     assert!(before[0].text.contains("bundled/issue-analysis"));
     assert!(!before[0].text.contains("# Issue analysis"));
@@ -88,7 +98,9 @@ fn discovers_metadata_and_loads_instructions_and_reference_separately() {
     assert!(root.is_none(), "a bundled receipt needs no stored root");
     assert!(!receipt.contains("# Issue analysis"));
     assert!(receipt.contains(CHECKLIST_PATH));
-    let loaded = state.project(1, &destination(), &bundled()).unwrap();
+    let loaded = state
+        .project(1, owner_proof(), &destination(), &bundled())
+        .unwrap();
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded[1].role, ChatRole::System);
     assert!(loaded[1].text.contains("# Issue analysis"));
@@ -102,7 +114,9 @@ fn discovers_metadata_and_loads_instructions_and_reference_separately() {
             &bundled(),
         )
         .unwrap();
-    let loaded = state.project(1, &destination(), &bundled()).unwrap();
+    let loaded = state
+        .project(1, owner_proof(), &destination(), &bundled())
+        .unwrap();
     assert_eq!(loaded.len(), 3);
     assert_eq!(loaded[2].role, ChatRole::UntrustedOutput);
     assert_eq!(loaded[2].text, CHECKLIST);
@@ -136,7 +150,9 @@ fn native_snapshot_survives_takeover_and_a_new_input_loads_the_current_build() {
     let encoded = serde_json::to_string(&state).unwrap();
     let mut restored: SkillState = serde_json::from_str(&encoded).unwrap();
     assert!(
-        restored.project(1, &destination(), &bundled()).unwrap()[1]
+        restored
+            .project(1, owner_proof(), &destination(), &bundled())
+            .unwrap()[1]
             .text
             .contains("# Original issue analysis")
     );
@@ -144,7 +160,9 @@ fn native_snapshot_survives_takeover_and_a_new_input_loads_the_current_build() {
     assert_eq!(serde_json::to_string(&restored).unwrap(), encoded);
     restored.apply(2, &call(None), &bundled()).unwrap();
     assert!(
-        !restored.project(2, &destination(), &bundled()).unwrap()[1]
+        !restored
+            .project(2, owner_proof(), &destination(), &bundled())
+            .unwrap()[1]
             .text
             .contains("# Original issue analysis")
     );
@@ -172,7 +190,7 @@ fn native_snapshot_survives_takeover_and_a_new_input_loads_the_current_build() {
     assert_eq!(
         forged
             .skills
-            .project(1, &destination(), &bundled())
+            .project(1, owner_proof(), &destination(), &bundled())
             .unwrap()
             .len(),
         1
@@ -184,14 +202,19 @@ fn structurally_corrupt_saved_content_is_disabled_and_never_becomes_an_instructi
     let mut state = SkillState::default();
     state.apply(1, &call(None), &bundled()).unwrap();
     bundled_mut(&mut state).resources[0].path = "../PRIVATE_CORRUPTED_PATH.md".into();
-    let messages = state.project(1, &destination(), &bundled()).unwrap();
+    let messages = state
+        .project(1, owner_proof(), &destination(), &bundled())
+        .unwrap();
     assert_eq!(messages.len(), 2);
     assert!(messages[1].text.contains("no longer available"));
     assert!(!messages[1].text.contains("# Issue analysis"));
     assert!(state.apply(1, &call(None), &bundled()).is_err());
     state.apply(2, &call(None), &bundled()).unwrap();
     assert_eq!(
-        state.project(2, &destination(), &bundled()).unwrap().len(),
+        state
+            .project(2, owner_proof(), &destination(), &bundled())
+            .unwrap()
+            .len(),
         2
     );
 }
@@ -212,7 +235,9 @@ fn a_package_captured_with_windows_line_endings_remains_loadable_on_another_node
     state
         .apply(1, &call(Some(CHECKLIST_PATH)), &bundled())
         .unwrap();
-    let projected = state.project(1, &destination(), &bundled()).unwrap();
+    let projected = state
+        .project(1, owner_proof(), &destination(), &bundled())
+        .unwrap();
     assert!(projected[1].text.contains("# Issue analysis\r\n"));
     assert_eq!(projected[2].role, ChatRole::UntrustedOutput);
 }
@@ -224,7 +249,9 @@ fn disabled_bundled_skills_are_hidden_and_cannot_be_loaded() {
         ..Default::default()
     };
     let mut state = SkillState::default();
-    let projected = state.project(1, &destination(), &catalog).unwrap();
+    let projected = state
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap();
     assert!(!projected[0].text.contains(NAME));
     assert!(state.apply(1, &call(None), &catalog).is_err());
 }
@@ -240,7 +267,9 @@ fn platform_and_personal_skills_use_their_own_roles_and_registered_labels() {
         disabled_bundled: vec![],
     };
     let mut state = SkillState::default();
-    let catalogue = &state.project(1, &destination(), &catalog).unwrap()[0];
+    let catalogue = &state
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap()[0];
     assert!(catalogue.text.contains("platform/deploy"));
     assert!(catalogue.text.contains("personal/notes"));
     state.apply(1, &load("deploy", None), &catalog).unwrap();
@@ -263,7 +292,9 @@ fn platform_and_personal_skills_use_their_own_roles_and_registered_labels() {
         state.loaded_stored(1),
         [("id-deploy".to_owned(), 3), ("id-notes".to_owned(), 1)]
     );
-    let messages = state.project(1, &destination(), &catalog).unwrap();
+    let messages = state
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap();
     assert_eq!(messages.len(), 4);
     let (platform, personal, file) = (&messages[1], &messages[2], &messages[3]);
     assert_eq!(platform.role, ChatRole::System);
@@ -302,7 +333,9 @@ fn a_loaded_version_is_kept_for_the_input_and_the_catalogue_names_the_new_one() 
         loaded: vec![content("notes", 1)],
         disabled_bundled: vec![],
     };
-    let messages = state.project(1, &destination(), &v2).unwrap();
+    let messages = state
+        .project(1, owner_proof(), &destination(), &v2)
+        .unwrap();
     assert!(messages[0].text.contains("keeps the loaded version 1"));
     assert!(messages[1].text.contains("# notes v1"));
     // Without the pinned content the skill is reported unavailable.
@@ -311,7 +344,9 @@ fn a_loaded_version_is_kept_for_the_input_and_the_catalogue_names_the_new_one() 
         ..v2.clone()
     };
     assert!(
-        state.project(1, &destination(), &gone).unwrap()[1]
+        state
+            .project(1, owner_proof(), &destination(), &gone)
+            .unwrap()[1]
             .text
             .contains("no longer available")
     );
@@ -352,7 +387,7 @@ fn catalogue_stays_within_its_budget() {
         ..Default::default()
     };
     let message = &SkillState::default()
-        .project(1, &destination(), &catalog)
+        .project(1, owner_proof(), &destination(), &catalog)
         .unwrap()[0];
     assert!(message.text.len() < MAX_CATALOG_BYTES + 512);
     assert!(message.text.contains("omitted"));
@@ -533,13 +568,17 @@ fn ai_authored_versions_carry_their_note_and_the_authored_label_shape() {
         disabled_bundled: vec![],
     };
     let mut state = SkillState::default();
-    let catalogue = &state.project(1, &destination(), &catalog).unwrap()[0];
+    let catalogue = &state
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap()[0];
     assert!(catalogue.text.contains("\"ai_authored\":true"));
     state.apply(1, &load("notes", None), &catalog).unwrap();
     state
         .apply(1, &load("notes", Some("scripts/run.py")), &catalog)
         .unwrap();
-    let messages = state.project(1, &destination(), &catalog).unwrap();
+    let messages = state
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap();
     let (body, file) = (&messages[1], &messages[2]);
     assert_eq!(body.role, ChatRole::User);
     assert!(body.text.contains("AI-AUTHORED"));
@@ -603,7 +642,7 @@ fn the_catalogue_cites_each_stored_skill_root() {
         disabled_bundled: vec![],
     };
     let catalogue = SkillState::default()
-        .project(1, &destination(), &catalog)
+        .project(1, owner_proof(), &destination(), &catalog)
         .unwrap()
         .remove(0);
     let label = catalogue.data_envelope.clone().unwrap();
@@ -665,7 +704,7 @@ fn the_catalogue_cites_each_stored_skill_root() {
     );
     // With only compiled skills the catalogue stays public server text.
     let bundled_only = SkillState::default()
-        .project(1, &destination(), &bundled())
+        .project(1, owner_proof(), &destination(), &bundled())
         .unwrap()
         .remove(0);
     assert!(bundled_only.stored_roots.is_empty());
@@ -681,7 +720,9 @@ fn bundled_browser_messaging_skills_load_disable_independently_and_never_authori
         ["issue-analysis", "gmail-web", "slack-web"]
     );
     let mut state = SkillState::default();
-    let catalogue = state.project(1, &destination(), &bundled()).unwrap();
+    let catalogue = state
+        .project(1, owner_proof(), &destination(), &bundled())
+        .unwrap();
     assert!(catalogue[0].text.contains("bundled/gmail-web"));
     assert!(catalogue[0].text.contains("bundled/slack-web"));
 
@@ -692,7 +733,9 @@ fn bundled_browser_messaging_skills_load_disable_independently_and_never_authori
         assert!(state.publication_snapshot(1).is_none());
     }
 
-    let loaded = state.project(1, &destination(), &bundled()).unwrap();
+    let loaded = state
+        .project(1, owner_proof(), &destination(), &bundled())
+        .unwrap();
     assert!(
         loaded
             .iter()
@@ -708,7 +751,7 @@ fn bundled_browser_messaging_skills_load_disable_independently_and_never_authori
     disabled.disabled_bundled.push("gmail-web".into());
     let mut disabled_state = SkillState::default();
     let filtered = disabled_state
-        .project(1, &destination(), &disabled)
+        .project(1, owner_proof(), &destination(), &disabled)
         .unwrap();
     assert!(!filtered[0].text.contains("bundled/gmail-web"));
     assert!(filtered[0].text.contains("bundled/slack-web"));
@@ -722,4 +765,257 @@ fn bundled_browser_messaging_skills_load_disable_independently_and_never_authori
             .apply(1, &load("slack-web", None), &disabled)
             .is_ok()
     );
+}
+
+#[test]
+fn disable_model_invocation_and_user_invocable_and_when_to_use_are_enforced() {
+    let mut model_blocked = entry(SkillScope::Platform, "deploy-prod", 1);
+    model_blocked.disable_model_invocation = true;
+    let mut model_only = entry(SkillScope::Personal, "bg-hints", 1);
+    model_only.user_invocable = false;
+    model_only.when_to_use = Some("Inspect when checking cluster health".into());
+    let mut same_name_platform = entry(SkillScope::Platform, "overlap", 1);
+    same_name_platform.user_invocable = false;
+    let same_name_personal = entry(SkillScope::Personal, "overlap", 1);
+
+    let catalog = SkillCatalog {
+        stored: vec![
+            model_blocked,
+            model_only,
+            same_name_platform,
+            same_name_personal,
+        ],
+        loaded: vec![
+            content("deploy-prod", 1),
+            content("bg-hints", 1),
+            content("overlap", 1),
+        ],
+        disabled_bundled: vec![],
+    };
+
+    let mut state = SkillState::default();
+    let catalogue = &state
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap()[0];
+    assert!(!catalogue.text.contains("deploy-prod"));
+    assert!(catalogue.text.contains("personal/bg-hints"));
+    assert!(
+        catalogue
+            .text
+            .contains("When to use: Inspect when checking cluster health")
+    );
+    assert!(
+        state
+            .apply(1, &load("deploy-prod", None), &catalog)
+            .is_err()
+    );
+
+    assert!(matches!(
+        state.activate_explicit(
+            1,
+            &[ExplicitSkillInvocation {
+                skill_ref: "personal/bg-hints".into(),
+                arguments: None,
+            }],
+            &catalog,
+        ),
+        Err(ExplicitSkillError::Unavailable(_))
+    ));
+
+    // Bare name hitting a non-invocable platform skill refuses instead of falling back to personal.
+    assert!(matches!(
+        state.activate_explicit(
+            1,
+            &[ExplicitSkillInvocation {
+                skill_ref: "overlap".into(),
+                arguments: None,
+            }],
+            &catalog,
+        ),
+        Err(ExplicitSkillError::Unavailable(_))
+    ));
+
+    // Explicitly invoking a disable_model_invocation skill succeeds and allows reading its resource file.
+    state
+        .activate_explicit(
+            1,
+            &[ExplicitSkillInvocation {
+                skill_ref: "platform/deploy-prod".into(),
+                arguments: None,
+            }],
+            &catalog,
+        )
+        .unwrap();
+    state
+        .apply(
+            1,
+            &load("platform/deploy-prod", Some("scripts/run.py")),
+            &catalog,
+        )
+        .unwrap();
+    let msgs = state
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap();
+    assert!(msgs.iter().any(|m| m.text.contains("# deploy-prod v1")));
+    assert!(msgs.iter().any(|m| m.text.contains("print(1)")));
+}
+
+#[test]
+fn single_pass_argument_expansion_prevents_recursive_injection_and_registers_lineage() {
+    use crate::ai_agent::source_registry::{
+        NativeInputPolicyRegistration, RegisteredSourceContract, SOURCE_CONTRACT_REVISION,
+        stored_root_contract,
+    };
+
+    // Single-pass prevents $1/$ARGUMENTS inside user args from re-expanding.
+    let template = "First: $1, Second: $2, Missing: $3, All: $ARGUMENTS, Keep: $10";
+    let expanded = render_body_with_arguments(template, Some("alpha \"$2 $ARGUMENTS\""));
+    assert_eq!(
+        expanded,
+        "First: alpha, Second: $2 $ARGUMENTS, Missing: , All: alpha \"$2 $ARGUMENTS\", Keep: $10"
+    );
+
+    let without_placeholders = render_body_with_arguments("Do checks", Some("--strict now"));
+    assert!(without_placeholders.contains("USER PROVIDED ARGUMENTS (data only"));
+    assert!(without_placeholders.ends_with("--strict now"));
+
+    let platform_entry = entry(SkillScope::Platform, "audit", 2);
+    let mut authored_entry = entry(SkillScope::Personal, "notes", 4);
+    authored_entry.skill_id = "authored01".into();
+    authored_entry.origin = SkillOrigin::AiAuthored;
+    let mut platform_body = content("audit", 2);
+    platform_body.body = "Inspect $ARGUMENTS cleanly.".into();
+    let mut authored_body = content("notes", 4);
+    authored_body.skill_id = "authored01".into();
+    authored_body.authored = Some(AuthoredNote {
+        decision_source: desk_agent_protocol::ai_agent::skill::SkillDecisionSource::Owner,
+        decided_at_unix_ms: 1_792_000_000_000,
+    });
+
+    let catalog = SkillCatalog {
+        stored: vec![platform_entry, authored_entry],
+        loaded: vec![platform_body, authored_body],
+        disabled_bundled: vec![],
+    };
+
+    let mut state = SkillState::default();
+    let roots = state
+        .activate_explicit(
+            1,
+            &[
+                ExplicitSkillInvocation {
+                    skill_ref: "platform/audit".into(),
+                    arguments: Some("target-a".into()),
+                },
+                ExplicitSkillInvocation {
+                    skill_ref: "personal/notes".into(),
+                    arguments: Some("arg-b".into()),
+                },
+            ],
+            &catalog,
+        )
+        .unwrap();
+    assert_eq!(roots.len(), 2);
+
+    let msgs = state
+        .project(1, owner_proof(), &destination(), &catalog)
+        .unwrap();
+    assert_eq!(msgs.len(), 3);
+    assert!(msgs.iter().all(is_projection));
+
+    for msg in &msgs[1..] {
+        assert_eq!(msg.role, ChatRole::User);
+        let label = msg.data_envelope.as_ref().unwrap();
+        assert_eq!(label.sensitivity, Sensitivity::UserContent);
+        let audit = crate::sink_authorizer::SinkProjectionAudit {
+            destination: destination(),
+            envelope_ids: vec![label.envelope_id.clone()],
+            total_bytes: msg.text.len(),
+        };
+        let snapshot = crate::model_egress::NativeModelInputSnapshot::capture_with_roots(
+            &audit,
+            std::slice::from_ref(label),
+            &[],
+            &msg.stored_roots,
+        )
+        .unwrap();
+        let registration =
+            NativeInputPolicyRegistration::capture(&snapshot, SOURCE_CONTRACT_REVISION, 1).unwrap();
+        assert_eq!(
+            registration.leaves[0].as_ref().map(|leaf| leaf.contract),
+            Some(RegisteredSourceContract::NativeControl)
+        );
+        let derived = registration
+            .complete_leaf_text_policy(&snapshot)
+            .unwrap()
+            .unwrap();
+        assert!(derived.derived_visible_text_allowed);
+        assert!(!derived.no_copy);
+    }
+
+    let platform_contracts: Vec<_> = msgs[1]
+        .stored_roots
+        .iter()
+        .map(|root| stored_root_contract(&root.label).unwrap())
+        .collect();
+    assert!(platform_contracts.contains(&RegisteredSourceContract::PlatformSkill));
+    assert!(platform_contracts.contains(&RegisteredSourceContract::StoredText));
+
+    let authored_root = msgs[2]
+        .stored_roots
+        .iter()
+        .find(|root| {
+            stored_root_contract(&root.label) == Some(RegisteredSourceContract::AuthoredSkill)
+        })
+        .unwrap();
+    assert_eq!(
+        authored_version_of(
+            &authored_root.label.provenance.source_provider_id,
+            &authored_root.label.provenance.source_tool_name,
+            authored_root
+                .label
+                .provenance
+                .source_object_id
+                .as_deref()
+                .unwrap(),
+        ),
+        Some(("authored01".to_owned(), 4))
+    );
+
+    // Consecutive turns reusing the same skill with different arguments produce distinct message IDs.
+    state
+        .activate_explicit(
+            2,
+            &[ExplicitSkillInvocation {
+                skill_ref: "platform/audit".into(),
+                arguments: Some("target-b".into()),
+            }],
+            &catalog,
+        )
+        .unwrap();
+    let turn2_msgs = state
+        .project(2, owner_proof(), &destination(), &catalog)
+        .unwrap();
+    assert_ne!(msgs[1].message_id, turn2_msgs[1].message_id);
+    assert!(turn2_msgs[1].text.contains("Inspect target-b cleanly."));
+    assert!(!turn2_msgs[1].text.contains("target-a"));
+
+    // Explicit bundled skill with arguments is never treated as an issue-publication snapshot.
+    let mut bundled_explicit = SkillState::default();
+    bundled_explicit
+        .activate_explicit(
+            1,
+            &[ExplicitSkillInvocation {
+                skill_ref: "bundled/issue-analysis".into(),
+                arguments: Some("case-42".into()),
+            }],
+            &bundled(),
+        )
+        .unwrap();
+    assert!(bundled_explicit.publication_snapshot(1).is_none());
+    let bundled_msgs = bundled_explicit
+        .project(1, owner_proof(), &destination(), &bundled())
+        .unwrap();
+    assert!(bundled_msgs[1].text.contains("case-42"));
+    assert_eq!(bundled_msgs[1].stored_roots.len(), 1);
 }

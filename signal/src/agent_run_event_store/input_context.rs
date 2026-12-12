@@ -458,6 +458,7 @@ async fn original_with_time_on(
         created_at: event.event.created_at,
         entered_secret_refs: Vec::new(),
         upload_ids: Vec::new(),
+        explicit_skills: Vec::new(),
     };
     validate_replay(row, &params, session)?;
 

@@ -638,6 +638,10 @@ pub struct CatalogRow {
     pub origin: SkillOrigin,
     pub size_bytes: u64,
     pub resources: Vec<SkillFileMeta>,
+    pub disable_model_invocation: bool,
+    pub user_invocable: bool,
+    pub argument_hint: Option<String>,
+    pub when_to_use: Option<String>,
 }
 
 /// Enabled skills of the given scopes, without file contents.
@@ -662,8 +666,21 @@ pub async fn catalog_on<C: ConnectionTrait>(
                 version::Column::Origin,
                 version::Column::SizeBytes,
                 version::Column::ResourceIndexJson,
+                version::Column::DisableModelInvocation,
+                version::Column::UserInvocable,
+                version::Column::ArgumentHint,
+                version::Column::WhenToUse,
             ])
-            .into_tuple::<(String, String, i64, String)>()
+            .into_tuple::<(
+                String,
+                String,
+                i64,
+                String,
+                bool,
+                bool,
+                Option<String>,
+                Option<String>,
+            )>()
             .one(db)
             .await?
             .ok_or_else(invalid_row)?;
@@ -676,6 +693,10 @@ pub async fn catalog_on<C: ConnectionTrait>(
             origin: parse_origin(&current.1),
             size_bytes: current.2 as u64,
             resources: serde_json::from_str(&current.3).map_err(|_| invalid_row())?,
+            disable_model_invocation: current.4,
+            user_invocable: current.5,
+            argument_hint: current.6,
+            when_to_use: current.7,
         });
     }
     Ok(out)

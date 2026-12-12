@@ -1,0 +1,1 @@
+{"type":"string","description":"Scope of an invocable skill listed for `/` explicit invocation in the composer.","enum":["bundled","platform","personal"],"x-readme-ref-name":"InvocableSkillScope"}

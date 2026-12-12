@@ -88,6 +88,11 @@ pub(crate) async fn prepare_ask<C: ConfigConnection>(
         conversation,
         &ask.client_message_id,
     );
+    let mut inputs = Vec::with_capacity(1 + ask.explicit_skills.len());
+    inputs.push(ask.question.as_str());
+    for invocation in &ask.explicit_skills {
+        inputs.push(invocation.arguments.as_deref().unwrap_or(""));
+    }
     let prepared = secret_store::prepare_owner_input(
         db,
         &key,
@@ -95,19 +100,31 @@ pub(crate) async fn prepare_ask<C: ConfigConnection>(
         &SecretOrigin::Ask {
             owner_request_id: &owner_request_id,
         },
-        &[&ask.question],
+        &inputs,
         &ask.secret_inputs,
         &desk_diagnose_core::redaction::custom::installed(),
-        |texts| texts[0].trim().len() <= question_bytes,
+        |texts| {
+            texts[0].trim().len() <= question_bytes
+                && texts[1..].iter().all(|arg| {
+                    arg.len() <= desk_agent_protocol::ai_agent::MAX_EXPLICIT_SKILL_ARGUMENTS_BYTES
+                })
+        },
         now_ms(),
     )
     .await
-    .map_err(|error| refused(error, "AI Agent question exceeds the configured byte limit"))?;
-    ask.question = prepared
-        .texts
-        .into_iter()
-        .next()
-        .expect("one converted question");
+    .map_err(|error| {
+        refused(
+            error,
+            "AI Agent question or skill arguments exceed the configured byte limit",
+        )
+    })?;
+    let mut texts = prepared.texts.into_iter();
+    ask.question = texts.next().expect("one converted question");
+    for (invocation, text) in ask.explicit_skills.iter_mut().zip(texts) {
+        if invocation.arguments.is_some() {
+            invocation.arguments = Some(text);
+        }
+    }
     ask.secret_inputs.clear();
     Ok(prepared.entered_refs)
 }

@@ -16,6 +16,11 @@ import { AgentQueuedMessages } from './agent-queued-messages';
 import { AgentCapabilityGrants } from './agent-capability-grants';
 import { AgentAttachments } from './agent-attachments';
 import { AgentComposerInput } from './agent-composer-input';
+import {
+    AgentSelectedSkillChips, AgentSlashSkillPopover, addSelectedSkill, buildExplicitSkills,
+    effectiveQuestionForSkills, filterInvocableSkills, matchSlashQuery, removeSlashQuery, type SelectedSkillDraft,
+} from './agent-composer-skills';
+import { useInvocableSkills } from './use-invocable-skills';
 import { AgentComposerUploads } from './agent-composer-uploads';
 import { useAgentUploads } from './use-agent-uploads';
 import { AgentObservationResult } from './agent-observation-result';
@@ -368,16 +373,24 @@ export function AiAgentWorkspace({
     const draftScope = personalScope ?? stableDeviceId;
     // Inserted secrets: the draft keeps their markers, their values stay in memory.
     const [question, setQuestion] = useState(() => stripUnknownSecretMarkers(readAgentDraft(draftScope), rememberedSecretValues(draftScope)));
+    const [selectedSkills, setSelectedSkills] = useState<SelectedSkillDraft[]>([]);
+    const [slashDismissedFor, setSlashDismissedFor] = useState<string | null>(null);
+    const [slashActiveIndex, setSlashActiveIndex] = useState(0);
     const [secretValues, setSecretValues] = useState(() => rememberedSecretValues(draftScope));
     const secretsAvailable = useAgentSecretsAvailable();
-    const secretKeys = useMemo(() => secretKeysIn([question], secretValues), [question, secretValues]);
+    const composerEnabled = agentEnabled && isConnected && !chat.hydrating && !chat.contextUpdating && !modelMissing;
+    const { skills: invocableSkills, refreshIfStale: refreshInvocableSkills } = useInvocableSkills(composerEnabled);
+    const skillArgTexts = useMemo(() => selectedSkills.map(item => item.arguments), [selectedSkills]);
+    const secretKeys = useMemo(() => secretKeysIn([question, ...skillArgTexts], secretValues), [question, skillArgTexts, secretValues]);
     useEffect(() => {
         writeAgentDraft(draftScope, question);
-        rememberSecretValues(draftScope, referencedSecretValues([question], secretValues));
-        if (!question && secretValues.size) setSecretValues(new Map());
-    }, [draftScope, question, secretValues]);
+        rememberSecretValues(draftScope, referencedSecretValues([question, ...skillArgTexts], secretValues));
+        if (!question && skillArgTexts.every(arg => !arg) && secretValues.size) setSecretValues(new Map());
+    }, [draftScope, question, skillArgTexts, secretValues]);
     const secretValuesRef = useRef(secretValues);
     secretValuesRef.current = secretValues;
+    const selectedSkillsRef = useRef(selectedSkills);
+    selectedSkillsRef.current = selectedSkills;
     const [secretsOpen, setSecretsOpen] = useState(false);
     const insertSecret = (value: string) => {
         const key = nextSecretKey([question], secretValues);
@@ -538,7 +551,19 @@ export function AiAgentWorkspace({
     useEffect(() => {
         const accepted = chat.acceptedInput;
         if (!accepted) return;
-        setQuestion(current => serializeSecretTexts([current], secretValuesRef.current).texts[0].trim() === accepted.question ? '' : current);
+        const activeSkills = selectedSkillsRef.current;
+        setQuestion(current => {
+            const effective = effectiveQuestionForSkills(current, activeSkills);
+            const texts = serializeSecretTexts(
+                [effective, ...activeSkills.map(item => item.arguments)],
+                secretValuesRef.current,
+            ).texts;
+            if (texts[0].trim() === accepted.question) {
+                setSelectedSkills([]);
+                return '';
+            }
+            return current;
+        });
         setStartGoal(false);
         setGoalTargetRef(null);
         setPreviousCompletedGoalId(null);
@@ -549,23 +574,52 @@ export function AiAgentWorkspace({
     const canQueueInput = !startGoal;
     const composerDisabled = !agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing;
     const sendDisabled = (!canQueueInput && chat.turnRunning) || chat.stopping || !!chat.deliveryState
-        || !agentEnabled || !question.trim() || !isConnected || chat.hydrating || chat.historyRestoreFailed || !chat.sessionTargetReady
+        || !agentEnabled || (!question.trim() && selectedSkills.length === 0) || !isConnected || chat.hydrating || chat.historyRestoreFailed || !chat.sessionTargetReady
         || chat.sessionTargetResolving || chat.contextUpdating || modelMissing || uploads.uploading
         || !requestDevices.ready || (startGoal && (!goalBudgetPolicy || (!hasDevice && !goalDevice)));
+    const slashMatch = !composerDisabled && slashDismissedFor !== question ? matchSlashQuery(question) : null;
+    const slashCandidates = useMemo(
+        () => slashMatch
+            ? filterInvocableSkills(
+                invocableSkills,
+                new Set(selectedSkills.map(item => item.skill.skillRef)),
+                slashMatch.query,
+            )
+            : [],
+        [invocableSkills, selectedSkills, slashMatch],
+    );
+    useEffect(() => {
+        if (slashMatch) refreshInvocableSkills();
+        setSlashActiveIndex(0);
+    }, [Boolean(slashMatch), slashMatch?.query, refreshInvocableSkills]);
+    const selectSlashSkill = (skill: (typeof invocableSkills)[number]) => {
+        if (!slashMatch) return;
+        setSelectedSkills(current => addSelectedSkill(current, skill));
+        setQuestion(current => removeSlashQuery(current, slashMatch));
+        setSlashDismissedFor(null);
+        goalReplyRef.current?.focus();
+    };
     const submit = (event: FormEvent) => {
         event.preventDefault();
         if (sendDisabled) return;
         const selectedContext = featureProfile.object_context ? selectedCapabilityIds : [];
-        const { texts: [text], secretInputs } = serializeSecretTexts([question], secretValues);
-        chat.start(text, i18n.language, selectedContext, startGoal, previousCompletedGoalId, selectedIssues,
+        const effectiveQuestion = effectiveQuestionForSkills(question, selectedSkills);
+        const { texts, secretInputs } = serializeSecretTexts(
+            [effectiveQuestion, ...selectedSkills.map(item => item.arguments)],
+            secretValues,
+        );
+        const explicitSkills = buildExplicitSkills(selectedSkills, texts.slice(1));
+        chat.start(texts[0], i18n.language, selectedContext, startGoal, previousCompletedGoalId, selectedIssues,
             startGoal && goalDevice ? [goalDevice.id] : requestDevices.selected.map(device => device.id),
-            secretInputs, uploads.uploadIds, uploads.readyUploads);
+            secretInputs, uploads.uploadIds, uploads.readyUploads, explicitSkills);
     };
 
     const resetConversation = (temporary = false) => {
         chat.reset(temporary);
         setSelectedCapabilityIds([]);
         setSelectedIssues([]);
+        setSelectedSkills([]);
+        setSlashDismissedFor(null);
         setStartGoal(false);
         setPreviousCompletedGoalId(null);
         uploads.discardAll();
@@ -1159,12 +1213,46 @@ export function AiAgentWorkspace({
                             </p>
                         )}
                         <AgentComposerUploads items={uploads.items} limitError={uploads.limitError} onRemove={uploads.removeFile} />
+                        <AgentSlashSkillPopover
+                            skills={slashCandidates}
+                            activeIndex={slashActiveIndex}
+                            onHover={setSlashActiveIndex}
+                            onSelect={selectSlashSkill}
+                        />
+                        <AgentSelectedSkillChips
+                            items={selectedSkills}
+                            disabled={composerDisabled}
+                            onChangeArguments={(skillRef, value) => setSelectedSkills(current =>
+                                current.map(item => item.skill.skillRef === skillRef ? { ...item, arguments: value } : item),
+                            )}
+                            onRemove={skillRef => setSelectedSkills(current =>
+                                current.filter(item => item.skill.skillRef !== skillRef),
+                            )}
+                        />
                         <AgentComposerInput
                             ref={goalReplyRef}
                             sendDisabled={sendDisabled}
                             value={question}
                             secretKeys={secretKeys}
-                            onChange={(event) => setQuestion(event.target.value)}
+                            onChange={(event) => { setSlashDismissedFor(null); setQuestion(event.target.value); }}
+                            onKeyDown={(event) => {
+                                if (!slashMatch || !slashCandidates.length) return;
+                                const visibleCount = Math.min(8, slashCandidates.length);
+                                if (event.key === 'ArrowDown') {
+                                    event.preventDefault();
+                                    setSlashActiveIndex(index => (index + 1) % visibleCount);
+                                } else if (event.key === 'ArrowUp') {
+                                    event.preventDefault();
+                                    setSlashActiveIndex(index => (index - 1 + visibleCount) % visibleCount);
+                                } else if (event.key === 'Escape') {
+                                    event.preventDefault();
+                                    setSlashDismissedFor(question);
+                                } else if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+                                    event.preventDefault();
+                                    const picked = slashCandidates[Math.min(slashActiveIndex, visibleCount - 1)];
+                                    if (picked) selectSlashSkill(picked);
+                                }
+                            }}
                             placeholder={t('pages.aiAgent.questionPlaceholder')}
                             disabled={composerDisabled}
                             className="min-h-16 max-h-40 w-full resize-y rounded-md border-0 bg-background px-3 py-2 shadow-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"

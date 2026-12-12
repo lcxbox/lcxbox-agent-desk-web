@@ -43,6 +43,8 @@ export type { InspectMySkillArchiveMutationKey } from "./agentSkillsController/u
 export type { InspectPlatformSkillArchiveMutationKey } from "./agentSkillsController/useInspectPlatformSkillArchive.ts";
 export type { ListBundledSkillsQueryKey } from "./agentSkillsController/useListBundledSkills.ts";
 export type { ListBundledSkillsSuspenseQueryKey } from "./agentSkillsController/useListBundledSkillsSuspense.ts";
+export type { ListMyInvocableSkillsQueryKey } from "./agentSkillsController/useListMyInvocableSkills.ts";
+export type { ListMyInvocableSkillsSuspenseQueryKey } from "./agentSkillsController/useListMyInvocableSkillsSuspense.ts";
 export type { ListMySkillsQueryKey } from "./agentSkillsController/useListMySkills.ts";
 export type { ListMySkillsSuspenseQueryKey } from "./agentSkillsController/useListMySkillsSuspense.ts";
 export type { ListPlatformSkillsQueryKey } from "./agentSkillsController/useListPlatformSkills.ts";
@@ -466,6 +468,12 @@ export { useListBundledSkills } from "./agentSkillsController/useListBundledSkil
 export { listBundledSkillsSuspenseQueryKey } from "./agentSkillsController/useListBundledSkillsSuspense.ts";
 export { listBundledSkillsSuspenseQueryOptions } from "./agentSkillsController/useListBundledSkillsSuspense.ts";
 export { useListBundledSkillsSuspense } from "./agentSkillsController/useListBundledSkillsSuspense.ts";
+export { listMyInvocableSkillsQueryKey } from "./agentSkillsController/useListMyInvocableSkills.ts";
+export { listMyInvocableSkillsQueryOptions } from "./agentSkillsController/useListMyInvocableSkills.ts";
+export { useListMyInvocableSkills } from "./agentSkillsController/useListMyInvocableSkills.ts";
+export { listMyInvocableSkillsSuspenseQueryKey } from "./agentSkillsController/useListMyInvocableSkillsSuspense.ts";
+export { listMyInvocableSkillsSuspenseQueryOptions } from "./agentSkillsController/useListMyInvocableSkillsSuspense.ts";
+export { useListMyInvocableSkillsSuspense } from "./agentSkillsController/useListMyInvocableSkillsSuspense.ts";
 export { listMySkillsQueryKey } from "./agentSkillsController/useListMySkills.ts";
 export { listMySkillsQueryOptions } from "./agentSkillsController/useListMySkills.ts";
 export { useListMySkills } from "./agentSkillsController/useListMySkills.ts";

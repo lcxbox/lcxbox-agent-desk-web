@@ -230,6 +230,10 @@ pub async fn host_catalog_on<C: ConnectionTrait>(
             origin: row.origin,
             size_bytes: row.size_bytes,
             resources: row.resources,
+            disable_model_invocation: row.disable_model_invocation,
+            user_invocable: row.user_invocable,
+            argument_hint: row.argument_hint,
+            when_to_use: row.when_to_use,
         })
         .collect();
     let mut contents = Vec::with_capacity(loaded.len());
@@ -279,6 +283,35 @@ pub fn visible_scopes(actor_id: &str, include_personal: bool) -> Vec<String> {
         scopes.push(personal_scope(actor_id));
     }
     scopes
+}
+
+/// Enabled, user-invocable skills visible to the caller, formatted for `/` completion.
+pub async fn invocable_skills_on<C: ConnectionTrait>(
+    db: &C,
+    scope_keys: &[String],
+    disabled_bundled: &[String],
+) -> Result<desk_agent_protocol::ai_agent::skill::InvocableSkillList, SkillStoreError> {
+    use desk_agent_protocol::ai_agent::skill::{
+        InvocableSkillDto, InvocableSkillList, InvocableSkillScope,
+    };
+    let mut skills = desk_diagnose_core::skills::bundled_invocable_skills(disabled_bundled);
+    for row in catalog_on(db, scope_keys).await? {
+        if !row.user_invocable {
+            continue;
+        }
+        let (scope, prefix) = match row.scope {
+            SkillScope::Platform => (InvocableSkillScope::Platform, "platform"),
+            SkillScope::Personal => (InvocableSkillScope::Personal, "personal"),
+        };
+        skills.push(InvocableSkillDto {
+            skill_ref: format!("{prefix}/{}", row.name),
+            name: row.name,
+            scope,
+            description: row.description,
+            argument_hint: row.argument_hint,
+        });
+    }
+    Ok(InvocableSkillList { skills })
 }
 
 /// Bundled skills with their content and whether this deployment enabled them.

@@ -3504,6 +3504,7 @@ async fn prepare_composed_turn(
             created_at: accepted_at.clone(),
             entered_secret_refs,
             upload_ids: ask.upload_ids,
+            explicit_skills: ask.explicit_skills,
         });
         let event_store = crate::agent_run_event_store::SignalAgentRunEventStore::new(db.clone());
         let admission = owner_queue.as_deref().map_or(OwnerAdmission::Native, OwnerQueueTurn::admission);

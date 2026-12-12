@@ -13,6 +13,7 @@ import { agentMessageId } from './agent-native-ids';
 
 import type {
     AiAgentAsk,
+    ExplicitSkillInvocation,
     IssueSelection,
     AgentCitation,
     BackgroundTaskDto,
@@ -1940,6 +1941,7 @@ export function useAiAgentChat({
         secretInputs: readonly string[] = [],
         uploadIds: readonly string[] = [],
         uploadPreviews: readonly MessageUploadDto[] = [],
+        explicitSkills: readonly ExplicitSkillInvocation[] = [],
     ) => {
         const trimmed = question.trim();
         if (!trimmed || hydrating || historyRestoreFailed || approvalInitializing || contextRequest.current
@@ -2011,6 +2013,7 @@ export function useAiAgentChat({
                 // Values stay in memory only; the host replaces them with stored placeholders.
                 ...(secretInputs.length ? { secret_inputs: [...secretInputs] } : {}),
                 ...(uploadIds.length ? { upload_ids: [...uploadIds] } : {}),
+                ...(explicitSkills.length ? { explicit_skills: explicitSkills.map(item => ({ ...item })) } : {}),
             } satisfies AiAgentAsk;
         pendingDelivery.current = { id: clientMessageId, question: trimmed,
             conversation: conversationId.current!, requestId, payload, sentAt: Date.now() };

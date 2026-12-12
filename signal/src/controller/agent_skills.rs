@@ -8,9 +8,9 @@ use desk_agent_data_store::skill_store::{
     service::{self, SkillErrorKind, SkillServiceError},
 };
 use desk_agent_protocol::ai_agent::skill::{
-    BundledSkillList, BundledSkillToggle, SkillArchiveInspectRequest, SkillArchiveInspection,
-    SkillCreate, SkillDeleteQuery, SkillDetail, SkillPreview, SkillPreviewRequest, SkillSaved,
-    SkillSummary, SkillUpdate,
+    BundledSkillList, BundledSkillToggle, InvocableSkillList, SkillArchiveInspectRequest,
+    SkillArchiveInspection, SkillCreate, SkillDeleteQuery, SkillDetail, SkillPreview,
+    SkillPreviewRequest, SkillSaved, SkillSummary, SkillUpdate,
 };
 use desk_utils::{error::DeskErrorCode, rest::RestResponse};
 use serde::Serialize;
@@ -240,6 +240,18 @@ pub async fn set_bundled_skill(
 }
 
 // Personal skills of the local account.
+
+#[utoipa::path(tag = TAG, responses((status = 200, body = RestResponse<InvocableSkillList>)))]
+#[get("/my/ai-agent-invocable-skills")]
+pub async fn list_my_invocable_skills() -> Result<HttpResponse, DeskSignalError> {
+    let actor_id = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string();
+    Ok(
+        match agent_skills::invocable_skills(db()?, &actor_id).await {
+            Ok(skills) => reply(skills),
+            Err(error) => failure(error),
+        },
+    )
+}
 
 #[utoipa::path(tag = TAG, responses((status = 200, body = RestResponse<Vec<SkillSummary>>)))]
 #[get("/my/ai-agent-skills")]

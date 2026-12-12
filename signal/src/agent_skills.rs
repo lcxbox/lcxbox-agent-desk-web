@@ -28,6 +28,24 @@ pub async fn catalog<C: ConfigConnection>(
     })
 }
 
+/// Skills invocable with `/` by `actor_id`, excluding `user-invocable: false`.
+pub async fn invocable_skills<C: ConfigConnection>(
+    db: &C,
+    actor_id: &str,
+) -> Result<
+    desk_agent_protocol::ai_agent::skill::InvocableSkillList,
+    desk_agent_data_store::skill_store::service::SkillServiceError,
+> {
+    use desk_agent_data_store::skill_store::service;
+    service::invocable_skills_on(
+        db,
+        &service::visible_scopes(actor_id, true),
+        &disabled_bundled(db).await,
+    )
+    .await
+    .map_err(Into::into)
+}
+
 #[derive(Debug)]
 pub enum BundledWriteError {
     Conflict,
@@ -216,5 +234,84 @@ fn proposal_db_error(
     match error {
         SkillProposalError::Store(ScheduleStoreError::Backend(error)) => error,
         _ => sea_orm::DbErr::Custom("skill proposals unavailable".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desk_agent_data_store::skill_store::{PLATFORM_SCOPE, service};
+    use desk_agent_protocol::ai_agent::skill::{
+        InvocableSkillScope, SkillCreate, SkillPackageInput,
+    };
+
+    #[tokio::test]
+    async fn invocable_skills_filters_disabled_bundled_and_non_user_invocable() {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        let actor = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string();
+        let txn = crate::db::begin_write(&db, desk_agent_data_store::entity::agent_skill::Entity)
+            .await
+            .unwrap();
+        service::create_from_input_on(
+            &txn,
+            PLATFORM_SCOPE,
+            &SkillCreate {
+                package: SkillPackageInput {
+                    skill_md: Some(
+                        "---\nname: visible-plat\ndescription: Visible\ndisable-model-invocation: true\nargument-hint: \"[target]\"\n---\nUse $1.\n".into(),
+                    ),
+                    ..Default::default()
+                },
+                scan_id: None,
+            },
+            10,
+        )
+        .await
+        .unwrap();
+        service::create_from_input_on(
+            &txn,
+            &personal_scope(),
+            &SkillCreate {
+                package: SkillPackageInput {
+                    skill_md: Some(
+                        "---\nname: hidden-pers\ndescription: Hidden\nuser-invocable: false\n---\nOnly model.\n".into(),
+                    ),
+                    ..Default::default()
+                },
+                scan_id: None,
+            },
+            10,
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        set_bundled(&db, "gmail-web", false, 0).await.unwrap();
+
+        let list = invocable_skills(&db, &actor).await.unwrap();
+        assert!(
+            !list
+                .skills
+                .iter()
+                .any(|s| s.skill_ref == "bundled/gmail-web")
+        );
+        assert!(list.skills.iter().any(|s| {
+            s.skill_ref == "bundled/issue-analysis" && s.scope == InvocableSkillScope::Bundled
+        }));
+        let plat = list
+            .skills
+            .iter()
+            .find(|s| s.skill_ref == "platform/visible-plat")
+            .expect("platform skill with disable-model-invocation stays user-invocable");
+        assert_eq!(plat.scope, InvocableSkillScope::Platform);
+        assert_eq!(plat.argument_hint.as_deref(), Some("[target]"));
+        assert!(
+            !list
+                .skills
+                .iter()
+                .any(|s| s.skill_ref == "personal/hidden-pers")
+        );
     }
 }

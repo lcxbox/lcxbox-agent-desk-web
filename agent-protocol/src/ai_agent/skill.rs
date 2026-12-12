@@ -15,6 +15,34 @@ pub enum SkillScope {
     Personal,
 }
 
+/// Scope of an invocable skill listed for `/` explicit invocation in the composer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InvocableSkillScope {
+    Bundled,
+    Platform,
+    Personal,
+}
+
+/// Enabled and user-invocable skill entry returned for `/` completion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InvocableSkillDto {
+    pub skill_ref: String,
+    pub name: String,
+    pub scope: InvocableSkillScope,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub argument_hint: Option<String>,
+}
+
+/// List of currently enabled and user-invocable skills visible to the caller.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InvocableSkillList {
+    pub skills: Vec<InvocableSkillDto>,
+}
+
 /// How a stored version was produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

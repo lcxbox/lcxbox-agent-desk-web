@@ -447,6 +447,7 @@ async fn seed_native_publication(
         surface: AgentSessionSurface::AiAgent,
         entered_secret_refs: Vec::new(),
         upload_ids: Vec::new(),
+        explicit_skills: Vec::new(),
     };
     let store = crate::agent_run_event_store::SignalAgentRunEventStore::new(db.clone());
     let receipt = store.append_user_followup(&params).await.unwrap();

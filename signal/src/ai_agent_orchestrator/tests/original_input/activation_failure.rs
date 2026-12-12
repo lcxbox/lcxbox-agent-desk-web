@@ -780,6 +780,7 @@ async fn an_admitted_device_request_resumes_with_its_usual_tools() {
         created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
         entered_secret_refs: Vec::new(),
         upload_ids: Vec::new(),
+        explicit_skills: Vec::new(),
     };
     SignalAgentRunEventStore::new(host.db.clone())
         .admit_user_input(

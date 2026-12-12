@@ -374,7 +374,7 @@ pub async fn reserve(
         };
         input.messages.extend(
             skills
-                .project(0, &destination, &catalog)
+                .project(0, None, &destination, &catalog)
                 .map_err(|_| AgentStoreError::Inaccessible)?,
         );
         input.tools.push(skills.tool(0, &catalog).spec);

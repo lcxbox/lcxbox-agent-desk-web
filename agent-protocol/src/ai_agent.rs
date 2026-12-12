@@ -108,6 +108,21 @@ pub struct AiAgentSettingsUpdate {
     pub enabled: bool,
 }
 
+/// Maximum number of slash-invoked skills attached to one owner message.
+pub const MAX_EXPLICIT_SKILLS_PER_ASK: usize = 4;
+/// Maximum byte length of arguments passed to one explicitly invoked skill.
+pub const MAX_EXPLICIT_SKILL_ARGUMENTS_BYTES: usize = 4096;
+
+/// Explicit skill invocation triggered by `/skill-name [arguments]` in owner input.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct ExplicitSkillInvocation {
+    pub skill_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+}
+
 /// Browser to central brain: one owner-authenticated AI Agent turn.
 #[derive(
     Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
@@ -160,6 +175,9 @@ pub struct AiAgentAsk {
     /// Server-issued staged upload IDs bound to this owner message in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upload_ids: Vec<String>,
+    /// Explicit `/skill-name [arguments]` invocations attached by the composer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub explicit_skills: Vec<ExplicitSkillInvocation>,
 }
 
 /// Browser to central brain: independently reconcile the durable context
@@ -399,7 +417,34 @@ impl AiAgentAsk {
         validate_selected_capability_ids(&self.selected_capability_ids)
             .and_then(|_| validate_attachment_ids(&self.selected_attachment_ids))
             .and_then(|_| validate_target_refs(self.target_refs.iter().map(String::as_str)))
+            .and_then(|_| validate_explicit_skills(&self.explicit_skills))
     }
+}
+
+pub fn validate_explicit_skills(skills: &[ExplicitSkillInvocation]) -> Result<(), &'static str> {
+    if skills.len() > MAX_EXPLICIT_SKILLS_PER_ASK {
+        return Err("too many explicit skills in one request");
+    }
+    let mut unique = std::collections::BTreeSet::new();
+    for item in skills {
+        let skill_ref = item.skill_ref.as_str();
+        if skill_ref.is_empty()
+            || skill_ref.len() > 200
+            || skill_ref.trim() != skill_ref
+            || skill_ref.chars().any(char::is_control)
+            || !unique.insert(skill_ref)
+        {
+            return Err("invalid or duplicate explicit skill reference");
+        }
+        if item
+            .arguments
+            .as_deref()
+            .is_some_and(|args| args.len() > MAX_EXPLICIT_SKILL_ARGUMENTS_BYTES)
+        {
+            return Err("explicit skill arguments exceed the byte limit");
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_target_refs<'a>(
@@ -521,6 +566,7 @@ mod tests {
             selected_issues: Vec::new(),
             secret_inputs: Vec::new(),
             upload_ids: Vec::new(),
+            explicit_skills: Vec::new(),
         };
         let value = serde_json::to_value(&ask).unwrap();
         assert!(value.get("action").is_none());
@@ -599,6 +645,45 @@ mod tests {
         );
         ask.start_goal = true;
         assert!(ask.validate().is_ok());
+    }
+
+    #[test]
+    fn explicit_skills_round_trip_and_enforce_limits() {
+        let wire = serde_json::json!({
+            "question": "/review src/auth.rs",
+            "client_message_id": "message-4",
+            "client_timezone": "UTC",
+            "explicit_skills": [{
+                "skill_ref": "personal/review",
+                "arguments": "src/auth.rs"
+            }]
+        });
+        let ask: AiAgentAsk = serde_json::from_value(wire).unwrap();
+        assert!(ask.validate().is_ok());
+        assert_eq!(ask.explicit_skills.len(), 1);
+        assert_eq!(ask.explicit_skills[0].skill_ref, "personal/review");
+        assert_eq!(
+            ask.explicit_skills[0].arguments.as_deref(),
+            Some("src/auth.rs")
+        );
+
+        let mut too_many = ask.clone();
+        too_many.explicit_skills = (0..5)
+            .map(|i| ExplicitSkillInvocation {
+                skill_ref: format!("personal/s{i}"),
+                arguments: None,
+            })
+            .collect();
+        assert!(too_many.validate().is_err());
+
+        let mut dup = ask.clone();
+        dup.explicit_skills.push(dup.explicit_skills[0].clone());
+        assert!(dup.validate().is_err());
+
+        let mut long_args = ask;
+        long_args.explicit_skills[0].arguments =
+            Some("a".repeat(MAX_EXPLICIT_SKILL_ARGUMENTS_BYTES + 1));
+        assert!(long_args.validate().is_err());
     }
 
     #[test]
