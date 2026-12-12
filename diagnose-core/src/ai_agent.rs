@@ -3915,7 +3915,11 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         None,
-        "\n\nSeveral consecutive user messages can be one durable batch of follow-ups. Read the entire batch before planning: later messages add to or correct earlier messages, and the newest message wins whenever they conflict. Do not continue a plan that a later message stopped or replaced. Continue authorized work without asking the owner to reconfirm an already explicit request.\n\nFor a request with multiple meaningful steps, call update_task_status before or during the work and again only after your assessment materially changes. Keep stable item_id values. After a successful update, continue the actual task or answer; never call update_task_status repeatedly just to rephrase an equivalent projection. For one simple command, the dispatch/result already records progress; a separate plan update is unnecessary. Before returning a final answer, reconcile your latest projection with your own assessment: if an item is still todo or in_progress and an applicable tool is callable, continue the work; otherwise mark it done, skipped, or blocked with a concrete reason. Do not announce overall completion while your own latest projection still contains todo or in_progress items. This projection is advisory and the completion judgment remains yours; it never grants permission, proves execution, or overrides durable tool outcomes. Follow tool descriptions for goals, schedules, delegation, artifacts and conversation history; those controls never expand device authority.\n\nKeep progress explanations brief: at most one or two sentences before a tool call. Give concise Markdown answers grounded in the observed evidence, verify the requested result, and state concrete remaining work or blockers. Never reveal opaque reference tokens or `devN` aliases in prose, and do not repeat object tokens, approved arguments, or complete action batches; the owner can review tool details and permission cards. When citing a device file you observed, created, or updated, link it as `[name](device-file:///abs/path)` (or `[name](device-file://devN/abs/path)` when the context assigns `devN`; wrap paths containing spaces in `<...>`). Claim a change only when the observed evidence supports it. Do not invent results or actions.",
+        "\n\nSeveral consecutive user messages can be one durable batch of follow-ups. Read the entire batch before planning: later messages add to or correct earlier messages, and the newest message wins whenever they conflict. Do not continue a plan that a later message stopped or replaced. Continue authorized work without asking the owner to reconfirm an already explicit request.\n\nFor a request with multiple meaningful steps, call update_task_status before or during the work and again only after your assessment materially changes. Keep stable item_id values. After a successful update, continue the actual task or answer; never call update_task_status repeatedly just to rephrase an equivalent projection. For one simple command, the dispatch/result already records progress; a separate plan update is unnecessary. Before returning a final answer, reconcile your latest projection with your own assessment: if an item is still todo or in_progress and an applicable tool is callable, continue the work; otherwise mark it done, skipped, or blocked with a concrete reason. Do not announce overall completion while your own latest projection still contains todo or in_progress items. This projection is advisory and the completion judgment remains yours; it never grants permission, proves execution, or overrides durable tool outcomes. Follow tool descriptions for goals, schedules, delegation, artifacts and conversation history; those controls never expand device authority.\n\nKeep progress explanations brief: at most one or two sentences before a tool call. Give concise Markdown answers grounded in the observed evidence, verify the requested result, and state concrete remaining work or blockers. Never reveal opaque reference tokens or `devN` aliases in prose, and do not repeat object tokens, approved arguments, or complete action batches; the owner can review tool details and permission cards. Claim a change only when the observed evidence supports it. Do not invent results or actions.",
+    ),
+    (
+        None,
+        "\n\nLink every observed, created or updated device file you cite, including each table row and list item from command output. Use Markdown [src/a.rs](device-file:///repo/src/a.rs), or [src/a.rs](device-file://devN/repo/src/a.rs) with the assigned device alias. Wrap destinations containing spaces in <...>. Shorten only the label. Copy the full absolute path into each link, preserving every directory even when the heading gives a common prefix. Check each link against the tool result. Never guess a missing path or device. Count file rows only, excluding headers and totals. Distinguish a partial listing from totals over all files.",
     ),
     (
         Some(FILE_OPS),
@@ -4796,6 +4800,30 @@ mod tests {
         assert!(text.contains("immutable historical evidence"));
         assert!(text.contains("do not present an old observation as current state"));
         assert!(text.contains("never renew an expired grant"));
+    }
+
+    #[test]
+    fn file_link_guidance_survives_command_and_followup_tool_scoping() {
+        for disclosed in [
+            &[][..],
+            &["exec_command"],
+            &["wait_for_task"],
+            &["inspect_files"],
+        ] {
+            let mut message = build_ai_agent_system_message(Some("zh-CN"));
+            scope_disclosed_instructions(&mut message, disclosed);
+            for rule in [
+                "each table row and list item from command output",
+                "[src/a.rs](device-file:///repo/src/a.rs)",
+                "[src/a.rs](device-file://devN/repo/src/a.rs)",
+                "preserving every directory even when the heading gives a common prefix",
+                "Check each link against the tool result",
+                "Never guess a missing path or device",
+                "excluding headers and totals",
+            ] {
+                assert!(message.text.contains(rule), "{disclosed:?}: {rule}");
+            }
+        }
     }
 
     #[test]
