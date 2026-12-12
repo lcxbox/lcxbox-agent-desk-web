@@ -1130,6 +1130,20 @@ export type AgentUploadDto = {
     upload_id: string;
 };
 
+/**
+ * @description Explicit skill invocation triggered by `/skill-name [arguments]` in owner input.
+*/
+export type ExplicitSkillInvocation = {
+    /**
+     * @type string,null
+    */
+    arguments?: string | null;
+    /**
+     * @type string
+    */
+    skill_ref: string;
+};
+
 export type IssueSelection = {
     /**
      * @type string
@@ -1169,6 +1183,11 @@ export type AiAgentAsk = {
      * @type string,null
     */
     conversation_id?: string | null;
+    /**
+     * @description Explicit `/skill-name [arguments]` invocations attached by the composer.
+     * @type array | undefined
+    */
+    explicit_skills?: ExplicitSkillInvocation[];
     /**
      * @description BCP-47 response locale (for example `zh-CN`).
      * @type string,null
@@ -9273,6 +9292,56 @@ export type InvalidRedactionRuleDto = {
     ruleIndex?: number | null;
 };
 
+export const invocableSkillScopeEnum = {
+    bundled: "bundled",
+    platform: "platform",
+    personal: "personal"
+} as const;
+
+export type InvocableSkillScopeEnumKey = (typeof invocableSkillScopeEnum)[keyof typeof invocableSkillScopeEnum];
+
+/**
+ * @description Scope of an invocable skill listed for `/` explicit invocation in the composer.
+*/
+export type InvocableSkillScope = InvocableSkillScopeEnumKey;
+
+/**
+ * @description Enabled and user-invocable skill entry returned for `/` completion.
+*/
+export type InvocableSkillDto = {
+    /**
+     * @type string,null
+    */
+    argumentHint?: string | null;
+    /**
+     * @type string
+    */
+    description: string;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @description Scope of an invocable skill listed for `/` explicit invocation in the composer.
+     * @type string
+    */
+    scope: InvocableSkillScope;
+    /**
+     * @type string
+    */
+    skillRef: string;
+};
+
+/**
+ * @description List of currently enabled and user-invocable skills visible to the caller.
+*/
+export type InvocableSkillList = {
+    /**
+     * @type array
+    */
+    skills: InvocableSkillDto[];
+};
+
 export const issueSourceAccessEnum = {
     open: "open",
     paused: "paused",
@@ -15576,6 +15645,31 @@ export type RestResponseInitRequirementsDto = {
          * @type boolean
         */
         bootstrap_token_required: boolean;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseInvocableSkillList = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @description List of currently enabled and user-invocable skills visible to the caller.
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type array
+        */
+        skills: InvocableSkillDto[];
     };
     /**
      * @type string,null
@@ -24562,6 +24656,15 @@ export type GetAgentHistoryWindowQueryResponse = GetAgentHistoryWindow200;
 export type GetAgentHistoryWindowQuery = {
     Response: GetAgentHistoryWindow200;
     QueryParams: GetAgentHistoryWindowQueryParams;
+    Errors: any;
+};
+
+export type ListMyInvocableSkills200 = RestResponseInvocableSkillList;
+
+export type ListMyInvocableSkillsQueryResponse = ListMyInvocableSkills200;
+
+export type ListMyInvocableSkillsQuery = {
+    Response: ListMyInvocableSkills200;
     Errors: any;
 };
 

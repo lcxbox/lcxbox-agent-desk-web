@@ -159,7 +159,7 @@ impl Batch {
                     // carries a stored skill root.
                     Ok((receipt, _)) => {
                         let projected = next
-                            .project(0, &self.destination, &catalog)
+                            .project(0, None, &self.destination, &catalog)
                             .map_err(|_| AgentStoreError::Inaccessible)?;
                         let bytes = projected
                             .iter()
@@ -235,7 +235,7 @@ impl Batch {
         }
         request.messages.extend(
             skills
-                .project(0, &self.destination, &catalog)
+                .project(0, None, &self.destination, &catalog)
                 .map_err(|_| AgentStoreError::Inaccessible)?
                 .into_iter()
                 .skip(1),

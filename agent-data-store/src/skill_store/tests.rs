@@ -205,6 +205,30 @@ async fn catalog_lists_enabled_skills_of_requested_scopes_without_contents() {
         ]
     );
     assert_eq!(rows[0].resources[0].path, "references/a.md");
+
+    // Disabled / non-user-invocable skills are filtered out of invocable_skills_on.
+    let mut non_invocable = package("hidden", "c");
+    non_invocable.user_invocable = false;
+    create_on(&db, &personal_scope("1"), &non_invocable, &manual(), 1)
+        .await
+        .unwrap();
+    let invocable = service::invocable_skills_on(
+        &db,
+        &[PLATFORM_SCOPE.into(), personal_scope("1")],
+        &["gmail-web".into()],
+    )
+    .await
+    .unwrap();
+    let invocable_refs: Vec<_> = invocable
+        .skills
+        .iter()
+        .map(|item| item.skill_ref.as_str())
+        .collect();
+    assert!(invocable_refs.contains(&"bundled/issue-analysis"));
+    assert!(!invocable_refs.contains(&"bundled/gmail-web"));
+    assert!(invocable_refs.contains(&"platform/shared"));
+    assert!(invocable_refs.contains(&"personal/mine"));
+    assert!(!invocable_refs.contains(&"personal/hidden"));
 }
 
 #[tokio::test]

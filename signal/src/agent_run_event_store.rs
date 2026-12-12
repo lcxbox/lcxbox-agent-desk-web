@@ -54,6 +54,8 @@ pub struct AppendUserFollowupParams {
     pub entered_secret_refs: Vec<String>,
     /// Ordered owner upload IDs attached to this user message (0..=8).
     pub upload_ids: Vec<String>,
+    /// Explicit `/skill-name` invocations attached to this user message.
+    pub explicit_skills: Vec<desk_agent_protocol::ai_agent::ExplicitSkillInvocation>,
 }
 
 #[derive(Debug, Clone)]
@@ -384,6 +386,19 @@ impl SignalAgentRunEventStore {
                     limit,
                     reply_connection_id,
                 } => {
+                    if !params.explicit_skills.is_empty() {
+                        let mut dry_run = session.skills.clone();
+                        let _ = admit_explicit_skills_on(
+                            &txn,
+                            &params.actor_id,
+                            &mut dry_run,
+                            session.input_revision.saturating_add(1),
+                            &params.explicit_skills,
+                            true,
+                            false,
+                        )
+                        .await?;
+                    }
                     let (queued, waiting) = desk_diagnose_core::future::send_phase(|| {
                         enqueue_admitted_input_on(
                             &txn,
@@ -513,6 +528,23 @@ impl SignalAgentRunEventStore {
                 return Err(internal(
                     "external subscription inputs cannot attach uploaded files",
                 ));
+            }
+            if params.explicit_skills.is_empty() {
+                session.skills.reset_for_input(session.input_revision);
+            } else if matches!(
+                admit_explicit_skills_on(
+                    &txn,
+                    &params.actor_id,
+                    &mut session.skills,
+                    session.input_revision,
+                    &params.explicit_skills,
+                    owner_sourced,
+                    activation.is_some(),
+                )
+                .await?,
+                ExplicitSkillAdmission::SourceRejected
+            ) {
+                return Ok(OwnerAdmissionResult::SourceRejected);
             }
             let prepared_uploads = desk_diagnose_core::future::send_phase(|| {
                 admit_uploads_on(
@@ -1360,6 +1392,113 @@ async fn write_input_goal_events_on(
     Ok(true)
 }
 
+enum ExplicitSkillAdmission {
+    Applied,
+    SourceRejected,
+}
+
+fn explicit_skill_error(
+    code: desk_utils::error::DeskErrorCode,
+    message: impl Into<String>,
+) -> AgentError {
+    AgentError {
+        kind: AgentErrorKind::InvalidInput,
+        message: message.into(),
+        retryable: false,
+        safe_for_model: false,
+        error_code: Some(code.code()),
+    }
+}
+
+async fn admit_explicit_skills_on<C: crate::config::ConfigConnection>(
+    db: &C,
+    actor_id: &str,
+    skills: &mut desk_diagnose_core::skills::SkillState,
+    input_revision: u64,
+    invocations: &[desk_agent_protocol::ai_agent::ExplicitSkillInvocation],
+    owner_sourced: bool,
+    queued_activation: bool,
+) -> Result<ExplicitSkillAdmission, AgentError> {
+    use desk_diagnose_core::skills::{ExplicitSkillError, SkillCatalogRequest};
+    use desk_utils::error::DeskErrorCode;
+
+    if invocations.is_empty() {
+        return Ok(ExplicitSkillAdmission::Applied);
+    }
+    if !owner_sourced
+        && invocations
+            .iter()
+            .any(|s| s.skill_ref.starts_with("personal/"))
+    {
+        return if queued_activation {
+            Ok(ExplicitSkillAdmission::SourceRejected)
+        } else {
+            Err(explicit_skill_error(
+                DeskErrorCode::INVALID_PARAMS,
+                "external subscription inputs cannot invoke personal skills",
+            ))
+        };
+    }
+    let request = SkillCatalogRequest {
+        include_personal: owner_sourced,
+        loaded: Vec::new(),
+    };
+    let catalog =
+        desk_diagnose_core::future::boxed(|| crate::agent_skills::catalog(db, actor_id, &request))
+            .await
+            .map_err(|error| internal(format!("skill catalog unavailable: {error}")))?;
+    match skills.activate_explicit(input_revision, invocations, &catalog) {
+        Ok(_) => Ok(ExplicitSkillAdmission::Applied),
+        Err(ExplicitSkillError::Unavailable(_)) if queued_activation => {
+            Ok(ExplicitSkillAdmission::SourceRejected)
+        }
+        Err(ExplicitSkillError::Unavailable(skill_ref)) => Err(explicit_skill_error(
+            DeskErrorCode::INVALID_PARAMS,
+            format!("skill is unavailable or not user-invocable: {skill_ref}"),
+        )),
+        Err(ExplicitSkillError::Invalid(message)) => {
+            Err(explicit_skill_error(DeskErrorCode::INVALID_PARAMS, message))
+        }
+        Err(ExplicitSkillError::BudgetExceeded) => Err(explicit_skill_error(
+            DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED,
+            "explicit skill content exceeds the per-session skill budget",
+        )),
+    }
+}
+
+pub(crate) async fn explicit_skills_available(
+    db: &DatabaseConnection,
+    actor_id: &str,
+    owner_sourced: bool,
+    invocations: &[desk_agent_protocol::ai_agent::ExplicitSkillInvocation],
+) -> Result<bool, AgentError> {
+    if invocations.is_empty() {
+        return Ok(true);
+    }
+    let mut skills = desk_diagnose_core::skills::SkillState::default();
+    match admit_explicit_skills_on(
+        db,
+        actor_id,
+        &mut skills,
+        0,
+        invocations,
+        owner_sourced,
+        true,
+    )
+    .await
+    {
+        Ok(ExplicitSkillAdmission::Applied) => Ok(true),
+        Ok(ExplicitSkillAdmission::SourceRejected) => Ok(false),
+        Err(error)
+            if error.error_code
+                == Some(desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code()) =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn check_queue_intent(
     params: &AppendUserFollowupParams,
     ask: &desk_agent_protocol::ai_agent::AiAgentAsk,
@@ -1368,6 +1507,7 @@ fn check_queue_intent(
         || ask.client_timezone != params.client_timezone
         || ask.temporary_conversation != params.temporary_conversation
         || ask.upload_ids != params.upload_ids
+        || ask.explicit_skills != params.explicit_skills
     {
         return Err(internal("queued agent conversation intent changed"));
     }
@@ -1429,6 +1569,8 @@ fn validate_append_params(params: &AppendUserFollowupParams) -> Result<(), Agent
         return Err(internal("user follow-up ledger is AI Agent only"));
     }
     desk_agent_data_store::upload_store::validate_upload_count(&params.upload_ids)?;
+    desk_agent_protocol::ai_agent::validate_explicit_skills(&params.explicit_skills)
+        .map_err(internal)?;
     if params.message.role != ChatRole::User
         || params.message.text.trim().is_empty()
         || !params.message.tool_calls.is_empty()
@@ -1679,6 +1821,7 @@ pub(crate) mod tests {
             created_at: "2026-08-25T00:00:00Z".into(),
             entered_secret_refs: Vec::new(),
             upload_ids: Vec::new(),
+            explicit_skills: Vec::new(),
         }
     }
 
@@ -4443,5 +4586,124 @@ pub(crate) mod tests {
         let mut changed = east.clone();
         changed.client_timezone = "America/Los_Angeles".into();
         assert!(store.append_user_followup(&changed).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn explicit_skills_activate_and_fail_closed_when_removed_while_queued() {
+        use desk_agent_data_store::skill_store::service;
+        use desk_agent_protocol::ai_agent::{
+            ExplicitSkillInvocation, skill::SkillCreate, skill::SkillPackageInput,
+            skill::SkillUpdate,
+        };
+
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        let store = SignalAgentRunEventStore::new(db.clone());
+        let actor = owner_actor();
+        let txn = crate::db::begin_write(&db, desk_agent_data_store::entity::agent_skill::Entity)
+            .await
+            .unwrap();
+        let saved = service::create_from_input_on(
+            &txn,
+            &crate::agent_skills::personal_scope(),
+            &SkillCreate {
+                package: SkillPackageInput {
+                    skill_md: Some(
+                        "---\nname: my-deploy\ndescription: Deploy\n---\nDeploy $1.\n".into(),
+                    ),
+                    ..Default::default()
+                },
+                scan_id: None,
+            },
+            10,
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+
+        // Enqueue succeeds while enabled.
+        let mut p = params("evt-skill-q", "msg-skill-q", "run my-deploy");
+        p.read_context = Some(ReadContextSelection::capture(&[], &p.current_scope).unwrap());
+        p.explicit_skills = vec![ExplicitSkillInvocation {
+            skill_ref: "personal/my-deploy".into(),
+            arguments: Some("prod".into()),
+        }];
+        let ask = desk_agent_protocol::ai_agent::AiAgentAsk {
+            question: p.message.text.clone(),
+            client_message_id: p.message.message_id.clone(),
+            client_timezone: p.client_timezone.clone(),
+            conversation_id: p.client_conversation_id.clone(),
+            explicit_skills: p.explicit_skills.clone(),
+            ..Default::default()
+        };
+        let OwnerAdmissionResult::Queued { row: queued, .. } = store
+            .admit_user_input(
+                &p,
+                None,
+                OwnerAdmission::Enqueue {
+                    ask: &ask,
+                    limit: 4,
+                    reply_connection_id: None,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected queued explicit skill request");
+        };
+        assert!(
+            explicit_skills_available(&db, &actor, true, &p.explicit_skills)
+                .await
+                .unwrap()
+        );
+        // External / non-owner sources must reject personal/* explicit skills.
+        assert!(
+            !explicit_skills_available(&db, &actor, false, &p.explicit_skills)
+                .await
+                .unwrap()
+        );
+
+        // Disable skill while queued: pre-check & activation both reject as SourceRejected.
+        let txn = crate::db::begin_write(&db, desk_agent_data_store::entity::agent_skill::Entity)
+            .await
+            .unwrap();
+        service::update_from_input_on(
+            &txn,
+            &crate::agent_skills::personal_scope(),
+            &saved.skill.skill_id,
+            &SkillUpdate {
+                expected_revision: saved.skill.revision,
+                enabled: Some(false),
+                origin: None,
+                package: None,
+                scan_id: None,
+            },
+            20,
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+
+        assert!(
+            !explicit_skills_available(&db, &actor, true, &p.explicit_skills)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            store
+                .admit_user_input(
+                    &p,
+                    None,
+                    OwnerAdmission::Activate {
+                        issue_source: None,
+                        request_id: &queued.request_id,
+                    },
+                )
+                .await
+                .unwrap(),
+            OwnerAdmissionResult::SourceRejected
+        ));
     }
 }

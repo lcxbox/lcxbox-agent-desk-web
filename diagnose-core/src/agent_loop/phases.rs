@@ -1132,8 +1132,16 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             && deps.model.command_completion_event_id().is_none()
             && let Some(policy) = deps.model.model_egress_policy()?
         {
+            let owner_proof = (!session
+                .agent_data
+                .as_ref()
+                .is_some_and(|scope| scope.temporary))
+            .then(|| u64::try_from(session.policy_revision).ok())
+            .flatten()
+            .map(|rev| (session.actor_id.as_str(), rev));
             messages.extend(session.skills.project(
                 session.input_revision,
+                owner_proof,
                 &policy.destination,
                 &skill_catalog,
             )?);

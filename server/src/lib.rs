@@ -368,6 +368,7 @@ pub fn configure_api_surface(
                 .service(desk_signal::controller::subagent_policy::get_my_subagent_policy)
                 .service(desk_signal::controller::issue_connections::get_my_issue_connections)
                 .service(desk_signal::controller::agent_skills::list_my_skills)
+                .service(desk_signal::controller::agent_skills::list_my_invocable_skills)
                 .service(desk_signal::controller::agent_skills::inspect_my_skill_archive)
                 .service(desk_signal::controller::agent_skills::preview_my_skill)
                 .service(desk_signal::controller::agent_skills::create_my_skill)

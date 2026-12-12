@@ -97,6 +97,8 @@ server_result_sources! {
     ToolCallError => "tool_call_error",
     // The skill catalogue, labelled by its stored skills.
     SkillCatalogue => "skill_catalogue",
+    // Explicitly slash-invoked skill instructions and arguments.
+    SkillExplicit => "skill_explicit",
     // Goal records rebuilt for each continuation request.
     GoalOriginalProjection => "goal_original_projection",
     GoalStateProjection => "goal_state_projection",

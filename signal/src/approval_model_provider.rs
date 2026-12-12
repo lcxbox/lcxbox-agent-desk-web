@@ -511,6 +511,7 @@ mod tests {
                 created_at: now.to_rfc3339(),
                 entered_secret_refs: Vec::new(),
                 upload_ids: Vec::new(),
+                explicit_skills: Vec::new(),
             })
             .await
             .unwrap();

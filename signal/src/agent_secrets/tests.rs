@@ -235,3 +235,58 @@ async fn review_sources_come_from_the_entering_record_and_vanish_with_it() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn prepare_ask_extracts_secrets_across_question_and_explicit_skill_arguments() {
+    use desk_agent_protocol::ai_agent::{
+        ExplicitSkillInvocation, MAX_EXPLICIT_SKILL_ARGUMENTS_BYTES,
+    };
+
+    let db = db().await;
+    let mut ask = AiAgentAsk {
+        question: "run diagnostics <secret:in1>".into(),
+        client_message_id: "message-skills-1".into(),
+        explicit_skills: vec![
+            ExplicitSkillInvocation {
+                skill_ref: "bundled/browser-control".into(),
+                arguments: Some("token <secret:in2> target".into()),
+            },
+            ExplicitSkillInvocation {
+                skill_ref: "bundled/web-research".into(),
+                arguments: None,
+            },
+        ],
+        secret_inputs: vec!["q-secret-value".into(), "arg-secret-value".into()],
+        ..Default::default()
+    };
+    let refs = prepare_ask(&db, "1", "conv-skill-secrets", &mut ask, 1000)
+        .await
+        .unwrap();
+    assert_eq!(refs.len(), 2);
+    assert!(ask.question.contains(&format!("<secret:{}>", refs[0])));
+    assert!(!ask.question.contains("q-secret-value"));
+    assert_eq!(
+        ask.explicit_skills[0].arguments.as_deref(),
+        Some(format!("token <secret:{}> target", refs[1]).as_str())
+    );
+    assert!(ask.explicit_skills[1].arguments.is_none());
+    assert!(ask.secret_inputs.is_empty());
+
+    let mut overflow = AiAgentAsk {
+        question: "ok".into(),
+        client_message_id: "message-skills-2".into(),
+        explicit_skills: vec![ExplicitSkillInvocation {
+            skill_ref: "bundled/browser-control".into(),
+            arguments: Some(format!(
+                "{}<secret:in1>",
+                "a".repeat(MAX_EXPLICIT_SKILL_ARGUMENTS_BYTES - 10)
+            )),
+        }],
+        secret_inputs: vec!["very-long-secret-value".into()],
+        ..Default::default()
+    };
+    let error = prepare_ask(&db, "1", "conv-skill-secrets", &mut overflow, 1000)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, DeskErrorCode::INVALID_PARAMS);
+}

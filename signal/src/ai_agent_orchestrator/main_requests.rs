@@ -247,6 +247,13 @@ impl SignalMainRequestExecutor {
             )
             .await
             .map_err(|_| super::transport_error("External connection settings are unavailable"))?
+            || !crate::agent_run_event_store::explicit_skills_available(
+                &self.db,
+                &row.actor_id,
+                frozen.issue_source.is_none(),
+                &frozen.ask.explicit_skills,
+            )
+            .await?
         {
             Some(MainRequestFailure::SourceUnavailable)
         } else {

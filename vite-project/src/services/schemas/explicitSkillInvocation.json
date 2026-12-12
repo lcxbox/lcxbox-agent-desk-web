@@ -1,0 +1,1 @@
+{"type":"object","description":"Explicit skill invocation triggered by `/skill-name [arguments]` in owner input.","required":["skill_ref"],"properties":{"arguments":{"type":["string","null"]},"skill_ref":{"type":"string"}},"x-readme-ref-name":"ExplicitSkillInvocation"}

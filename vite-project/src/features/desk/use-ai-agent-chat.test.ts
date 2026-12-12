@@ -3519,4 +3519,46 @@ describe('sectioned snapshot reads', () => {
             unmount();
         }
     });
+
+    it('forwards explicit_skills in ASK_AI_AGENT payload only when provided', async () => {
+        vi.stubGlobal('fetch', vi.fn(async () => ({
+            ok: true,
+            json: async () => ({ data: { ...snapshotFields, sessionId: null, seq: 0, active: false, messages: [] } }),
+        })));
+        const sendMessage = vi.fn(() => 'req-skill-1');
+        const { result, unmount } = renderHook(() => useAiAgentChat({
+            deskId: 'desk-skills',
+            subscribe: () => () => undefined,
+            sendMessage,
+        }));
+        try {
+            await waitFor(() => expect(result.current.sessionTargetReady).toBe(true));
+            act(() => {
+                expect(result.current.start(
+                    '/review src/auth.rs',
+                    'en-US',
+                    [],
+                    false,
+                    null,
+                    [],
+                    undefined,
+                    [],
+                    [],
+                    [],
+                    [{ skill_ref: 'bundled/review', arguments: 'src/auth.rs' }],
+                )).toBe(true);
+            });
+            expect(sendMessage).toHaveBeenCalledWith(
+                SIGNALING_TYPE_CODE_ASK_AI_AGENT,
+                expect.objectContaining({
+                    question: '/review src/auth.rs',
+                    explicit_skills: [{ skill_ref: 'bundled/review', arguments: 'src/auth.rs' }],
+                }),
+                'desk-skills',
+                expect.any(String),
+            );
+        } finally {
+            unmount();
+        }
+    });
 });

@@ -667,6 +667,8 @@ impl FrozenRequestInput {
         };
         if ask.start_goal
             || ask.previous_completed_goal_id.is_some()
+            || desk_agent_protocol::ai_agent::validate_explicit_skills(&ask.explicit_skills)
+                .is_err()
             || ask.question != message.text
             || reads.external_issues.len() != ask.selected_issues.len()
             || !ask.selected_issues.iter().all(|selected| {
