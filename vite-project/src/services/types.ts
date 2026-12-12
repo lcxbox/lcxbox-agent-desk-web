@@ -4498,6 +4498,13 @@ export type AiAgentSessionSnapshotDto = {
     controlRevision: number;
     decisionPause?: (null | DecisionPauseDto);
     /**
+     * @description Maps `devN` prompt aliases to the session\'s device references.
+     * @type object
+    */
+    deviceAliases: {
+        [key: string]: string;
+    };
+    /**
      * @description Sizes of the bounded metadata-only lineage graph.
      * @type object
     */
@@ -13404,6 +13411,13 @@ export type RestResponseAiAgentSessionSnapshotDto = {
         */
         controlRevision: number;
         decisionPause?: (null | DecisionPauseDto);
+        /**
+         * @description Maps `devN` prompt aliases to the session\'s device references.
+         * @type object
+        */
+        deviceAliases: {
+            [key: string]: string;
+        };
         /**
          * @description Sizes of the bounded metadata-only lineage graph.
          * @type object

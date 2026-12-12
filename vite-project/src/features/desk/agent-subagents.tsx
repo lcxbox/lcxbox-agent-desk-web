@@ -13,6 +13,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Disclosure } from '@/components/ui/disclosure';
 import { MarkdownContent } from '@/components/markdown-content';
+import type { DeviceFileLinkTarget } from '@/components/markdown-device-file-links';
+import { deriveDefaultDeviceRef } from './agent-device-files';
 import { formatLocalTime } from '@/lib/local-time';
 import { AgentPermissionRequest } from './agent-permission-request';
 import { AgentDirectoryApproval } from './agent-directory-approval';
@@ -97,7 +99,8 @@ function AgentSubagentTask({ task, disabled, onCancel }: {
 }
 
 export function AgentSubagents({ agents, connected, canDecide, interactive, exportBackup, viewChanges, panel: externalPanel,
-    onPanelChange, deskId, sessionTargetId, capabilityList, onDeviceSettings, onApprovalSettings, focusPermissionId }: {
+    onPanelChange, deskId, sessionTargetId, capabilityList, onDeviceSettings, onApprovalSettings, focusPermissionId,
+    defaultDeviceRef, onOpenDeviceFile }: {
     agents: ReturnType<typeof useAiAgentSubagents>; connected: boolean; canDecide: boolean;
     interactive?: Omit<InteractiveCommandContext, 'runId'>;
     exportBackup?: (session: string, id: string) => Promise<void>;
@@ -108,6 +111,8 @@ export function AgentSubagents({ agents, connected, canDecide, interactive, expo
     capabilityList?: ReactNode;
     onDeviceSettings?: () => void; onApprovalSettings?: () => void;
     focusPermissionId?: string;
+    defaultDeviceRef?: string | null;
+    onOpenDeviceFile?: (target: DeviceFileLinkTarget) => void;
 }) {
     const { t } = useTranslation();
     const [localPanel, setLocalPanel] = useState<AgentSubagentPanel | null>(null);
@@ -190,6 +195,14 @@ export function AgentSubagents({ agents, connected, canDecide, interactive, expo
                             onClick={() => void agents.loadOlderMessages()}>{t('pages.aiAgent.loadEarlierMessages')}</Button>}
                         <AgentTranscript sessionId={child.sessionId} messages={agents.childMessages} tools={agents.childTools}
                             running={child.active} evidence={child.visualEvidence ?? []} notices={child.contextNotices ?? []}
+                            deviceAliases={child.deviceAliases}
+                            fileScope={child.fileScope}
+                            defaultDeviceRef={deriveDefaultDeviceRef({
+                                deviceAliases: child.deviceAliases,
+                                subagentDeviceRefs: subagent.device_refs,
+                                selectedDeviceIds: defaultDeviceRef ? [defaultDeviceRef] : undefined,
+                            })}
+                            onOpenDeviceFile={onOpenDeviceFile}
                             exportBackup={exportBackup && child.sessionId ? id => exportBackup(child.sessionId!, id) : undefined}
                             viewChanges={viewChanges && child.sessionId ? id => viewChanges(child.sessionId!, id) : undefined} />
                         {question && child.sessionId && <AgentOwnerQuestion key={question.waitId} session={child.sessionId}

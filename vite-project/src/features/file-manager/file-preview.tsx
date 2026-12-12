@@ -10,7 +10,7 @@ import { decodePreviewText, previewLimit, type PreviewFormat } from './preview-f
 import type { PreviewClient } from './preview-client';
 import { mediaSource, prepareMediaWorker } from './preview-media';
 
-export interface PreviewTarget { name: string; path: string; size: number; format: PreviewFormat }
+export interface PreviewTarget { name: string; path: string; size?: number; format: PreviewFormat }
 type Content =
     | { type: 'text'; text: string }
     | { type: 'object'; url: string }
@@ -20,6 +20,7 @@ type Content =
 function errorMessageKey(error: unknown, fallback = 'pages.fileManager.preview.failed') {
     if (error instanceof RangeError) return 'pages.fileManager.preview.tooLarge';
     switch (errorCodeOf(error)) {
+        case deskErrorCodeEnum.FILE_PATH_NOT_FOUND: return 'pages.fileManager.preview.notFound';
         case deskErrorCodeEnum.PERMISSION_ERROR: return 'pages.fileError.transferDenied';
         case deskErrorCodeEnum.TIMEOUT: return 'pages.fileError.transferStalled';
         case deskErrorCodeEnum.NOT_IMPLEMENTED_YET: return 'pages.desk.fileUpload.unsupported';
@@ -61,7 +62,7 @@ export function FilePreview({ file, prepare, close, download, trigger }: {
                 return;
             }
             const limit = previewLimit(kind);
-            if (file.size > limit) throw new RangeError();
+            if (file.size != null && file.size > limit) throw new RangeError();
             const client = await prepare(signal);
             const blob = await client.blob(file.path, mime, limit, signal, setBytes, () => setWaiting(true));
             signal.throwIfAborted();

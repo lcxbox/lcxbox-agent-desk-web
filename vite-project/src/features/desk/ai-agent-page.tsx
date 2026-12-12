@@ -29,6 +29,8 @@ import { AgentSubagentApprovalNotice, AgentSubagents, AgentConversationTabs, typ
 import { AgentStopConfirmation } from './agent-stop-confirmation';
 import { AgentComposerActions } from './agent-composer-actions';
 import { AgentRequestDevices, useConversationRequestDevices } from './agent-request-devices';
+import { deriveDefaultDeviceRef } from './agent-device-files';
+import { AgentFilePreviewHost, useAgentFilePreview } from './agent-file-preview';
 import { AgentIssueSources } from './agent-issue-sources';
 import type { IssueSelection } from '@/services/types';
 import { AgentAutomaticApproval } from './agent-automatic-approval';
@@ -310,6 +312,26 @@ export function AiAgentWorkspace({
     });
     const target = useOptionalDeviceTarget();
     const recoveryConnection = target?.connection;
+    const defaultDeviceRef = useMemo(
+        () => deriveDefaultDeviceRef({
+            stableDeviceId,
+            deviceAliases: chat.deviceAliases,
+            selectedDeviceIds: requestDevices.selected.map(device => device.id),
+        }),
+        [stableDeviceId, chat.deviceAliases, requestDevices.selected],
+    );
+    const resolvePreviewTarget = useCallback((deviceRef: string) => {
+        if (deskId && stableDeviceId && deviceRef === stableDeviceId) {
+            return {
+                connectionId: deskId,
+                orgId: target?.orgId,
+                sessionTargetId: chat.sessionTargetReady ? (chat.sessionTarget?.target_id ?? null) : undefined,
+            };
+        }
+        const connectionId = requestDevices.connectionFor(deviceRef);
+        return connectionId ? { connectionId, orgId: target?.orgId } : null;
+    }, [deskId, stableDeviceId, target?.orgId, chat.sessionTargetReady, chat.sessionTarget?.target_id, requestDevices]);
+    const filePreview = useAgentFilePreview({ resolveTarget: resolvePreviewTarget });
     // Stable callbacks keep the memoized transcript from re-rendering while
     // the owner types.
     const exportSessionBackup = useCallback(async (conversation: string | undefined, id: string) => {
@@ -918,6 +940,10 @@ export function AiAgentWorkspace({
                         revealSource={chat.revealMessage}
                         displayNameForTool={displayNameForTool} exportBackup={exportBackup}
                         viewChanges={canViewChanges ? viewChanges : undefined}
+                        deviceAliases={chat.deviceAliases}
+                        fileScope={chat.fileScope}
+                        defaultDeviceRef={defaultDeviceRef}
+                        onOpenDeviceFile={filePreview.openDeviceFile}
                         loading={chat.hydrating} hasMore={chat.hasMoreMessages} loadingOlder={chat.loadingOlderMessages}
                         onOlder={() => void chat.loadOlderMessages()}
                         before={<AgentDocumentPreviews previews={chat.documentPreviews} requestPage={chat.requestDocumentPreviewPage} />}>
@@ -1194,6 +1220,8 @@ export function AiAgentWorkspace({
                     <AgentSubagents key={subagents.selected?.subagent_id} agents={subagents} connected={isConnected}
                         panel={childPanel?.subagentId === subagents.selected?.subagent_id ? childPanel?.panel ?? null : null}
                         onPanelChange={setSelectedChildPanel} deskId={deskId}
+                        defaultDeviceRef={defaultDeviceRef}
+                        onOpenDeviceFile={filePreview.openDeviceFile}
                         onDeviceSettings={() => setDeviceSettingsOpen(true)}
                         onApprovalSettings={featureProfile.approval_delegation ? () => setApprovalSettingsOpen(true) : undefined}
                         sessionTargetId={chat.sessionTargetReady ? (chat.sessionTarget?.target_id ?? null) : undefined}
@@ -1212,6 +1240,7 @@ export function AiAgentWorkspace({
                     <AgentAttachments sessionId={chat.sessionId} open={attachmentsOpen}
                         onOpenChange={setAttachmentsOpen} showTrigger={false} />
                     <AgentSecrets sessionId={chat.sessionId} open={secretsOpen} onOpenChange={setSecretsOpen} />
+                    <AgentFilePreviewHost {...filePreview.hostProps} />
                     <Sheet open={goalDetailsOpen} onOpenChange={setGoalDetailsOpen}>
                         <SheetContent className="w-full overflow-y-auto sm:max-w-xl" onCloseAutoFocus={event => {
                             if (goalComposerRequested.current) {

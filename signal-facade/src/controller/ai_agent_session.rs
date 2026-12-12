@@ -1021,6 +1021,8 @@ pub struct AiAgentSessionSnapshotDto {
     pub subagents: desk_agent_protocol::ai_agent::subagent::AiAgentDelegationSnapshot,
     /// Original permission request reasons, keyed by the server-bound work ID.
     pub action_permission_reasons: std::collections::BTreeMap<String, String>,
+    /// Maps `devN` prompt aliases to the session's device references.
+    pub device_aliases: std::collections::BTreeMap<String, String>,
     pub file_scope: FileScopeDto,
     /// Persisted owner-visible failure for the current terminal turn.
     pub terminal_error: Option<desk_agent_protocol::AgentError>,
@@ -4308,6 +4310,7 @@ mod snapshot_section_tests {
             main_stopped: false,
             subagents: Default::default(),
             action_permission_reasons: BTreeMap::from([("work".into(), "why".into())]),
+            device_aliases: BTreeMap::from([("dev1".into(), "device-1".into())]),
             file_scope: FileScopeDto::default(),
             decision_pause: None,
             terminal_error: None,
@@ -4374,6 +4377,10 @@ mod snapshot_section_tests {
         assert_eq!(full["sectionDigests"].as_object().unwrap().len(), 5);
         // An empty section is sent as an empty value, not left out.
         assert_eq!(full["commandTasks"], serde_json::json!([]));
+        assert_eq!(
+            full["deviceAliases"],
+            serde_json::json!({"dev1": "device-1"})
+        );
     }
 
     #[test]

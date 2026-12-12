@@ -640,12 +640,18 @@ pub async fn get_ai_agent_session(
                 .map_err(|message| {
                     DeskSignalError::new_custom_error(DeskErrorCode::SYSTEM_ERROR, message)
                 })?;
+            let device_aliases = snapshot
+                .device_aliases
+                .iter()
+                .map(|(device_ref, alias)| (alias.clone(), device_ref.clone()))
+                .collect();
             let complete = AiAgentSessionSnapshotDto {
                 temporary_conversation: snapshot.temporary_conversation,
                 control_revision: snapshot.control_revision,
                 main_stopped: snapshot.main_stopped,
                 subagents: snapshot.subagents,
                 action_permission_reasons,
+                device_aliases,
                 file_scope: FileScopeDto::with_device_refs(&snapshot.file_scope, |id| {
                     Some(id.into())
                 }),

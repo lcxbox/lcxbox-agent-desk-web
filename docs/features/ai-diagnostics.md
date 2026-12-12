@@ -41,6 +41,8 @@ On selected devices with the required platform adapters, the agent can also laun
 
 Markdown and plain-text previews are generated on the source device. While a preview is available, page through it in its card. Changing the chat's device selection does not change the card's source.
 
+When the agent cites a previewable device file in a live conversation, subagent tab, or task execution view (via a device file link or a previewable path returned by its tools), clicking it opens the device file preview dialog to inspect or download the file from its source device. Active downloads finish with a status toast after closing the dialog, removed files or offline devices report clear notices, and read-only history or streaming drafts keep paths as plain text.
+
 1. Sign in, open an online device you own and turn on **AI Agent enabled** for that device.
 2. Open AI Agent and create or restore a conversation.
 3. Select the context it may read, attach text files in the main composer with **+ → Upload files** (or drag and drop on Web) if needed, and enter your request.

@@ -174,3 +174,21 @@ async fn a_daemon_send_failure_finishes_the_open_file_as_failed() {
     );
     assert!(activity.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn missing_or_non_regular_preview_reports_file_path_not_found() {
+    let (d, mut rx) = dispatcher();
+    d.start_connection(&start_payload("owner")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("absent.mp4");
+    assert!(matches!(
+        open(&d, &mut rx, &missing).await,
+        FileTransferMessage::TransferError(e)
+            if e.transfer_id == OPEN && e.error_code == DeskErrorCode::FILE_PATH_NOT_FOUND
+    ));
+    assert!(matches!(
+        open(&d, &mut rx, dir.path()).await,
+        FileTransferMessage::TransferError(e)
+            if e.transfer_id == OPEN && e.error_code == DeskErrorCode::FILE_PATH_NOT_FOUND
+    ));
+}
