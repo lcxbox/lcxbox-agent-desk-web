@@ -598,3 +598,83 @@ fn decoded_offsets(raw: &str) -> Vec<usize> {
     offsets.push(raw.len());
     offsets
 }
+
+/// Classify `text` under `Group::Secrets`, returning the highest credential
+/// severity observed across plain text and decoded JSON string values.
+pub(super) fn classify(text: &str) -> rules::CredentialSeverity {
+    classify_at(text, 0)
+}
+
+fn classify_at(text: &str, depth: u8) -> rules::CredentialSeverity {
+    let start = text.len() - text.trim_start_matches(is_json_space).len();
+    if depth < MAX_STRING_DEPTH
+        && matches!(text.as_bytes().get(start), Some(b'{' | b'['))
+        && let Ok((end, tokens)) = lex(text, start)
+    {
+        let json_severity = classify_json(&tokens, depth);
+        if json_severity == rules::CredentialSeverity::Confirmed {
+            return rules::CredentialSeverity::Confirmed;
+        }
+        return json_severity.max(classify_plain(&text[end..], false));
+    }
+    classify_plain(text, false)
+}
+
+fn classify_plain(text: &str, formats_only: bool) -> rules::CredentialSeverity {
+    let mut from = 0;
+    let mut severity = rules::CredentialSeverity::Clean;
+    loop {
+        let protected = rules::next_protected(text, from);
+        let end = protected.map_or(text.len(), |(start, _)| start);
+        if from < end {
+            severity = severity.max(rules::classify_plain_text(&text[from..end], formats_only));
+            if severity == rules::CredentialSeverity::Confirmed {
+                return rules::CredentialSeverity::Confirmed;
+            }
+        }
+        match protected {
+            Some((_, after)) => from = after,
+            None => break,
+        }
+    }
+    severity
+}
+
+fn classify_json(tokens: &[Token<'_>], depth: u8) -> rules::CredentialSeverity {
+    let mut severity = rules::CredentialSeverity::Clean;
+    for token in tokens {
+        let token_severity = match token.role {
+            Role::Key => classify_plain(&token.decoded, true),
+            Role::Value { member } => {
+                let builtin = member.and_then(|index| {
+                    rules::credential_field(tokens[index].decoded.as_ref(), Group::Secrets)
+                });
+                if builtin.is_some() {
+                    if token.decoded.is_empty() || rules::is_placeholder(&token.decoded) {
+                        rules::CredentialSeverity::Clean
+                    } else {
+                        rules::classify_value(&token.decoded)
+                    }
+                } else {
+                    classify_at(&token.decoded, depth + 1)
+                }
+            }
+            Role::Scalar { member } => {
+                let builtin = member.and_then(|index| {
+                    rules::credential_field(tokens[index].decoded.as_ref(), Group::Secrets)
+                });
+                if builtin.is_some() {
+                    // Boolean schema examples (e.g. `{"password": true}`) do not carry secrets.
+                    rules::CredentialSeverity::Clean
+                } else {
+                    rules::CredentialSeverity::Clean
+                }
+            }
+        };
+        severity = severity.max(token_severity);
+        if severity == rules::CredentialSeverity::Confirmed {
+            return rules::CredentialSeverity::Confirmed;
+        }
+    }
+    severity
+}

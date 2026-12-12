@@ -271,6 +271,7 @@ async fn import_rules_names_and_size_apply_to_proposals() {
             zip_base64: None,
             skill_md: Some("---\nname: notes\ndescription: Notes\n---\nv1".into()),
             files: vec![],
+            archive_member: None,
         },
         None,
     )
@@ -412,6 +413,7 @@ async fn update_from_manual(db: &DatabaseConnection, name: &str, skill_id: &str,
                 "---\nname: {name}\ndescription: Edited\n---\nby hand"
             )),
             files: vec![],
+            archive_member: None,
         },
         Some(name),
     )
@@ -803,6 +805,7 @@ async fn only_agent_written_versions_can_be_removed() {
             zip_base64: None,
             skill_md: Some("---\nname: imported\ndescription: Imported\n---\nby owner".into()),
             files: vec![],
+            archive_member: None,
         },
         Some("imported"),
     )

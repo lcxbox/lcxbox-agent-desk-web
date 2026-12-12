@@ -7,8 +7,8 @@ use crate::entity::{
 };
 use crate::skill_package::{PackageResource, ParsedPackage, SkillPackage};
 use desk_agent_protocol::ai_agent::skill::{
-    SkillDecisionSource, SkillDetail, SkillFileMeta, SkillFileView, SkillOrigin, SkillScope,
-    SkillSummary, SkillVersionInfo,
+    SkillDecisionSource, SkillDetail, SkillExecutionContext, SkillFileMeta, SkillFileView,
+    SkillOrigin, SkillScope, SkillSummary, SkillVersionInfo,
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DbErr, EntityTrait, QueryFilter, QueryOrder,
@@ -186,6 +186,20 @@ async fn adjust_scope_on<C: ConnectionTrait>(
     Ok(())
 }
 
+fn execution_context_name(ctx: SkillExecutionContext) -> &'static str {
+    match ctx {
+        SkillExecutionContext::Inline => "inline",
+        SkillExecutionContext::Fork => "fork",
+    }
+}
+
+fn parse_execution_context(value: &str) -> SkillExecutionContext {
+    match value {
+        "fork" => SkillExecutionContext::Fork,
+        _ => SkillExecutionContext::Inline,
+    }
+}
+
 fn version_row(
     skill_id: &str,
     number: i64,
@@ -205,6 +219,11 @@ fn version_row(
         license: Set(package.license.clone()),
         metadata_json: Set(json(&package.metadata)),
         allowed_tools: Set(package.allowed_tools.clone()),
+        disable_model_invocation: Set(package.disable_model_invocation),
+        user_invocable: Set(package.user_invocable),
+        argument_hint: Set(package.argument_hint.clone()),
+        when_to_use: Set(package.when_to_use.clone()),
+        execution_context: Set(execution_context_name(package.execution_context).into()),
         body: Set(package.body.clone()),
         resource_index_json: Set(json(&package.file_metas())),
         resources_json: Set(json(&package.resources)),
@@ -221,9 +240,14 @@ pub fn package_of(name: &str, row: &version::Model) -> Result<SkillPackage, Skil
         description: row.description.clone(),
         compatibility: row.compatibility.clone(),
         license: row.license.clone(),
-        metadata: serde_json::from_str::<BTreeMap<String, String>>(&row.metadata_json)
+        metadata: serde_json::from_str::<BTreeMap<String, serde_json::Value>>(&row.metadata_json)
             .map_err(|_| invalid_row())?,
         allowed_tools: row.allowed_tools.clone(),
+        disable_model_invocation: row.disable_model_invocation,
+        user_invocable: row.user_invocable,
+        argument_hint: row.argument_hint.clone(),
+        when_to_use: row.when_to_use.clone(),
+        execution_context: parse_execution_context(&row.execution_context),
         body: row.body.clone(),
         resources: serde_json::from_str::<Vec<PackageResource>>(&row.resources_json)
             .map_err(|_| invalid_row())?,
@@ -340,6 +364,11 @@ pub async fn detail_on<C: ConnectionTrait>(
         license: package.license.clone(),
         metadata: package.metadata.clone(),
         allowed_tools: package.allowed_tools.clone(),
+        disable_model_invocation: package.disable_model_invocation,
+        user_invocable: package.user_invocable,
+        argument_hint: package.argument_hint.clone(),
+        when_to_use: package.when_to_use.clone(),
+        execution_context: package.execution_context,
         skill_md: package.render_skill_md(),
         files: package
             .resources

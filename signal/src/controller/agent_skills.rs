@@ -8,8 +8,9 @@ use desk_agent_data_store::skill_store::{
     service::{self, SkillErrorKind, SkillServiceError},
 };
 use desk_agent_protocol::ai_agent::skill::{
-    BundledSkillList, BundledSkillToggle, SkillCreate, SkillDeleteQuery, SkillDetail, SkillPreview,
-    SkillPreviewRequest, SkillSaved, SkillSummary, SkillUpdate,
+    BundledSkillList, BundledSkillToggle, SkillArchiveInspectRequest, SkillArchiveInspection,
+    SkillCreate, SkillDeleteQuery, SkillDetail, SkillPreview, SkillPreviewRequest, SkillSaved,
+    SkillSummary, SkillUpdate,
 };
 use desk_utils::{error::DeskErrorCode, rest::RestResponse};
 use serde::Serialize;
@@ -142,6 +143,18 @@ pub async fn list_platform_skills() -> Result<HttpResponse, DeskSignalError> {
     list(PLATFORM_SCOPE).await
 }
 
+#[utoipa::path(tag = TAG, request_body = SkillArchiveInspectRequest,
+    responses((status = 200, body = RestResponse<SkillArchiveInspection>)))]
+#[post("/admin/system/agent-skills/inspect-archive")]
+pub async fn inspect_platform_skill_archive(
+    body: web::Json<SkillArchiveInspectRequest>,
+) -> Result<HttpResponse, DeskSignalError> {
+    Ok(match service::inspect_archive_on(&body) {
+        Ok(inspection) => reply(inspection),
+        Err(error) => failure(error),
+    })
+}
+
 #[utoipa::path(tag = TAG, request_body = SkillPreviewRequest,
     responses((status = 200, body = RestResponse<SkillPreview>)))]
 #[post("/admin/system/agent-skills/preview")]
@@ -232,6 +245,18 @@ pub async fn set_bundled_skill(
 #[get("/my/ai-agent-skills")]
 pub async fn list_my_skills() -> Result<HttpResponse, DeskSignalError> {
     list(&agent_skills::personal_scope()).await
+}
+
+#[utoipa::path(tag = TAG, request_body = SkillArchiveInspectRequest,
+    responses((status = 200, body = RestResponse<SkillArchiveInspection>)))]
+#[post("/my/ai-agent-skills/inspect-archive")]
+pub async fn inspect_my_skill_archive(
+    body: web::Json<SkillArchiveInspectRequest>,
+) -> Result<HttpResponse, DeskSignalError> {
+    Ok(match service::inspect_archive_on(&body) {
+        Ok(inspection) => reply(inspection),
+        Err(error) => failure(error),
+    })
 }
 
 #[utoipa::path(tag = TAG, request_body = SkillPreviewRequest,

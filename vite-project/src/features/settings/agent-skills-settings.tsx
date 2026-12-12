@@ -141,12 +141,18 @@ function SkillDetailDialog({ api, skillId, onClose, onEdit, onUpload, onChanged,
         }
     };
     const skill = detail?.summary;
+    const formatMeta = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
     const facts: [string, string | null | undefined][] = detail ? [
         [t(`${prefix}version`), t(`${prefix}versionValue`, { version: detail.summary.currentVersion })],
         [t(`${prefix}compatibility`), detail.compatibility],
         [t(`${prefix}license`), detail.license],
         [t(`${prefix}allowedTools`), detail.allowedTools],
-        ...Object.entries(detail.metadata ?? {}),
+        [t(`${prefix}argumentHint`), detail.argumentHint],
+        [t(`${prefix}whenToUse`), detail.whenToUse],
+        [t(`${prefix}executionContext`), detail.executionContext === 'fork' ? t(`${prefix}context.fork`) : undefined],
+        [t(`${prefix}disableModelInvocation`), detail.disableModelInvocation ? t('common.yes') : undefined],
+        [t(`${prefix}userInvocable`), detail.userInvocable === false ? t('common.no') : undefined],
+        ...Object.entries(detail.metadata ?? {}).map(([key, value]): [string, string] => [key, formatMeta(value)]),
     ] : [];
     return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
         <DialogContent aria-describedby={undefined} className="max-h-[90vh] max-w-3xl overflow-y-auto">
@@ -253,13 +259,17 @@ export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
         catch (cause) { if (own === epoch.current) setError({ text: skillErrorText(t, cause), conflict: isSkillConflict(cause) }); }
         finally { if (own === epoch.current) setBusy(false); }
     };
-    const replace = (skill: SkillSummary) => setSkills(previous => {
-        const list = previous ?? [];
-        return list.some(item => item.skillId === skill.skillId)
-            ? list.map(item => item.skillId === skill.skillId ? skill : item) : [...list, skill];
+    const replaceMany = (items: SkillSummary[]) => setSkills(previous => {
+        let next = previous ?? [];
+        for (const item of items) {
+            next = next.some(existing => existing.skillId === item.skillId)
+                ? next.map(existing => existing.skillId === item.skillId ? item : existing)
+                : [...next, item];
+        }
+        return next;
     });
     const toggle = (skill: SkillSummary, enabled: boolean) => mutate(async () => {
-        replace((await api.update(skill.skillId, { expectedRevision: skill.revision, enabled })).skill);
+        replaceMany([(await api.update(skill.skillId, { expectedRevision: skill.revision, enabled })).skill]);
     });
     const toggleBundled = (name: string, enabled: boolean) => mutate(async () => {
         if (!bundled) return;
@@ -267,7 +277,10 @@ export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
         if (!body.success || !body.data) throw new Error('Bundled skill update failed');
         setBundled(body.data);
     });
-    const saved = (skill: SkillSummary) => { replace(skill); setOverlay(null); };
+    const saved = (skillOrSkills: SkillSummary | SkillSummary[], keepOpen = false) => {
+        replaceMany(Array.isArray(skillOrSkills) ? skillOrSkills : [skillOrSkills]);
+        if (!keepOpen) setOverlay(null);
+    };
     const reload = () => { void load(); };
     const bundledView = overlay?.kind === 'bundled' ? bundled?.skills.find(skill => skill.name === overlay.name) : undefined;
     const empty = skills != null && !skills.length && !bundled?.skills.length;

@@ -2,9 +2,10 @@
 //! transaction, authorization, audit and the AI security scan.
 
 use super::*;
-use crate::skill_package::{PackageError, diff::diff_packages, parse_input};
+use crate::skill_package::{PackageError, diff::diff_packages, inspect_zip_base64, parse_input};
 use desk_agent_protocol::ai_agent::skill::{
-    SkillCreate, SkillPackageInput, SkillPreview, SkillSaved, SkillUpdate,
+    SkillArchiveInspectRequest, SkillArchiveInspection, SkillCreate, SkillPackageInput,
+    SkillPreview, SkillSaved, SkillUpdate,
 };
 use desk_diagnose_core::skills::{
     AuthoredNote, SkillCatalog, SkillResource, StoredSkillContent, StoredSkillEntry,
@@ -72,7 +73,6 @@ impl From<DbErr> for SkillServiceError {
 impl SkillServiceError {
     pub fn kind(&self) -> SkillErrorKind {
         match self {
-            Self::Package(PackageError::CredentialCheckUnavailable) => SkillErrorKind::Backend,
             Self::Package(_) => SkillErrorKind::Invalid,
             Self::Store(SkillStoreError::NotFound) => SkillErrorKind::NotFound,
             Self::Store(SkillStoreError::Conflict) => SkillErrorKind::Conflict,
@@ -96,6 +96,13 @@ impl SkillServiceError {
             Self::Store(SkillStoreError::Backend(_)) => "skill storage is unavailable".into(),
         }
     }
+}
+
+/// Inspects all valid skills inside an uploaded archive without persisting anything.
+pub fn inspect_archive_on(
+    request: &SkillArchiveInspectRequest,
+) -> Result<SkillArchiveInspection, SkillServiceError> {
+    inspect_zip_base64(&request.zip_base64).map_err(SkillServiceError::Package)
 }
 
 /// Validates an upload against the current version without saving it.

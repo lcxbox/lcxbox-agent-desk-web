@@ -13,6 +13,7 @@ fn text_input(skill_md: &str, files: &[(&str, &str)]) -> SkillPackageInput {
                 text: (*text).into(),
             })
             .collect(),
+        archive_member: None,
     }
 }
 
@@ -230,19 +231,229 @@ fn zip_with_top_level_directory_is_unpacked_and_binaries_are_skipped() {
 }
 
 #[test]
-fn zip_directory_must_match_the_name_and_hold_skill_md() {
-    let bytes = zip(&[("other/SKILL.md", BASIC.as_bytes())]);
+fn wrapper_directory_mismatch_is_allowed_on_create_but_existing_name_must_match() {
+    let bytes = zip(&[("my-skill-main/SKILL.md", BASIC.as_bytes())]);
+    let parsed = parse_input(&zip_input(&bytes), None).unwrap();
+    assert_eq!(parsed.package.name, "pdf-tools");
     assert_eq!(
-        parse_input(&zip_input(&bytes), None).unwrap_err(),
+        parse_input(&zip_input(&bytes), Some("other-skill")).unwrap_err(),
         PackageError::NameMismatch
-    );
-    let bytes = zip(&[("a/SKILL.md", BASIC.as_bytes()), ("b/x.md", b"x")]);
-    assert_eq!(
-        parse_input(&zip_input(&bytes), None).unwrap_err(),
-        PackageError::MissingSkillFile
     );
     let root = zip(&[("SKILL.md", BASIC.as_bytes())]);
     assert!(parse_input(&zip_input(&root), None).is_ok());
+}
+
+#[test]
+fn ecosystem_layouts_quotas_binary_exemption_and_extensions_work() {
+    use base64::Engine as _;
+    use desk_agent_protocol::ai_agent::skill::SkillExecutionContext;
+
+    // Nested `skills/`, ignored artifacts, compatibility list, nested metadata, extension fields,
+    // `rules/` as Reference, `templates/` as Asset, nested `scripts/*.py` as Script, and large binaries.
+    let skill_md = "---\nname: react-best-practices\ndescription: React optimization guide.\nlicense: MIT OR Apache-2.0\ncompatibility:\n  - Node.js 18+\n  - React 19\nallowed-tools: [Read, Grep]\ndisable-model-invocation: true\nuser-invocable: false\nargument-hint: \"[component-path]\"\nwhen_to_use: \"When auditing React renders\"\ncontext: fork\nmetadata:\n  author: vercel-labs\n  tags:\n    - react\n    - perf\n  score: 42\n  verified: true\n  openclaw:\n    requires:\n      bins:\n        - gh\n        - jq\n    checks:\n      - name: lint\n        enabled: true\n---\nCheck rules/avoid-waterfall.md.\n";
+    let huge_binary = [0x89, b'P', b'N', b'G', 0, 1].repeat(900_000); // > 5 MiB uncompressed (> 4 MiB MAX_UNPACKED_BYTES)
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        (
+            "repo-main/.agents/skills/react-best-practices/SKILL.md".into(),
+            skill_md.as_bytes().to_vec(),
+        ),
+        (
+            "repo-main/.agents/skills/react-best-practices/rules/avoid-waterfall.md".into(),
+            b"Rule text".to_vec(),
+        ),
+        (
+            "repo-main/.agents/skills/react-best-practices/templates/card.tsx".into(),
+            b"export const C = () => null;".to_vec(),
+        ),
+        (
+            "repo-main/.agents/skills/react-best-practices/sub/scripts/check.py".into(),
+            b"print('ok')".to_vec(),
+        ),
+        (
+            "repo-main/.agents/skills/react-best-practices/assets/demo.png".into(),
+            huge_binary,
+        ),
+        (
+            "repo-main/.agents/skills/react-best-practices/__pycache__/x.pyc".into(),
+            vec![0, 1, 2],
+        ),
+        (
+            "repo-main/.git/HEAD".into(),
+            b"ref: refs/heads/main".to_vec(),
+        ),
+        (
+            "repo-main/node_modules/pkg/index.js".into(),
+            b"ignored".to_vec(),
+        ),
+        (
+            "repo-main/.agents/skills/react-best-practices/Thumbs.db".into(),
+            vec![0, 1],
+        ),
+    ];
+    for i in 0..45 {
+        entries.push((
+            format!("repo-main/.agents/skills/react-best-practices/references/extra-{i:02}.md"),
+            format!("ref {i}").into_bytes(),
+        ));
+    }
+    let refs: Vec<(&str, &[u8])> = entries
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_slice()))
+        .collect();
+    let archive_bytes = zip(&refs);
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&archive_bytes);
+    let inspection = inspect_zip_base64(&b64).unwrap();
+    assert_eq!(inspection.entries.len(), 1);
+    assert_eq!(
+        inspection.entries[0].member_root,
+        "repo-main/.agents/skills/react-best-practices"
+    );
+    assert_eq!(inspection.entries[0].name, "react-best-practices");
+
+    let parsed = parse_input(&zip_input(&archive_bytes), None).unwrap();
+    let pkg = &parsed.package;
+    assert_eq!(pkg.compatibility.as_deref(), Some("Node.js 18+, React 19"));
+    assert!(pkg.disable_model_invocation);
+    assert!(!pkg.user_invocable);
+    assert_eq!(pkg.argument_hint.as_deref(), Some("[component-path]"));
+    assert_eq!(
+        pkg.when_to_use.as_deref(),
+        Some("When auditing React renders")
+    );
+    assert_eq!(pkg.execution_context, SkillExecutionContext::Fork);
+    assert_eq!(pkg.metadata["tags"], serde_json::json!(["react", "perf"]));
+    assert_eq!(pkg.metadata["score"], serde_json::json!(42));
+    assert_eq!(pkg.metadata["verified"], serde_json::json!(true));
+    assert!(pkg.resources.len() > 32);
+    assert!(pkg.resources.iter().any(|r| r.path == "rules/avoid-waterfall.md" && r.kind == SkillResourceKind::Reference));
+    assert!(
+        pkg.resources
+            .iter()
+            .any(|r| r.path == "templates/card.tsx" && r.kind == SkillResourceKind::Asset)
+    );
+    assert!(
+        pkg.resources
+            .iter()
+            .any(|r| r.path == "sub/scripts/check.py"
+                && r.kind == SkillResourceKind::Script
+                && r.language.as_deref() == Some("python"))
+    );
+    assert_eq!(parsed.skipped.len(), 1);
+    assert_eq!(parsed.skipped[0].path, "assets/demo.png");
+    assert_eq!(parsed.skipped[0].reason, SkillSkipReason::Binary);
+
+    // Round-trip extended fields + nested metadata cleanly.
+    let reparsed = parse_input(&text_input(&pkg.render_skill_md(), &[]), None)
+        .unwrap()
+        .package;
+    assert_eq!(reparsed.compatibility, pkg.compatibility);
+    assert_eq!(reparsed.metadata, pkg.metadata);
+    assert_eq!(
+        reparsed.disable_model_invocation,
+        pkg.disable_model_invocation
+    );
+    assert_eq!(reparsed.user_invocable, pkg.user_invocable);
+    assert_eq!(reparsed.argument_hint, pkg.argument_hint);
+    assert_eq!(reparsed.when_to_use, pkg.when_to_use);
+    assert_eq!(reparsed.execution_context, pkg.execution_context);
+}
+
+#[test]
+fn multi_skill_archive_inspect_and_member_selection_work() {
+    use base64::Engine as _;
+    let skill_a = "---\nname: alpha-skill\ndescription: Alpha helper\n---\nUse alpha.";
+    let skill_b = "---\nname: beta-skill\ndescription: Beta helper\n---\nUse beta.";
+    let broken_template = "Not valid frontmatter template";
+    let bytes = zip(&[
+        ("repo-main/skills/alpha/SKILL.md", skill_a.as_bytes()),
+        ("repo-main/skills/alpha/references/a.md", b"alpha ref"),
+        ("repo-main/skills/beta/SKILL.md", skill_b.as_bytes()),
+        (
+            "repo-main/docs/template/SKILL.md",
+            broken_template.as_bytes(),
+        ),
+    ]);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let inspected = inspect_zip_base64(&b64).unwrap();
+    assert_eq!(inspected.entries.len(), 2);
+    assert_eq!(inspected.entries[0].name, "alpha-skill");
+    assert_eq!(inspected.entries[0].member_root, "repo-main/skills/alpha");
+    assert_eq!(inspected.entries[1].name, "beta-skill");
+    assert_eq!(inspected.entries[1].member_root, "repo-main/skills/beta");
+
+    assert_eq!(
+        parse_input(&zip_input(&bytes), None).unwrap_err(),
+        PackageError::MultipleSkillsInArchive
+    );
+
+    let mut select_beta = zip_input(&bytes);
+    select_beta.archive_member = Some("repo-main/skills/beta".into());
+    let parsed_beta = parse_input(&select_beta, None).unwrap();
+    assert_eq!(parsed_beta.package.name, "beta-skill");
+    assert!(parsed_beta.package.resources.is_empty());
+
+    // Nested SKILL.md inside a valid skill must be rejected.
+    let nested = zip(&[
+        ("outer/SKILL.md", skill_a.as_bytes()),
+        ("outer/examples/inner/SKILL.md", skill_b.as_bytes()),
+    ]);
+    let nested_b64 = base64::engine::general_purpose::STANDARD.encode(&nested);
+    assert_eq!(
+        inspect_zip_base64(&nested_b64).unwrap_err(),
+        PackageError::NestedSkillFile
+    );
+}
+
+#[test]
+fn tiered_credential_classification_warns_on_placeholders_and_keeps_paths() {
+    let parsed = parse_input(
+        &text_input(
+            "---\nname: api-guide\ndescription: How to call APIs\n---\nHeader: `Authorization: Bearer your-api-token-here`\nKey path: `C:\\Users\\alice\\id` and `~/.ssh/id_rsa`.\n",
+            &[("references/env.md", "API_KEY=${MY_API_KEY}\npostgres://user:password@localhost:5432/db\n")],
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        parsed.warnings,
+        [SkillWarning::PossibleCredentialExample {
+            paths: vec!["SKILL.md".into(), "references/env.md".into()],
+        }]
+    );
+
+    // Path-only doc has no warnings at all.
+    let clean = parse_input(
+        &text_input(
+            "---\nname: win-docs\ndescription: Paths\n---\nInspect `C:\\Users\\alice\\AppData`.\n",
+            &[],
+        ),
+        None,
+    )
+    .unwrap();
+    assert!(clean.warnings.is_empty());
+}
+
+#[test]
+fn metadata_rejects_excessive_depth_nan_and_size() {
+    let mut nested = "name: a\ndescription: d\nmetadata:\n".to_owned();
+    let mut indent = 2usize;
+    for i in 0..10 {
+        nested.push_str(&format!("{}k{i}:\n", " ".repeat(indent)));
+        indent += 2;
+    }
+    nested.push_str(&format!("{}v: 1\n", " ".repeat(indent)));
+    let deep_md = format!("---\n{nested}---\nBody");
+    assert_eq!(
+        parse_input(&text_input(&deep_md, &[]), None).unwrap_err(),
+        PackageError::InvalidField("metadata")
+    );
+
+    let nan_md = "---\nname: a\ndescription: d\nmetadata:\n  x: .NaN\n---\nBody";
+    assert_eq!(
+        parse_input(&text_input(nan_md, &[]), None).unwrap_err(),
+        PackageError::InvalidField("metadata")
+    );
 }
 
 #[test]

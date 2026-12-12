@@ -1,0 +1,1 @@
+{"type":"string","description":"Execution context declared by a skill package.","enum":["inline","fork"],"x-readme-ref-name":"SkillExecutionContext"}

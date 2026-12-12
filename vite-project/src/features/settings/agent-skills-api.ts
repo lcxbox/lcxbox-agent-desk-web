@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
     createMySkill, createPlatformSkill, deleteMySkill, deletePlatformSkill, getMySkill, getMySkillScan, getMySkillVersion,
-    getPlatformSkill, getPlatformSkillScan, getPlatformSkillVersion, listMySkills, listPlatformSkills, previewMySkill, previewMySkillVersion, previewPlatformSkill,
+    getPlatformSkill, getPlatformSkillScan, getPlatformSkillVersion, inspectMySkillArchive, inspectPlatformSkillArchive,
+    listMySkills, listPlatformSkills, previewMySkill, previewMySkillVersion, previewPlatformSkill,
     previewPlatformSkillVersion, updateMySkill, updatePlatformSkill,
 } from '@/services/clients';
 import type {
-    SkillCreate, SkillDetail, SkillPreview, SkillPreviewRequest, SkillSaved, SkillSummary, SkillUpdate, SkillVersionView,
+    SkillArchiveInspectRequest, SkillArchiveInspection, SkillCreate, SkillDetail, SkillPreview, SkillPreviewRequest,
+    SkillSaved, SkillSummary, SkillUpdate, SkillVersionView,
 } from '@/services/types';
 import { deskErrorCodeEnum } from '@/services/types';
 import type { TFunction } from 'i18next';
@@ -20,6 +22,7 @@ export interface SkillApi {
     version(skillId: string, version: number): Promise<SkillVersionView>;
     /** Whether uploads can be AI-scanned now. */
     scanAvailable(): Promise<boolean>;
+    inspectArchive(request: SkillArchiveInspectRequest): Promise<SkillArchiveInspection>;
     preview(request: SkillPreviewRequest, skillId?: string): Promise<SkillPreview>;
     create(request: SkillCreate): Promise<SkillSaved>;
     update(skillId: string, request: SkillUpdate): Promise<SkillSaved>;
@@ -37,6 +40,7 @@ const platform: SkillApi = {
     detail: skillId => data(getPlatformSkill(skillId)),
     version: (skillId, version) => data(getPlatformSkillVersion(skillId, version)),
     scanAvailable: async () => (await data(getPlatformSkillScan())).available,
+    inspectArchive: request => data(inspectPlatformSkillArchive(request)),
     preview: (request, skillId) => data(skillId ? previewPlatformSkillVersion(skillId, request) : previewPlatformSkill(request)),
     create: request => data(createPlatformSkill(request)),
     update: (skillId, request) => data(updatePlatformSkill(skillId, request)),
@@ -48,6 +52,7 @@ const personal: SkillApi = {
     detail: skillId => data(getMySkill(skillId)),
     version: (skillId, version) => data(getMySkillVersion(skillId, version)),
     scanAvailable: async () => (await data(getMySkillScan())).available,
+    inspectArchive: request => data(inspectMySkillArchive(request)),
     preview: (request, skillId) => data(skillId ? previewMySkillVersion(skillId, request) : previewMySkill(request)),
     create: request => data(createMySkill(request)),
     update: (skillId, request) => data(updateMySkill(skillId, request)),

@@ -5,10 +5,10 @@ import { deskErrorCodeEnum } from '@/services/types';
 import { AgentSkillsSettings } from './agent-skills-settings';
 
 const api = vi.hoisted(() => ({
-    listPlatformSkills: vi.fn(), previewPlatformSkill: vi.fn(), createPlatformSkill: vi.fn(), getPlatformSkill: vi.fn(),
+    listPlatformSkills: vi.fn(), inspectPlatformSkillArchive: vi.fn(), previewPlatformSkill: vi.fn(), createPlatformSkill: vi.fn(), getPlatformSkill: vi.fn(),
     previewPlatformSkillVersion: vi.fn(), updatePlatformSkill: vi.fn(), deletePlatformSkill: vi.fn(),
     listBundledSkills: vi.fn(), setBundledSkill: vi.fn(),
-    listMySkills: vi.fn(), previewMySkill: vi.fn(), createMySkill: vi.fn(), getMySkill: vi.fn(),
+    listMySkills: vi.fn(), inspectMySkillArchive: vi.fn(), previewMySkill: vi.fn(), createMySkill: vi.fn(), getMySkill: vi.fn(),
     previewMySkillVersion: vi.fn(), updateMySkill: vi.fn(), deleteMySkill: vi.fn(),
     getPlatformSkillScan: vi.fn(), getMySkillScan: vi.fn(), getPlatformSkillVersion: vi.fn(), getMySkillVersion: vi.fn(),
     listAiAgentSkillProposals: vi.fn(), decideAiAgentSkillProposal: vi.fn(),
@@ -107,12 +107,87 @@ describe('agent skill management', () => {
         await screen.findByText('log-triage');
         fireEvent.click(screen.getByRole('button', { name: 'Import' }));
         const dialog = await screen.findByRole('dialog');
+        const inputEl = within(dialog).getByTestId('skill-zip-input') as HTMLInputElement;
+        expect(inputEl.accept).toContain('.skill');
         const bytes = new Uint8Array([80, 75, 3, 4, 255]);
-        fireEvent.change(within(dialog).getByTestId('skill-zip-input'), { target: { files: [new File([bytes], 'skill.zip')] } });
+        const zipBase64 = btoa(String.fromCharCode(...bytes));
+        api.inspectMySkillArchive.mockResolvedValue(ok({
+            entries: [{ memberRoot: 'new-skill', name: 'new-skill', description: 'Skill desc', fileCount: 2, sizeBytes: 120 }],
+        }));
+        fireEvent.change(inputEl, { target: { files: [new File([bytes], 'skill.skill')] } });
+        await waitFor(() => expect(api.inspectMySkillArchive).toHaveBeenCalledWith({ zipBase64 }));
         api.previewMySkill.mockResolvedValue(ok(preview({ scan: { verdict: 'clean', findings: [] } })));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Check' }));
         expect(await within(dialog).findByText('The AI security scan found no issues.')).toBeInTheDocument();
-        expect(api.previewMySkill).toHaveBeenCalledWith({ package: { zipBase64: btoa(String.fromCharCode(...bytes)) }, aiScan: true });
+        expect(api.previewMySkill).toHaveBeenCalledWith({ package: { zipBase64, archiveMember: 'new-skill' }, aiScan: true });
+    });
+
+    it('inspects multi-skill archives, lets users select members, and scans/saves sequentially', async () => {
+        render(<AgentSkillsSettings scope="personal" />);
+        await screen.findByText('log-triage');
+        fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+        const dialog = await screen.findByRole('dialog');
+        const bytes = new Uint8Array([80, 75, 3, 4, 1]);
+        const zipBase64 = btoa(String.fromCharCode(...bytes));
+        api.inspectMySkillArchive.mockResolvedValue(ok({
+            entries: [
+                { memberRoot: 'skills/alpha', name: 'alpha', description: 'Alpha helper', fileCount: 2, sizeBytes: 100 },
+                { memberRoot: 'skills/beta', name: 'beta', description: 'Beta helper', fileCount: 3, sizeBytes: 200 },
+            ],
+        }));
+        fireEvent.change(within(dialog).getByTestId('skill-zip-input'), { target: { files: [new File([bytes], 'bundle.zip')] } });
+        expect(await within(dialog).findByText('2 skills found')).toBeInTheDocument();
+        expect(within(dialog).getByText('skills/alpha')).toBeInTheDocument();
+        expect(within(dialog).getByText('skills/beta')).toBeInTheDocument();
+
+        api.previewMySkill
+            .mockResolvedValueOnce(ok(preview({ name: 'alpha', scanId: 'scan-a', scan: { verdict: 'clean', findings: [] } })))
+            .mockResolvedValueOnce(ok(preview({ name: 'beta', scanId: 'scan-b', scan: { verdict: 'clean', findings: [] } })));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Check' }));
+        await waitFor(() => expect(api.previewMySkill).toHaveBeenCalledTimes(2));
+        expect(api.previewMySkill).toHaveBeenNthCalledWith(1, { package: { zipBase64, archiveMember: 'skills/alpha' }, aiScan: true });
+        expect(api.previewMySkill).toHaveBeenNthCalledWith(2, { package: { zipBase64, archiveMember: 'skills/beta' }, aiScan: true });
+
+        api.createMySkill
+            .mockResolvedValueOnce(ok({ skill: { ...summary, skillId: 'sa', name: 'alpha', origin: 'imported' }, files: [], skipped: [], warnings: [] }))
+            .mockResolvedValueOnce(ok({ skill: { ...summary, skillId: 'sb', name: 'beta', origin: 'imported' }, files: [], skipped: [], warnings: [] }));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+        await waitFor(() => expect(api.createMySkill).toHaveBeenCalledTimes(2));
+        expect(await screen.findByText('alpha')).toBeInTheDocument();
+        expect(screen.getByText('beta')).toBeInTheDocument();
+    });
+
+    it('requires save anyway when placeholder credential examples trigger a warning', async () => {
+        const dialog = await startImport();
+        api.previewMySkill.mockResolvedValue(ok(preview({
+            warnings: [{ kind: 'possible_credential_example', paths: ['SKILL.md', 'references/env.md'] }],
+            scan: { verdict: 'clean', findings: [] },
+        })));
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Check' }));
+        expect(await within(dialog).findByText(/SKILL\.md, references\/env\.md/)).toBeInTheDocument();
+        expect(within(dialog).queryByRole('button', { name: 'Save' })).toBeNull();
+        expect(within(dialog).getByRole('button', { name: 'Save anyway' })).toBeEnabled();
+    });
+
+    it('displays extended frontmatter fields and nested metadata in skill detail', async () => {
+        api.getMySkill.mockResolvedValue(ok({
+            ...detail,
+            metadata: { team: 'ops', openclaw: { requires: { bins: ['gh'] } } },
+            argumentHint: '[target]',
+            whenToUse: 'When investigating failures',
+            executionContext: 'fork',
+            disableModelInvocation: true,
+            userInvocable: false,
+        }));
+        render(<AgentSkillsSettings scope="personal" />);
+        fireEvent.click(await screen.findByRole('button', { name: 'log-triage' }));
+        const dialog = await screen.findByRole('dialog');
+        expect(await within(dialog).findByText('[target]')).toBeInTheDocument();
+        expect(within(dialog).getByText('When investigating failures')).toBeInTheDocument();
+        expect(within(dialog).getByText('Isolated subagent (fork)')).toBeInTheDocument();
+        expect(within(dialog).getByText('Manual trigger only')).toBeInTheDocument();
+        expect(within(dialog).getByText('User slash invocation')).toBeInTheDocument();
+        expect(within(dialog).getByText('{"requires":{"bins":["gh"]}}')).toBeInTheDocument();
     });
 
     it('previews the server diff before saving an online edit as a new version', async () => {
