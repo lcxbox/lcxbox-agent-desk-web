@@ -2208,6 +2208,7 @@ export default {
   'pages.aiAgent.toolCall.missingInput': 'Input unavailable',
   'pages.aiAgent.reasoning': 'Thinking',
   'pages.aiAgent.activityGroup': 'Work process · {{count}} items',
+  'pages.aiAgent.activityFailed': '{{count}} failed',
   'pages.aiAgent.stop': 'Stop',
   'pages.aiAgent.stopping': 'Stopping…',
   'pages.aiAgent.stopFailed': 'Stop state may have changed. Refresh and try again.',

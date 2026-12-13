@@ -881,6 +881,8 @@ On Web and Tauri, adjacent reasoning and tool calls appear in order in a **Work 
 
 On Android and iOS, two or more thinking sections or tool calls between two non-empty agent replies form a **Work process** group, collapsed by default.
 
+The **Work process** heading shows the total number of thinking sections and tool calls. If any tool calls fail, the heading also shows how many failed, for example **Work process · 8 items · 2 failed**.
+
 For new screenshots, **Observation recorded** shows when the server received that screenshot result, in the browser's local time zone. It does not establish the source's exact render time or current freshness. Historical screenshots without a valid timestamp show **Time not recorded**; refreshing does not fill in a time. Device-reported frame status and receipt age appear separately.
 
 Device capability readiness reports remain valid for 60 seconds and refresh every 25 seconds. Diagnostic logs identify delayed/slow collection, reporting channel closure, invalid or expired reports, and missing fresh readiness at execution, without recording UI contents or tool payloads.

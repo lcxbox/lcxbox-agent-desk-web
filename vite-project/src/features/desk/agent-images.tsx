@@ -1,7 +1,8 @@
 import { useConfirm } from '@/components/confirm-dialog';
 import { AgentFrameTiming } from './agent-frame-timing';
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AiAgentMessage } from './use-ai-agent-chat';
+import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
+import { toolGroupStatus } from './agent-tool-group';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
@@ -74,24 +75,29 @@ function StoredImage({ frame, onDelete, autoLoad = false, readOnly = false }: {
     </div>;
 }
 
-function ActivityGroup({ count, hasImages, focused, atTail, children }: {
-    count: number; hasImages: boolean; focused?: boolean; atTail: boolean; children: ReactNode;
+function ActivityGroup({ count, failedCount, hasImages, focused, atTail, children }: {
+    count: number; failedCount: number; hasImages: boolean; focused?: boolean; atTail: boolean; children: ReactNode;
 }) {
     const { t } = useTranslation();
     // Follow asynchronously loaded screenshots until the user chooses a state.
     const [expanded, setExpanded] = useState<boolean | null>(null);
     return <Disclosure open={expanded ?? (atTail || hasImages || focused)} onOpenChange={setExpanded}
-        title={t('pages.aiAgent.activityGroup', { count })}
+        title={<>{t('pages.aiAgent.activityGroup', { count })}
+            {failedCount > 0 && <> · <span className="whitespace-nowrap text-destructive">
+                {t('pages.aiAgent.activityFailed', { count: failedCount })}
+            </span></>}
+        </>}
         className="w-full max-w-full rounded-lg border bg-muted/30 px-3 py-2 text-sm sm:max-w-[90%]"
         summaryClassName="text-muted-foreground">
         <div className="space-y-3 pt-3">{children}</div>
     </Disclosure>;
 }
 
-export function AgentImages({ sessionId, evidence, messages, renderMessage, renderReasoning, renderToolGroup, readOnly = false, focusedMessageId }: {
+export function AgentImages({ sessionId, evidence, messages, toolByCallId, renderMessage, renderReasoning, renderToolGroup, readOnly = false, focusedMessageId }: {
     sessionId?: string;
     evidence: AiAgentVisualEvidence[];
     messages?: AiAgentMessage[];
+    toolByCallId?: ReadonlyMap<string, AiAgentToolActivity>;
     renderMessage?: (message: AiAgentMessage) => ReactNode;
     renderReasoning?: (message: AiAgentMessage) => ReactNode;
     renderToolGroup?: (messages: AiAgentMessage[]) => ReactNode;
@@ -189,7 +195,7 @@ export function AgentImages({ sessionId, evidence, messages, renderMessage, rend
             const index = anchorFor(frame);
             if (index !== undefined) byMessage.set(index, [...(byMessage.get(index) ?? []), frame]);
         }
-        type TimelineEntry = { key: string; kind: 'body' | 'boundary' | 'reasoning' | 'tool' | 'activity'; count: number; hasImages?: boolean; focused?: boolean; content: ReactNode };
+        type TimelineEntry = { key: string; kind: 'body' | 'boundary' | 'reasoning' | 'tool' | 'activity'; count: number; callIds?: string[]; hasImages?: boolean; focused?: boolean; content: ReactNode };
         const timeline: TimelineEntry[] = [];
         let group: AiAgentMessage[] = [];
         let groupEnd = -1;
@@ -197,13 +203,14 @@ export function AgentImages({ sessionId, evidence, messages, renderMessage, rend
             if (!group.length) return;
             const members = group;
             const end = groupEnd;
+            const callIds = members.flatMap(item => item.toolCallId ? [item.toolCallId] : []);
             timeline.push({
                 key: `tool-group:${members[0].id}`,
                 kind: 'tool',
                 focused: members.some(message => message.id === focusedMessageId),
                 hasImages: byMessage.has(end),
-                count: new Set(members.map(item => item.toolCallId).filter(Boolean)).size
-                    || members.filter(item => item.role === 'tool_call').length || members.length,
+                callIds,
+                count: callIds.length ? 0 : members.filter(item => item.role === 'tool_call').length || members.length,
                 content: <>{renderToolGroup ? renderToolGroup(members) : members.map(renderMessage)}
                     {renderImages(byMessage.get(end) ?? [], true)}</>,
             });
@@ -243,10 +250,17 @@ export function AgentImages({ sessionId, evidence, messages, renderMessage, rend
         let previousBody = false;
         const flushPending = (closedByBody: boolean, atTail = false) => {
             if (!pending.length) return;
-            const count = pending.reduce((sum, entry) => sum + entry.count, 0);
+            // Images and turn boundaries can split a call and its receipt across tool groups.
+            const callIds = new Set(pending.flatMap(entry => entry.callIds ?? []));
+            const count = pending.reduce((sum, entry) => sum + entry.count, callIds.size);
             const hasReasoningAndTools = pending.some(entry => entry.kind === 'reasoning') && pending.some(entry => entry.kind === 'tool');
             if (count > 1 && ((previousBody && closedByBody) || hasReasoningAndTools)) {
-                folded.push(<ActivityGroup key={`activity:${pending[0].key}`} count={count} atTail={atTail}
+                let failedCount = 0;
+                for (const id of callIds) {
+                    const tool = toolByCallId?.get(id);
+                    if (tool?.status === 'failed' && toolGroupStatus(tool) === 'failed') failedCount++;
+                }
+                folded.push(<ActivityGroup key={`activity:${pending[0].key}`} count={count} failedCount={failedCount} atTail={atTail}
                     hasImages={pending.some(entry => entry.hasImages)} focused={pending.some(entry => entry.focused)}>
                     {pending.map(entry => <Fragment key={entry.key}>{entry.content}</Fragment>)}
                 </ActivityGroup>);

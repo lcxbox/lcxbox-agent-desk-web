@@ -2205,6 +2205,7 @@ export default {
   'pages.aiAgent.toolCall.missingInput': '入参未保留',
   'pages.aiAgent.reasoning': '思考内容',
   'pages.aiAgent.activityGroup': '工作过程 · {{count}} 项',
+  'pages.aiAgent.activityFailed': '{{count}} 项失败',
   'pages.aiAgent.stop': '停止',
   'pages.aiAgent.stopping': '正在停止…',
   'pages.aiAgent.stopFailed': '停止状态可能已变化，请刷新后重试。',

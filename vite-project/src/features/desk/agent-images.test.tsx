@@ -6,7 +6,7 @@ import { AgentToolCall } from './agent-tool-call';
 import { AgentToolGroup } from './agent-tool-group';
 import { deleteAgentImage, getAgentImage, listAgentImages } from '@/services/clients';
 import type { AiAgentVisualEvidence } from './ai-agent-event';
-import type { AiAgentMessage } from './use-ai-agent-chat';
+import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
 vi.mock('@/services/clients', () => ({ deleteAgentImage: vi.fn(), getAgentImage: vi.fn(), listAgentImages: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, values?: { count?: number; time?: string }) =>
     values?.time !== undefined ? `${key}:${values.time}` : values?.count === undefined ? key : `${key}:${values.count}` }) }));
@@ -230,6 +230,55 @@ describe('agent activity folding', () => {
         expect(screen.getByText('Thinking').closest('details')?.open).toBe(false);
         expect(screen.getByText('Capture tool').compareDocumentPosition(screen.getByText('Checked the image')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(screen.getByText('Checked the image').compareDocumentPosition(screen.getByText('Second answer')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('updates the collapsed failure count once per call across tool groups without reopening', () => {
+        const messages: AiAgentMessage[] = [
+            { id: 'start', role: 'assistant', text: 'Checking' },
+            { id: 'first', role: 'tool_call', toolCallId: 'read', turnId: 'one', text: 'Read' },
+            { id: 'second', role: 'tool_call', toolCallId: 'list', turnId: 'two', text: 'List' },
+            { id: 'thought', role: 'assistant', text: '', reasoning: 'Next step' },
+        ];
+        const tools: AiAgentToolActivity[] = ['read', 'list'].map(callId => ({
+            callId, name: 'read_text_file', status: 'running', argumentsJson: '{}', output: null,
+        }));
+        const conversation = (records: AiAgentMessage[], latest: AiAgentToolActivity[]) =>
+            <AgentImages evidence={[]} messages={records} toolByCallId={new Map(latest.map(tool => [tool.callId, tool]))}
+                renderMessage={renderMessage} renderReasoning={renderReasoning} renderToolGroup={renderToolGroup} />;
+        const view = render(conversation(messages, tools));
+        const group = screen.getByRole('button', { name: 'pages.aiAgent.activityGroup:3' });
+        fireEvent.click(group);
+        view.rerender(conversation([...messages,
+            { id: 'receipt', role: 'tool_result', toolCallId: 'read', turnId: 'one', text: 'Unavailable' },
+        ], tools.map(tool => ({ ...tool, status: 'failed', output: 'Unavailable' }))));
+        expect(screen.getByRole('button', { name: 'pages.aiAgent.activityGroup:3 · pages.aiAgent.activityFailed:2' })).toBe(group);
+        expect(group.getAttribute('data-state')).toBe('closed');
+        fireEvent.click(group);
+        expect(group.getAttribute('data-state')).toBe('open');
+        expect(group.textContent).toContain('pages.aiAgent.activityFailed:2');
+    });
+
+    it('keeps unknown results, approvals and decisions out of the adjacent failure count', () => {
+        const failed = { name: 'inspect', status: 'failed' as const, argumentsJson: '{}', output: 'Unavailable' };
+        const tools: AiAgentToolActivity[] = [
+            { ...failed, callId: 'error' },
+            { ...failed, callId: 'success', status: 'ok' },
+            { ...failed, callId: 'unknown', output: JSON.stringify({ work_id: 'work', action_request_id: 'unknown',
+                execution_generation: 'generation', result: 'outcome_unknown', facts: [] }) },
+            { ...failed, callId: 'decision', decision: { kind: 'skill', requestId: 'p1', state: 'pending' } },
+            { ...failed, callId: 'skip', output: 'not executed: waiting for user permission decision' },
+            { ...failed, callId: 'review', permissionReview: { state: 'denied' } },
+        ];
+        const calls = tools.map(({ callId }): AiAgentMessage => ({ id: callId, role: 'tool_call', toolCallId: callId, text: callId }));
+        render(<AgentImages evidence={[]} toolByCallId={new Map(tools.map(tool => [tool.callId, tool]))} messages={[
+            { id: 'a', role: 'assistant', text: 'First' }, ...calls.slice(0, 2),
+            { id: 'b', role: 'assistant', text: 'Second' }, ...calls.slice(2),
+            { id: 'c', role: 'assistant', text: 'Third' },
+        ]} renderMessage={renderMessage} renderToolGroup={group =>
+            <AgentToolGroup messages={group} tools={tools} renderMessage={renderMessage} />} />);
+        expect(screen.getByRole('button', { name: 'pages.aiAgent.activityGroup:2 · pages.aiAgent.activityFailed:1' })).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'pages.aiAgent.activityGroup:4' })).toBeTruthy();
+        expect(screen.getAllByText('pages.aiAgent.workspace.toolGroupFailed:1')).toHaveLength(1);
     });
 
     it('expands a screenshot process and displays its thumbnail while keeping sibling tools and reasoning folded', async () => {

@@ -182,7 +182,7 @@ export const AgentTranscript = memo(function AgentTranscript({
         <AgentContextNotices historical sessionId={sessionId} sources={sources}
             notices={unmatchedNotices} />
         <AgentImages key={sessionId} sessionId={sessionId} evidence={evidence} readOnly={readOnly} focusedMessageId={focusedId}
-            messages={messages} renderMessage={renderTranscriptMessage}
+            messages={messages} toolByCallId={toolByCallId} renderMessage={renderTranscriptMessage}
             renderReasoning={message => <div className="w-full max-w-full text-sm sm:max-w-[90%]"><AgentReasoning text={message.reasoning} /></div>}
             renderToolGroup={group => <AgentToolGroup messages={group} tools={tools}
                 renderMessage={renderTranscriptMessage} displayNameForTool={displayNameForTool}
