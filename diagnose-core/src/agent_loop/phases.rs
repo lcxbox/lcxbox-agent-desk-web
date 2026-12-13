@@ -7,7 +7,7 @@ use std::{future::Future, pin::Pin};
 
 pub(super) struct LoopState<M> {
     pub mint: M,
-    pub same_tool: HashMap<String, u32>,
+    pub repeats: repeat::Counts,
     pub compression_attempted: HashSet<String>,
     pub projection_rebuilds: u8,
     pub pressure_release_step: Option<u32>,
@@ -2796,13 +2796,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 };
 
                                 if let Some(targets) = forget_targets {
-                                    let count = state
-                                        .same_tool
-                                        .entry(crate::ai_agent::data_tools::MANAGE_MEMORIES.into())
-                                        .or_insert(0);
-                                    let prior_invocations = *count;
-                                    *count = count.saturating_add(
-                                        u32::try_from(turn.tool_calls.len()).unwrap_or(u32::MAX),
+                                    let prior_invocations = state.repeats.add(
+                                        crate::ai_agent::data_tools::MANAGE_MEMORIES,
+                                        turn.tool_calls.len(),
                                     );
                                     let originally_exposed = exposed.iter().any(|tool| {
                                         tool.name() == crate::ai_agent::data_tools::MANAGE_MEMORIES
@@ -2816,6 +2812,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                             &response_message_id,
                                             originally_exposed,
                                             prior_invocations,
+                                            &tool_batch,
                                             sink,
                                         )
                                     })

@@ -885,6 +885,8 @@ describe('useAiAgentChat', () => {
     });
     it.each([
         [undefined, 'model context compression failed: stale_context'],
+        [deskErrorCodeEnum.AGENT_SAME_TOOL_REPEAT_LIMIT,
+            'This turn reached the tool call limit. Previous results were saved. Send “continue” to resume.'],
         [deskErrorCodeEnum.SCHEDULE_MODEL_BUDGET_EXCEEDED,
             'The scheduled task has insufficient model-token budget remaining. This model request was not sent. Review the task budget before running it again.'],
     ])('restores and localizes durable terminal error code %s in a newly opened page', async (errorCode, expected) => {
@@ -3561,4 +3563,18 @@ describe('sectioned snapshot reads', () => {
             unmount();
         }
     });
+});
+
+it('recovers exact historical repeat-limit receipts without overriding the host verdict or file data', () => {
+    const text = 'tool `read_text_file` was not run because the per-turn repeat limit was reached';
+    const call = { id: 'a', role: 'assistant', text: '',
+        toolCalls: [{ id: 'c1', name: 'read_text_file', argumentsJson: '{}' }] };
+    const receipt = { id: 'r', role: 'tool', text, toolCallId: 'c1' };
+    const status = (overrides: { text?: string; role?: string; toolOk?: boolean }) =>
+        projectPersistedSnapshot({ messages: [call, { ...receipt, ...overrides }] }).tools[0].status;
+    expect(status({})).toBe('failed');
+    expect(status({ toolOk: true })).toBe('ok');
+    expect(status({ role: 'untrusted_output' })).toBe('returned');
+    expect(status({ text: text + ' in a log' })).toBe('returned');
+    expect(status({ text: text.replace('read_text_file', 'another_tool') })).toBe('returned');
 });

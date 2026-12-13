@@ -26,6 +26,7 @@
 
 mod compression;
 mod phases;
+mod repeat;
 mod title;
 
 use crate::model_message_labels::ServerResultSource;
@@ -398,8 +399,8 @@ pub struct LoopDeps<'a> {
     /// Per-turn model→tool step budget (circuit breaker). Hosts pass their
     /// configured limit, defaulting to [`crate::MAX_STEPS_PER_TURN`].
     pub max_steps_per_turn: u32,
-    /// Per-turn cap for calls to the same tool. Kept independent of the total
-    /// step budget because one model response may request multiple tools.
+    /// Per-turn cap per tool, or per file and position for text reads.
+    /// Distinct text reads are also bounded across multi-call batches.
     pub max_same_tool_per_turn: u32,
     /// Wall-clock source (RFC3339); the core stays free of a time dependency.
     pub clock: &'a dyn Fn() -> String,
@@ -2368,7 +2369,6 @@ async fn run_inner_impl(
         seq += 1;
         id
     };
-    let same_tool: HashMap<String, u32> = HashMap::new();
     let compression_attempted = HashSet::new();
     let projection_rebuilds = 0u8;
     use crate::model_observability::protocol_correction::PendingProtocolCorrection;
@@ -2382,7 +2382,7 @@ async fn run_inner_impl(
     let physical_model_attempt = 0u32;
     let mut state = Box::new(phases::LoopState {
         mint,
-        same_tool,
+        repeats: repeat::Counts::default(),
         compression_attempted,
         projection_rebuilds,
         pressure_release_step: None,
@@ -3249,6 +3249,15 @@ fn finish_tool(
     sink: &mut dyn TurnSink,
 ) {
     record_tool_completion(session, call_id, ok);
+    notify_tool_completion(session, call_id, ok, sink);
+}
+
+fn notify_tool_completion(
+    session: &crate::session::PersistedAgentSession,
+    call_id: &str,
+    ok: bool,
+    sink: &mut dyn TurnSink,
+) {
     let result = session
         .conversation
         .iter()
@@ -4889,6 +4898,7 @@ async fn read_conversation_attachment(
 #[inline(never)]
 fn settled_terminal_error(result: &Result<LoopOutcome, AgentError>) -> Option<AgentError> {
     match result {
+        Ok(outcome @ LoopOutcome::CircuitBreak(_)) => crate::stream::terminal_error_for(outcome),
         Err(error) | Ok(LoopOutcome::ContentSafetyUnavailable(error)) => Some(error.clone()),
         Ok(LoopOutcome::ProtocolError(error)) => Some(AgentError {
             kind: AgentErrorKind::Internal,

@@ -152,6 +152,17 @@ impl ReadArgs {
     }
 }
 
+/// The model still uses file aliases at the repeat guard, before native resolution.
+pub(crate) fn model_selection(mut input: serde_json::Value) -> Option<TextReadSelection> {
+    input
+        .as_object_mut()?
+        .retain(|key, _| SELECTION_FIELDS.contains(&key.as_str()));
+    serde_json::from_value::<ReadArgs>(input)
+        .ok()?
+        .selection()
+        .ok()
+}
+
 /// The window a `read_text_file` call asks for.
 pub fn selection(call: &ToolCall) -> Result<TextReadSelection, AgentError> {
     ReadArgs::parse(call)?.selection()

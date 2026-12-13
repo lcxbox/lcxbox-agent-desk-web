@@ -72,6 +72,7 @@ pub(super) async fn dispatch_forget(
     producer_message_id: &str,
     originally_exposed: bool,
     prior_invocations: u32,
+    tool_batch: &crate::model_observability::tool::ToolBatch,
     sink: &mut dyn TurnSink,
 ) -> Result<Option<LoopOutcome>, AgentError> {
     use desk_agent_protocol::ai_agent::memory::{DataControlOutcome, DataControlReason};
@@ -164,7 +165,13 @@ pub(super) async fn dispatch_forget(
     let receipt = match invoke {
         Ok(receipt) => receipt,
         Err(error) => {
-            for call in calls {
+            for (index, call) in calls.iter().enumerate() {
+                let reason = if repeat_exceeded {
+                    tool_batch.block_repeat(index);
+                    "not executed: the per-turn tool limit was reached"
+                } else {
+                    "memory control did not return a committed receipt"
+                };
                 append_internal_tool_result(
                     session,
                     parent.as_ref(),
@@ -173,15 +180,14 @@ pub(super) async fn dispatch_forget(
                         &(&operation_id, &call.id, "control-rejected"),
                     ),
                     &call.id,
-                    &crate::model_content::ModelContent::constant(
-                        "memory control did not return a committed receipt",
-                    ),
+                    &crate::model_content::ModelContent::constant(reason),
                     ServerResultSource::MemoryControlRejected,
                 )?;
+                record_tool_completion(session, &call.id, false);
             }
             deps.session_seam.save(session).await?;
             for call in calls {
-                finish_tool(session, &call.id, false, sink);
+                notify_tool_completion(session, &call.id, false, sink);
             }
             if repeat_exceeded {
                 return Ok(Some(LoopOutcome::CircuitBreak(

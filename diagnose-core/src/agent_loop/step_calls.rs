@@ -177,32 +177,38 @@ pub(super) async fn run<M: FnMut() -> String>(
             continue;
         }
 
-        // Same-tool repeat circuit breaker.
-        let count = state.same_tool.entry(call.name.clone()).or_insert(0);
-        *count += 1;
-        if *count > deps.max_same_tool_per_turn {
-            // Keep the persisted conversation valid for a follow-up:
-            // every tool call in the agent message must have a
-            // corresponding result, including calls skipped by this
-            // circuit breaker.
-            for skipped in &calls[call_index..] {
+        if state.repeats.exceeded(
+            session,
+            call,
+            deps.max_same_tool_per_turn,
+            deps.max_steps_per_turn,
+        ) {
+            let mut skipped_ids = Vec::new();
+            for (index, skipped) in calls.iter().enumerate().skip(call_index) {
+                if continuation && !continuation_pending(session, &skipped.id) {
+                    continue;
+                }
+                let reason = if index == call_index {
+                    "not executed: the per-turn tool limit was reached"
+                } else {
+                    "not executed: an earlier call reached the per-turn tool limit"
+                };
                 append_internal_tool_result(
                     session,
                     parent_envelope,
                     (state.mint)(),
                     &skipped.id,
-                    &call_text(
-                        skipped,
-                        parent_envelope,
-                        format!(
-                            "tool `{}` was not run because the per-turn repeat limit was reached",
-                            skipped.name
-                        ),
-                    ),
+                    &crate::model_content::ModelContent::constant(reason),
                     ServerResultSource::RepeatLimitToolCall,
                 )?;
+                record_tool_completion(session, &skipped.id, false);
+                tool_batch.block_repeat(index);
+                skipped_ids.push(&skipped.id);
             }
             deps.session_seam.save(session).await?;
+            for id in skipped_ids {
+                notify_tool_completion(session, id, false, sink);
+            }
             return Ok(Some(LoopOutcome::CircuitBreak(
                 CircuitBreakReason::SameToolRepeat,
             )));

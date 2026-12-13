@@ -10,6 +10,13 @@ const tool: AiAgentToolActivity = {
 };
 
 describe('tool call transcript', () => {
+    it('shows why the remaining tool was skipped while folded', () => {
+        render(<AgentToolCall running={false} tool={{ ...tool, status: 'failed',
+            output: 'not executed: an earlier call reached the per-turn tool limit' }} />);
+        expect(screen.getByRole('img', { name: 'pages.aiAgent.toolCall.failure' })).toBeTruthy();
+        expect(screen.getByText(/pages.aiAgent.toolCall.skippedAfterLimit/)).toBeTruthy();
+    });
+
     it('labels a permission-paused sibling as historically skipped, not an active denial', () => {
         render(<AgentToolCall running={false} tool={{ ...tool,
             name: 'describe_tools', status: 'failed',

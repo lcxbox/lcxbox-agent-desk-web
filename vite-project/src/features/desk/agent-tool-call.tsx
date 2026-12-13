@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { decisionCardId, type AgentDecisionReceipt } from './agent-decision-receipt';
 import type { AiAgentToolActivity } from './use-ai-agent-chat';
+import { toolLimitReason } from './agent-result-summary';
 import { hasUnknownOutcome } from './action-result-status';
 
 export function isHistoricalPermissionSkip(output: string | null | undefined): boolean {
@@ -94,6 +95,7 @@ export function AgentToolCall({ tool, running, displayName, initialOpen = false 
     if (tool.decision) return <DecisionToolCall tool={tool} decision={tool.decision} displayName={displayName} initialOpen={initialOpen} />;
     const prefix = 'pages.aiAgent.toolCall.';
     const batch = batchResult(tool);
+    const limitReason = tool.status === 'failed' && toolLimitReason(tool.name, tool.output);
     const permissionSkip = isHistoricalPermissionSkip(tool.output);
     const outcomeUnknown = hasUnknownOutcome(tool.output, tool.callId);
     const status = tool.status === 'running' && !running ? 'missing' : tool.status;
@@ -110,6 +112,7 @@ export function AgentToolCall({ tool, running, displayName, initialOpen = false 
                 <StatusIcon aria-hidden="true" className={`size-4 shrink-0${status === 'running' && !permissionSkip && !outcomeUnknown ? ' animate-spin motion-reduce:animate-none' : ''}`} />
             </span>
             {t(`${prefix}title`)} · {tool.name === 'unknown' ? t(`${prefix}unknown`) : displayName ?? tool.name}
+            {limitReason && <span className="text-destructive"> · {t(limitReason)}</span>}
             {(permissionSkip || tool.permissionReview) && <> · {statusLabel}</>}
             {outcomeUnknown && !batch && <> · {t(`${prefix}inspectBeforeRetry`)}</>}
             {batch && <> · {t(`${prefix}${batch.key}`, { count: batch.count })}</>}

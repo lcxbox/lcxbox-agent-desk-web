@@ -21,7 +21,10 @@ impl ErrorSelector {
         match (self, rate) {
             (Self::Request(_), Rate::RequestFailure | Rate::AttemptFailure)
             | (Self::Output(_), Rate::OutputRejection) => true,
-            (Self::Input(issue), Rate::InputRejection) => issue != InputIssue::SchemaUnavailable,
+            (Self::Input(issue), Rate::InputRejection) => !matches!(
+                issue,
+                InputIssue::SchemaUnavailable | InputIssue::RepeatLimit
+            ),
             (Self::Input(issue), Rate::ToolFormatFailure) => matches!(
                 issue,
                 InputIssue::UnknownTool
@@ -100,7 +103,7 @@ impl FromStr for ErrorSelector {
             }
             Some(("input", value)) => {
                 let value = parse::<InputIssue>(value)?;
-                if value != InputIssue::None {
+                if !matches!(value, InputIssue::None | InputIssue::RepeatLimit) {
                     Ok(Self::Input(value))
                 } else {
                     Err("unsupported input issue")
@@ -147,6 +150,7 @@ mod tests {
             "invalid_protocol",
             "request.returned",
             "input.none",
+            "input.repeat_limit",
             "output.policy_rejected",
             "request.arbitrary",
         ] {

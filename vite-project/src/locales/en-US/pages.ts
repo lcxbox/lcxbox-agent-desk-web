@@ -930,6 +930,8 @@ export default {
   'pages.aiAgent.notExecuted.waitingForExistingPermission': "waiting for your decision on the existing request",
   'pages.aiAgent.notExecuted.waitingForProposal': "waiting for your decision on the proposal",
   'pages.aiAgent.notExecuted.waitingForDirectory': "waiting for you to confirm the directory",
+  'pages.aiAgent.toolCall.limitReached': 'Not run because this turn reached its tool call limit',
+  'pages.aiAgent.toolCall.skippedAfterLimit': 'Not run because an earlier call reached the limit for this turn',
   'pages.aiAgent.notExecuted.priorCommandNotRun': "an earlier command in this turn did not run",
   'pages.aiAgent.notExecuted.priorCommandCancelled': "an earlier command in this turn was cancelled",
   'pages.aiAgent.notExecuted.priorActionInvalid': "an earlier action did not pass dispatch validation",
@@ -2625,7 +2627,7 @@ export default {
   'pages.agentError.agentSubjectMismatch':
     'This agent conversation belongs to a different session. Start a new question.',
   'pages.agentError.sameToolRepeatLimit':
-    'The AI stopped to prevent a loop after requesting the same type of action repeatedly. Previous results were kept; you can ask it to continue.',
+    'This turn reached the tool call limit. Previous results were saved. Send “continue” to resume.',
   'pages.agentError.aiRateDisabled':
     'Platform AI is disabled for your current plan. Switch plans or contact an administrator.',
   'pages.agentError.aiContextLimitExceeded':
@@ -2976,7 +2978,7 @@ export default {
   'pages.aiModel.settings.maxStepsPerTurn.description': 'Maximum model responses in one AI turn. One response may contain multiple tool calls, and the final answer also needs a model round. Range: {{min}}–{{max}}; default: {{defaultValue}}. It cannot be lower than the same-tool call limit.',
   'pages.aiModel.settings.maxStepsPerTurn.notBelowSameTool': 'The model reasoning-round limit cannot be lower than the same-tool call limit.',
   'pages.aiModel.settings.maxSameToolCallsPerTurn': 'Same-tool calls per turn',
-  'pages.aiModel.settings.maxSameToolCallsPerTurn.description': 'Maximum calls to one tool type in a single AI turn, even when its arguments differ. Range: {{min}}–{{max}}; default: {{defaultValue}}. This is separate from concurrent commands on the Desk Server.',
+  'pages.aiModel.settings.maxSameToolCallsPerTurn.description': 'Text reads count separately by file and starting position or search criteria. Total reads are capped at the turn’s reasoning-round limit. Other tools count by name. Range: {{min}}–{{max}}; default: {{defaultValue}}. This is separate from concurrent commands on the Desk Server.',
   'pages.aiModel.settings.execApprovalTimeout': 'Command approval window (seconds)',
   'pages.aiModel.settings.applicationScopeUses': 'App operation approval uses',
   'pages.aiModel.settings.applicationScopeUses.description': 'When the agent operates an app, one approval covers the same kinds of operations in that app up to this many times. Range: {{min}}–{{max}}; default: {{defaultValue}}. You can lower it on each approval card.',
