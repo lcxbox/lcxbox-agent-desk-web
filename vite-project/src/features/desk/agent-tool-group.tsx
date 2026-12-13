@@ -4,8 +4,14 @@ import { AlertTriangle } from 'lucide-react';
 import { Disclosure } from '@/components/ui/disclosure';
 import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
 import { hasUnknownOutcome } from './action-result-status';
-import { useDecisionLabel } from './agent-tool-call';
+import { isHistoricalPermissionSkip, useDecisionLabel } from './agent-tool-call';
 import { outcomeUnknownReason, toolLimitReason, toolResultSummary } from './agent-result-summary';
+
+export function toolGroupStatus(tool: AiAgentToolActivity) {
+    if (hasUnknownOutcome(tool.output, tool.callId)) return 'uncertain';
+    if (tool.permissionReview || tool.decision || isHistoricalPermissionSkip(tool.output)) return 'review';
+    return tool.status;
+}
 
 export function AgentToolGroup({ messages, tools, renderMessage, displayNameForTool, focused = false }: {
     messages: AiAgentMessage[];
@@ -17,20 +23,27 @@ export function AgentToolGroup({ messages, tools, renderMessage, displayNameForT
     const decisionLabel = useDecisionLabel();
     const callIds = [...new Set(messages.map(message => message.toolCallId).filter((id): id is string => Boolean(id)))];
     const entries = callIds.map(id => tools.find(tool => tool.callId === id)).filter((tool): tool is AiAgentToolActivity => Boolean(tool));
-    const uncertain = entries.filter(tool => hasUnknownOutcome(tool.output, tool.callId));
-    const known = entries.filter(tool => !uncertain.includes(tool) && !tool.permissionReview && !tool.decision);
+    const uncertain: AiAgentToolActivity[] = [];
+    const failed: AiAgentToolActivity[] = [];
+    let succeeded = 0;
+    let returned = 0;
+    for (const tool of entries) {
+        switch (toolGroupStatus(tool)) {
+            case 'uncertain': uncertain.push(tool); break;
+            case 'failed': failed.push(tool); break;
+            case 'ok': succeeded++; break;
+            case 'returned': returned++; break;
+        }
+    }
     const reviews = [...new Set(entries.flatMap(tool => [
         ...tool.permissionReview ? [t(`pages.aiAgent.permissionState.${tool.permissionReview.state}`)] : [],
         ...tool.decision ? [decisionLabel(tool.decision)] : [],
     ]))];
-    const failed = known.filter(tool => tool.status === 'failed');
     const toolLabel = (name: string) => displayNameForTool?.(name) ?? name;
     const limitReason = failed[0] && toolLimitReason(failed[0].name, failed[0].output);
     const firstFailureMessage = limitReason ? t(limitReason) : toolResultSummary(t, failed[0]?.output ?? null, toolLabel);
     // Native unknown receipts have their own result view; only the fixed texts are explained here.
     const firstUncertainMessage = outcomeUnknownReason(t, uncertain[0]?.output ?? null);
-    const succeeded = known.filter(tool => tool.status === 'ok').length;
-    const returned = known.filter(tool => tool.status === 'returned').length;
     return <Disclosure defaultOpen={focused} className="w-full max-w-full rounded-md border bg-muted/30 px-3 py-2 sm:max-w-[90%]"
         summaryClassName="cursor-pointer text-sm" title={<span className="space-y-1">
             <span className="block font-medium">{t('pages.aiAgent.workspace.toolGroup', { count: callIds.length })}</span>
