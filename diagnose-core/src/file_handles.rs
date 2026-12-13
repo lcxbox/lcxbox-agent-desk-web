@@ -81,6 +81,75 @@ pub(crate) struct FileHandles {
     pub(crate) time_filtered_receipts: BTreeSet<String>,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct TextReadKey {
+    device: String,
+    directory: String,
+    path: String,
+    position: ReadPosition,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum ReadPosition {
+    Line(u64),
+    Byte(u64),
+    Search(String, bool),
+}
+
+/// Group aliases for counting only. Authorization still resolves the original call.
+pub(crate) fn text_read_key(
+    session: &PersistedAgentSession,
+    call: &ToolCall,
+) -> Option<TextReadKey> {
+    use desk_agent_protocol::computer_use::{TextReadSelection, validate_relative_path};
+    let input: Value = serde_json::from_str(&call.arguments_json).ok()?;
+    let handles = &session.ui_references.files.handles;
+    let (binding, directory, path) = match (
+        input["file"].as_str(),
+        input["directory"].as_str(),
+        input["relative_path"].as_str(),
+    ) {
+        (Some(file), None, None) if file.starts_with('f') => {
+            let binding = handles.get(file)?;
+            (
+                binding,
+                &binding.directory_request_id,
+                binding.name.as_ref()?.clone(),
+            )
+        }
+        (None, Some(dir), Some(path)) if dir.starts_with('d') => {
+            let binding = handles.get(dir)?;
+            validate_relative_path(path).ok()?;
+            (binding, binding.grant.as_ref()?, path.to_owned())
+        }
+        _ => return None,
+    };
+    let position = match crate::provider_preflight::text_file::read_window::model_selection(input)?
+    {
+        TextReadSelection::Whole | TextReadSelection::Bytes { start_byte: 0 } => {
+            ReadPosition::Line(1)
+        }
+        TextReadSelection::Lines { start_line, .. } => ReadPosition::Line(start_line),
+        TextReadSelection::Bytes { start_byte } => ReadPosition::Byte(start_byte),
+        TextReadSelection::Search {
+            mut query,
+            case_sensitive,
+            ..
+        } => {
+            if !case_sensitive {
+                query.make_ascii_lowercase();
+            }
+            ReadPosition::Search(query, case_sensitive)
+        }
+    };
+    Some(TextReadKey {
+        device: binding.device_id.clone(),
+        directory: directory.clone(),
+        path,
+        position,
+    })
+}
+
 fn invalid(message: &str) -> AgentError {
     AgentError {
         kind: AgentErrorKind::InvalidInput,

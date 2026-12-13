@@ -179,6 +179,7 @@ closed_enum!(InputIssue {
     Length,
     Combination,
     SchemaUnavailable,
+    RepeatLimit,
     UnknownReference,
     ReferenceType,
     ReferenceExpired,

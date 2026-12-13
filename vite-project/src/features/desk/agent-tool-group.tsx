@@ -5,7 +5,7 @@ import { Disclosure } from '@/components/ui/disclosure';
 import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
 import { hasUnknownOutcome } from './action-result-status';
 import { useDecisionLabel } from './agent-tool-call';
-import { outcomeUnknownReason, toolResultSummary } from './agent-result-summary';
+import { outcomeUnknownReason, toolLimitReason, toolResultSummary } from './agent-result-summary';
 
 export function AgentToolGroup({ messages, tools, renderMessage, displayNameForTool, focused = false }: {
     messages: AiAgentMessage[];
@@ -25,7 +25,8 @@ export function AgentToolGroup({ messages, tools, renderMessage, displayNameForT
     ]))];
     const failed = known.filter(tool => tool.status === 'failed');
     const toolLabel = (name: string) => displayNameForTool?.(name) ?? name;
-    const firstFailureMessage = toolResultSummary(t, failed[0]?.output ?? null, toolLabel);
+    const limitReason = failed[0] && toolLimitReason(failed[0].name, failed[0].output);
+    const firstFailureMessage = limitReason ? t(limitReason) : toolResultSummary(t, failed[0]?.output ?? null, toolLabel);
     // Native unknown receipts have their own result view; only the fixed texts are explained here.
     const firstUncertainMessage = outcomeUnknownReason(t, uncertain[0]?.output ?? null);
     const succeeded = known.filter(tool => tool.status === 'ok').length;

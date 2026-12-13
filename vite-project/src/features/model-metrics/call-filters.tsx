@@ -10,7 +10,7 @@ export function CallFilters({ value, change, inferredKind }: { value: CallCondit
     const { t } = useTranslation();
     const kind = value.record_kind ?? inferredKind;
     const outcomeGroup = kind === 'tool' ? 'input' : kind === 'operation' ? 'operation' : 'request';
-    const outcomes = kind === 'runtime' ? [] : kind === 'tool' ? ['accepted', 'rejected', 'unknown'] : kind === 'operation' ? ['pending', 'verified', 'accepted', 'changed_unverified', 'failed', 'unknown', 'cancelled', 'rejected'] : ['request_error', 'not_started', 'pending', 'returned', 'http_error', 'provider_error', 'transport_error', 'timeout', 'stream_error', 'cancelled', 'observation_incomplete'];
+    const outcomes = kind === 'runtime' ? [] : kind === 'tool' ? ['accepted', 'rejected', 'blocked', 'unknown'] : kind === 'operation' ? ['pending', 'verified', 'accepted', 'changed_unverified', 'failed', 'unknown', 'cancelled', 'rejected'] : ['request_error', 'not_started', 'pending', 'returned', 'http_error', 'provider_error', 'transport_error', 'timeout', 'stream_error', 'cancelled', 'observation_incomplete'];
     const errorOutcome = kind === 'tool' ? 'rejected' : kind === 'operation' ? 'failed' : 'request_error';
     return <div className="space-y-3 rounded border p-3">
         <p className="text-sm text-muted-foreground">{t('modelMetrics.callFiltersHint')}</p>

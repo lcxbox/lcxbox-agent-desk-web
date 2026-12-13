@@ -2,6 +2,17 @@ import type { TFunction } from 'i18next';
 
 const PREFIX = 'not executed: ';
 
+export function toolLimitReason(name: string, output: string | null) {
+    if (output === 'not executed: an earlier call reached the per-turn tool limit') {
+        return 'pages.aiAgent.toolCall.skippedAfterLimit';
+    }
+    if (output === 'not executed: the per-turn tool limit was reached'
+        || output === 'tool `' + name + '` was not run because the per-turn repeat limit was reached') {
+        return 'pages.aiAgent.toolCall.limitReached';
+    }
+    return null;
+}
+
 // Fixed reasons the server writes for the model after "not executed: "
 // (diagnose-core agent loop, approval and schedule paths, and the OSS and
 // Manager command seams). Matching is by prefix: some reasons carry trailing

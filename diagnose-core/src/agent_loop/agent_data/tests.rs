@@ -299,6 +299,7 @@ async fn exercise(stale: bool, exposed: bool, prior: u32) {
     let targets = data_tools::prepare_memory_batch(&calls, &Default::default())
         .unwrap()
         .unwrap();
+    let batch = Default::default();
     let result = crate::future::phase(|| {
         dispatch_forget(
             &deps,
@@ -308,6 +309,7 @@ async fn exercise(stale: bool, exposed: bool, prior: u32) {
             "producer",
             exposed,
             prior,
+            &batch,
             &mut sink,
         )
     })
@@ -318,6 +320,11 @@ async fn exercise(stale: bool, exposed: bool, prior: u32) {
         assert_eq!(sink.finished, vec![false; 2]);
         assert_eq!(session.conversation.len(), 3);
         if exposed {
+            assert!(
+                store.stored.borrow().conversation[1..]
+                    .iter()
+                    .all(|m| m.tool_ok == Some(false) && m.text.contains("per-turn tool limit"))
+            );
             assert!(matches!(
                 result.unwrap(),
                 Some(LoopOutcome::CircuitBreak(

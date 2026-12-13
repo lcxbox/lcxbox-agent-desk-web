@@ -304,7 +304,9 @@ impl ResolvedQuery {
                 MetricRecordKind::Call | MetricRecordKind::Attempt => {
                     outcome == "request_error" || parse_tag::<RequestOutcome>(outcome).is_ok()
                 }
-                MetricRecordKind::Tool => parse_tag::<InputConclusion>(outcome).is_ok(),
+                MetricRecordKind::Tool => {
+                    outcome == "blocked" || parse_tag::<InputConclusion>(outcome).is_ok()
+                }
                 MetricRecordKind::Operation => parse_tag::<OperationOutcome>(outcome).is_ok(),
                 MetricRecordKind::Runtime => false,
             };
@@ -795,8 +797,12 @@ pub fn record(event: &ObservationEvent, detail_trimmed: bool) -> ObservationReco
             result.kind = "tool".into();
             result.tool = Some(tool.tool_key.clone());
             result.ordinal = Some(tool.ordinal);
-            result.outcome = tag(&tool.conclusion);
-            result.input_conclusion = Some(tag(&tool.conclusion));
+            if tool.issue == InputIssue::RepeatLimit {
+                result.outcome = "blocked".into();
+            } else {
+                result.outcome = tag(&tool.conclusion);
+                result.input_conclusion = Some(result.outcome.clone());
+            }
             result.input_issue = Some(tag(&tool.issue));
             result.schema_path = tool.schema_path.clone();
             result.permission = Some(tag(&tool.permission));
@@ -885,6 +891,24 @@ mod tests {
     use super::*;
     use desk_diagnose_core::model_observability::aggregate::Count;
     #[test]
+    fn repeat_limit_is_a_blocked_tool_without_an_input_verdict() {
+        let event = ObservationEvent::deferred_tool(
+            ObservationAlias::source_message("message", 0).unwrap(),
+            ObservationPhase::Stage,
+            1,
+            1_000,
+            Default::default(),
+            PermissionOutcome::NotReached,
+            None,
+            InputIssue::RepeatLimit,
+        );
+        let projected = record(&event, false);
+        assert_eq!(projected.outcome, "blocked");
+        assert_eq!(projected.input_conclusion, None);
+        assert_eq!(projected.input_issue.as_deref(), Some("repeat_limit"));
+    }
+
+    #[test]
     fn record_conditions_are_closed_calls_only_and_bound_to_the_cursor() {
         let now = 1_800_000_000_000;
         let mut input = MetricsQuery {
@@ -913,7 +937,15 @@ mod tests {
                 .is_err()
         );
         input.cursor = None;
+        input.outcome = Some("blocked".into());
+        assert!(
+            ResolvedQuery::resolve(&input, now)
+                .unwrap()
+                .validate_call_filters()
+                .is_ok()
+        );
         for (kind, outcome) in [
+            (MetricRecordKind::Call, "blocked"),
             (MetricRecordKind::Call, "rejected"),
             (MetricRecordKind::Tool, "http_error"),
             (MetricRecordKind::Operation, "transport_error"),

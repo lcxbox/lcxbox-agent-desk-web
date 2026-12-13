@@ -1,4 +1,5 @@
 import { matchesAgentMessage, mergeAgentMessages } from './agent-message-history';
+import { toolLimitReason } from './agent-result-summary';
 import { projectGoalReviewReceipt } from './agent-goal-review-receipt';
 import { decisionPauseResuming, decisionRequestOf, decisionResolver, type AgentDecisionReceipt } from './agent-decision-receipt';
 import type { AgentContextUsage } from './agent-context-meter';
@@ -438,6 +439,8 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 nativeVerified = native.result === 'verified';
                 nativeFileResult = ['file_artifact', 'batch_document_artifact', 'text_file_mutation', 'text_create', 'restore_changes'].includes(native.output?.kind);
             } catch { /* Non-native results have no work binding. */ }
+            const legacyLimit = message.role === 'tool' && existing && message.toolOk == null
+                && toolLimitReason(existing.name, message.text);
             const backgroundRunning = /"status"\s*:\s*"background_running"/.test(message.text);
             tools = upsertTool(tools, {
                 callId: message.toolCallId,
@@ -446,7 +449,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 name: existing?.name ?? 'unknown',
                 status: backgroundRunning ? 'running'
                     : typeof message.toolOk === 'boolean' ? (message.toolOk ? 'ok' : 'failed')
-                    : nativeFailed || /^(tool error:|not executed:|execution failed:|execution did not complete:|wait error:)/i.test(message.text.trimStart())
+                    : legacyLimit || nativeFailed || /^(tool error:|not executed:|execution failed:|execution did not complete:|wait error:)/i.test(message.text.trimStart())
                         || (existing?.name === 'exec_command' && /^exit_code=(?!0(?:\n|$))\d+/i.test(message.text)) ? 'failed'
                         : nativeVerified || (existing?.name === 'exec_command' && /^exit_code=0(?:\n|$)/.test(message.text)) ? 'ok' : 'returned',
                 argumentsJson: existing?.argumentsJson ?? '{}',

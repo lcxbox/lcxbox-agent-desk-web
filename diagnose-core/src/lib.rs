@@ -181,7 +181,7 @@ pub const MIN_STEPS_PER_TURN: u32 = 1;
 pub const MAX_STEPS_PER_TURN_LIMIT: u32 = 1_000;
 
 /// Circuit-breaker bound on how many times the **same** tool may be invoked within
-/// a single turn, catching a model stuck re-calling one tool. Turn-level like
+/// a single turn. Text reads count each file and position separately. Turn-level like
 /// [`MAX_STEPS_PER_TURN`]. Runtimes may expose an operator setting and pass a
 /// value within [`MIN_SAME_TOOL_PER_TURN`]..=[`MAX_SAME_TOOL_PER_TURN_LIMIT`];
 /// this constant is the fallback default.

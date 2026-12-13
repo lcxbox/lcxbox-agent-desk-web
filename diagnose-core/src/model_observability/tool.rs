@@ -153,6 +153,9 @@ impl ToolBatch {
 
     pub fn stage(&self, ordinal: usize, stage: Stage, outcome: StageOutcome) {
         self.update(ordinal, |tool| {
+            if stage == Stage::Completion && tool.issue == InputIssue::RepeatLimit {
+                return;
+            }
             tool.stages.insert(stage, outcome);
             if stage == Stage::Preflight
                 && outcome == StageOutcome::Passed
@@ -200,6 +203,11 @@ impl ToolBatch {
                 self.update_related(ordinal, |_| {}, Some(ObservationRelation::Bind(alias)));
             }
         }
+    }
+
+    /// The loop stopped before evaluating this input or dispatching the tool.
+    pub fn block_repeat(&self, ordinal: usize) {
+        self.update(ordinal, |tool| tool.issue = InputIssue::RepeatLimit);
     }
 
     pub fn reject(

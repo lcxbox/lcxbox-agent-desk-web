@@ -39,6 +39,7 @@ closed_enum!(Count {
     InputAccepted,
     InputRejected,
     InputUnknown,
+    ToolBlocked,
     PermissionWaiting,
     PermissionApproved,
     PermissionExempt,
@@ -405,6 +406,9 @@ pub fn contribution(payload: &ObservationPayload, include_token_totals: bool) ->
                 match tool.conclusion {
                     InputConclusion::Accepted => Count::InputAccepted,
                     InputConclusion::Rejected => Count::InputRejected,
+                    InputConclusion::Unknown if tool.issue == InputIssue::RepeatLimit => {
+                        Count::ToolBlocked
+                    }
                     InputConclusion::Unknown => Count::InputUnknown,
                 },
                 1,
@@ -986,7 +990,11 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
                 old.issue = new.issue;
                 old.schema_path = new.schema_path.clone();
             }
-            if new.issue == InputIssue::SchemaUnavailable && old.issue == InputIssue::None {
+            if matches!(
+                new.issue,
+                InputIssue::SchemaUnavailable | InputIssue::RepeatLimit
+            ) && old.issue == InputIssue::None
+            {
                 old.issue = new.issue;
                 old.schema_path = new.schema_path.clone();
             }

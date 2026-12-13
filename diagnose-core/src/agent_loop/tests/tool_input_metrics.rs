@@ -554,3 +554,92 @@ async fn directory_loop_binds_only_the_published_proposal_and_ends_waiting_for_t
         }
     }
 }
+
+#[tokio::test]
+async fn repeat_limit_closes_the_tail_without_dispatch_or_input_rejection() {
+    use crate::model_observability::aggregate::{Count, MergeResult, contribution, merge};
+    let store = MemSession::default();
+    let mut batch = tool_use("first", "sysinfo");
+    batch
+        .tool_calls
+        .extend(tool_use("blocked", "sysinfo").tool_calls);
+    batch.tool_calls.extend(tool_use("tail", "logs").tool_calls);
+    let script = ScriptModel {
+        turns: RefCell::new([batch].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let recorder = Arc::new(Recorder::default());
+    let model = ObservedScript {
+        script: &script,
+        recorder: recorder.clone(),
+    };
+    let tools = RecordingTools {
+        calls: Default::default(),
+        reply: "ok".into(),
+    };
+    let registry = vec![
+        read_tool("sysinfo", Capability::SystemInfo),
+        read_tool("logs", Capability::LogRecent),
+    ];
+    let clock = || "2026-06-20T00:00:01Z".into();
+    let mut deps = deps(&store, &model, &tools, &registry, &clock);
+    deps.max_same_tool_per_turn = 1;
+    let mut sink = EventLog(Default::default());
+    let result = run_agent_turn(
+        &deps,
+        claim(),
+        ChatMessage::text("user", ChatRole::User, "check"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result,
+        LoopOutcome::CircuitBreak(CircuitBreakReason::SameToolRepeat)
+    );
+    assert_eq!(&*tools.calls.borrow(), &["sysinfo"]);
+    let saved = store.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    assert!(saved.unclosed_tool_call_ids().is_empty());
+    let events = recorder.0.lock().unwrap();
+    for (ordinal, id) in [(1, "blocked"), (2, "tail")] {
+        let receipt = saved
+            .conversation
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some(id))
+            .unwrap();
+        assert_eq!(receipt.tool_ok, Some(false));
+        assert_eq!(receipt.text.contains("earlier call"), ordinal == 2);
+        assert!(
+            sink.0
+                .borrow()
+                .contains(&format!("finished:{id}:false:{}", receipt.text))
+        );
+        assert!(
+            !sink
+                .0
+                .borrow()
+                .iter()
+                .any(|v| v.starts_with("started:") && v.contains(&format!(":{id}:")))
+        );
+        let mut updates = events
+            .iter()
+            .filter(|e| matches!(&e.payload,ObservationPayload::Tool(t) if t.ordinal==ordinal));
+        let mut combined = updates.next().expect("tool emitted").clone();
+        for next in updates {
+            assert_ne!(merge(&mut combined, next), MergeResult::Conflict);
+        }
+        let ObservationPayload::Tool(tool) = &combined.payload else {
+            unreachable!()
+        };
+        assert_eq!(tool.issue, InputIssue::RepeatLimit);
+        assert_eq!(tool.permission, PermissionOutcome::NotReached);
+        for stage in [Stage::Dispatch, Stage::Completion] {
+            assert_eq!(tool.stages[&stage], StageOutcome::NotReached);
+        }
+        let totals = contribution(&combined.payload, false);
+        assert_eq!(totals.get(Count::ToolBlocked), 1);
+        assert_eq!(totals.get(Count::InputUnknown), 0);
+        assert_eq!(totals.get(Count::InputRejected), 0);
+    }
+}

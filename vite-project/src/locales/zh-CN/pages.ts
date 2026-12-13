@@ -929,6 +929,8 @@ export default {
   'pages.aiAgent.notExecuted.waitingForExistingPermission': "等待你对已有申请的权限决定",
   'pages.aiAgent.notExecuted.waitingForProposal': "等待你对提议的决定",
   'pages.aiAgent.notExecuted.waitingForDirectory': "等待你确认目录",
+  'pages.aiAgent.toolCall.limitReached': '本轮工具调用已达上限，本次未执行',
+  'pages.aiAgent.toolCall.skippedAfterLimit': '上一项调用已达本轮上限，本次未执行',
   'pages.aiAgent.notExecuted.priorCommandNotRun': "本轮之前的命令没有运行",
   'pages.aiAgent.notExecuted.priorCommandCancelled': "本轮之前的命令已取消",
   'pages.aiAgent.notExecuted.priorActionInvalid': "之前的操作未通过派发校验",
@@ -2618,7 +2620,7 @@ export default {
   'pages.agentError.agentTurnBusy': '当前会话已有一个 AI智能体请求正在进行，请等待其完成后再试。',
   'pages.agentError.agentSubjectMismatch': '该 AI智能体会话属于另一个会话，请重新发起提问。',
   'pages.agentError.sameToolRepeatLimit':
-    '为避免循环执行，AI 在重复请求同一类操作后已停止。此前结果已保留，你可以让它继续。',
+    '本轮已达到工具调用上限。已有结果已保留，你可以发送“继续”。',
   'pages.agentError.aiRateDisabled': '当前套餐已停用平台 AI，请更换套餐或联系管理员。',
   'pages.agentError.aiContextLimitExceeded':
     '本次请求携带的上下文超过免费套餐上限。请缩短对话或减少诊断证据后重试。',
@@ -2965,7 +2967,7 @@ export default {
   'pages.aiModel.settings.maxStepsPerTurn.description': '单个 AI 回合最多允许多少次模型响应。一次模型响应可以包含多个工具调用，最终答案也需要一个模型轮次。范围：{{min}}–{{max}}，默认：{{defaultValue}}；不得小于同一工具重复调用上限。',
   'pages.aiModel.settings.maxStepsPerTurn.notBelowSameTool': '模型推理轮次上限不能小于同一工具重复调用上限。',
   'pages.aiModel.settings.maxSameToolCallsPerTurn': '单回合内同一工具重复调用上限',
-  'pages.aiModel.settings.maxSameToolCallsPerTurn.description': '单个 AI 回合内同一类工具的最大调用次数，即使参数不同也计入。范围：{{min}}–{{max}}，默认：{{defaultValue}}。此项与 Desk 服务端的同时运行命令数无关。',
+  'pages.aiModel.settings.maxSameToolCallsPerTurn.description': '文本读取按文件和读取起点或搜索条件分别计数，总次数受本轮推理轮次上限约束。其他工具按名称计数。范围：{{min}}–{{max}}，默认：{{defaultValue}}。此项与 Desk 服务端的同时运行命令数无关。',
   'pages.aiModel.settings.execApprovalTimeout': '命令审批窗口（秒）',
   'pages.aiModel.settings.applicationScopeUses': '应用操作授权次数',
   'pages.aiModel.settings.applicationScopeUses.description': '智能体操作应用时，一次批准可在该应用中执行同类操作的次数。范围：{{min}}–{{max}}，默认：{{defaultValue}}。每张审批卡上都可以调低。',

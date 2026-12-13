@@ -29,6 +29,7 @@ The overview can compare two periods. Compare record counts, model settings and 
 |---|---|
 | Model calls | Application requests to a model. Retries within one request are listed separately as HTTP attempts. |
 | Request failure rate | Known failures divided by returned calls plus known failures. Canceled, unsent and unknown outcomes are listed separately. |
+| Blocked before dispatch | The turn reached its tool call limit. The triggering call and the remaining calls in that batch did not run. Filter tool records by this outcome in Calls. These calls do not count as parameter rejections. |
 | Tool parameter errors | Whether generated parameters pass format, field, reference and pre-execution checks. A user declining permission is not a parameter error. |
 | Next-input acceptance rate | Whether the next reliably linked input passes checks after error feedback. Acceptance does not mean the task was completed. |
 | Execution verification rate | How many dispatched operations have a verified result. Accepted or unknown results are not counted as verified success. |

@@ -5,6 +5,18 @@ import { AgentToolGroup } from './agent-tool-group';
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 describe('agent tool activity summary', () => {
+    it.each([
+        'not executed: the per-turn tool limit was reached',
+        'tool `read_text_file` was not run because the per-turn repeat limit was reached',
+    ])('shows the repeat limit on a collapsed group for %s', output => {
+        render(<AgentToolGroup
+            messages={[{ id: 'm', role: 'tool_call', toolCallId: 'c', text: '' }]}
+            tools={[{ callId: 'c', name: 'read_text_file', status: 'failed', argumentsJson: '{}', output }]}
+            renderMessage={() => <div>Details</div>} />);
+        expect(screen.getByText('pages.aiAgent.workspace.toolGroupFailed')).toBeTruthy();
+        expect(screen.getByText('pages.aiAgent.toolCall.limitReached')).toBeTruthy();
+    });
+
     it('describes a returned historical result without implying a failed operation', () => {
         render(<AgentToolGroup
             messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}

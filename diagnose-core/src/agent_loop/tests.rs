@@ -4210,6 +4210,10 @@ async fn tight_step_budget_circuit_breaks_at_two() {
     );
     let s = sess.inner.borrow();
     assert_eq!(s.as_ref().unwrap().current_turn_steps, AI_AGENT_MAX_STEPS);
+    assert_eq!(
+        s.as_ref().unwrap().terminal_error,
+        crate::stream::terminal_error_for(&outcome)
+    );
 }
 
 /// Repeatedly calling the *same* tool trips the same-tool cap before the step
@@ -4306,6 +4310,11 @@ async fn same_tool_repeat_circuit_breaks() {
             .conversation
             .last()
             .expect("synthetic result persisted");
+        assert_eq!(last.tool_ok, Some(false));
+        assert_eq!(
+            persisted.as_ref().unwrap().terminal_error,
+            crate::stream::terminal_error_for(&outcome)
+        );
         assert_eq!(last.role, ChatRole::Tool);
         let expected_call_id = format!("c{}", crate::MAX_SAME_TOOL_PER_TURN);
         assert_eq!(
@@ -4325,6 +4334,14 @@ async fn same_tool_repeat_circuit_breaks() {
     .await
     .unwrap();
     assert_eq!(continued, LoopOutcome::Answered("continued".into()));
+    assert!(
+        sess.inner
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .terminal_error
+            .is_none()
+    );
 }
 
 /// A protocol violation (EndTurn carrying tool calls) is surfaced and settles
