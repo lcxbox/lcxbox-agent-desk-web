@@ -484,8 +484,7 @@ fn detail_entries(
                     .iter()
                     .find(|tool| tool.name() == name)?;
                 let mut model_spec = candidate.spec.clone();
-                crate::ui_model_ids::project_tool(&mut model_spec);
-                crate::ui_model_ids::strip_server_keywords(&mut model_spec.parameters_schema);
+                crate::ui_model_ids::project_advertised_tool(&mut model_spec);
                 let selected = crate::request_devices::has_target_selector(&model_spec);
                 if selected {
                     let schema = &mut model_spec.parameters_schema;
@@ -540,7 +539,7 @@ fn validate_advertised_tool_bytes<'a>(
         .into_iter()
         .map(|tool| {
             let mut spec = tool.spec.clone();
-            crate::ui_model_ids::project_tool(&mut spec);
+            crate::ui_model_ids::project_advertised_tool(&mut spec);
             spec
         })
         .collect::<Vec<_>>();
@@ -925,11 +924,32 @@ mod tests {
             .iter()
             .map(|tool| {
                 let mut spec = tool.spec.clone();
-                crate::ui_model_ids::project_tool(&mut spec);
+                crate::ui_model_ids::project_advertised_tool(&mut spec);
                 spec
             })
             .collect::<Vec<_>>();
         serde_json::to_vec(&specs).unwrap().len()
+    }
+
+    #[test]
+    fn text_read_admission_charges_only_the_advertised_schema() {
+        let mut tool = crate::ai_agent::ai_agent_provider_registry_ref()
+            .capability_for_tool(crate::tool_names::READ_TEXT_FILE)
+            .unwrap()
+            .registered_tool();
+        crate::request_devices::add_target_selector(&mut tool, true);
+        let mut request =
+            crate::seam::ModelRequest::text_only(vec![], crate::prompt::ResponseFormatSpec::None);
+        request.tools.push(tool.spec.clone());
+        let wire = crate::ui_model_ids::project_request(&request);
+        let size = serde_json::to_vec(&wire.tools).unwrap().len();
+        assert!(!crate::request_devices::has_target_selector(&wire.tools[0]));
+        assert!(crate::request_devices::has_target_selector(&tool.spec));
+        assert!(validate_advertised_tool_bytes([&tool], size).is_ok());
+        assert!(matches!(
+            validate_advertised_tool_bytes([&tool], size - 1),
+            Err(CapabilityDisclosureError::AdvertisedToolsTooLarge { actual, .. }) if actual == size
+        ));
     }
 
     #[test]
@@ -1485,7 +1505,7 @@ mod tests {
                 .iter()
                 .map(|tool| {
                     let mut spec = tool.spec.clone();
-                    crate::ui_model_ids::project_tool(&mut spec);
+                    crate::ui_model_ids::project_advertised_tool(&mut spec);
                     spec
                 })
                 .collect::<Vec<_>>();

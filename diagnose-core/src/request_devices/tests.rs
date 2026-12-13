@@ -189,6 +189,51 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
             .all(|(tool, callable)| has_target_selector(&tool.spec) && *callable)
     );
     assert!(read_tools(&devices[1..], &session, registry, true, None).is_empty());
+    session.observe_references().unwrap();
+    let name = crate::tool_names::READ_TEXT_FILE;
+    let resolve = |args| {
+        crate::ui_model_ids::resolve_session_call_with_context(&tool(name, args), &session, 1, None)
+    };
+    let read = resolve(json!({"directory":"d1","relative_path":"a.txt"})).unwrap();
+    let native: Value = serde_json::from_str(&read.arguments_json).unwrap();
+    assert_eq!(native["target_ref"], "a");
+    assert_eq!(native["directory_request_id"], "root");
+    assert!(resolve(json!({"directory":"d1","relative_path":"a.txt","target_ref":"b"})).is_err());
+    for invalid in [
+        json!({"file":"f999"}),
+        json!({"directory":"d999","relative_path":"a.txt"}),
+    ] {
+        let error = resolve(invalid).unwrap_err();
+        assert!(error.message.contains("file handle"), "{error:?}");
+        assert!(!error.message.contains("target_ref"));
+    }
+
+    let mut request =
+        crate::seam::ModelRequest::text_only(vec![], crate::prompt::ResponseFormatSpec::None);
+    request.use_case = crate::model_profile::ModelUseCase::Agent;
+    request.tools = reads.iter().map(|(tool, _)| tool.spec.clone()).collect();
+    let alias = session.ui_references.ensure_device_alias("a").unwrap();
+    request.ui_references = Some(session.ui_references.clone());
+    for spec in crate::ui_model_ids::project_request(&request).tools {
+        assert_eq!(has_target_selector(&spec), spec.name != name);
+    }
+    let original = crate::chat::ModelTurn {
+        tool_calls: vec![tool(
+            name,
+            json!({"directory":"d1","relative_path":"a.txt","target_ref":alias}),
+        )],
+        ..Default::default()
+    };
+    let mut manager = original.clone();
+    crate::model_input::lenient::normalize_model_turn(&mut manager, &request);
+    let mut signal = original;
+    crate::model_input::lenient::AgentTurnIngress::capture(&request)
+        .unwrap()
+        .apply(&mut signal);
+    for turn in [manager, signal] {
+        let args: Value = serde_json::from_str(&turn.tool_calls[0].arguments_json).unwrap();
+        assert_eq!(args["target_ref"], "a");
+    }
     for (target_ref, allowed) in [("a", true), ("b", false)] {
         let request = plan_device_permission(
             &NoDeviceCommands,

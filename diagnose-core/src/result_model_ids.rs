@@ -18,6 +18,8 @@ pub struct ResultLocator {
     pub message_id: String,
     pub call_id: String,
     pub handoff_id: Option<String>,
+    pub(crate) text_read: Option<crate::provider_preflight::text_file::read_window::ReadMode>,
+    pub(crate) review_evidence: Option<String>,
     pub web_source_ordinals: Vec<(String, String)>,
 }
 
@@ -30,7 +32,7 @@ pub fn locators(history: &[ChatMessage]) -> Vec<ResultLocator> {
                 return None;
             }
             let source = message.trusted_tool_result();
-            verified_call(history, message, 0, &registry)?;
+            let call = verified_call(history, message, 0, &registry)?;
             let value = serde_json::from_str::<Value>(&source.text).ok();
             let web_source_ordinals = value
                 .as_ref()
@@ -51,7 +53,11 @@ pub fn locators(history: &[ChatMessage]) -> Vec<ResultLocator> {
                 .unwrap_or_default();
             Some(ResultLocator {
                 message_id: message.message_id.clone(),
-                call_id: message.tool_call_id.clone()?,
+                call_id: call.id.clone(),
+                text_read: crate::provider_preflight::text_file::read_window::ReadMode::from_call(
+                    call,
+                ),
+                review_evidence: None,
                 handoff_id: value.as_ref().and_then(handoff).map(|v| v.handoff_id),
                 web_source_ordinals,
             })

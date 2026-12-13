@@ -43,6 +43,49 @@ type PromptPhase<'a> =
 type RuntimePhase<'a> =
     Pin<Box<dyn Future<Output = Result<PhaseResult<ContextPhase<'a>>, AgentError>> + 'a>>;
 
+/// Keep the dispatch definitions native and charge only the advertised copy.
+pub(super) fn sync_history_tool(
+    request: &mut ModelRequest,
+    owned_exposed: &mut Vec<RegisteredTool>,
+    registry: &[RegisteredTool],
+    adopted_checkpoint: bool,
+    can_load: bool,
+    tool_spec_bytes: usize,
+) -> Result<usize, AgentError> {
+    let history_tool_name = crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
+    let mut tools_changed = false;
+    if !adopted_checkpoint {
+        let before = request.tools.len();
+        owned_exposed.retain(|tool| tool.name() != history_tool_name);
+        request.tools.retain(|spec| spec.name != history_tool_name);
+        tools_changed = request.tools.len() != before;
+    } else if can_load
+        && !owned_exposed
+            .iter()
+            .any(|tool| tool.name() == history_tool_name)
+        && let Some(history_tool) = registry
+            .iter()
+            .find(|tool| tool.name() == history_tool_name)
+    {
+        owned_exposed.push(history_tool.clone());
+        owned_exposed.sort_by(|a, b| a.name().cmp(b.name()));
+        request.tools.push(history_tool.spec.clone());
+        request.tools.sort_by(|a, b| a.name.cmp(&b.name));
+        tools_changed = true;
+    }
+    Ok(if tools_changed {
+        let mut tools = request.tools.clone();
+        crate::ui_model_ids::project_outbound_tools(&mut tools, &request.custom_redaction);
+        serde_json::to_vec(&tools)
+            .map_err(|_| {
+                model_context_error(crate::model_context::ModelContextError::ContextCostOverflow)
+            })?
+            .len()
+    } else {
+        tool_spec_bytes
+    })
+}
+
 pub(super) async fn run_iteration<M: FnMut() -> String>(
     deps: &LoopDeps<'_>,
     session: &mut PersistedAgentSession,
@@ -1750,41 +1793,14 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     .messages
                     .iter()
                     .any(|message| message.role == ChatRole::ContextSummary);
-                let history_tool_name =
-                    crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
-                let mut tools_changed = false;
-                if !adopted_checkpoint {
-                    let before = request.tools.len();
-                    owned_exposed.retain(|tool| tool.name() != history_tool_name);
-                    request.tools.retain(|spec| spec.name != history_tool_name);
-                    tools_changed = request.tools.len() != before;
-                } else if !goal_control_only
-                    && !adjustment
-                    && !owned_exposed
-                        .iter()
-                        .any(|tool| tool.name() == history_tool_name)
-                    && let Some(history_tool) = deps
-                        .registry
-                        .iter()
-                        .find(|tool| tool.name() == history_tool_name)
-                {
-                    owned_exposed.push(history_tool.clone());
-                    owned_exposed.sort_by(|a, b| a.name().cmp(b.name()));
-                    request.tools.push(history_tool.spec.clone());
-                    request.tools.sort_by(|a, b| a.name.cmp(&b.name));
-                    tools_changed = true;
-                }
-                let actual_tool_spec_bytes = if tools_changed {
-                    serde_json::to_vec(&request.tools)
-                        .map_err(|_| {
-                            model_context_error(
-                                crate::model_context::ModelContextError::ContextCostOverflow,
-                            )
-                        })?
-                        .len()
-                } else {
-                    tool_spec_bytes
-                };
+                let actual_tool_spec_bytes = sync_history_tool(
+                    &mut request,
+                    &mut owned_exposed,
+                    deps.registry,
+                    adopted_checkpoint,
+                    !goal_control_only && !adjustment,
+                    tool_spec_bytes,
+                )?;
                 // Compression may have registered aliases for a new checkpoint.
                 let active_cp = adopted_checkpoint
                     .then(|| {
@@ -1965,7 +1981,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     if let Some(prepared) = &preparation {
                         let overhead = usage_policy.request_overhead_bytes;
                         let base = base_preparation.as_ref().unwrap_or(prepared);
-                        let tool_bytes = base.tool_definitions_bytes;
+                        let tool_bytes = prepared.tool_definitions_bytes;
                         // Wire bytes have no per-message split; move the measured
                         // skill share out of the system and other parts.
                         let system_bytes =
@@ -2019,12 +2035,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         .unwrap_or(u64::MAX),
                         advertised_tool_count: u64::try_from(request.tools.len())
                             .unwrap_or(u64::MAX),
-                        advertised_tool_json_bytes: u64::try_from(
-                            serde_json::to_vec(&request.tools)
-                                .expect("model request tools are serializable")
-                                .len(),
-                        )
-                        .unwrap_or(u64::MAX),
+                        advertised_tool_json_bytes: u64::try_from(actual_tool_spec_bytes)
+                            .unwrap_or(u64::MAX),
                         capability_registry_count: catalog_metrics.registry_count,
                         runtime_ready_count: catalog_metrics.runtime_ready_count,
                         permission_candidate_count: u64::try_from(permission_candidates.len())

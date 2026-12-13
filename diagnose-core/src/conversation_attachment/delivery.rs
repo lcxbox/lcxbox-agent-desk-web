@@ -288,7 +288,7 @@ fn json_projected_fits_inline(
         return Ok(false);
     }
     let mut projected = message.clone();
-    crate::ui_model_ids::project_result_view(&mut projected, Some(&session.ui_references));
+    crate::ui_model_ids::project_result_view(&mut projected, Some(&session.ui_references), None);
     if projected.text == message.text {
         return Ok(false);
     }
@@ -1010,6 +1010,10 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(store.0.borrow().len(), 1);
         assert_eq!(store.0.borrow()[0].metadata.kind, ContentKind::Text);
+        assert_eq!(store.0.borrow()[0].content.as_slice(), body.as_bytes());
+        let reference: Value = serde_json::from_str(&msg.text).unwrap();
+        assert_eq!(reference["result_externalized"], true);
+        assert_eq!(reference["read_with"], READ_ATTACHMENT_TOOL);
         sess.conversation.push(msg);
         let mut restored =
             PersistedAgentSession::decode_json(&sess.encode_json_for_storage().unwrap()).unwrap();

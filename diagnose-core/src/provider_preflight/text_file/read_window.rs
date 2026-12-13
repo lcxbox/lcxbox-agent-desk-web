@@ -20,6 +20,31 @@ const DEFAULT_MAX_MATCHES: u32 = 50;
 const MAX_MATCHES: u32 = 200;
 const MAX_QUERY_BYTES: usize = 1024;
 
+/// Only the information needed to present a verified result. Never retain the query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadMode {
+    Body,
+    Search { context_lines: u64 },
+}
+
+impl ReadMode {
+    pub(crate) fn from_call(call: &crate::chat::ToolCallRef) -> Option<Self> {
+        if call.name != crate::tool_names::READ_TEXT_FILE {
+            return None;
+        }
+        let input: serde_json::Value = serde_json::from_str(&call.arguments_json).ok()?;
+        Some(if input["query"].is_string() {
+            Self::Search {
+                context_lines: input["context_lines"]
+                    .as_u64()
+                    .unwrap_or(u64::from(DEFAULT_CONTEXT_LINES)),
+            }
+        } else {
+            Self::Body
+        })
+    }
+}
+
 /// Schema properties added to `read_text_file`. Every default is declared so
 /// omitted and explicit default values compare equal.
 pub fn schema_properties() -> serde_json::Value {

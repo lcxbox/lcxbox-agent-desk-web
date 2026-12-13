@@ -264,6 +264,11 @@ pub(crate) fn infer_single_target(
                 "Resources do not share an admitted device",
             ));
         }
+        if call.name == crate::tool_names::READ_TEXT_FILE {
+            return Err(crate::subagent::invalid(
+                "Select a current file handle (file: fN) or an approved directory (directory: dN) with relative_path.",
+            ));
+        }
         return Ok(None);
     };
     input.insert("target_ref".into(), serde_json::json!(target.reference));

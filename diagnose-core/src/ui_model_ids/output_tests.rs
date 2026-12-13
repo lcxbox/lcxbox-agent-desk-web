@@ -664,7 +664,7 @@ fn attachment_pages_share_inline_projection_and_keep_original_proof_on_small_sta
             assert!(view["messages"][0].get("revision").is_none());
             assert_eq!(view["messages"][0]["content"],raw["messages"][0]["content"]);
             assert_eq!(part.content,original.content);part.metadata.verify(&part.content).unwrap();
-            let mut inline=result.clone();project_result_view(&mut inline,Some(&refs));
+            let mut inline=result.clone();project_result_view(&mut inline,Some(&refs), None);
             assert_eq!(serde_json::from_str::<Value>(&inline.text).unwrap(),view);
         }).unwrap().join().unwrap();
     }

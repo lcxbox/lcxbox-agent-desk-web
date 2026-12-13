@@ -697,7 +697,7 @@ fn derived_locators_are_frozen_for_repeated_projection() {
 fn file_handles_are_presented_and_accepted_only_with_authenticated_evidence() {
     let session = crate::file_model_input::tests::metadata_session(&["notes.txt"], false);
     let mut projected = session.conversation[2].clone();
-    crate::ui_model_ids::project_result_view(&mut projected, Some(&session.ui_references));
+    crate::ui_model_ids::project_result_view(&mut projected, Some(&session.ui_references), None);
     assert!(projected.text.contains("\"file\":\"f1\""));
     assert!(!projected.text.contains("file_result_call_id"));
     for (id, valid) in [("f1", true), ("res1", false), ("receipt", false)] {
@@ -788,7 +788,7 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
         json!({"directory_request_id":"grant"}),
         json!(completed),
     );
-    crate::ui_model_ids::project_result_view(&mut result, Some(&session.ui_references));
+    crate::ui_model_ids::project_result_view(&mut result, Some(&session.ui_references), None);
     let output: Value = serde_json::from_str(&result.text).unwrap();
     assert_eq!(output["change"], "c1");
     assert!(output.get("mutation_result_id").is_none());

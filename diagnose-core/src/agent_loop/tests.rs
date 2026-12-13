@@ -2801,6 +2801,42 @@ async fn directory_planning_pauses_then_the_decision_continues_without_granting_
     }
 }
 
+#[test]
+fn history_tool_changes_charge_projected_text_read_definitions() {
+    let mut read = crate::ai_agent::ai_agent_provider_registry_ref()
+        .capability_for_tool(crate::tool_names::READ_TEXT_FILE)
+        .unwrap()
+        .registered_tool();
+    crate::request_devices::add_target_selector(&mut read, true);
+    let mut request = ModelRequest::text_only(vec![], ResponseFormatSpec::None);
+    request.tools.push(read.spec.clone());
+    let mut exposed = vec![read];
+    let history = crate::conversation_history::conversation_history_tool_registry();
+    let projected_bytes = |request: &ModelRequest| {
+        serde_json::to_vec(&crate::ui_model_ids::project_request(request).tools)
+            .unwrap()
+            .len()
+    };
+    let base = projected_bytes(&request);
+    let mut size = base;
+    for checkpoint in [true, false] {
+        size =
+            phases::sync_history_tool(&mut request, &mut exposed, &history, checkpoint, true, size)
+                .unwrap();
+        assert_eq!(size, projected_bytes(&request));
+        assert_eq!(size > base, checkpoint);
+        assert_eq!(request.tools.len(), 1 + usize::from(checkpoint));
+        assert!(crate::request_devices::has_target_selector(
+            &exposed
+                .iter()
+                .find(|t| t.name() == crate::tool_names::READ_TEXT_FILE)
+                .unwrap()
+                .spec
+        ));
+    }
+    assert_eq!(size, base);
+}
+
 #[tokio::test]
 async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
     let sess = MemSession::default();
