@@ -844,10 +844,6 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
             }
         }
     }
-    for tool in &mut request.tools {
-        project_tool(tool);
-        strip_server_keywords(&mut tool.parameters_schema);
-    }
     // Credentials are hidden last, after every reference has been projected
     // and every notice appended, so preparation, send checks and the wire
     // body all see the same text.
@@ -856,10 +852,29 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
     for message in &mut request.messages {
         redact_message(message, request.use_case, &custom, &known);
     }
-    for tool in &mut request.tools {
-        redact_tool_descriptions(tool, &custom);
-    }
+    project_outbound_tools(&mut request.tools, &custom);
     request
+}
+
+/// Outbound definitions omit routing hints that remain accepted on older calls.
+pub(crate) fn project_advertised_tool(tool: &mut crate::chat::ToolSpec) {
+    project_tool(tool);
+    strip_server_keywords(&mut tool.parameters_schema);
+    if tool.name == crate::tool_names::READ_TEXT_FILE
+        && let Some(fields) = tool.parameters_schema["properties"].as_object_mut()
+    {
+        fields.remove("target_ref");
+    }
+}
+
+pub(crate) fn project_outbound_tools(
+    tools: &mut [crate::chat::ToolSpec],
+    custom: &crate::redaction::CustomRules,
+) {
+    for tool in tools {
+        project_advertised_tool(tool);
+        redact_tool_descriptions(tool, custom);
+    }
 }
 
 /// Hide credentials in a tool's description and in every `description`
@@ -941,7 +956,13 @@ pub(crate) fn project_model_message(
     if use_case == crate::model_profile::ModelUseCase::Approval {
         project_review_message(message, references, locators);
     }
-    project_result_view(message, references);
+    let mode = message
+        .data_envelope
+        .as_ref()
+        .filter(|label| label.provenance.source_tool_name == crate::tool_names::READ_TEXT_FILE)
+        .and_then(|_| locators.iter().find(|l| l.message_id == message.message_id))
+        .and_then(|l| l.text_read);
+    project_result_view(message, references, mode);
     if let Some(references) = references {
         references.project_current_memories(message);
     }
@@ -969,17 +990,18 @@ pub(crate) fn project_model_message(
 pub(crate) fn project_result_view(
     message: &mut ChatMessage,
     references: Option<&crate::ui_references::UiReferenceState>,
+    mode: Option<crate::provider_preflight::text_file::read_window::ReadMode>,
 ) {
     crate::model_controls::project_message(message);
     project_tool_message(message, references);
     if let Some(references) = references {
         references.project_message(message);
-        references.project_file_message(message);
+        references.project_file_message(message, mode);
         references.project_change_message(message);
     } else if message.data_envelope.as_ref().is_some_and(|envelope| {
         crate::file_handles::file_tool(&envelope.provenance.source_tool_name)
     }) {
-        crate::ui_references::UiReferenceState::default().project_file_message(message);
+        crate::ui_references::UiReferenceState::default().project_file_message(message, mode);
     }
 }
 
@@ -1111,7 +1133,11 @@ fn project_review_message(
                 project_tool_message(&mut projected, references);
                 if let Some(references) = references {
                     references.project_message(&mut projected);
-                    references.project_file_message(&mut projected);
+                    let mode = locators
+                        .iter()
+                        .find(|l| l.review_evidence.as_deref() == Some(id))
+                        .and_then(|l| l.text_read);
+                    references.project_file_message(&mut projected, mode);
                     references.project_change_message(&mut projected);
                 }
                 project_review_evidence_json(&mut projected, references);

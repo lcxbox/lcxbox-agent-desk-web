@@ -1,7 +1,9 @@
 use super::*;
+use crate::provider_preflight::text_file::read_window::ReadMode;
+use serde_json::json;
 
 impl UiReferenceState {
-    pub(crate) fn project_file_message(&self, message: &mut ChatMessage) {
+    pub(crate) fn project_file_message(&self, message: &mut ChatMessage, mode: Option<ReadMode>) {
         if !matches!(
             message.role,
             ChatRole::Tool | ChatRole::UntrustedOutput | ChatRole::SystemEvent
@@ -156,13 +158,7 @@ impl UiReferenceState {
             {
                 read.remove("display_name");
             }
-            if read
-                .get("matches")
-                .and_then(Value::as_array)
-                .is_some_and(Vec::is_empty)
-            {
-                read.remove("matches");
-            }
+            project_text_window(read, mode);
             if read.get("truncated").and_then(Value::as_bool) == Some(false) {
                 read.remove("truncated");
             }
@@ -215,4 +211,97 @@ impl UiReferenceState {
         }
         message.replace_identifiers(value.to_string());
     }
+}
+
+fn project_text_window(read: &mut serde_json::Map<String, Value>, mode: Option<ReadMode>) {
+    let byte_len = read.remove("byte_len").and_then(|n| n.as_u64());
+    let truncated = read.get("truncated") == Some(&Value::Bool(true));
+    let body = read.get("content_utf8").and_then(Value::as_str);
+    let has_hits = read
+        .get("matches")
+        .and_then(Value::as_array)
+        .is_some_and(|m| !m.is_empty());
+    if has_hits || matches!(mode, Some(ReadMode::Search { .. })) {
+        for field in ["content_utf8", "start_line", "end_line"] {
+            read.remove(field);
+        }
+        if !truncated && let Some(matches) = read.get_mut("matches").and_then(Value::as_array_mut) {
+            for hit in matches.iter_mut() {
+                if let Some(fields) = hit.as_object_mut() {
+                    fields.remove("byte_offset");
+                }
+            }
+            if let Some(ReadMode::Search { context_lines }) = mode
+                && context_lines > 0
+                && matches.len() > 1
+            {
+                merge_context(matches, context_lines);
+            }
+        }
+        return;
+    }
+    // A zero-byte file has identical native receipts for a read and a search miss.
+    if body == Some("") && mode.is_none() {
+        return;
+    }
+    let complete = !truncated
+        && body.is_some_and(|text| {
+            Some(text.len() as u64) == byte_len
+                && read.get("start_line").and_then(Value::as_u64)
+                    == Some(u64::from(!text.is_empty()))
+                && read.get("end_line") == read.get("total_lines")
+        });
+    read.remove("matches");
+    if complete {
+        read.remove("start_line");
+        read.remove("end_line");
+    }
+}
+
+/// Merge only overlapping line ranges. Splitting on LF retains CRLF and a final empty segment.
+fn merge_context(matches: &mut Vec<Value>, context: u64) {
+    fn hit(item: &Value) -> Option<(u64, &str)> {
+        item["line"].as_u64().zip(item["text"].as_str())
+    }
+    let first_line = |line: u64| line.saturating_sub(context).max(1);
+    let mut groups = Vec::with_capacity(matches.len());
+    let mut rest = matches.as_mut_slice();
+    while let Some((first, tail)) = rest.split_first_mut() {
+        let Some((line, text)) = hit(first) else {
+            groups.push(first.take());
+            rest = tail;
+            continue;
+        };
+        let start = first_line(line);
+        let mut hits = vec![line];
+        let mut rows: Vec<_> = text.split('\n').collect();
+        for next in tail.iter() {
+            let Some((line, text)) = hit(next) else { break };
+            if line <= *hits.last().unwrap() {
+                break;
+            }
+            let offset = (first_line(line) - start) as usize;
+            if offset >= rows.len() {
+                break;
+            }
+            let more = text.split('\n');
+            if rows[offset..]
+                .iter()
+                .zip(more.clone())
+                .any(|(a, b)| *a != b)
+            {
+                break;
+            }
+            rows.extend(more.skip(rows.len() - offset));
+            hits.push(line);
+        }
+        let count = hits.len();
+        groups.push(if count == 1 {
+            first.take()
+        } else {
+            json!({"start_line": start, "lines": hits, "text": rows.join("\n")})
+        });
+        rest = &mut tail[count - 1..];
+    }
+    *matches = groups;
 }

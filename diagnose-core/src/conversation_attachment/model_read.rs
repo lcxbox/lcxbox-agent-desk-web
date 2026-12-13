@@ -259,7 +259,7 @@ fn project_json_part(
             .map_err(|_| invalid("Invalid JSON attachment encoding"))?,
     );
     message.set_label(Some(source.clone()));
-    crate::ui_model_ids::project_result_view(&mut message, references);
+    crate::ui_model_ids::project_result_view(&mut message, references, None);
     if message.text.as_bytes() == part.content.as_slice() {
         return Ok(None);
     }

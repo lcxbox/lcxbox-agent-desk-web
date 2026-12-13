@@ -123,7 +123,7 @@ fn listing_handles_survive_relisting_storage_and_child_approval() {
     let mut s = session();
     let root = crate::file_model_input::tests::approve_directory(&mut s, "root-grant");
     let mut first = list(&mut s, "list1", &root, "root-grant");
-    crate::ui_model_ids::project_result_view(&mut first, Some(&s.ui_references));
+    crate::ui_model_ids::project_result_view(&mut first, Some(&s.ui_references), None);
     let shown: Value = serde_json::from_str(&first.text).unwrap();
     assert_eq!(shown["directory"], "d1");
     assert_eq!(shown["entries"][0]["file"], "f1");
@@ -474,7 +474,7 @@ fn change_handles_survive_storage_and_only_cover_reported_protected_files() {
     ]);
     report.truncated = true;
     let mut receipt = run(&mut s, "taken", &report);
-    crate::ui_model_ids::project_result_view(&mut receipt, Some(&s.ui_references));
+    crate::ui_model_ids::project_result_view(&mut receipt, Some(&s.ui_references), None);
     let shown: Value = serde_json::from_str(&receipt.text).unwrap();
     assert_eq!(shown["change"], "c1");
     assert_eq!(
@@ -618,7 +618,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
         "list-browse",
         json!({"directory": "d1", "max_depth": 2}),
     );
-    crate::ui_model_ids::project_result_view(&mut browse, Some(&s.ui_references));
+    crate::ui_model_ids::project_result_view(&mut browse, Some(&s.ui_references), None);
     let browse_json: Value = serde_json::from_str(&browse.text).unwrap();
     assert!(browse_json.get("snapshot_id").is_none());
     assert!(browse_json.get("truncated").is_none());
@@ -634,7 +634,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
         "list-timed",
         json!({"directory": "d1", "modified_after": "2026-01-01T00:00:00Z"}),
     );
-    crate::ui_model_ids::project_result_view(&mut timed, Some(&s.ui_references));
+    crate::ui_model_ids::project_result_view(&mut timed, Some(&s.ui_references), None);
     let timed_json: Value = serde_json::from_str(&timed.text).unwrap();
     assert_eq!(
         timed_json["entries"][0]["modified_at"],
@@ -670,7 +670,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
             ReadContextOutput::FileContentRead(read_out)
         )),
     );
-    crate::ui_model_ids::project_result_view(&mut read_msg, Some(&s.ui_references));
+    crate::ui_model_ids::project_result_view(&mut read_msg, Some(&s.ui_references), None);
     let read_json: Value = serde_json::from_str(&read_msg.text).unwrap();
     assert!(read_json.get("sha256").is_none());
     assert!(read_json.get("display_name").is_none());
@@ -703,7 +703,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
             ReadContextOutput::FileContentSearch(search_out)
         )),
     );
-    crate::ui_model_ids::project_result_view(&mut search_msg, Some(&s.ui_references));
+    crate::ui_model_ids::project_result_view(&mut search_msg, Some(&s.ui_references), None);
     let search_json: Value = serde_json::from_str(&search_msg.text).unwrap();
     assert!(search_json.get("directory_snapshot_id").is_none());
     assert!(search_json.get("truncated").is_none());
@@ -767,7 +767,7 @@ fn materialize_skill_bundle_assigns_single_subdirectory_handle_and_avoids_256_ha
         Some(".skill-bundles/canvas-design-v4-ab12cd34")
     );
 
-    crate::ui_model_ids::project_result_view(&mut msg, Some(&s.ui_references));
+    crate::ui_model_ids::project_result_view(&mut msg, Some(&s.ui_references), None);
     let projected: Value = serde_json::from_str(&msg.text).unwrap();
     assert_eq!(projected["output"]["value"]["directory_handle"], "d2");
     assert_eq!(projected["output"]["value"]["file_count"], 384);
@@ -777,3 +777,5 @@ fn materialize_skill_bundle_assigns_single_subdirectory_handle_and_avoids_256_ha
             .is_none()
     );
 }
+
+mod text_projection;

@@ -274,6 +274,11 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
         schema["properties"]["file"] = file_schema();
         if read {
             schema["properties"]["directory"] = directory_schema();
+            if let Some(query) = schema["properties"].get_mut("query") {
+                query["description"] = json!(
+                    "Literal search returns matches: {line,text} or {start_line,lines,text} for overlapping context. lines lists all 1-based hit lines, start_line begins the snippet."
+                );
+            }
         } else {
             require(schema, "file");
         }

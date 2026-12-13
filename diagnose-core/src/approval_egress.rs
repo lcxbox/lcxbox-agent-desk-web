@@ -94,8 +94,12 @@ impl AuthorizedApprovalReview {
                 )
             })
             .collect();
-        request.ui_references = Some(self.ui_references.with_evidence_sources(&evidence));
-        request.result_locators = self.result_locators.clone();
+        bind_review_sources(
+            &mut request,
+            &self.ui_references,
+            &self.result_locators,
+            &evidence,
+        );
         request.custom_redaction = self.custom_redaction.clone();
         request.known_secrets = self.known_secrets.clone();
         request
@@ -104,6 +108,25 @@ impl AuthorizedApprovalReview {
             .ok_or(ApprovalReviewError::InvalidContext)?
             .set_label(Some(self.prompt_envelope.clone()));
         Ok(request)
+    }
+}
+
+/// Resolve local evidence numbers without changing the original locator IDs.
+pub(crate) fn bind_review_sources(
+    request: &mut crate::seam::ModelRequest,
+    references: &crate::ui_references::UiReferenceState,
+    locators: &[crate::result_model_ids::ResultLocator],
+    evidence: &[(String, String)],
+) {
+    request.ui_references = Some(references.with_evidence_sources(evidence));
+    request.result_locators = locators.to_vec();
+    for locator in &mut request.result_locators {
+        if locator.text_read.is_some() {
+            locator.review_evidence = evidence
+                .iter()
+                .find(|(_, original)| *original == locator.message_id)
+                .map(|(number, _)| number.clone());
+        }
     }
 }
 
