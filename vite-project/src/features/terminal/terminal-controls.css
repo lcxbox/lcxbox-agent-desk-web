@@ -1,0 +1,23 @@
+.terminal-column {
+    container: terminal / size;
+}
+
+.terminal-compact {
+    display: none;
+}
+
+@container terminal (width < 680px) {
+    .terminal-wide { display: none; }
+    .terminal-compact { display: inline-flex; }
+}
+
+@container terminal (height < 280px) {
+    .terminal-screen { inset-block: 2px; }
+    .terminal-tools { padding-block: 0; }
+    .terminal-keys { padding-block: 0; }
+}
+
+.terminal-keys {
+    display: flex;
+    padding-bottom: max(0.25rem, env(safe-area-inset-bottom));
+}
