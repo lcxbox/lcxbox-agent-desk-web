@@ -2,13 +2,13 @@ import { useOptionalDeviceTarget } from '@/features/desk/device-target-context';
 import { appendBrowserPeerReport } from '@/features/desk/browser-peer-report';
 import { AiAgentIcon } from '@/components/ai-agent-icon';
 
-import { useEffect, useRef, useState, useCallback } from "react"
+import { useEffect, useRef, useState, useCallback, useLayoutEffect } from "react"
 import { Terminal } from "@xterm/xterm"
 import { FitAddon } from "@xterm/addon-fit"
 import { WebLinksAddon } from "@xterm/addon-web-links"
 import "@xterm/xterm/css/xterm.css"
 import { useTranslation } from "react-i18next"
-import { Loader2, TerminalSquare } from "lucide-react"
+import { Loader2, CornerDownLeft } from "lucide-react"
 import { readSessionGrant } from "@/features/desk/session-grant"
 import { Button } from "@/components/ui/button"
 import { v4 } from "uuid"
@@ -16,7 +16,11 @@ import { useDeskSignaling } from "../desk/use-desk-signaling"
 import { useTerminalAiAgent, type TerminalAiAgentMode, type TerminalContext } from "./use-terminal-ai-agent"
 import { TerminalAiAgentPanel } from "./terminal-ai-agent-panel"
 import { AiGeneratedMark, type AiProvenance } from "@/components/ai-generated-mark"
-import { ModelSelector } from "../desk/model-selector"
+import { TerminalToolbar } from './terminal-toolbar'
+import { TerminalKeys } from './terminal-keys'
+import { useTerminalViewport } from './use-terminal-viewport'
+import { trackTerminalInput } from './terminal-input'
+import './terminal-controls.css'
 import { useConfirmExec } from "../exec/use-confirm-exec"
 import { onPageFrozen } from "@/lib/page-lifecycle"
 import { deskErrorCodeEnum } from "@/services/types"
@@ -77,7 +81,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
     const sessionTargetIdRef = useRef<string | undefined>(undefined)
     const resumeSessionTargetRef = useRef<((targetId: string) => void) | null>(null)
     const [sessionTargets, setSessionTargets] = useState<SessionTargetDescriptor[]>([])
-    const { markStarted: markTerminalStarted, markClosed: markTerminalClosed } = useTerminalSessionGuard()
+    const { isAlive, markStarted: markTerminalStarted, markClosed: markTerminalClosed } = useTerminalSessionGuard()
 
     // Agent: a control-plane signaling connection (separate from the terminal
     // I/O WS above) plus a bounded ring buffer of recent output and the last
@@ -118,20 +122,42 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
     const [agentObjectRef, setAgentObjectRef] =
         useState<AgentTerminalObjectRef | null>(null)
     const lastCommandRef = useRef<string>("")
-    const inputLineRef = useRef<string>("")
+    const inputLineRef = useRef<string | null>("")
+    const { host, top, bottom, left, right, compact } = useTerminalViewport()
+    const [expanded, setExpanded] = useState<'more' | 'ctrl' | null>(null)
+    const [showKeys, setShowKeys] = useState(() => window.matchMedia?.('(pointer: coarse)').matches ?? false)
+    useEffect(() => {
+        const pointer = window.matchMedia?.('(pointer: coarse)')
+        if (!pointer) return
+        const update = () => {
+            setShowKeys(pointer.matches)
+            setExpanded(null)
+        }
+        pointer.addEventListener('change', update)
+        return () => pointer.removeEventListener('change', update)
+    }, [])
+    const agentVisible = aiAvailable && showAgent
+    const covered = compact && agentVisible
+    const restoreFocus = useRef(false)
+    useLayoutEffect(() => {
+        if (!agentVisible && restoreFocus.current) {
+            restoreFocus.current = false
+            xtermRef.current?.focus()
+        }
+    }, [agentVisible])
+    const closeAgent = () => {
+        restoreFocus.current = true
+        setShowAgent(false)
+    }
 
     // AI command completion (ghost text). A local toggle lets the operator silence
     // it; when on, the layered logic is L1 instant (recent-command history) plus a
     // debounced L2 AI ask. The accepted suffix is filled (never auto-run).
     const [completionToggle, setCompletionEnabled] = useState(true)
     const completionEnabled = completionToggle && aiAvailable
-    const completionEnabledRef = useRef(completionEnabled)
-    completionEnabledRef.current = completionEnabled
     const historyRef = useRef<string[]>([])
-    const currentPrefixRef = useRef<string>("")
-    const [ghost, setGhost] = useState<{ suffix: string; note: string; source: 'ai' | 'history'; provenance?: AiProvenance | null } | null>(null)
+    const [ghost, setGhost] = useState<{ prefix: string; suffix: string; note: string; source: 'ai' | 'history'; provenance?: AiProvenance | null } | null>(null)
     const ghostRef = useRef(ghost)
-    ghostRef.current = ghost
 
     // Inject text into the shell input WITHOUT a trailing Enter — equivalent to the
     // operator typing it; they press Enter themselves. The AI path never runs a
@@ -146,7 +172,6 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                 signaling_data: { content: text },
             }))
         }
-        xtermRef.current?.focus()
     }, [connectionId])
 
     // The shell comes from the selected command, while the OS comes from the
@@ -180,56 +205,57 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
         }
     }, [command, operationSystem])
 
-    // Called whenever the live input line changes. Drives the layered completion:
-    // an instant L1 suggestion from recent-command history, plus a debounced L2 AI
-    // ask. A settled line (Enter) clears the ghost and records the command.
-    const onInputChanged = useCallback((line: string, settled: boolean) => {
-        currentPrefixRef.current = line
-        if (settled) {
-            if (line) historyRef.current = [...historyRef.current.slice(-99), line]
-            setGhost(null)
-            complete.clear()
-            return
+    const clearCompletion = complete.clear
+    const invalidateCompletion = useCallback(() => {
+        ghostRef.current = null
+        setGhost(null)
+        clearCompletion()
+    }, [clearCompletion])
+
+    const onInputChanged = useCallback((data: string) => {
+        const { line, submitted } = trackTerminalInput(inputLineRef.current, data)
+        inputLineRef.current = line
+        if (submitted.length) {
+            lastCommandRef.current = submitted[submitted.length - 1]
+            historyRef.current = [...historyRef.current, ...submitted].slice(-100)
         }
-        if (!completionEnabledRef.current || !line) {
-            setGhost(null)
-            complete.clear()
-            return
-        }
+        invalidateCompletion()
+        if (!completionEnabled || !line) return
         // L1: instant, zero-latency history match, then the known-command corpus.
         const shell = terminalShell(command)
         const local = pickLocalGhost(line, historyRef.current, commonCommandsFor(shell))
-        setGhost(local ? { suffix: local, note: '', source: 'history' } : null)
+        setGhost(local ? { prefix: line, suffix: local, note: '', source: 'history' } : null)
         // L2: debounced AI ask (its result upgrades the ghost when it lands).
         complete.requestCompletion(line, completeContext())
-    }, [complete, completeContext, command])
+    }, [complete, completeContext, command, invalidateCompletion, completionEnabled])
     const onInputChangedRef = useRef(onInputChanged)
-    onInputChangedRef.current = onInputChanged
 
     // Accept the current ghost: fill its suffix (no Enter — suggest-only) and fold
     // it into the tracked input line so the next keystroke continues from there.
     const acceptGhost = useCallback(() => {
         const g = ghostRef.current
-        if (!g) return false
-        ghostRef.current = null
+        if (!g || inputLineRef.current === null) return false
         fillCommand(g.suffix)
         inputLineRef.current += g.suffix
-        currentPrefixRef.current = inputLineRef.current
-        setGhost(null)
-        complete.clear()
+        invalidateCompletion()
+        xtermRef.current?.focus()
         return true
-    }, [fillCommand, complete])
+    }, [fillCommand, invalidateCompletion])
     const acceptGhostRef = useRef(acceptGhost)
-    acceptGhostRef.current = acceptGhost
+    useLayoutEffect(() => {
+        onInputChangedRef.current = onInputChanged
+        acceptGhostRef.current = acceptGhost
+        ghostRef.current = ghost
+    }, [onInputChanged, acceptGhost, ghost])
 
     // When an AI result lands for the prefix still in the input, upgrade the ghost
     // from the L1 history guess to the (richer) AI suggestion.
     useEffect(() => {
-        if (!completionEnabledRef.current) return
-        if (complete.best && complete.completionPrefix === currentPrefixRef.current) {
-            setGhost({ suffix: complete.best.completion, note: complete.best.note, source: 'ai', provenance: complete.provenance })
+        if (!completionEnabled) return
+        if (complete.best && complete.completionPrefix === inputLineRef.current) {
+            setGhost({ prefix: complete.completionPrefix, suffix: complete.best.completion, note: complete.best.note, source: 'ai', provenance: complete.provenance })
         }
-    }, [complete.best, complete.completionPrefix, complete.provenance])
+    }, [complete.best, complete.completionPrefix, complete.provenance, completionEnabled])
 
     useEffect(() => {
         if (!terminalRef.current || !connectionId) return
@@ -502,27 +528,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                         signaling_data: { content: data },
                     };
                     socketRef.current.send(JSON.stringify(signal));
-                    // Track the last submitted command line (a non-authoritative agent
-                    // hint). A CR/LF settles the current line; backspace pops; printable
-                    // characters accumulate. Control sequences are otherwise ignored.
-                    let settled = false
-                    for (const ch of data) {
-                        if (ch === '\r' || ch === '\n') {
-                            const line = inputLineRef.current.trim()
-                            if (line) lastCommandRef.current = line
-                            inputLineRef.current = ''
-                            settled = true
-                        } else if (ch === '\x7f' || ch === '\b') {
-                            inputLineRef.current = inputLineRef.current.slice(0, -1)
-                        } else if (ch >= ' ') {
-                            inputLineRef.current += ch
-                        }
-                    }
-                    // Drive the layered command completion off the live input line.
-                    onInputChangedRef.current(
-                        settled ? lastCommandRef.current : inputLineRef.current,
-                        settled,
-                    )
+                    onInputChangedRef.current(data)
                 }
             })
 
@@ -622,140 +628,99 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
         resume?.(targetId)
     }, [])
 
+    const sendKey = (data: string) => {
+        setExpanded(null)
+        xtermRef.current?.input(data)
+        xtermRef.current?.focus()
+    }
+
     return (
-        <div className="h-full w-full flex bg-[#1e1e1e] overflow-hidden">
-            <SessionTargetDialog
-                targets={sessionTargets}
-                onSelect={selectSessionTarget}
-            />
-            <div className="relative flex-1 flex flex-col overflow-hidden">
-                <div className="absolute top-2 right-4 z-10 flex gap-2">
-                    {aiAvailable && <Button
-                        variant="secondary"
-                        size="sm"
-                        className="opacity-50 hover:opacity-100 transition-opacity"
-                        disabled={!agentObjectRef || agentContext.pending}
-                        title={agentContext.error
-                            ? t('pages.deskTerminal.agent.addFailed')
-                            : t('pages.deskTerminal.agent.addHint')}
-                        onClick={() => agentObjectRef && agentContext.attach(agentObjectRef)}
-                    >
-                        {agentContext.pending
-                            ? <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                            : <AiAgentIcon className="h-4 w-4 mr-2" />}
-                        {agentContext.added
-                            ? t('pages.deskTerminal.agent.added')
-                            : t('pages.deskTerminal.agent.add')}
-                    </Button>}
-                    {aiAvailable && agentContext.personalAvailable && <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={!agentObjectRef || agentContext.pending}
-                        title={agentContext.error ?? t('pages.deskTerminal.agent.addPersonalHint')}
-                        onClick={() => agentObjectRef && agentContext.attach(agentObjectRef, 'selectable_devices')}
-                    >
-                        {t('pages.deskTerminal.agent.addPersonal')}
-                    </Button>}
-                    {aiAvailable && <Button
-                        variant="secondary"
-                        size="sm"
-                        className={`transition-opacity ${completionEnabled ? 'opacity-90' : 'opacity-40'} hover:opacity-100`}
-                        onClick={() => {
-                            setCompletionEnabled((v) => {
-                                if (v) {
-                                    setGhost(null)
-                                    complete.clear()
-                                }
-                                return !v
-                            })
+        <div ref={host} className="relative h-full min-h-0 w-full overflow-hidden bg-[#1e1e1e]">
+            <SessionTargetDialog targets={sessionTargets} onSelect={selectSessionTarget} />
+            <div className="absolute flex overflow-hidden" style={{ top, bottom, left, right }}>
+                <div className="terminal-column relative flex min-w-0 flex-1 flex-col overflow-hidden"
+                    inert={covered} onKeyDown={event => {
+                        if (event.key === 'Escape' && expanded) setExpanded(null)
+                    }}>
+                    <TerminalToolbar shell={terminalShell(command)} aiAvailable={aiAvailable}
+                        completionEnabled={completionEnabled} showAgent={agentVisible}
+                        context={agentContext} output={agentObjectRef} orgId={orgId}
+                        more={expanded === 'more'} onMore={open => setExpanded(open ? 'more' : null)}
+                        showKeys={showKeys}
+                        onKeys={() => {
+                            setExpanded(null)
+                            setShowKeys(value => !value)
                         }}
-                        title={t('pages.deskTerminal.completion.toggleHint')}
-                    >
-                        <AiAgentIcon className="h-4 w-4 mr-2" />
-                        {t('pages.deskTerminal.completion.title')}
-                    </Button>}
-                    {aiAvailable && <Button
-                        variant="secondary"
-                        size="sm"
-                        className="opacity-50 hover:opacity-100 transition-opacity"
-                        onClick={() => setShowAgent((v) => !v)}
-                    >
-                        <AiAgentIcon className="h-4 w-4 mr-2" />
-                        {t('pages.deskTerminal.agent.title')}
-                    </Button>}
-                    <Button
-                        variant="secondary"
-                        size="sm"
-                        className="opacity-50 hover:opacity-100 transition-opacity"
-                        onClick={() => {
-                            if (socketRef.current) {
-                                socketRef.current.close()
-                            } else {
-                                onClose()
-                            }
+                        onModel={setCompletionModelId}
+                        onCompletion={() => {
+                            setExpanded(null)
+                            invalidateCompletion()
+                            setCompletionEnabled(!completionEnabled)
+                            xtermRef.current?.focus()
                         }}
-                    >
-                        <TerminalSquare className="h-4 w-4 mr-2" />
-                        {t('pages.deskTerminal.switchShell')}
-                    </Button>
-                </div>
-                {/* Manager-only completion-model picker; renders nothing against an
-                    open-source signal server (or when no completion model exists),
-                    leaving the completion flow unchanged. Shown only while the
-                    completion assist is on, sitting under the top control bar. */}
-                {completionEnabled && (
-                    <div className="absolute top-12 right-4 z-10 w-56">
-                        <ModelSelector
-                            role="completion"
-                            orgId={orgId}
-                            onChange={setCompletionModelId}
-                            label={t('pages.desk.modelSelector.completionLabel')}
-                            className="border-input bg-[#2a2a2a] text-gray-200"
-                        />
-                    </div>
-                )}
-                <div className="flex-1 w-full p-2 overflow-hidden relative">
-                    <div className="absolute inset-2 overflow-hidden" ref={terminalRef} />
-                </div>
-                {!isConnected && (
-                    <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-white flex items-center gap-2 pointer-events-none">
-                        <Loader2 className="h-6 w-6 animate-spin" />
-                        <span>{t('pages.deskTerminal.connecting')}</span>
-                    </div>
-                )}
-                {completionEnabled && ghost && (
-                    <div className="absolute bottom-2 left-4 right-4 z-10 flex items-center gap-2 rounded bg-black/60 px-3 py-1.5 text-xs text-gray-300 pointer-events-none">
-                        <AiAgentIcon className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                        <span className="font-mono text-gray-500 truncate">
-                            {currentPrefixRef.current}
-                            <span className="text-sky-300">{ghost.suffix}</span>
-                        </span>
-                        {ghost.note && (
-                            <span className="truncate text-gray-400">— {ghost.note}</span>
+                        onAgent={() => {
+                            setExpanded(null)
+                            if (showAgent) closeAgent()
+                            else setShowAgent(true)
+                        }}
+                        onSwitch={onClose}
+                    />
+                    <div className="relative min-h-0 flex-1 overflow-hidden" onPointerDown={() => setExpanded(null)}>
+                        <div className="terminal-screen absolute inset-2 overflow-hidden" ref={terminalRef} />
+                        {!isConnected && (
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-white">
+                                <Loader2 className="size-6 animate-spin" />
+                                <span>{t('pages.deskTerminal.connecting')}</span>
+                            </div>
                         )}
-                        {/* Art.50(2): an AI-sourced suggestion is a novel model output, so
-                            it carries the visible "AI-generated" marking (the L1 history
-                            guess is local, not AI, and is not marked). */}
-                        {ghost.source === 'ai' && (
-                            <AiGeneratedMark provenance={ghost.provenance} className="ml-auto shrink-0 border-white/25 bg-white/10 text-gray-300" />
-                        )}
-                        <span className={`${ghost.source === 'ai' ? '' : 'ml-auto '}shrink-0 rounded border border-gray-600 px-1.5 py-0.5 text-[10px] text-gray-400`}>
-                            {t('pages.deskTerminal.completion.acceptHint')}
-                        </span>
                     </div>
+                    {isAlive && completionEnabled && ghost && (
+                        <div className="flex h-11 shrink-0 items-center gap-2 border-t bg-card pl-2 text-xs text-card-foreground">
+                            <AiAgentIcon className="size-3.5 shrink-0 text-primary" />
+                            <span className="min-w-0 flex-1 truncate font-mono font-medium text-foreground" title={ghost.suffix}>
+                                <span className="text-muted-foreground">{ghost.prefix}</span>
+                                {ghost.suffix}
+                            </span>
+                            {ghost.note && <span className="terminal-wide max-w-[32%] truncate text-muted-foreground">{ghost.note}</span>}
+                            {ghost.source === 'ai' && <AiGeneratedMark provenance={ghost.provenance} className="shrink-0" />}
+                            <Button variant="ghost" className="h-11 shrink-0 gap-1 px-2 text-xs text-foreground"
+                                onMouseDown={event => event.preventDefault()} onClick={acceptGhost}>
+                                <CornerDownLeft />{t('pages.deskTerminal.completion.accept')}
+                                <kbd className="terminal-wide rounded border px-1 text-muted-foreground">
+                                    {t('pages.deskTerminal.completion.acceptHint')}
+                                </kbd>
+                            </Button>
+                        </div>
+                    )}
+                    {isAlive && showKeys && <TerminalKeys open={expanded === 'ctrl'}
+                        onOpenChange={open => setExpanded(open ? 'ctrl' : null)}
+                        onInput={sendKey}
+                        onTab={() => {
+                            setExpanded(null)
+                            if (!acceptGhost()) sendKey('\t')
+                        }}
+                        applicationCursor={() => !!xtermRef.current?.modes.applicationCursorKeysMode}
+                    />}
+                </div>
+                {agentVisible && (
+                    <TerminalAiAgentPanel
+                        compact={compact}
+                        state={agent.state}
+                        onAsk={askAgent}
+                        onReset={agent.reset}
+                        onClose={closeAgent}
+                        onFill={text => {
+                            inputLineRef.current = null
+                            invalidateCompletion()
+                            fillCommand(text)
+                            if (compact) closeAgent()
+                            else xtermRef.current?.focus()
+                        }}
+                        exec={exec}
+                        orgId={orgId}
+                    />
                 )}
             </div>
-            {aiAvailable && showAgent && (
-                <TerminalAiAgentPanel
-                    state={agent.state}
-                    onAsk={askAgent}
-                    onReset={agent.reset}
-                    onClose={() => setShowAgent(false)}
-                    onFill={fillCommand}
-                    exec={exec}
-                    orgId={orgId}
-                />
-            )}
         </div>
     )
 }

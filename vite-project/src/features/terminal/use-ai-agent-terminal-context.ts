@@ -14,6 +14,8 @@ export type AgentTerminalObjectRef = {
     expires_at: string;
 };
 
+type ConversationTarget = 'fixed_device' | 'selectable_devices';
+
 type Props = {
     deskId: string;
     personalScope?: string;
@@ -31,6 +33,7 @@ function storageKey(deskId: string) {
 }
 
 export function useAiAgentTerminalContext({ deskId, personalScope, subscribe, sendMessage }: Props) {
+    const [target, setTarget] = useState<ConversationTarget>();
     const [pending, setPending] = useState(false);
     const [added, setAdded] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -61,7 +64,7 @@ export function useAiAgentTerminalContext({ deskId, personalScope, subscribe, se
 
     const attach = useCallback((
         objectRef: AgentTerminalObjectRef,
-        conversationTarget: 'fixed_device' | 'selectable_devices' = 'fixed_device',
+        conversationTarget: ConversationTarget = 'fixed_device',
     ) => {
         if (requestId.current) return false;
         const scope = conversationTarget === 'selectable_devices' ? personalScope : deskId;
@@ -76,6 +79,7 @@ export function useAiAgentTerminalContext({ deskId, personalScope, subscribe, se
             if (conversationTarget === 'selectable_devices') return false;
             conversationId = v4();
         }
+        setTarget(conversationTarget);
         setPending(true);
         setAdded(false);
         setError(null);
@@ -108,5 +112,5 @@ export function useAiAgentTerminalContext({ deskId, personalScope, subscribe, se
     } catch {
         // Access to local preferences may be disabled.
     }
-    return { attach, pending, added, error, personalAvailable };
+    return { attach, target, pending, added, error, personalAvailable };
 }

@@ -1,5 +1,5 @@
 import { AgentComposerInput } from '../desk/agent-composer-input';
-import { type PointerEvent as ReactPointerEvent, useRef, useState } from 'react';
+import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
     X,
@@ -211,6 +211,7 @@ function SuggestionRow({ index, suggestion, onFill, exec }: SuggestionRowProps) 
 }
 
 export type TerminalAiAgentPanelProps = {
+    compact?: boolean;
     state: AgentState;
     /** `modelId` is the manager-selected agent model, or null when the selector is
      *  hidden (open-source signal) — then no `model_id` is sent. */
@@ -234,6 +235,7 @@ export type TerminalAiAgentPanelProps = {
  * suggestions render inline; every action is suggest-only.
  */
 export function TerminalAiAgentPanel({
+    compact = false,
     state,
     onAsk,
     onReset,
@@ -247,7 +249,12 @@ export function TerminalAiAgentPanel({
     const [question, setQuestion] = useState('');
     // The manager-selected agent model, or null when the selector is hidden.
     const [modelId, setModelId] = useState<number | null>(null);
+    const closeButton = useRef<HTMLButtonElement>(null);
+    useLayoutEffect(() => {
+        if (compact) closeButton.current?.focus({ preventScroll: true });
+    }, [compact]);
     const [panelWidth, setPanelWidth] = useState(320);
+    const panel = useRef<HTMLDivElement>(null);
     const resizeStartRef = useRef<{ x: number; width: number } | null>(null);
 
     const running = state.phase === 'running';
@@ -275,7 +282,7 @@ export function TerminalAiAgentPanel({
         if (!start) return;
         const containerLimit = Math.max(
             AI_AGENT_MIN_WIDTH,
-            Math.floor(window.innerWidth * 0.7),
+            Math.floor((panel.current?.parentElement?.clientWidth || window.innerWidth) * 0.55),
         );
         setPanelWidth(
             Math.min(
@@ -301,11 +308,13 @@ export function TerminalAiAgentPanel({
     };
 
     return (
-        <div
-            className="relative flex h-full shrink-0 flex-col overflow-hidden border-l border-border bg-card text-card-foreground"
-            style={{ width: panelWidth }}
+        <div ref={panel}
+            className={compact
+                ? 'absolute inset-0 z-30 flex flex-col overflow-hidden bg-card text-card-foreground'
+                : 'relative flex h-full max-w-[55%] shrink-0 flex-col overflow-hidden border-l border-border bg-card text-card-foreground'}
+            style={compact ? undefined : { width: panelWidth }}
         >
-            <div
+            {!compact && <div
                 role="separator"
                 aria-orientation="vertical"
                 aria-label={t('pages.deskTerminal.agent.resizePanel')}
@@ -314,13 +323,14 @@ export function TerminalAiAgentPanel({
                 onPointerMove={onResizePointerMove}
                 onPointerUp={onResizePointerUp}
                 onPointerCancel={onResizePointerUp}
-            />
-            <div className="flex items-center justify-between border-b border-border px-3 py-2">
+            />}
+            <div className="flex shrink-0 items-center justify-between border-b border-border pl-3 pr-1">
                 <div className="flex items-center gap-2 font-medium">
                     <AiAgentIcon className="h-4 w-4 text-violet-500" />
                     {t('pages.deskTerminal.agent.title')}
                 </div>
-                <Button variant="ghost" size="icon" className="h-7 w-7" onClick={onClose}>
+                <Button ref={closeButton} variant="ghost" size="icon" className="size-11 shrink-0"
+                    aria-label={t('pages.deskTerminal.agent.close')} onClick={onClose}>
                     <X className="h-4 w-4" />
                 </Button>
             </div>
@@ -461,12 +471,12 @@ export function TerminalAiAgentPanel({
                 )}
             </div>
 
-            <div className="border-t border-border p-3">
+            <div className="max-h-[clamp(4rem,calc(100%-6.5rem),65%)] shrink-0 overflow-y-auto overscroll-contain border-t border-border p-3">
                 {/* Standing reminder that AI output is fallible and should be verified. */}
                 <p className="mb-2 text-xs text-muted-foreground">
                     {t('pages.deskTerminal.agent.aiDisclaimer')}
                 </p>
-                <div className="mb-2 flex gap-1">
+                <div className="mb-2 flex flex-wrap gap-1">
                     <Button
                         size="sm"
                         variant={mode === 'how_to' ? 'default' : 'outline'}
@@ -508,7 +518,7 @@ export function TerminalAiAgentPanel({
                         className="border-input bg-background text-foreground"
                     />
                 </div>
-                <div className="mt-2 flex gap-2">
+                <div className="mt-2 flex flex-wrap gap-2">
                     <Button size="sm" onClick={submit} disabled={running}>
                         {running && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}
                         {t('pages.deskTerminal.agent.ask')}

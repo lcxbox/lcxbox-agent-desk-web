@@ -18,7 +18,15 @@ page triggers the browser's leave confirmation because disconnecting ends that
 remote shell and any processes running inside it. The shell-selection page and a
 terminal that has already closed do not trigger this prompt.
 
-The Terminal AI Agent side panel can be widened or narrowed by dragging its left
+Open the remote terminal in your phone’s browser and select a shell. The shortcut bar appears by default on touch-first devices once connected. Swipe the bar to reach the arrow keys. To show or hide it manually, choose **More → Terminal shortcut bar**. If there’s no **More** menu, tap the keyboard icon in the toolbar.
+
+- Tap **Ctrl+C** to interrupt a command. For other shortcuts, tap **Ctrl** and select a letter. For example, tap **L** to send Ctrl+L once. Ctrl+J and Ctrl+M can submit the current command.
+- Tap **Esc** to leave insert mode in Vim. Use ↑ and ↓ for command history and ← and → to move the cursor.
+- On your own device, you can toggle **AI Completion** in the toolbar. Tap **Accept** or press **Tab** to fill in a suggestion. Review the command before pressing Enter to run it. When there’s no suggestion, Tab goes to the shell.
+
+On narrow screens, Terminal AI Agent fills the terminal area. Close the panel to return to your session. To change shells, choose **Switch Shell** in the toolbar or under **More**. Save your work first because switching ends the current session.
+
+On wide screens, resize the Terminal AI Agent panel by dragging its left
 edge. Its conversation follows new streaming text only while the reader remains
 at the bottom; after the reader scrolls up, a down-arrow button returns to the
 latest content instead of forcibly moving the current view.

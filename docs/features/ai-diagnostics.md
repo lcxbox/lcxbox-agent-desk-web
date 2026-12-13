@@ -26,7 +26,7 @@ When a background task finishes, the agent continues the current request automat
 
 In a multi-device conversation, ask the agent to capture a display or an application window on a selected device. For example, ask it to capture the Calendar window on your Mac. The agent looks up the window on that device before requesting capture. Independent window capture is available on Windows and macOS. Screenshots require a model that accepts images and appear as thumbnails in the conversation. To attach a file or application context yourself, open the agent from that device.
 
-In Web or Tauri, select a device in the multi-device chat and open that device's terminal. Use **Add to multi-device chat** to attach the bounded recent output to the current chat. The agent can read that snapshot for requests that still select the device.
+In Web or Tauri, select a device in the multi-device chat and open that device's terminal. Choose **More → Add to multi-device chat** to attach the bounded recent output to the current chat. The agent can read that snapshot for requests that still select the device.
 
 To list a directory or read a text file, open **Conversation directories**, choose a device selected for the chat, and add the directory. Approval applies only to that device; listing a directory and reading a file each require their own permission. Add the directory separately on another device, even when the paths match.
 You can also ask the agent to propose a directory on one of the request's devices. The turn ends when the request is submitted, and the agent continues the same request once the directory is confirmed. New messages you send meanwhile wait in the queue. Stop withdraws the request.
