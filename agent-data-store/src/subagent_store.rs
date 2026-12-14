@@ -220,6 +220,7 @@ pub async fn live_on<C: ConnectionTrait>(
 }
 
 pub mod skill_fork;
+pub mod wake;
 
 /// Model-directed updates, assignments and messages only target persistent agents.
 pub async fn find_persistent_on<C: ConnectionTrait>(

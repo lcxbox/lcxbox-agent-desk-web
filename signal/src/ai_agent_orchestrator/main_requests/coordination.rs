@@ -10,6 +10,31 @@ use desk_diagnose_core::request_devices::RequestDevice;
 use desk_diagnose_core::{chat::ModelTurn, seam::ModelRequest};
 use sea_orm::sea_query::Expr;
 
+pub(super) async fn claim_adjustment(
+    db: &DatabaseConnection,
+    driver: &mut agent_main_request::Model,
+    device: &str,
+) -> Result<bool, AgentError> {
+    let txn = crate::db::begin_write(db, agent_session::Entity)
+        .await
+        .map_err(storage)?;
+    let Some((_, session)) =
+        load_session(&txn, &driver.conversation_id, &driver.actor_id, device).await?
+    else {
+        return Ok(false);
+    };
+    let taken = main_request::steering::claim_preparation_on(
+        &txn,
+        driver,
+        &session,
+        jiff::Timestamp::now().as_millisecond(),
+    )
+    .await
+    .map_err(|error| error.into_agent_error())?;
+    txn.commit().await.map_err(storage)?;
+    Ok(taken)
+}
+
 pub(super) async fn close_unclaimed(
     db: &DatabaseConnection,
     head: &agent_main_request::Model,
@@ -39,6 +64,7 @@ pub(super) async fn close_unclaimed(
     {
         return txn.commit().await.map_err(storage);
     }
+    let prior = session.pending_auto_triggers.clone();
     if main_request::fail_unclaimed(
         &txn,
         head,
@@ -49,6 +75,10 @@ pub(super) async fn close_unclaimed(
     .await
     .map_err(|error| error.into_agent_error())?
     {
+        crate::agent_session_store::SignalAgentSessionStore::settle_owner_turn_completions(
+            &txn, &session, &prior,
+        )
+        .await?;
         store_session(&txn, &row, &mut session).await?;
     }
     txn.commit().await.map_err(storage)
@@ -62,13 +92,17 @@ pub(crate) async fn fail_destination(
     request: &str,
     claim: Option<i64>,
 ) -> Result<(), AgentError> {
+    // An adjustment is settled by the executor with the original head claim.
+    if main_request::steering::stream::note_destination_changed() {
+        return Ok(());
+    }
     let Some(row) = main_request::load(db, actor, conversation, request)
         .await
         .map_err(|error| error.into_agent_error())?
     else {
         return Ok(());
     };
-    if row.pending_input_json.is_none() {
+    if row.steering_head_id.is_some() || row.pending_input_json.is_none() {
         return Ok(());
     }
     // A first activation closes only the row it still holds; a newer attempt

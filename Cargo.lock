@@ -2863,6 +2863,7 @@ dependencies = [
  "desk-agent-protocol",
  "desk-diagnose-core",
  "desk-utils",
+ "futures-util",
  "hmac 0.12.1",
  "jiff 1.0.2",
  "log",

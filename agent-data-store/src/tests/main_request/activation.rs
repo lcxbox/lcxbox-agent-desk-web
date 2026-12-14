@@ -103,9 +103,13 @@ async fn a_late_unknown_command_defers_the_steering_claim_without_spending_an_at
     session.lease_token = 2;
     let txn = db.begin().await.unwrap();
     assert!(
-        !queue::mark_claimed(&txn, &row.request_id, &session, &row.client_message_id, now)
-            .await
-            .unwrap()
+        !queue::steering::stream::attempt(
+            &scanned,
+            queue::mark_claimed(&txn, &row.request_id, &session, &row.client_message_id, now)
+        )
+        .await
+        .0
+        .unwrap()
     );
     txn.rollback().await.unwrap();
     assert!(
@@ -124,12 +128,148 @@ async fn a_late_unknown_command_defers_the_steering_claim_without_spending_an_at
     assert!(session.manually_dispose_unknown(8, "gen-9", "confirmed"));
     let txn = db.begin().await.unwrap();
     assert!(
-        queue::mark_claimed(&txn, &row.request_id, &session, &row.client_message_id, now)
-            .await
-            .unwrap()
+        queue::steering::stream::attempt(
+            &scanned,
+            queue::mark_claimed(&txn, &row.request_id, &session, &row.client_message_id, now)
+        )
+        .await
+        .0
+        .unwrap()
     );
     txn.commit().await.unwrap();
     assert_eq!(reload(&db, &row).await.steering_lease, Some(2));
+}
+
+#[tokio::test]
+async fn steering_backoff_and_destination_failure_follow_the_original_head() {
+    use desk_diagnose_core::session::TurnState;
+    use queue::steering::{claim_preparation_on, exhausted_on, stream};
+    let TestStore { db } = setup().await;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut session = steering_session();
+    let mut group = vec![];
+    let mut first = None;
+    for id in ["one", "two", "three"] {
+        let row = enqueue_at(&db, id, now).await;
+        let target = session.steer_target().unwrap();
+        session
+            .accept_adjustment(&target, &row.request_id, id)
+            .unwrap();
+        session.input_revision += 1;
+        session.latest_input_seq = session.input_revision;
+        session.conversation.push(steering_message(id));
+        assert!(
+            queue::steering::activate(&db, &row, &session, &target, now)
+                .await
+                .unwrap()
+        );
+        group.push(row.clone());
+        if id == "one" {
+            session.finish_turn(TurnState::Idle, "idle");
+            let mut driver = reload(&db, &row).await;
+            assert!(
+                claim_preparation_on(&db, &mut driver, &session, now)
+                    .await
+                    .unwrap()
+            );
+            let mut stale = driver.clone();
+            assert!(
+                !exhausted_on(
+                    &db,
+                    &driver,
+                    &session,
+                    MainRequestFailure::ActivationFailed,
+                    now
+                )
+                .await
+                .unwrap()
+            );
+            assert!(
+                !claim_preparation_on(&db, &mut stale, &session, now + 5000)
+                    .await
+                    .unwrap()
+            );
+            first = Some(driver);
+        }
+    }
+    let next = enqueue_at(&db, "ordinary", now).await;
+    assert!(queue::recovery_heads(&db, 0, 10).await.unwrap().is_empty());
+    let head = reload(&db, &group[0]).await;
+    assert_eq!(head.activation_attempts, 1);
+    assert_eq!(head.activation_retry_at_ms, Some(now + 5000));
+    let mut driver = queue::steering::driver(&db, head).await.unwrap().unwrap();
+    assert_eq!(driver.id, group[2].id);
+    assert_eq!(driver.activation_attempts, 1);
+    assert_eq!(reload(&db, &group[2]).await.activation_attempts, 0);
+    assert!(
+        !claim_preparation_on(&db, &mut driver, &session, now + 4999)
+            .await
+            .unwrap()
+    );
+    assert!(
+        claim_preparation_on(&db, &mut driver, &session, now + 5000)
+            .await
+            .unwrap()
+    );
+    let (_, reason) = stream::attempt(&driver, async {
+        assert!(stream::note_destination_changed());
+    })
+    .await;
+    assert_eq!(reason, MainRequestFailure::DestinationChanged);
+    assert!(
+        !exhausted_on(&db, &first.unwrap(), &session, reason, now + 5000)
+            .await
+            .unwrap()
+    );
+    let mut crashed = driver.clone();
+    assert!(
+        claim_preparation_on(&db, &mut driver, &session, now + 5000)
+            .await
+            .unwrap()
+    );
+    assert_eq!(driver.activation_attempts, 1);
+    assert!(
+        !claim_preparation_on(&db, &mut crashed, &session, now + 5000)
+            .await
+            .unwrap()
+    );
+    let (stale, _) = stream::attempt(
+        &crashed,
+        queue::steering::run(
+            &db,
+            "root",
+            Some(session.input_revision),
+            queue::steering::release_on(&db, None),
+        ),
+    )
+    .await;
+    assert!(stale.is_err());
+    let txn = db.begin().await.unwrap();
+    assert!(
+        exhausted_on(&txn, &driver, &session, reason, now + 5000)
+            .await
+            .unwrap()
+    );
+    assert!(
+        queue::fail_unclaimed(
+            &txn,
+            &driver,
+            &mut session,
+            crate::datetime::utc_now(),
+            reason
+        )
+        .await
+        .unwrap()
+    );
+    txn.commit().await.unwrap();
+    assert_eq!(reload(&db, &group[0]).await.activation_attempts, 2);
+    for row in group {
+        assert_eq!(
+            reload(&db, &row).await.failure.as_deref(),
+            Some("destination_changed")
+        );
+    }
+    assert_eq!(queue::recovery_heads(&db, 0, 10).await.unwrap(), vec![next]);
 }
 
 #[tokio::test]
@@ -200,6 +340,135 @@ async fn steering_receipt_conflict_closes_only_the_current_attempt_without_backo
     assert_eq!(session.handled_input_seq, 2);
     assert_eq!(session.turn_state, TurnState::Failed);
     assert!(session.steering.is_none());
+}
+
+#[tokio::test]
+async fn failed_first_owner_turn_retires_only_the_previous_chain_after_commit() {
+    use desk_diagnose_core::{
+        chat::ChatMessage,
+        session::{PendingAutoTrigger, TriggerBinding, TriggerOrigin, TurnState, WorkKind},
+    };
+    let TestStore { db } = setup().await;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let row = enqueue_at(&db, "adjustment", now).await;
+    let mut session = steering_session();
+    session.adopt_trigger(TriggerOrigin::User, "turn-1");
+    session.automation_turns_used = 2;
+    for (kind, event, chain) in [
+        (WorkKind::AgentExec, "command", "turn-1"),
+        (WorkKind::ComputerAction, "action", "turn-1"),
+        (WorkKind::CapabilityProvider, "other", "another-chain"),
+    ] {
+        session
+            .conversation
+            .push(ChatMessage::tool_result(event, event, "done"));
+        session.add_pending_auto_trigger(PendingAutoTrigger {
+            work_id: 1,
+            kind,
+            execution_id: event.into(),
+            tool_call_id: event.into(),
+            event_id: event.into(),
+            chain_id: chain.into(),
+            since: "2026-12-01T00:01:00Z".into(),
+            binding: TriggerBinding::for_session(&session, kind),
+        });
+    }
+    let expected = session.steer_target().unwrap();
+    session
+        .accept_adjustment(&expected, &row.request_id, &row.client_message_id)
+        .unwrap();
+    assert!(queue::awaiting_owner_turn(&session));
+    session.input_revision += 1;
+    session.latest_input_seq = 2;
+    session.conversation.push(steering_message("adjustment"));
+    assert!(
+        queue::steering::activate(&db, &row, &session, &expected, now)
+            .await
+            .unwrap()
+    );
+    session.finish_turn(TurnState::Idle, "idle");
+    let next = enqueue_at(&db, "next", now + 1).await;
+    let mut due = now;
+    let mut driver = reload(&db, &row).await;
+    for attempt in 1..queue::MAX_ACTIVATION_ATTEMPTS {
+        assert!(
+            queue::steering::claim_preparation_on(&db, &mut driver, &session, due)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !queue::steering::exhausted_on(
+                &db,
+                &driver,
+                &session,
+                MainRequestFailure::ActivationFailed,
+                due
+            )
+            .await
+            .unwrap()
+        );
+        driver = reload(&db, &row).await;
+        assert_eq!(driver.activation_attempts, attempt);
+        due = driver.activation_retry_at_ms.unwrap();
+        assert_eq!(session.pending_auto_triggers.len(), 3);
+    }
+    assert!(
+        queue::steering::claim_preparation_on(&db, &mut driver, &session, due)
+            .await
+            .unwrap()
+    );
+    for (reason, commit) in [
+        (MainRequestFailure::SourceUnavailable, false),
+        (MainRequestFailure::DestinationChanged, false),
+        (MainRequestFailure::ActivationFailed, false),
+        (MainRequestFailure::ActivationFailed, true),
+    ] {
+        let txn = db.begin().await.unwrap();
+        assert!(
+            queue::steering::exhausted_on(&txn, &driver, &session, reason, due)
+                .await
+                .unwrap()
+        );
+        let mut failed = session.clone();
+        assert!(
+            queue::fail_unclaimed(
+                &txn,
+                &driver,
+                &mut failed,
+                crate::datetime::utc_now(),
+                reason,
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(
+            failed.pending_auto_triggers,
+            session.pending_auto_triggers[2..]
+        );
+        assert_eq!(failed.conversation, session.conversation);
+        assert_eq!(failed.automation_turns_used, 2);
+        assert!(queue::awaiting_owner_turn(&failed));
+        assert!(!queue::holds_input_slot(&failed));
+        if !commit {
+            txn.rollback().await.unwrap();
+            assert_eq!(reload(&db, &row).await, driver);
+            continue;
+        }
+        txn.commit().await.unwrap();
+        assert_eq!(reload(&db, &row).await.state, "failed");
+        assert_eq!(
+            queue::first_pending(&db, "owner", "root")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            next.id
+        );
+        let mut following = steering_message("next");
+        following.turn_id = Some("turn-3".into());
+        failed.conversation.push(following);
+        assert!(!queue::awaiting_owner_turn(&failed));
+    }
 }
 
 #[tokio::test]

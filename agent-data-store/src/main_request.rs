@@ -311,6 +311,30 @@ pub fn has_unclaimed_input(session: &PersistedAgentSession) -> bool {
             .is_some_and(|message| message.turn_id.is_none())
 }
 
+/// Background turns must not adopt a requirement whose owner turn never
+/// started. A terminal admission failure releases the queue slot but leaves
+/// the unbound message visible to its owner.
+pub fn awaiting_owner_turn(session: &PersistedAgentSession) -> bool {
+    if !session.agent_role.is_main() {
+        return false;
+    }
+    if session
+        .steering
+        .as_ref()
+        .is_some_and(|round| round.turn_id.is_none())
+    {
+        return true;
+    }
+    if session.turn_state == desk_diagnose_core::session::TurnState::Failed {
+        return session.latest_input_seq > 0
+            && desk_diagnose_core::permission_resume::latest_user_requirement(
+                &session.conversation,
+            )
+            .is_some_and(|message| message.turn_id.is_none());
+    }
+    has_unclaimed_input(session)
+}
+
 /// Called before the new goal advances the input revision under the conversation lock.
 pub fn require_goal_input_slot(
     session: &PersistedAgentSession,
@@ -389,8 +413,8 @@ fn recoverable_condition() -> Condition {
     )
 }
 
-/// Page conversation heads, including an activated input whose native claim
-/// did not commit. Requests behind that input wait for the next pass.
+/// Pick the conversation head before excluding adjustments. The steering
+/// executor owns those heads, but ordinary rows behind them must still wait.
 pub async fn recovery_heads(
     db: &impl ConnectionTrait,
     after_id: i64,
@@ -402,12 +426,16 @@ pub async fn recovery_heads(
     let active = Condition::all()
         .add(Column::State.eq(ACTIVATED))
         .add(Column::PendingInputJson.is_not_null())
-        .add(retry_due(now_ms))
-        .add(activation_due(now_ms))
         .add(
             Condition::any()
-                .add(Column::SteeringHeadId.is_null())
-                .add(Expr::col(Column::SteeringHeadId).equals(Column::RequestId)),
+                // An adjustment holds the input slot throughout backoff.
+                .add(Expr::col(Column::SteeringHeadId).equals(Column::RequestId))
+                .add(
+                    Condition::all()
+                        .add(Column::SteeringHeadId.is_null())
+                        .add(retry_due(now_ms))
+                        .add(activation_due(now_ms)),
+                ),
         );
     let heads = request::Entity::find()
         .select_only()
@@ -423,6 +451,7 @@ pub async fn recovery_heads(
     Ok(request::Entity::find()
         .filter(request::Column::Id.gt(after_id))
         .filter(request::Column::Id.in_subquery(heads))
+        .filter(request::Column::SteeringHeadId.is_null())
         .order_by_asc(request::Column::Id)
         .limit(limit)
         .all(db)
@@ -498,14 +527,19 @@ pub async fn fail_unclaimed(
         || session.main_stopped
         || session.turn_state.is_active()
         || session.latest_input_seq <= session.handled_input_seq
-        || !desk_diagnose_core::permission_resume::latest_user_requirement(&session.conversation)
-            .is_some_and(|message| {
-                message.message_id == row.client_message_id
-                    && (message.turn_id.is_none()
-                        || (row.steering_head_id.is_some()
-                            && session.turn_state
-                                == desk_diagnose_core::session::TurnState::Failed))
-            })
+    {
+        return Ok(false);
+    }
+    let Some(message) =
+        desk_diagnose_core::permission_resume::latest_user_requirement(&session.conversation)
+    else {
+        return Ok(false);
+    };
+    let unclaimed = message.turn_id.is_none();
+    if message.message_id != row.client_message_id
+        || (!unclaimed
+            && (row.steering_head_id.is_none()
+                || session.turn_state != desk_diagnose_core::session::TurnState::Failed))
     {
         return Ok(false);
     }
@@ -536,6 +570,13 @@ pub async fn fail_unclaimed(
         .exec(txn)
         .await?;
         session.steering = None;
+    }
+    // A first claim would have changed the chain. Retire only its deferred
+    // completions, keeping the results and the chain's spent budget intact.
+    if unclaimed {
+        session
+            .pending_auto_triggers
+            .retain(|pending| pending.chain_id != session.chain_id);
     }
     session.handled_input_seq = session.latest_input_seq;
     session.finish_turn(
@@ -1521,6 +1562,14 @@ pub async fn mark_claimed(
         if session.execution_state.unknown().is_some() {
             return Ok(false);
         }
+        let Some(claim) =
+            steering::stream::claim(&head.main_request_id, signed(session.input_revision)?)
+        else {
+            return Ok(false);
+        };
+        if !steering::lock_open_round(txn, &head.main_request_id, Some(claim)).await? {
+            return Ok(false);
+        }
         let result = request::Entity::update_many()
             .col_expr(request::Column::UpdatedAtMs, Expr::value(now_ms))
             .col_expr(
@@ -1542,6 +1591,7 @@ pub async fn mark_claimed(
             .filter(request::Column::ClientMessageId.eq(message_id))
             .filter(request::Column::InputRevision.eq(signed(session.input_revision)?))
             .filter(request::Column::State.eq(ACTIVATED))
+            .filter(request::Column::SteeringHeadId.is_null())
             .filter(request::Column::PendingInputJson.is_not_null())
             .exec(txn)
             .await?

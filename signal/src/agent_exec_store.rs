@@ -915,6 +915,11 @@ impl SignalAgentExecStore {
                 EventAppend::Busy
             ));
         }
+        if pending.chain_id == session.chain_id
+            && desk_agent_data_store::main_request::awaiting_owner_turn(&session)
+        {
+            return Ok(false);
+        }
         if !session.has_admitted_personal_input() {
             let action = desk_diagnose_core::session::ActionIdentity::agent_exec(
                 task.id,

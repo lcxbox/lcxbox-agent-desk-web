@@ -350,6 +350,133 @@ async fn an_unclaimed_newer_input_sees_the_result_without_a_continuation() {
     assert!(saved.pending_auto_triggers.is_empty());
 }
 
+#[tokio::test]
+async fn owner_turn_failure_settles_only_its_deliveries_and_rolls_back_atomically() {
+    use crate::{agent_exec_store::SignalAgentExecStore, entity::agent_action_item};
+    let store = store().await;
+    let now = desk_agent_data_store::datetime::utc_now();
+    let mut session = personal();
+    insert(&store, &session, false).await;
+    assert_eq!(
+        deliver(&store, origin(session.control_revision, false)).await,
+        EventAppend::Appended
+    );
+    session = stored(&store).await;
+    let command = agent_exec_task::ActiveModel {
+        id: Set(7),
+        exec_request_id: Set("task-1".into()),
+        execution_generation: Set("generation-1".into()),
+        conversation_id: Set(RUN.into()),
+        tool_call_id: Set("call-1".into()),
+        target_connection_id: Set("host".into()),
+        target_device_id: Set("d1".into()),
+        status: Set("done".into()),
+        event_id: Set("event-1".into()),
+        result_text: Set(Some("done".into())),
+        delivery_state: Set("published".into()),
+        run_mode: Set("foreground".into()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&store.db)
+    .await
+    .unwrap();
+    for event in ["action", "unrelated"] {
+        let action = agent_action_item::ActiveModel {
+            kind: Set("computer_action".into()),
+            action_request_id: Set(event.into()),
+            conversation_id: Set(RUN.into()),
+            turn_id: Set("turn-a".into()),
+            tool_call_id: Set(event.into()),
+            actor_id: Set("1".into()),
+            target_device_id: Set("d1".into()),
+            status: Set("done".into()),
+            attempt: Set(1),
+            execution_id: Set(Some(event.into())),
+            draft_hash: Set(event.into()),
+            policy_revision: Set(1),
+            is_side_effecting: Set(false),
+            payload_json: Set("{}".into()),
+            payload_schema_version: Set(1),
+            result_json: Set(Some("{}".into())),
+            completion_event_id: Set(event.into()),
+            completion_delivery_state: Set("pending".into()),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        session
+            .conversation
+            .push(ChatMessage::tool_result(event, event, "done"));
+        session.add_pending_auto_trigger(PendingAutoTrigger {
+            work_id: action.id,
+            kind: WorkKind::ComputerAction,
+            execution_id: event.into(),
+            tool_call_id: event.into(),
+            event_id: event.into(),
+            chain_id: if event == "unrelated" {
+                "older".into()
+            } else {
+                session.chain_id.clone()
+            },
+            since: now.to_rfc3339(),
+            binding: None,
+        });
+    }
+    owner_input(&mut session, &["d1"], false);
+    insert(&store, &session, false).await;
+    let prior = session.pending_auto_triggers.clone();
+    assert_eq!(prior.len(), 3);
+    SignalAgentExecStore::new(store.db.clone())
+        .publish_once()
+        .await
+        .unwrap();
+    assert_eq!(stored(&store).await.pending_auto_triggers, prior);
+    session
+        .pending_auto_triggers
+        .retain(|trigger| trigger.event_id == "unrelated");
+    for commit in [false, true] {
+        let txn = crate::db::begin_write(&store.db, agent_session::Entity)
+            .await
+            .unwrap();
+        SignalAgentSessionStore::settle_owner_turn_completions(&txn, &session, &prior)
+            .await
+            .unwrap();
+        if commit {
+            txn.commit().await.unwrap();
+        } else {
+            txn.rollback().await.unwrap();
+        }
+        let saved = agent_exec_task::Entity::find_by_id(command.id)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            saved.delivery_state,
+            if commit { "consumed" } else { "published" }
+        );
+        assert_eq!(saved.result_text, command.result_text);
+        let actions = agent_action_item::Entity::find()
+            .all(&store.db)
+            .await
+            .unwrap();
+        assert_eq!(actions.len(), 2);
+        for action in actions {
+            let settled = commit && action.completion_event_id == "action";
+            assert_eq!(
+                action.completion_delivery_state,
+                if settled { "consumed" } else { "pending" }
+            );
+            assert_eq!(action.result_json.as_deref(), Some("{}"));
+        }
+    }
+}
+
 /// B no longer admits the command's device: written, not continued.
 #[tokio::test]
 async fn a_newer_request_without_the_device_only_sees_the_result() {

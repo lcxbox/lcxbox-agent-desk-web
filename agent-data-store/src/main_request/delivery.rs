@@ -77,7 +77,11 @@ pub fn decide(
         return CompletionDelivery::Busy;
     }
     let Some(origin) = origin else {
-        return CompletionDelivery::WriteAndContinue;
+        return if super::awaiting_owner_turn(session) {
+            CompletionDelivery::Write
+        } else {
+            CompletionDelivery::WriteAndContinue
+        };
     };
     // A scheduled binding holds the conversation. An owner service's result
     // waits until the binding is released; a command retired by a stop is
@@ -115,7 +119,7 @@ pub fn decide(
     {
         return CompletionDelivery::Archive;
     }
-    if session.main_stopped {
+    if session.main_stopped || super::awaiting_owner_turn(session) {
         return CompletionDelivery::Write;
     }
     let admitted = origin
@@ -135,7 +139,6 @@ pub fn decide(
         // first turn; a continuation would run its requirement on the old
         // chain.
         command
-            && !super::has_unclaimed_input(session)
             && origin.device_id.is_some()
             && admitted
             && session.has_admitted_personal_input()

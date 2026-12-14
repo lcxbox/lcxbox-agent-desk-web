@@ -104,40 +104,13 @@ impl SignalMainRequestExecutor {
         }
     }
 
-    async fn run_adjustments(&self) {
-        const CONCURRENCY: usize = 4;
-        let mut running = futures_util::stream::FuturesUnordered::new();
-        let mut busy = std::collections::BTreeSet::new();
-        let mut cursor = 0;
-        loop {
-            tokio::select! {
-                Some(id) = running.next(), if !running.is_empty() => {
-                    busy.remove(&id);
-                }
-                () = main_request::steering::wait_for_scan(), if running.len() < CONCURRENCY => {
-                    if !self.gate.is_enabled() { continue; }
-                    let Ok(rows) = main_request::steering::next_page(&self.db, cursor, BATCH_SIZE).await else {
-                        log::warn!("[main-request] adjustment scan unavailable");
-                        continue;
-                    };
-                    let last_page = rows.len() < BATCH_SIZE as usize;
-                    for row in rows {
-                        let id = row.id;
-                        cursor = id;
-                        if busy.insert(id) {
-                            running.push(phase(|| async move {
-                                if let Err(error) = self.process(row).await {
-                                    log::debug!("[main-request] adjustment deferred: {:?}", error.kind);
-                                }
-                                id
-                            }));
-                        }
-                        if running.len() >= CONCURRENCY { break; }
-                    }
-                    if last_page && running.len() < CONCURRENCY { cursor = 0; }
-                }
-            }
-        }
+    pub(crate) async fn run_adjustments(&self) {
+        main_request::steering::scan::run(
+            &self.db,
+            || self.gate.is_enabled(),
+            |row| self.process(row),
+        )
+        .await;
     }
 
     async fn run_requests(&self) {
@@ -215,14 +188,16 @@ impl SignalMainRequestExecutor {
             };
             progress.set_claim(claim);
         }
-        let (result, unclaimed_reason) = main_request::steering::stream::attempt(
-            &row,
-            phase(|| self.owned_attempt(row.clone(), execution_conversation_id, progress.clone())),
-        )
+        let result = phase(|| {
+            self.owned_attempt(
+                row.clone(),
+                execution_conversation_id,
+                &call,
+                progress.clone(),
+            )
+        })
         .await;
-        // Settled while the token is still registered, as the hosts share it.
-        let settled =
-            phase(|| self.settle(&row, progress.as_deref(), result, unclaimed_reason)).await;
+        let settled = phase(|| self.settle(&row, progress.as_deref(), result)).await;
         drop(call);
         settled
     }
@@ -232,21 +207,7 @@ impl SignalMainRequestExecutor {
         row: &agent_main_request::Model,
         progress: Option<&main_request::ActivationProgress>,
         result: Result<Attempt, AgentError>,
-        unclaimed_reason: MainRequestFailure,
     ) -> Result<(), AgentError> {
-        if row.steering_head_id.is_some() && !matches!(result, Ok(Attempt::NotStarted)) {
-            let frozen = FrozenRequestInput::decode(row).map_err(|e| e.into_agent_error())?;
-            desk_diagnose_core::future::boxed(|| {
-                coordination::close_unclaimed(
-                    &self.db,
-                    row,
-                    &row.conversation_id,
-                    &frozen.device_id,
-                    unclaimed_reason,
-                )
-            })
-            .await?;
-        }
         let Some((progress, claim)) = progress
             .filter(|progress| progress.failed())
             .and_then(|progress| Some((progress, progress.claim()?)))
@@ -278,8 +239,9 @@ impl SignalMainRequestExecutor {
 
     async fn owned_attempt(
         &self,
-        row: agent_main_request::Model,
+        mut row: agent_main_request::Model,
         execution_conversation_id: String,
+        cancel: &tokio_util::sync::CancellationToken,
         progress: Option<Arc<main_request::ActivationProgress>>,
     ) -> Result<Attempt, AgentError> {
         let owner = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID;
@@ -308,6 +270,29 @@ impl SignalMainRequestExecutor {
         } else {
             None
         };
+        let target = if failure.is_some() || frozen.device_id.is_empty() {
+            String::new()
+        } else {
+            let map = self.connections.read().await;
+            let Some(target) = map.current_oss_server(&frozen.device_id).filter(|target| {
+                target
+                    .model
+                    .ai_agent_settings
+                    .as_ref()
+                    .is_some_and(|settings| settings.enabled)
+            }) else {
+                return Ok(Attempt::NotStarted);
+            };
+            target.model.connection_id.clone()
+        };
+        if row.steering_head_id.is_some()
+            && (cancel.is_cancelled()
+                || !phase(|| coordination::claim_adjustment(&self.db, &mut row, &frozen.device_id))
+                    .await?
+                || cancel.is_cancelled())
+        {
+            return Ok(Attempt::NotStarted);
+        }
         if let Some(reason) = failure {
             if row.input_revision.is_none() {
                 main_request::fail_unactivated(&self.db, &row, claim, now_ms, reason)
@@ -325,21 +310,6 @@ impl SignalMainRequestExecutor {
             }
             return Ok(Attempt::NotStarted);
         }
-        let target = if frozen.device_id.is_empty() {
-            String::new()
-        } else {
-            let map = self.connections.read().await;
-            let Some(target) = map.current_oss_server(&frozen.device_id).filter(|target| {
-                target
-                    .model
-                    .ai_agent_settings
-                    .as_ref()
-                    .is_some_and(|settings| settings.enabled)
-            }) else {
-                return Ok(Attempt::NotStarted);
-            };
-            target.model.connection_id.clone()
-        };
         if row.input_revision.is_none()
             && !main_request::coordination::has_route(&row)
             && phase(|| self.coordinate(&row, &frozen.device_id, owner, claim)).await?
@@ -348,10 +318,12 @@ impl SignalMainRequestExecutor {
         }
         let request_id = row
             .steering_head_id
+            .clone()
             .unwrap_or_else(|| row.request_id.clone());
         let browser = {
             let connections = self.connections.read().await;
             row.reply_connection_id
+                .clone()
                 .filter(|id| {
                     connections
                         .get(id)
@@ -360,30 +332,47 @@ impl SignalMainRequestExecutor {
                 .unwrap_or_default()
         };
         let queue = Box::new(OwnerQueueTurn::Activate {
-            request_id: row.request_id,
-            conversation_id: row.conversation_id,
+            request_id: row.request_id.clone(),
+            conversation_id: row.conversation_id.clone(),
             execution_conversation_id,
             destination: frozen.destination,
             issue_source: frozen.issue_source,
             progress,
         });
-        let result = compose_turn_with_queue(
-            self.connections.clone(),
-            self.db.clone(),
-            request_id,
-            browser,
-            target,
-            owner,
-            frozen.device_id,
-            frozen.ask,
-            None,
-            None,
-            None,
-            None,
-            Some(queue),
-            Vec::new(),
+        let (result, reason) = main_request::steering::stream::attempt(
+            &row,
+            phase(|| {
+                compose_turn_with_queue(
+                    self.connections.clone(),
+                    self.db.clone(),
+                    request_id,
+                    browser,
+                    target,
+                    owner,
+                    frozen.device_id.clone(),
+                    frozen.ask,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(queue),
+                    Vec::new(),
+                )
+            }),
         )
         .await;
+        if row.steering_head_id.is_some() && !cancel.is_cancelled() {
+            phase(|| {
+                coordination::close_unclaimed(
+                    &self.db,
+                    &row,
+                    &row.conversation_id,
+                    &frozen.device_id,
+                    reason,
+                )
+            })
+            .await?;
+        }
         Ok(Attempt::Ran(result.err()))
     }
 

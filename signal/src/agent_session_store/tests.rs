@@ -773,6 +773,65 @@ async fn store() -> SignalAgentSessionStore {
 }
 
 #[tokio::test]
+async fn a_fixed_device_completion_cannot_overtake_the_owner_turn_or_reuse_its_chain() {
+    use desk_diagnose_core::chat::{ChatMessage, ChatRole};
+    let store = store().await;
+    let selected = SignalAgentSessionStore::new(store.db.clone()).with_work_event("result".into());
+    let mut params = claim("completion");
+    params.trigger_origin = TriggerOrigin::WorkContinuation;
+    assert!(matches!(
+        selected.claim_turn(params.clone()).await,
+        Err(ClaimError::Busy)
+    ));
+    let mut session = store.claim_turn(claim("turn-1")).await.unwrap();
+    session.add_pending_auto_trigger(PendingAutoTrigger {
+        work_id: 1,
+        kind: WorkKind::AgentExec,
+        execution_id: "e1".into(),
+        tool_call_id: "call-1".into(),
+        event_id: "result".into(),
+        chain_id: session.chain_id.clone(),
+        since: "2026-12-01T00:01:00Z".into(),
+        binding: None,
+    });
+    session.automation_turns_used = 1;
+    session
+        .conversation
+        .push(ChatMessage::tool_result("result", "call-1", "done"));
+    session.input_revision = 2;
+    session.latest_input_seq = 2;
+    session.handled_input_seq = 1;
+    session
+        .conversation
+        .push(ChatMessage::text("new", ChatRole::User, "adjust"));
+    session.finish_turn(TurnState::Idle, "2026-12-01T00:01:01Z");
+    store.save(&mut session).await.unwrap();
+    let before = find(&store.db, "conversation-1").await.unwrap().unwrap();
+    assert!(matches!(
+        selected.claim_turn(params.clone()).await,
+        Err(ClaimError::Busy)
+    ));
+    assert_eq!(
+        find(&store.db, "conversation-1").await.unwrap().unwrap(),
+        before
+    );
+    let mut claimed = store.claim_turn(claim("owner-2")).await.unwrap();
+    claimed.conversation.last_mut().unwrap().turn_id = Some("owner-2".into());
+    claimed.handled_input_seq = 2;
+    claimed.finish_turn(TurnState::Idle, "2026-12-01T00:01:02Z");
+    store.save(&mut claimed).await.unwrap();
+    params.trigger_origin = TriggerOrigin::WorkCompletion {
+        kind: WorkKind::AgentExec,
+    };
+    assert!(matches!(
+        selected.claim_turn(params).await,
+        Err(ClaimError::Busy)
+    ));
+    assert_eq!(claimed.automation_turns_used, 0);
+    assert_eq!(claimed.conversation[0].text, "done");
+}
+
+#[tokio::test]
 async fn scheduled_continuation_cannot_use_an_unfenced_session_claim() {
     let db = crate::config::test_support::Database::connect("sqlite::memory:")
         .await

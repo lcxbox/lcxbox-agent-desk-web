@@ -832,6 +832,12 @@ impl SignalBackgroundTaskStore {
                 EventAppend::Busy
             ));
         }
+        if !session.main_stopped
+            && pending.chain_id == session.chain_id
+            && desk_agent_data_store::main_request::awaiting_owner_turn(&session)
+        {
+            return Ok(false);
+        }
         let action = desk_diagnose_core::session::ActionIdentity::new(
             row.id,
             &row.action_request_id,

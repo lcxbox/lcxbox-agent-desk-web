@@ -335,6 +335,27 @@ fn an_admitted_input_that_has_not_started_sees_the_result_itself() {
 }
 
 #[test]
+fn a_late_result_cannot_restart_a_failed_unclaimed_owner_turn() {
+    let original = personal();
+    let origin = command(&original, "d1");
+    let mut session = superseded(original, &["d1"]);
+    session.latest_input_seq = 2;
+    session.handled_input_seq = 2;
+    session
+        .conversation
+        .push(ChatMessage::text("owner-b", ChatRole::User, "failed"));
+    session.finish_turn(TurnState::Failed, "failed");
+    for source in [Some(origin), None] {
+        assert_eq!(decide(&session, source, false), CompletionDelivery::Write);
+    }
+    session.conversation.last_mut().unwrap().turn_id = Some("turn-b".into());
+    assert_eq!(
+        decide(&session, Some(origin), false),
+        CompletionDelivery::WriteAndContinue
+    );
+}
+
+#[test]
 fn a_subagent_result_continues_its_dispatching_turn() {
     let mut child = PersistedAgentSession::subagent_for_test(
         "child",

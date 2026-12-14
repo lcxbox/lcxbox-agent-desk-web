@@ -477,7 +477,7 @@ async fn resume_completion_turn_inner(
         let Some(connections) = CONTINUATION_CONNECTIONS.get() else {
             return Ok(LoopOutcome::TurnBusy);
         };
-        let (target, selected_event_id) = if session.has_admitted_personal_input() {
+        let target = if session.has_admitted_personal_input() {
             let pending = session
                 .pending_auto_triggers
                 .iter()
@@ -510,19 +510,19 @@ async fn resume_completion_turn_inner(
             {
                 return Err(export_denied());
             }
-            (String::new(), Some(event_id))
+            String::new()
         } else {
             let Some(target) = continuation_target(connections, &session.device_id).await else {
                 return Ok(LoopOutcome::TurnBusy);
             };
-            (target, None)
+            target
         };
         return crate::ai_agent_orchestrator::resume_after_work_completion(
             connections.clone(),
             db,
             target,
             session,
-            selected_event_id,
+            Some(event_id),
         )
         .await;
     }
@@ -539,7 +539,8 @@ async fn resume_completion_turn_inner(
         transport_error(format!("failed to load model provider config: {error}"))
     })?;
     let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
-        .with_client_metadata(session.client_conversation_id.clone(), session.surface);
+        .with_client_metadata(session.client_conversation_id.clone(), session.surface)
+        .with_work_event(event_id.clone());
     let heartbeat = SignalStoreHeartbeat {
         store: sessions.clone(),
         cancel: tokio_util::sync::CancellationToken::new(),
@@ -552,7 +553,11 @@ async fn resume_completion_turn_inner(
         let pending = session
             .pending_auto_triggers
             .iter()
-            .find(|pending| pending.kind == work_kind && pending.chain_id == session.chain_id)
+            .find(|pending| {
+                pending.event_id == event_id
+                    && pending.kind == work_kind
+                    && pending.is_current(&session)
+            })
             .filter(|_| matches!(work_kind, WorkKind::ComputerAction | WorkKind::AgentExec))
             .ok_or_else(export_denied)?;
         let destination = config.destination_identity().map_err(|_| export_denied())?;

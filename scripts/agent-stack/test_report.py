@@ -19,6 +19,23 @@ def record(size, symbol='_ZN18desk_diagnose_core10agent_loop14run_inner_impl17h0
 
 
 class Reports(unittest.TestCase):
+    def test_adjustment_scanners_require_the_host_poll(self):
+        for package, (host, _, requests) in consumer.HOSTS.items():
+            owner = host + '::' + requests
+            frame = '<' + owner + '>::run_adjustments::{closure#0}'
+            self.assertTrue(consumer.protected(frame))
+            execute = symbols.execution_name(frame)
+            for profile in ('debug', 'release'):
+                patterns = [p for p in gate.required_patterns(package, profile) if 'run_adjustments' in p]
+                self.assertEqual(len(patterns), 1)
+                self.assertRegex(execute, patterns[0])
+                self.assertNotRegex(execute.replace('run_adjustments', 'run_requests'), patterns[0])
+                self.assertNotRegex(execute + '::_{{closure}}', patterns[0])
+            data = {'frames': {frame: report.HARD_FRAME_LIMIT + 1}, 'execution_names': [execute]}
+            self.assertTrue(report.check_ceiling(data, report.HARD_FRAME_LIMIT, []))
+        shared = 'desk_agent_data_store::main_request::steering::scan::run::<host>::{closure#0}'
+        self.assertTrue(consumer.protected(shared))
+
     def test_file_handles_require_executing_core_host_and_worker_frames(self):
         core = 'desk_diagnose_core::'
         server = 'lcxbox_agent_desk_server::worker::agent::file_reference_store::'
@@ -125,7 +142,7 @@ class Reports(unittest.TestCase):
         future = ('<lcxbox_agent_desk_manager::service::schedule_executor::ScheduleExecutor>'
                   '::run_subagent_waits::{closure#0}::{closure#0}')
         iterator = ('futures_util::stream::iter::Iter<core::iter::adapters::map::Map<alloc::vec::into_iter::IntoIter<'
-                    'lcxbox_agent_desk_manager::service::agent_subagent_store::wake::WakeCandidate>, ' + future + '>>')
+                    'desk_agent_data_store::subagent_store::wake::WakeCandidate>, ' + future + '>>')
         fuse = '<futures_util::stream::stream::fuse::Fuse<' + iterator + '> as futures_core::stream::Stream>::poll_next'
         unpin = ('<futures_util::stream::stream::buffer_unordered::BufferUnordered<' + iterator +
                  '> as futures_util::stream::stream::StreamExt>::poll_next_unpin')
@@ -136,7 +153,9 @@ class Reports(unittest.TestCase):
             self.assertTrue(consumer.protected(name))
             self.assertEqual(report.check_ceiling({'frames': {name: 144}, 'execution_names': []},
                                                   report.HARD_FRAME_LIMIT, [pattern]), [])
-        for wrong in (unpin.replace('wake::WakeCandidate', 'claim::MailboxCandidate'),
+        for wrong in (unpin.replace('desk_agent_data_store::subagent_store',
+                                     'lcxbox_agent_desk_manager::service::agent_subagent_store'),
+                      unpin.replace('wake::WakeCandidate', 'claim::MailboxCandidate'),
                       unpin.replace('run_subagent_waits', 'run_subagent_tasks'),
                       'core::ptr::drop_glue::<' + unpin + '>',
                       after.replace('wake::WakeCandidate', 'claim::MailboxCandidate'),

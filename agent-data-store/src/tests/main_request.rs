@@ -1214,10 +1214,22 @@ async fn steering_head_serializes_release_and_invalidates_inflight_activation() 
         let turn = format!("steer-{head}");
         session.current_turn_id = Some(turn.clone());
         session.bind_adjustments(&turn).unwrap();
+        let pending = queue::steering::next_page(&txn, 0, 8)
+            .await
+            .unwrap()
+            .remove(0);
+        let driver = queue::steering::driver(&txn, pending)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(
-            queue::mark_claimed(&txn, &row.request_id, &session, id, now)
-                .await
-                .unwrap()
+            queue::steering::stream::attempt(
+                &driver,
+                queue::mark_claimed(&txn, &row.request_id, &session, id, now)
+            )
+            .await
+            .0
+            .unwrap()
         );
         txn.commit().await.unwrap();
         let heads = queue::steering::next_page(&db, 0, 8).await.unwrap();
@@ -1269,10 +1281,22 @@ async fn steering_head_serializes_release_and_invalidates_inflight_activation() 
                 session.current_turn_id = Some(turn.clone());
                 session.bind_adjustments(&turn).unwrap();
                 let txn = db.begin().await.unwrap();
+                let pending = queue::steering::next_page(&txn, 0, 8)
+                    .await
+                    .unwrap()
+                    .remove(0);
+                let driver = queue::steering::driver(&txn, pending)
+                    .await
+                    .unwrap()
+                    .unwrap();
                 assert!(
-                    queue::mark_claimed(&txn, &row.request_id, &session, id, now)
-                        .await
-                        .unwrap()
+                    queue::steering::stream::attempt(
+                        &driver,
+                        queue::mark_claimed(&txn, &row.request_id, &session, id, now)
+                    )
+                    .await
+                    .0
+                    .unwrap()
                 );
                 txn.commit().await.unwrap();
                 assert!(

@@ -44,6 +44,14 @@ pub(super) async fn verify(
         expected_control_revision: version,
         subagent_choice: None,
     };
+    let before = main_request::steering::next_page(db, 0, 10)
+        .await
+        .unwrap()
+        .remove(0);
+    let mut obsolete = main_request::steering::driver(db, before)
+        .await
+        .unwrap()
+        .unwrap();
     let stopped = controls
         .stop_for_owner(root, actor, device, &stop("stop-pending", control))
         .await
@@ -51,8 +59,14 @@ pub(super) async fn verify(
         .result
         .control_revision;
     assert!(!group(db, old_group).await.parent_active);
+    assert!(
+        main_request::recovery_heads(db, 0, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
-        main_request::recovery_heads(db, 0, 10).await.unwrap()[0].request_id,
+        main_request::steering::next_page(db, 0, 10).await.unwrap()[0].request_id,
         queued[3].1
     );
     let resumed = controls
@@ -67,6 +81,24 @@ pub(super) async fn verify(
         resumed
     );
     let current = session(db, root).await;
+    let now = jiff::Timestamp::now().as_millisecond();
+    use desk_agent_protocol::ai_agent::MainRequestFailure;
+    assert!(
+        !main_request::steering::exhausted_on(
+            db,
+            &obsolete,
+            &current,
+            MainRequestFailure::DestinationChanged,
+            now
+        )
+        .await
+        .unwrap()
+    );
+    assert!(
+        !main_request::steering::claim_preparation_on(db, &mut obsolete, &current, now)
+            .await
+            .unwrap()
+    );
     let active = current.delegation_group_id.as_deref().unwrap();
     assert_ne!(active, old_group);
     assert!(!group(db, old_group).await.parent_active);
@@ -93,7 +125,23 @@ pub(super) async fn verify(
                 },
             )),
         );
-        executor.scan_once(0).await.unwrap();
+        let closed = async {
+            while !main_request::steering::next_page(db, 0, 10)
+                .await
+                .unwrap()
+                .is_empty()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                () = executor.run_adjustments() => panic!("adjustment executor exited"),
+                () = closed => {}
+            }
+        })
+        .await
+        .expect("revoked steering group did not close");
         for index in [0, 2, 3] {
             let row = main_request::load(db, actor, root, &queued[index].1)
                 .await
@@ -124,8 +172,26 @@ pub(super) async fn verify(
         trigger_origin: desk_diagnose_core::session::TriggerOrigin::User,
         now: input.created_at.clone(),
     };
-    let claimed = sessions.claim_turn(params.clone()).await.unwrap();
-
+    let (stale, _) =
+        main_request::steering::stream::attempt(&obsolete, sessions.claim_turn(params.clone()))
+            .await;
+    assert!(stale.is_err());
+    let head = main_request::steering::next_page(db, 0, 10)
+        .await
+        .unwrap()
+        .remove(0);
+    let mut driver = main_request::steering::driver(db, head)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        main_request::steering::claim_preparation_on(db, &mut driver, &current, now)
+            .await
+            .unwrap()
+    );
+    let (claimed, _) =
+        main_request::steering::stream::attempt(&driver, sessions.claim_turn(params.clone())).await;
+    let claimed = claimed.unwrap();
     assert_eq!(claimed.control_revision, resumed);
     assert_eq!(
         claimed.steering.as_ref().unwrap().turn_id.as_deref(),
