@@ -2865,6 +2865,7 @@ dependencies = [
  "desk-utils",
  "hmac 0.12.1",
  "jiff 1.0.2",
+ "log",
  "sea-orm",
  "serde",
  "serde_json",

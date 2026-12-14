@@ -1,7 +1,7 @@
 //! Atomic promotion of an owner input. Hosts retain the session transaction.
 pub mod stream;
 use super::*;
-use desk_agent_protocol::ai_agent::SteerTarget;
+use desk_agent_protocol::ai_agent::{AgentInputIntent, SteerTarget};
 
 pub fn can_promote(row: &request::Model, now_ms: i64) -> bool {
     row.state == QUEUED
@@ -24,11 +24,42 @@ pub async fn check_target(
     let stale = AgentStoreError::Stale {
         current_revision: session.input_revision,
     };
-    if !can_promote(row, now_ms)
-        || session.has_live_main_coordination(now_ms)
-        || session.steer_target().as_ref() != Some(expected)
-    {
-        return Err(stale);
+    let current = session.steer_target();
+    let reject = |reason: &str| {
+        log::warn!(
+            "agent steering request={} reason={reason} expected_phase={} actual_phase={:?}",
+            row.request_id,
+            expected.phase_version,
+            current.as_ref().map(|t| t.phase_version)
+        );
+        stale
+    };
+    if !can_promote(row, now_ms) {
+        return Err(reject("not_queued_or_due"));
+    }
+    if session.has_live_main_coordination(now_ms) {
+        return Err(reject("coordination_active"));
+    }
+    let Some(target) = current.as_ref() else {
+        return Err(reject("unavailable"));
+    };
+    if expected != target {
+        if expected.anchor != target.anchor {
+            return Err(reject("anchor_changed"));
+        }
+        if expected.control_revision != target.control_revision
+            || expected.input_revision != target.input_revision
+        {
+            return Err(reject("revision_changed"));
+        }
+        // Only frozen queue entries may follow the same turn through tool and
+        // planning phases. Rapid clicks may still be joining its open round.
+        if !matches!(input.ask.intent, AgentInputIntent::Queue {})
+            || !session.is_turn_target(target)
+            || !(0..target.phase_version).contains(&expected.phase_version)
+        {
+            return Err(reject("phase_changed"));
+        }
     }
     if input.issue_source.is_some()
         || input.authorization_expired(now_ms)
@@ -52,13 +83,14 @@ pub async fn check_target(
     {
         // A resumed claim has a fresh turn target. Keep its pending members
         // together without restoring the target invalidated by the stop.
-        if round.target.control_revision != expected.control_revision {
-            round.target.clone_from(expected);
+        if round.target.control_revision != target.control_revision {
+            round.targets_turn = session.current_turn_id.as_ref() == Some(&target.anchor);
+            round.target.clone_from(target);
         }
         round.turn_id = None;
     }
     session
-        .accept_adjustment(expected, &row.request_id, &row.client_message_id)
+        .accept_adjustment(target, &row.request_id, &row.client_message_id)
         .map_err(AgentStoreError::Invalid)?;
     desk_diagnose_core::proposal_review::withdraw_pause(session);
     Ok(())
@@ -69,6 +101,7 @@ pub async fn activate(
     txn: &impl ConnectionTrait,
     row: &request::Model,
     session: &PersistedAgentSession,
+    submitted: &SteerTarget,
     now_ms: i64,
 ) -> Result<bool, AgentStoreError> {
     use request::Column;
@@ -81,7 +114,8 @@ pub async fn activate(
         .activation_claim
         .checked_add(1)
         .ok_or(AgentStoreError::Invalid("Activation claim exhausted"))?;
-    let target = serde_json::to_string(&round.target)
+    // The round follows the live phase, but each receipt must match its original click.
+    let target = serde_json::to_string(submitted)
         .map_err(|_| AgentStoreError::Invalid("Invalid steering target"))?;
     let result = pending_row_update(row)
         .filter(queued_and_due(now_ms))

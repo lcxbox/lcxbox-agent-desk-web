@@ -76,7 +76,7 @@ async fn a_late_unknown_command_defers_the_steering_claim_without_spending_an_at
         .unwrap();
     session.input_revision += 1;
     assert!(
-        queue::steering::activate(&db, &row, &session, now)
+        queue::steering::activate(&db, &row, &session, &expected, now)
             .await
             .unwrap()
     );

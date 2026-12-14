@@ -524,6 +524,45 @@ describe('immediate owner adjustments', () => {
         } finally { reopened.unmount(); }
     });
 
+    it.each([
+        [{ terminalError: { message: 'model failed' } }, 'error', 'model failed'],
+        [{ mainStopped: true }, 'cancelled', null],
+    ] as const)('respects a terminal state during handoff %j', async (terminal, status, error) => {
+        const chat = await setup({ active: false, inputRevision: 2, latestInputSeq: 2, handledInputSeq: 1,
+            steeringMembers: [{ mainRequestId: 'b', clientMessageId: 'message-b', inputRevision: 2 }],
+            messages: [{ role: 'user', id: 'message-b', text: 'b' }], ...terminal });
+        try {
+            expect(chat.result.current.steerWaiting).toBe(false);
+            expect(chat.result.current.status).toBe(status);
+            expect(chat.result.current.error).toBe(error);
+        } finally { chat.unmount(); }
+    });
+
+    it('keeps a promoted input pending between release and claim without a false failure', async () => {
+        const chat = await setup({ ...running, mainRequests: [item('b', 1)] });
+        try {
+            chat.server.promote = async () => adjusted('b', 2);
+            chat.server.snapshot = { ...chat.server.snapshot, active: false, requestId: null,
+                inputRevision: 2, latestInputSeq: 2, handledInputSeq: 1, mainRequests: [],
+                steeringMembers: [{ mainRequestId: 'b', clientMessageId: 'message-b', inputRevision: 2 }],
+                messages: [{ role: 'user', id: 'message-b', text: 'b' }] };
+            await act(async () => chat.result.current.steerQueuedRequest('b', target));
+            await chat.refresh();
+            expect(chat.result.current.steerWaiting).toBe(true);
+            expect(chat.result.current.error).toBeNull();
+            await chat.progress('b', { kind: 'turn_started', turn_id: 'work-b', seq: 0, input_revision: 2 });
+            await chat.progress('b', { kind: 'partial', seq: 1, partial_summary: 'current answer' });
+            expect(chat.result.current.partial).toBe('current answer');
+            expect(chat.result.current.steerWaiting).toBe(false);
+            expect(chat.result.current.error).toBeNull();
+            chat.server.snapshot = { ...chat.server.snapshot, handledInputSeq: 2,
+                messages: [...chat.server.snapshot.messages, { role: 'assistant', text: 'finished' }] };
+            await chat.refresh();
+            expect(chat.result.current.steerWaiting).toBe(false);
+            expect(chat.result.current.error).toBeNull();
+        } finally { chat.unmount(); }
+    });
+
     it('withdraws the previous text on a new member snapshot and ignores late frames from the previous stream', async () => {
         const chat = await setup(running);
         try {
