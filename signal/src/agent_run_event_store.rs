@@ -4301,6 +4301,47 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(driver.request_id, queued[0].1);
         assert_eq!(driver.input_revision, Some(4));
+        let mut conflict = queued[0].0.clone();
+        if personal {
+            conflict.read_context = None;
+        } else {
+            let desktop = desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref()
+                .capability_for_tool("list_applications")
+                .unwrap();
+            conflict
+                .current_scope
+                .granted
+                .push(desktop.required_capability);
+            conflict
+                .read_context
+                .as_mut()
+                .unwrap()
+                .tool_names
+                .push(desktop.wire.tool_name.clone());
+        }
+        let activation = OwnerAdmission::Activate {
+            request_id: &driver.request_id,
+            issue_source: None,
+        };
+        let (replay, reason) = main_request::steering::stream::attempt(
+            &driver,
+            store.admit_user_input(&conflict, None, activation),
+        )
+        .await;
+        assert_eq!(
+            replay.err().expect("unmatched receipt").message,
+            "input receipt conflicts with the accepted message or context"
+        );
+        assert_eq!(
+            reason,
+            desk_agent_protocol::ai_agent::MainRequestFailure::SourceUnavailable
+        );
+        let (replay, _) = main_request::steering::stream::attempt(
+            &driver,
+            store.admit_user_input(&queued[0].0, None, activation),
+        )
+        .await;
+        replay.unwrap();
         desk_diagnose_core::future::boxed(|| reclaimed_steering_budget(&db, &first.run_id)).await;
         main_request::steering::run(&db, &first.run_id, Some(1), async {
             assert!(main_request::steering::superseded().await);

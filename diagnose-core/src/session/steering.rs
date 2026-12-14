@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SteeringRound {
     pub target: SteerTarget,
-    // The original turn ID is replaced on claim. Wait targets stay phase-exact.
+    // A claim replaces the original turn ID. Unresolved waits stay phase-exact.
     #[serde(default)]
     pub targets_turn: bool,
     pub members: Vec<SteerMember>,
@@ -87,7 +87,10 @@ impl PersistedAgentSession {
             {
                 return Some(round.target.clone());
             }
-            turn_id.clone()
+            self.steering_permission_id
+                .as_ref()
+                .unwrap_or(turn_id)
+                .clone()
         };
         Some(SteerTarget {
             input_revision: self.input_revision,
@@ -101,6 +104,7 @@ impl PersistedAgentSession {
     /// subsequent adjustments, even after its first model call was released.
     pub fn is_turn_target(&self, target: &SteerTarget) -> bool {
         self.current_turn_id.as_ref() == Some(&target.anchor)
+            || self.steering_permission_id.as_ref() == Some(&target.anchor)
             || self
                 .steering
                 .as_ref()

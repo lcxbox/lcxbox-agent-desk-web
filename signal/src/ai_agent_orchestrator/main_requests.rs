@@ -215,13 +215,14 @@ impl SignalMainRequestExecutor {
             };
             progress.set_claim(claim);
         }
-        let result = main_request::steering::stream::attempt(
+        let (result, unclaimed_reason) = main_request::steering::stream::attempt(
             &row,
             phase(|| self.owned_attempt(row.clone(), execution_conversation_id, progress.clone())),
         )
         .await;
         // Settled while the token is still registered, as the hosts share it.
-        let settled = phase(|| self.settle(&row, progress.as_deref(), result)).await;
+        let settled =
+            phase(|| self.settle(&row, progress.as_deref(), result, unclaimed_reason)).await;
         drop(call);
         settled
     }
@@ -231,6 +232,7 @@ impl SignalMainRequestExecutor {
         row: &agent_main_request::Model,
         progress: Option<&main_request::ActivationProgress>,
         result: Result<Attempt, AgentError>,
+        unclaimed_reason: MainRequestFailure,
     ) -> Result<(), AgentError> {
         if row.steering_head_id.is_some() && !matches!(result, Ok(Attempt::NotStarted)) {
             let frozen = FrozenRequestInput::decode(row).map_err(|e| e.into_agent_error())?;
@@ -240,7 +242,7 @@ impl SignalMainRequestExecutor {
                     row,
                     &row.conversation_id,
                     &frozen.device_id,
-                    MainRequestFailure::ActivationFailed,
+                    unclaimed_reason,
                 )
             })
             .await?;

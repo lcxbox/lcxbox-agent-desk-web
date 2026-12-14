@@ -43,6 +43,7 @@ pub async fn check_target(
     let Some(target) = current.as_ref() else {
         return Err(reject("unavailable"));
     };
+    let targets_turn = session.is_turn_target(target);
     if expected != target {
         if expected.anchor != target.anchor {
             return Err(reject("anchor_changed"));
@@ -55,7 +56,7 @@ pub async fn check_target(
         // Only frozen queue entries may follow the same turn through tool and
         // planning phases. Rapid clicks may still be joining its open round.
         if !matches!(input.ask.intent, AgentInputIntent::Queue {})
-            || !session.is_turn_target(target)
+            || !targets_turn
             || !(0..target.phase_version).contains(&expected.phase_version)
         {
             return Err(reject("phase_changed"));
@@ -84,7 +85,7 @@ pub async fn check_target(
         // A resumed claim has a fresh turn target. Keep its pending members
         // together without restoring the target invalidated by the stop.
         if round.target.control_revision != target.control_revision {
-            round.targets_turn = session.current_turn_id.as_ref() == Some(&target.anchor);
+            round.targets_turn = targets_turn;
             round.target.clone_from(target);
         }
         round.turn_id = None;
@@ -525,6 +526,7 @@ pub async fn exhausted_on(
     txn: &impl ConnectionTrait,
     driver: &request::Model,
     session: &PersistedAgentSession,
+    reason: MainRequestFailure,
     now: i64,
 ) -> Result<bool, AgentStoreError> {
     use request::Column;
@@ -547,7 +549,8 @@ pub async fn exhausted_on(
         .filter(Column::ActivationClaim.eq(driver.activation_claim))
         .filter(activation_due(now))
         .col_expr(Column::ActivationAttempts, Expr::value(attempts));
-    let exhausted = attempts >= MAX_ACTIVATION_ATTEMPTS
+    let exhausted = reason != MainRequestFailure::ActivationFailed
+        || attempts >= MAX_ACTIVATION_ATTEMPTS
         || (session.turn_state == desk_diagnose_core::session::TurnState::Failed
             && session
                 .steering

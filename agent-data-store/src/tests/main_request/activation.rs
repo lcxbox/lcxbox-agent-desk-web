@@ -109,9 +109,15 @@ async fn a_late_unknown_command_defers_the_steering_claim_without_spending_an_at
     );
     txn.rollback().await.unwrap();
     assert!(
-        !queue::steering::exhausted_on(&db, &scanned, &session, now)
-            .await
-            .unwrap()
+        !queue::steering::exhausted_on(
+            &db,
+            &scanned,
+            &session,
+            MainRequestFailure::ActivationFailed,
+            now
+        )
+        .await
+        .unwrap()
     );
     assert_eq!(reload(&db, &row).await, scanned);
 
@@ -124,6 +130,76 @@ async fn a_late_unknown_command_defers_the_steering_claim_without_spending_an_at
     );
     txn.commit().await.unwrap();
     assert_eq!(reload(&db, &row).await.steering_lease, Some(2));
+}
+
+#[tokio::test]
+async fn steering_receipt_conflict_closes_only_the_current_attempt_without_backoff() {
+    use desk_diagnose_core::session::TurnState;
+    let TestStore { db } = setup().await;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let row = enqueue_at(&db, "adjustment", now).await;
+    let mut session = steering_session();
+    let expected = session.steer_target().unwrap();
+    session
+        .accept_adjustment(&expected, &row.request_id, &row.client_message_id)
+        .unwrap();
+    session.input_revision += 1;
+    session.latest_input_seq = 2;
+    session.conversation.push(steering_message("adjustment"));
+    assert!(
+        queue::steering::activate(&db, &row, &session, &expected, now)
+            .await
+            .unwrap()
+    );
+    session.finish_turn(TurnState::Idle, "idle");
+    let driver = reload(&db, &row).await;
+    let (_, transient) = queue::steering::stream::attempt(&driver, async {}).await;
+    let txn = db.begin().await.unwrap();
+    assert!(
+        !queue::steering::exhausted_on(&txn, &driver, &session, transient, now)
+            .await
+            .unwrap()
+    );
+    txn.rollback().await.unwrap();
+
+    let (_, conflict) = queue::steering::stream::attempt(&driver, async {
+        queue::steering::stream::note_receipt_conflict();
+    })
+    .await;
+    assert_eq!(conflict, MainRequestFailure::SourceUnavailable);
+    let txn = db.begin().await.unwrap();
+    let mut stale = driver.clone();
+    stale.activation_claim += 1;
+    assert!(
+        !queue::steering::exhausted_on(&txn, &stale, &session, conflict, now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        queue::steering::exhausted_on(&txn, &driver, &session, conflict, now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        queue::fail_unclaimed(
+            &txn,
+            &driver,
+            &mut session,
+            crate::datetime::utc_now(),
+            conflict
+        )
+        .await
+        .unwrap()
+    );
+    txn.commit().await.unwrap();
+    let failed = reload(&db, &row).await;
+    assert_eq!(failed.state, "failed");
+    assert_eq!(failed.activation_attempts, 1);
+    assert!(failed.activation_retry_at_ms.is_none());
+    assert!(failed.pending_input_json.is_none());
+    assert_eq!(session.handled_input_seq, 2);
+    assert_eq!(session.turn_state, TurnState::Failed);
+    assert!(session.steering.is_none());
 }
 
 #[tokio::test]

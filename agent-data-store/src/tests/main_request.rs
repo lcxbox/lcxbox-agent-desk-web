@@ -962,6 +962,64 @@ fn steering_session() -> desk_diagnose_core::session::PersistedAgentSession {
 }
 
 #[tokio::test]
+async fn steering_queued_during_approval_follows_its_release_but_not_a_new_wait() {
+    use desk_diagnose_core::{
+        chat::{ChatMessage, ToolCallRef},
+        session::{AwaitingPermission, TriggerOrigin, TurnState},
+    };
+    let TestStore { db } = setup().await;
+    let mut session = steering_session();
+    session.adopt_trigger(TriggerOrigin::User, "turn-1");
+    session.conversation.push(ChatMessage::agent_tool_calls(
+        "assistant",
+        String::new(),
+        vec![ToolCallRef {
+            id: "paused".into(),
+            name: "list_applications".into(),
+            arguments_json: "{}".into(),
+        }],
+    ));
+    let pause = |id: &str| AwaitingPermission {
+        tool_call_id: "paused".into(),
+        request_id: id.into(),
+        ..Default::default()
+    };
+    session.pause_for_permission(pause("approval"));
+    session.finish_turn(TurnState::Idle, "paused");
+    session.steering_phase = 196;
+    let expected = session.steer_target().unwrap();
+    let now = jiff::Timestamp::now().as_millisecond();
+    let txn = db.begin().await.unwrap();
+    let row = queue::enqueue(&txn, "owner", "root", &input("b", "b"), None, 1, now)
+        .await
+        .unwrap();
+    session.version = 200;
+    session
+        .claim_permission_resume(
+            "approval",
+            "resume",
+            None,
+            None,
+            session.policy_revision,
+            session.scope_snapshot.clone(),
+            "now",
+        )
+        .unwrap();
+    let message = steering_message("b");
+    let mut next = session.clone();
+    next.pause_for_permission(pause("new-approval"));
+    assert!(
+        queue::steering::check_target(&txn, &mut next, &expected, &row, &[], &message, now)
+            .await
+            .is_err()
+    );
+    queue::steering::check_target(&txn, &mut session, &expected, &row, &[], &message, now)
+        .await
+        .unwrap();
+    assert_eq!(session.steering.unwrap().members.len(), 1);
+}
+
+#[tokio::test]
 async fn steering_only_follows_frozen_inputs_through_phases_of_the_same_turn() {
     let TestStore { db } = setup().await;
     let now = jiff::Timestamp::now().as_millisecond();
