@@ -83,6 +83,13 @@ pub async fn steer_ai_agent_main_request(
     let db = crate::db::get_db().clone();
     use crate::agent_run_event_store::{AppendUserFollowupParams, SignalAgentRunEventStore};
     use desk_diagnose_core::model_message_labels::model_bound_user_message;
+    let rejected = |reason: &str| {
+        log::warn!(
+            "agent promotion request={} rejected reason={reason} expected_phase={}",
+            body.request_id,
+            body.expected.phase_version
+        );
+    };
     let stale = || AgentStoreError::Stale {
         current_revision: body.expected.input_revision,
     };
@@ -92,22 +99,39 @@ pub async fn steer_ai_agent_main_request(
             .pop()
             .ok_or(AgentStoreError::Inaccessible)?;
         if receipt.steer_target.as_ref() != Some(&body.expected) {
+            if receipt.steer_target.is_some() {
+                rejected("receipt_target_changed");
+            }
             return Err(stale());
         }
+        log::info!(
+            "agent promotion request={} confirmed expected_phase={} input_revision={:?}",
+            body.request_id,
+            body.expected.phase_version,
+            receipt.input_revision
+        );
         Ok(receipt)
     };
     let row = match main_request::load(&db, &actor, &body.session, &body.request_id).await {
         Ok(Some(row)) => row,
-        Ok(None) => return Ok(not_accessible()),
-        Err(e) => return response::<MainRequestReceipt>(Err(e)),
+        Ok(None) => {
+            rejected("unavailable");
+            return Ok(not_accessible());
+        }
+        Err(e) => {
+            rejected("load_failed");
+            return response::<MainRequestReceipt>(Err(e));
+        }
     };
     if row.steer_target_json.is_some() {
         return response(read_receipt().await);
     }
     if !main_request::steering::can_promote(&row, jiff::Timestamp::now().as_millisecond()) {
+        rejected("not_queued_or_due");
         return response::<MainRequestReceipt>(Err(stale()));
     }
     let Ok(frozen) = main_request::FrozenRequestInput::decode(&row) else {
+        rejected("input_unavailable");
         return Ok(not_accessible());
     };
     if frozen.issue_source.is_some()
@@ -119,12 +143,14 @@ pub async fn steer_ai_agent_main_request(
             .as_ref()
             != Some(&frozen.device_id)
     {
+        rejected("source_or_device_changed");
         return Ok(not_accessible());
     }
     let Ok(Some(snapshot)) = SignalAgentSessionStore::new(db.clone())
         .read_snapshot_for_subject(&body.session, &actor, &frozen.device_id)
         .await
     else {
+        rejected("session_unavailable");
         return Ok(not_accessible());
     };
     let ask = frozen.ask;
@@ -133,6 +159,7 @@ pub async fn steer_ai_agent_main_request(
         ask.question,
         frozen.destination,
     ) else {
+        rejected("invalid_message");
         return Ok(not_accessible());
     };
     let input = Box::new(AppendUserFollowupParams {
@@ -165,6 +192,16 @@ pub async fn steer_ai_agent_main_request(
         if let Ok(receipt) = read_receipt().await {
             return response(Ok(receipt));
         }
+        log::warn!(
+            "agent promotion request={} rejected reason=admission kind={:?} expected_phase={} snapshot_phase={:?}",
+            body.request_id,
+            error.kind,
+            body.expected.phase_version,
+            snapshot
+                .steer_target
+                .as_ref()
+                .map(|target| target.phase_version)
+        );
         return Ok(HttpResponse::Ok().json(RestResponse::<()>::failed(
             DeskErrorCode::PRECONDITION_FAILED,
             error.message,

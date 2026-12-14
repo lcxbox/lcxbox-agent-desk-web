@@ -711,12 +711,13 @@ impl SignalAgentRunEventStore {
                 continue;
             }
             if let Some(queued) = &activation {
-                let changed = if admission.steering().is_some() {
+                let changed = if let Some(expected) = admission.steering() {
                     desk_diagnose_core::future::boxed(|| {
                         main_request::steering::activate(
                             &txn,
                             queued,
                             &session,
+                            expected,
                             now.timestamp_millis(),
                         )
                     })
@@ -766,6 +767,15 @@ impl SignalAgentRunEventStore {
             if admission.steering().is_some() {
                 main_request::steering::notify();
                 let mut row = activation.expect("steering requires a request");
+                if let OwnerAdmission::Promote { expected, .. } = admission {
+                    log::info!(
+                        "agent promotion request={} accepted expected_phase={} actual_phase={:?} input_revision={}",
+                        row.request_id,
+                        expected.phase_version,
+                        session.steering.as_ref().map(|r| r.target.phase_version),
+                        session.input_revision
+                    );
+                }
                 row.input_revision = Some(session.input_revision as i64);
                 row.state = "activated".into();
                 row.steer_target_json = admission
@@ -4094,7 +4104,7 @@ pub(crate) mod tests {
         let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
             .with_client_metadata(first.client_conversation_id.clone(), first.surface)
             .with_expected_input_revision(ack.input_revision);
-        let running = sessions
+        let mut running = sessions
             .claim_turn(ClaimTurnParams {
                 conversation_id: first.run_id.clone(),
                 actor_id: first.actor_id.clone(),
@@ -4110,7 +4120,11 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
+        let earlier = running.steer_target().unwrap();
+        running.steering_phase = running.version + 1;
+        sessions.save(&mut running).await.unwrap();
         let target = running.steer_target().unwrap();
+        assert!(earlier.phase_version < target.phase_version);
         use desk_signal_facade::mcp_client::settings::{
             IssueConnectionUpdate, IssueConnectionsUpdate,
         };
@@ -4253,11 +4267,11 @@ pub(crate) mod tests {
                 jiff::Timestamp::now().as_millisecond()
             ));
         }
-        for index in [2, 0] {
+        for (index, submitted) in [(2, &earlier), (0, &target)] {
             let (request, request_id) = &queued[index];
             let admission = OwnerAdmission::Promote {
                 request_id,
-                expected: &target,
+                expected: submitted,
             };
             store
                 .admit_user_input(request, None, admission)
@@ -4269,7 +4283,7 @@ pub(crate) mod tests {
                     .unwrap()
                     .pop()
                     .unwrap();
-            assert_eq!(receipt.steer_target.as_ref(), Some(&target));
+            assert_eq!(receipt.steer_target.as_ref(), Some(submitted));
             assert_eq!(receipt.steering_head_id.as_ref(), Some(&queued[3].1));
             assert!(!receipt.can_steer);
         }

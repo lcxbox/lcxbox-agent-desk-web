@@ -1054,7 +1054,9 @@ export function useAiAgentChat({
                 busy: false, inputRevision: members.find(member => member.clientMessageId === item.id)?.inputRevision,
             }));
             setSteerTarget(snapshot.steerTarget ?? null);
-            const waitingForClaim = !!head && !snapshot.mainStopped && !snapshot.terminalError
+            const inputHandled = !snapshot.active && (snapshot.latestInputSeq ?? 0) > 0
+                && snapshot.handledInputSeq === snapshot.latestInputSeq;
+            const waitingForClaim = !!head && !inputHandled && !snapshot.mainStopped && !snapshot.terminalError
                 && (!snapshot.active || (snapshot.requestId !== head.mainRequestId
                     && (stream.current?.revision ?? 0) < head.inputRevision));
             setSteerWaiting(waitingForClaim);
@@ -1071,8 +1073,6 @@ export function useAiAgentChat({
                 settledRequestIds.add(snapshot.requestId);
             }
             if (snapshot.active && snapshot.requestId && !waitingForClaim) settledRequestIds.delete(snapshot.requestId);
-            const inputHandled = !snapshot.active && (snapshot.latestInputSeq ?? 0) > 0
-                && snapshot.handledInputSeq === snapshot.latestInputSeq;
             // A continuation keeps the input revision and uses a new stream ID.
             if (typeof snapshot.inputRevision === 'number' && Array.isArray(snapshot.mainRequests)) {
                 for (const item of snapshot.mainRequests) {
@@ -1235,7 +1235,7 @@ export function useAiAgentChat({
                 if (deliveryFailure.current) {
                     setStatus('error');
                     setError(deliveryFailure.current);
-                } else if (snapshot.active) {
+                } else if (snapshot.active || waitingForClaim) {
                     setStatus('modeling');
                     setError(null);
                 } else if (snapshot.terminalError) {

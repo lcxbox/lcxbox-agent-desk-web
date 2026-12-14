@@ -929,14 +929,17 @@ async fn enqueue_tracked_distinguishes_replay_and_cancel_cleans_linked_uploads()
     );
 }
 
-#[tokio::test]
-async fn steering_head_serializes_release_and_invalidates_inflight_activation() {
-    use desk_diagnose_core::{
-        model_message_labels::model_bound_user_message,
-        session::{AgentSessionSurface, PersistedAgentSession, TurnState},
-    };
-    let TestStore { db } = setup().await;
-    let now = jiff::Timestamp::now().as_millisecond();
+fn steering_message(id: &str) -> desk_diagnose_core::chat::ChatMessage {
+    desk_diagnose_core::model_message_labels::model_bound_user_message(
+        id.into(),
+        id.into(),
+        destination("model"),
+    )
+    .unwrap()
+}
+
+fn steering_session() -> desk_diagnose_core::session::PersistedAgentSession {
+    use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession, TurnState};
     let mut session = PersistedAgentSession::new(
         "root",
         "owner",
@@ -954,9 +957,111 @@ async fn steering_head_serializes_release_and_invalidates_inflight_activation() 
     session.turn_state = TurnState::Running;
     session.current_turn_id = Some("turn-1".into());
     session.bind_agent_input_targets(&[]).unwrap();
-    let message =
-        |id: &str| model_bound_user_message(id.into(), id.into(), destination("model")).unwrap();
-    session.conversation.push(message("original"));
+    session.conversation.push(steering_message("original"));
+    session
+}
+
+#[tokio::test]
+async fn steering_only_follows_frozen_inputs_through_phases_of_the_same_turn() {
+    let TestStore { db } = setup().await;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut session = steering_session();
+    let expected = session.steer_target().unwrap();
+    use desk_agent_protocol::ai_agent::AgentInputIntent;
+    use desk_diagnose_core::proposal_review::{DecisionKind, DecisionPause};
+    let txn = db.begin().await.unwrap();
+    let row = queue::enqueue(&txn, "owner", "root", &input("b", "b"), None, 1, now)
+        .await
+        .unwrap();
+    session.steering_phase = 64;
+    let live = session.steer_target().unwrap();
+    let mut direct = input("c", "c");
+    direct.ask.intent = AgentInputIntent::Steer {
+        expected: expected.clone(),
+    };
+    let direct = queue::enqueue(&txn, "owner", "root", &direct, None, 1, now)
+        .await
+        .unwrap();
+    assert!(
+        queue::steering::check_target(
+            &txn,
+            &mut session,
+            &expected,
+            &direct,
+            &[],
+            &steering_message("c"),
+            now
+        )
+        .await
+        .is_err()
+    );
+    let mut invalid = std::array::from_fn::<_, 5, _>(|_| expected.clone());
+    invalid[0].anchor = "turn-2".into();
+    invalid[1].control_revision += 1;
+    invalid[2].input_revision += 1;
+    invalid[3].phase_version = 65;
+    invalid[4].phase_version = -1;
+    let b = steering_message("b");
+    for stale in invalid {
+        assert!(
+            queue::steering::check_target(&txn, &mut session, &stale, &row, &[], &b, now)
+                .await
+                .is_err()
+        );
+    }
+    let mut paused = session.clone();
+    paused.decision_pause = Some(DecisionPause {
+        kind: DecisionKind::OwnerQuestion,
+        id: "question".into(),
+        turn_id: "turn-1".into(),
+        call_id: "ask".into(),
+        input_revision: 1,
+        requested_at_unix_ms: 1,
+    });
+    let wait = paused.steer_target().unwrap();
+    let mut stale_wait = wait.clone();
+    stale_wait.phase_version -= 1;
+    for stale in [&expected, &stale_wait] {
+        assert!(
+            queue::steering::check_target(&txn, &mut paused, stale, &row, &[], &b, now)
+                .await
+                .is_err()
+        );
+    }
+    queue::steering::check_target(&txn, &mut paused, &wait, &row, &[], &b, now)
+        .await
+        .unwrap();
+    assert!(
+        queue::steering::check_target(&txn, &mut paused, &stale_wait, &row, &[], &b, now)
+            .await
+            .is_err()
+    );
+    assert!(session.steering.is_none());
+    queue::steering::check_target(&txn, &mut session, &expected, &row, &[], &b, now)
+        .await
+        .unwrap();
+    assert_eq!(session.steering.as_ref().unwrap().target, live);
+    session.input_revision += 1;
+    assert!(
+        queue::steering::activate(&txn, &row, &session, &expected, now)
+            .await
+            .unwrap()
+    );
+    txn.commit().await.unwrap();
+    let receipt = queue::receipts(&db, "owner", "root", Some(&row.request_id))
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(receipt.steer_target, Some(expected));
+}
+
+#[tokio::test]
+async fn steering_head_serializes_release_and_invalidates_inflight_activation() {
+    let TestStore { db } = setup().await;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut session = steering_session();
+    session.steering_phase = 64;
     let expected = session.steer_target().unwrap();
     let mut ids = Vec::new();
     for (index, id) in ["b", "c", "d"].into_iter().enumerate() {
@@ -995,27 +1100,48 @@ async fn steering_head_serializes_release_and_invalidates_inflight_activation() 
                     &expected,
                     &row,
                     &[],
-                    &message(id),
+                    &steering_message(id),
                     now
                 )
                 .await
                 .is_err()
             );
-            queue::steering::check_target(&txn, &mut resumed, &fresh, &row, &[], &message(id), now)
-                .await
-                .unwrap();
+            queue::steering::check_target(
+                &txn,
+                &mut resumed,
+                &fresh,
+                &row,
+                &[],
+                &steering_message(id),
+                now,
+            )
+            .await
+            .unwrap();
             let round = resumed.steering.unwrap();
             assert_eq!(round.members.len(), 2);
             assert_eq!(round.target, fresh);
         }
-        queue::steering::check_target(&txn, &mut session, &expected, &row, &[], &message(id), now)
-            .await
-            .unwrap();
+        // The second click can arrive after the new turn has already claimed the head.
+        let mut submitted = expected.clone();
+        if index == 1 {
+            submitted.phase_version -= 1;
+        }
+        queue::steering::check_target(
+            &txn,
+            &mut session,
+            &submitted,
+            &row,
+            &[],
+            &steering_message(id),
+            now,
+        )
+        .await
+        .unwrap();
         session.input_revision += 1;
         session.bind_agent_input_targets(&[]).unwrap();
-        session.conversation.push(message(id));
+        session.conversation.push(steering_message(id));
         assert!(
-            queue::steering::activate(&txn, &row, &session, now)
+            queue::steering::activate(&txn, &row, &session, &submitted, now)
                 .await
                 .unwrap()
         );
@@ -1118,6 +1244,7 @@ async fn steering_head_serializes_release_and_invalidates_inflight_activation() 
             );
         }
     }
+    assert!(session.is_turn_target(&expected));
     assert_eq!(session.steering.unwrap().members.len(), 1);
 }
 

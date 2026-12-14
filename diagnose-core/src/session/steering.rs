@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SteeringRound {
     pub target: SteerTarget,
+    // The original turn ID is replaced on claim. Wait targets stay phase-exact.
+    #[serde(default)]
+    pub targets_turn: bool,
     pub members: Vec<SteerMember>,
     pub turn_id: Option<String>,
 }
@@ -94,6 +97,16 @@ impl PersistedAgentSession {
         })
     }
 
+    /// An open planning round keeps its original anchor across claims and
+    /// subsequent adjustments, even after its first model call was released.
+    pub fn is_turn_target(&self, target: &SteerTarget) -> bool {
+        self.current_turn_id.as_ref() == Some(&target.anchor)
+            || self
+                .steering
+                .as_ref()
+                .is_some_and(|r| r.targets_turn && &r.target == target)
+    }
+
     /// Called under the conversation lock, before the input version advances.
     pub fn accept_adjustment(
         &mut self,
@@ -111,6 +124,7 @@ impl PersistedAgentSession {
             .input_revision
             .checked_add(1)
             .ok_or("input revision exhausted")?;
+        let targets_turn = self.is_turn_target(expected);
         if self
             .steering
             .as_ref()
@@ -121,6 +135,7 @@ impl PersistedAgentSession {
         let round = self.steering.get_or_insert_with(|| {
             Box::new(SteeringRound {
                 target: expected.clone(),
+                targets_turn,
                 members: vec![],
                 turn_id: None,
             })

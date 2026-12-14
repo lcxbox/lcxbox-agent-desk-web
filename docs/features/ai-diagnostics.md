@@ -115,7 +115,7 @@ On macOS, the hints and menu show **↩**, **⇧↩** and **⌘↩**. Windows an
 In a personal conversation, choose how to send your message while the main agent is busy. On narrow screens in the web app, tap the arrow next to the send button to check or change the mode. The paper plane queues your message and the lightning bolt applies it to the current task.
 
 - **Queue message** is the default. Use it for a separate task, such as checking disk usage after the agent finishes reviewing logs.
-- **Adjust now** changes the current request. For example, while the agent reviews logs, you can add “Only check the last hour.” You can also select **Adjust now** beside a queued message. Once accepted, that message moves into the conversation. Other queued messages keep their order.
+- **Adjust now** changes the current request. For example, while the agent reviews logs, you can add “Only check the last hour.” You can also select **Adjust now** beside a queued message. If the agent starts or finishes using a tool as you tap, the adjustment can still take effect in the same turn. Once accepted, that message moves into the conversation. Other queued messages keep their order.
 
 The agent considers adjustments in the order the server receives them. Messages received before the next model call are considered together. A later adjustment can change an answer already in progress. If the task has ended or changed, review the conversation before sending your saved draft.
 
