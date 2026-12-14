@@ -60,6 +60,21 @@ impl SubAgentStore {
         )
         .map_err(|_| invalid())?
         {
+            if let Some(source) = desk_diagnose_core::future::boxed(|| {
+                main_request::steering::resumed_source_on(&txn, &parent)
+            })
+            .await
+            .map_err(store_error)?
+            {
+                super::initialization::persist_source_group_on(
+                    &txn,
+                    &mut parent,
+                    &source,
+                    None,
+                    now.timestamp_millis(),
+                )
+                .await?;
+            }
             // A request the stopped turn paused on is withdrawn with it.
             crate::decision_resume::withdraw_on(&txn, &before, &parent).await?;
             let resumes = resume::Entity::find()
@@ -488,6 +503,11 @@ async fn stop_native_parent_on(
     let mut stopped = Box::new(parent.clone());
     desk_diagnose_core::session::stop::stop_main_session(&mut stopped, &now.to_rfc3339())
         .map_err(|_| invalid())?;
+    desk_diagnose_core::future::boxed(|| {
+        main_request::steering::stop_preparing_on(txn, &mut stopped, now.timestamp_millis())
+    })
+    .await
+    .map_err(store_error)?;
     if bound_run.is_some() {
         desk_diagnose_core::ai_agent::scheduled_retrieval::restore_owner_retrieval(&mut stopped)
             .map_err(|_| invalid())?;

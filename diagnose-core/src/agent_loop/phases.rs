@@ -2726,6 +2726,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
 
                                 // Persist every agent tool-call and its replay disposition
                                 // before any tool lifecycle event or external action.
+                                session.advance_steering_phase();
                                 deps.session_seam.save(session).await?;
                                 tool_batch.bind_message(&response_message_id);
                                 if deps.content_safety.is_enforced() {
@@ -2787,6 +2788,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                                     ServerResultSource::MemoryBatchRejected,
                                                 )?;
                                             }
+                                            session.advance_steering_phase();
                                             deps.session_seam.save(session).await?;
                                             for call in &turn.tool_calls {
                                                 finish_tool(session, &call.id, false, sink);
@@ -2843,6 +2845,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                             ServerResultSource::GoalControlBatchRejected,
                                         )?;
                                     }
+                                    session.advance_steering_phase();
                                     deps.session_seam.save(session).await?;
                                     for call in &turn.tool_calls {
                                         finish_tool(session, &call.id, false, sink);
@@ -2891,6 +2894,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 {
                                     return Ok(Some(outcome));
                                 }
+                                session.advance_steering_phase();
                                 deps.session_seam.save(session).await?;
                                 tool_batch.correction_feedback(correction_fence);
                                 // Loop again with the tool results in context.

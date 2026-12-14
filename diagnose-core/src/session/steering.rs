@@ -12,8 +12,9 @@ pub struct SteeringRound {
 }
 
 impl PersistedAgentSession {
-    /// A turn can issue multiple tools without changing its input revision.
-    pub fn enter_tool_phase(&mut self) {
+    /// Called before the save that starts a tool or returns to planning.
+    /// Progress saves within a phase must leave the target unchanged.
+    pub(crate) fn advance_steering_phase(&mut self) {
         self.steering_phase = self.version.saturating_add(1);
         if self
             .steering
@@ -202,7 +203,7 @@ mod tests {
             [("c", 2), ("b", 3), ("d", 4)]
         );
         assert_eq!(s.steer_target(), Some(target.clone()));
-        s.enter_tool_phase();
+        s.advance_steering_phase();
         assert!(s.accept_adjustment(&target, "e", "e").is_err());
     }
 
@@ -212,7 +213,7 @@ mod tests {
         let target = s.steer_target().unwrap();
         s.version += 1;
         assert_eq!(s.steer_target(), Some(target.clone()));
-        s.enter_tool_phase();
+        s.advance_steering_phase();
         assert!(s.accept_adjustment(&target, "b", "b").is_err());
         assert!(s.steering.is_none());
         s.main_stopped = true;

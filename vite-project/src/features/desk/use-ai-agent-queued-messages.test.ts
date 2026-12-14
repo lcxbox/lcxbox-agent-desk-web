@@ -447,6 +447,61 @@ describe('immediate owner adjustments', () => {
         } finally { chat.unmount(); }
     });
 
+    it('checks an absent receipt without replay, then releases only the abandoned identity', async () => {
+        const chat = await setup(running);
+        chat.send('missing');
+        const id = chat.input(0).id;
+        chat.unmount();
+        const reopened = await setup(running);
+        try {
+            await act(async () => reopened.result.current.recoverInputs());
+            expect(reopened.result.current.checkingInputs).toBe(true);
+            expect(reopened.result.current.start('duplicate')).toBe(false);
+            expect(reopened.sendMessage).not.toHaveBeenCalled();
+            expect(JSON.stringify(sessionStorage)).toContain(id);
+            expect(reopened.fetchMock.mock.calls.filter(([url]) => url.includes('clientMessageId=' + id)).length)
+                .toBeGreaterThanOrEqual(2);
+            act(() => reopened.result.current.stopCheckingInputs());
+            expect(reopened.result.current.checkingInputs).toBe(false);
+            expect(JSON.stringify(sessionStorage)).not.toContain(id);
+            expect(reopened.sendMessage).not.toHaveBeenCalled();
+            reopened.send('new message');
+            expect(reopened.sendMessage).toHaveBeenCalledTimes(1);
+        } finally { reopened.unmount(); }
+    });
+
+    it('ignores a late lookup after dismissal, preserving a new conversion of the same queue item', async () => {
+        const chat = await setup({ ...running, mainRequests: [item('b', 0)] });
+        try {
+            chat.server.promote = async () => { throw new Error('offline'); };
+            await act(async () => chat.result.current.steerQueuedRequest('b', target));
+            expect(chat.result.current.checkingInputs).toBe(true);
+            expect(chat.result.current.promotions.b.state).toBe('checking');
+            await act(async () => chat.result.current.steerQueuedRequest('b', target));
+            expect(chat.fetchMock.mock.calls.filter(([url]) => url.endsWith('/steer'))).toHaveLength(1);
+            chat.server.holdLists = true;
+            chat.server.exact = [adjusted('b', 2)];
+            let oldCheck!: Promise<void>;
+            act(() => { oldCheck = chat.result.current.recoverInputs(); });
+            act(() => chat.result.current.stopCheckingInputs());
+            expect(chat.result.current.promotions.b).toBeUndefined();
+            expect(chat.result.current.checkingInputs).toBe(false);
+            expect(chat.fetchMock.mock.calls.some(([url]) => url.endsWith('/cancel'))).toBe(false);
+            expect(JSON.stringify(sessionStorage)).not.toContain('message-b');
+            let complete!: (item: Receipt) => void;
+            chat.server.promote = () => new Promise(resolve => { complete = resolve; });
+            let next!: Promise<void>;
+            act(() => { next = chat.result.current.steerQueuedRequest('b', target); });
+            await chat.release();
+            await oldCheck;
+            expect(chat.result.current.promotions.b.state).toBe('sending');
+            expect(JSON.stringify(sessionStorage)).toContain('message-b');
+            await act(async () => { complete(adjusted('b', 2)); await next; });
+            expect(chat.result.current.promotions.b).toBeUndefined();
+            expect(chat.view()).toEqual({ messages: ['b'], queued: [] });
+        } finally { chat.unmount(); }
+    });
+
     it('retains only a scoped identity on reload, then reconciles by clientMessageId outside the snapshot window', async () => {
         const chat = await setup(running);
         act(() => { chat.result.current.start('Private note', 'en', [], false, null, [], undefined, ['never save this'], [], [], [], target); });

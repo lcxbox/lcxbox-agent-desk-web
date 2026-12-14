@@ -424,20 +424,14 @@ impl SignalAgentRunEventStore {
                             .map_err(|e| e.into_agent_error())?;
                         check_queue_intent(params, &frozen.ask)?;
                         if params.read_context.as_ref() != Some(&frozen.reads)
-                            || !matches!(
-                                frozen
-                                    .authorized_issue_on(
-                                        &txn,
-                                        &params.actor_id,
-                                        now.timestamp_millis()
-                                    )
-                                    .await
-                                    .map_err(|e| e.into_agent_error())?,
-                                main_request::IssueAuthorization::Owner
-                            )
+                            || frozen.issue_source.is_some()
                         {
                             return Err(internal("queued input scope changed"));
                         }
+                        desk_diagnose_core::future::send_phase(|| {
+                            check_promotion_on(&txn, &params.actor_id, &frozen)
+                        })
+                        .await?;
                         Ok::<_, AgentError>(Box::new(queued))
                     })
                     .await?;
@@ -1589,6 +1583,26 @@ pub(crate) async fn explicit_skills_available(
     }
 }
 
+async fn check_promotion_on(
+    txn: &DatabaseTransaction,
+    actor: &str,
+    frozen: &FrozenRequestInput,
+) -> Result<(), AgentError> {
+    let config = crate::model_provider::load(txn)
+        .await
+        .map_err(|_| internal("load model for queued input"))?;
+    if config.destination_identity().as_ref().ok() != Some(&frozen.destination) {
+        return Err(internal("queued input model destination changed"));
+    }
+    if !crate::issue_connections::permits_issues(txn, actor, &frozen.reads.external_issues)
+        .await
+        .map_err(|_| internal("load issue connections for queued input"))?
+    {
+        return Err(internal("queued input issue access changed"));
+    }
+    Ok(())
+}
+
 fn check_queue_intent(
     params: &AppendUserFollowupParams,
     ask: &desk_agent_protocol::ai_agent::AiAgentAsk,
@@ -1841,6 +1855,7 @@ pub(super) async fn record_goal_reply_on(
 #[cfg(test)]
 pub(crate) mod tests {
     mod secrets;
+    mod steering_stop;
     mod uploads;
     use super::*;
     use desk_agent_protocol::data_lineage::DestinationIdentity;
@@ -3983,6 +3998,35 @@ pub(crate) mod tests {
         }
         let owner = sessions.claim_turn(claim.clone()).await.unwrap();
         assert_eq!(owner.input_revision, admitted.input_revision);
+        if stopped {
+            assert_ne!(
+                owner.delegation_group_id.as_deref(),
+                Some(persisted.group_id.as_str())
+            );
+            let old = group::Entity::find_by_id(persisted.id)
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!old.parent_active);
+        }
+        use desk_diagnose_core::subagent::reservation::{CallAdmission, DelegationCallKind};
+        let admission = sessions
+            .reserve_delegation_call(
+                &owner,
+                "model:first-queued-turn:1",
+                DelegationCallKind::Model,
+                &"a".repeat(64),
+                desk_diagnose_core::goal::GoalUsage {
+                    model_calls: 1,
+                    input_tokens: 100,
+                    ..Default::default()
+                },
+                &claim.now,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(admission, CallAdmission::Reserved(_)));
         assert!(sessions.claim_turn(claim).await.is_err());
         assert!(
             main_request::recovery_heads(&db, 0, 4)
@@ -4005,13 +4049,36 @@ pub(crate) mod tests {
     }
 
     async fn verify_steering(personal: bool) {
+        use crate::{issue_connections, model_provider};
         use desk_agent_protocol::ai_agent::{AgentInputIntent, AiAgentAsk};
         use desk_diagnose_core::seam::{ClaimTurnParams, SessionSeam};
         let directory = tempfile::tempdir().unwrap();
         let db = file_db(&directory.path().join("steering.sqlite")).await;
         let store = SignalAgentRunEventStore::new(db.clone());
+        let mut config = model_provider::ModelProviderConfig {
+            wire_protocol: Some(
+                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+            ),
+            model: Some("model".into()),
+            base_url: Some("https://example.invalid/v1".into()),
+            api_key: Some("fixture-key".into()),
+            max_context_bytes: Some(131_072),
+            ..Default::default()
+        };
+        model_provider::save(&db, config.clone()).await.unwrap();
+        let destination = model_provider::load(&db)
+            .await
+            .unwrap()
+            .destination_identity()
+            .unwrap();
         let make = |id: &str| {
             let mut first = goal_input(id, id, id);
+            first.message = desk_diagnose_core::model_message_labels::model_bound_user_message(
+                id.into(),
+                id.into(),
+                destination.clone(),
+            )
+            .unwrap();
             if personal {
                 first.device_id.clear();
                 first.run_id = desk_diagnose_core::conversation_key::derive_agent_conversation_key(
@@ -4044,12 +4111,66 @@ pub(crate) mod tests {
             .unwrap();
 
         let target = running.steer_target().unwrap();
+        use desk_signal_facade::mcp_client::settings::{
+            IssueConnectionUpdate, IssueConnectionsUpdate,
+        };
+        let selection = desk_agent_protocol::external_tools::IssueSelection {
+            connection_ref: "forge".into(),
+            owner: "org".into(),
+            repository: "project".into(),
+            issue_number: 4,
+        };
+        let issue = desk_diagnose_core::external_tools::IssueAccess {
+            connection_ref: selection.connection_ref.clone(),
+            target: desk_diagnose_core::external_tools::IssueTarget {
+                platform: desk_agent_protocol::external_tools::IssuePlatform::Gitea,
+                instance: "https://forge.test/".into(),
+                account_id: 3,
+                repository_id: 42,
+                owner: selection.owner.clone(),
+                repository: selection.repository.clone(),
+                issue_number: selection.issue_number,
+                issue_id: 82,
+                private: true,
+                internal: false,
+            },
+        };
+        let grants = issue_connections::update(
+            &db,
+            &IssueConnectionsUpdate {
+                expected_revision: 0,
+                connections: vec![IssueConnectionUpdate {
+                    platform: issue.target.platform,
+                    connection_ref: issue.connection_ref.clone(),
+                    name: "Fixture".into(),
+                    enabled: true,
+                    instance_url: issue.target.instance.clone(),
+                    mcp_url: "https://forge.test/mcp".into(),
+                    allowed_actor_ids: vec![first.actor_id.clone()],
+                    token: Some("fixture-token".into()),
+                    extra_ca_pem: None,
+                }],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            grants
+                .connection_for_issue(&first.actor_id, &issue)
+                .is_some()
+        );
         let mut queued = vec![];
         for id in ["first", "second", "third", "immediate"] {
             let mut request = make(id);
-            request.read_context =
-                Some(ReadContextSelection::capture(&[], &request.current_scope).unwrap());
+            let mut reads = ReadContextSelection::capture(&[], &request.current_scope).unwrap();
+            let mut selected_issues = Vec::new();
+            if id == "second" || (personal && id == "immediate") {
+                reads.external_issues.push(issue.clone());
+                selected_issues.push(selection.clone());
+            }
+            request.read_context = Some(reads);
             let ask = AiAgentAsk {
+                selected_issues,
                 question: request.message.text.clone(),
                 client_message_id: request.message.message_id.clone(),
                 client_timezone: request.client_timezone.clone(),
@@ -4079,6 +4200,58 @@ pub(crate) mod tests {
                 panic!("missing owner receipt")
             };
             queued.push((request, row.request_id));
+        }
+        config.connection_revision += 1;
+        model_provider::save(&db, config.clone()).await.unwrap();
+        let (request, request_id) = &queued[2];
+        let error = store
+            .admit_user_input(
+                request,
+                None,
+                OwnerAdmission::Promote {
+                    request_id,
+                    expected: &target,
+                },
+            )
+            .await
+            .err()
+            .expect("changed gateway must reject promotion");
+        assert_eq!(error.message, "queued input model destination changed");
+        config.connection_revision -= 1;
+        model_provider::save(&db, config).await.unwrap();
+        issue_connections::update(
+            &db,
+            &IssueConnectionsUpdate {
+                expected_revision: grants.revision,
+                connections: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        let (request, request_id) = &queued[1];
+        let error = store
+            .admit_user_input(
+                request,
+                None,
+                OwnerAdmission::Promote {
+                    request_id,
+                    expected: &target,
+                },
+            )
+            .await
+            .err()
+            .expect("revoked issue access must reject promotion");
+        assert_eq!(error.message, "queued input issue access changed");
+        for (_, id) in &queued[1..=2] {
+            let row = main_request::load(&db, &first.actor_id, &first.run_id, id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(row.input_revision.is_none() && row.steer_target_json.is_none());
+            assert!(main_request::steering::can_promote(
+                &row,
+                jiff::Timestamp::now().as_millisecond()
+            ));
         }
         for index in [2, 0] {
             let (request, request_id) = &queued[index];
@@ -4114,6 +4287,7 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(driver.request_id, queued[0].1);
         assert_eq!(driver.input_revision, Some(4));
+        desk_diagnose_core::future::boxed(|| reclaimed_steering_budget(&db, &first.run_id)).await;
         main_request::steering::run(&db, &first.run_id, Some(1), async {
             assert!(main_request::steering::superseded().await);
             assert!(main_request::steering::release_on(&db, None).await.is_err());
@@ -4121,13 +4295,135 @@ pub(crate) mod tests {
         .await;
         main_request::steering::run(&db, &first.run_id, Some(4), async {
             assert!(!main_request::steering::superseded().await);
-            main_request::steering::release_on(&db, None).await.unwrap();
+            let txn = db.begin().await.unwrap();
+            main_request::steering::release_on(&txn, None)
+                .await
+                .unwrap();
+            assert_eq!(
+                main_request::recovery_heads(&txn, 0, 10).await.unwrap()[0].request_id,
+                queued[1].1
+            );
+            txn.rollback().await.unwrap();
         })
         .await;
-        assert_eq!(
-            main_request::recovery_heads(&db, 0, 10).await.unwrap()[0].request_id,
-            queued[1].1
-        );
+        desk_diagnose_core::future::boxed(|| steering_stop::verify(&db, &queued, personal)).await;
+    }
+
+    // Simulate a new lease over the same pre-dispatch input and stable turn.
+    // Roll the fixture back so normal queue recovery is tested independently.
+    async fn reclaimed_steering_budget(db: &DatabaseConnection, conversation: &str) {
+        use crate::agent_subagent_store::{
+            BudgetAdmission, SubAgentStore, reserve_call_budget_on, settle_budget_on,
+        };
+        use crate::entity::agent_delegation_group as groups;
+        use desk_diagnose_core::subagent::{budget::Usage, reservation::DelegationCallKind};
+        use sea_orm::sea_query::Expr;
+        for kind in [
+            DelegationCallKind::Model,
+            DelegationCallKind::ContextSummary,
+        ] {
+            let txn = db.begin().await.unwrap();
+            let row = agent_session::Entity::find()
+                .filter(agent_session::Column::ConversationId.eq(conversation))
+                .one(&txn)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut session = PersistedAgentSession::decode_boxed_json(&row.state_json).unwrap();
+            let now = row.lease_deadline.unwrap().timestamp_millis() - 1;
+            let budget = session.adjustment_budget_group_id.clone().unwrap();
+            session.current_turn_id = Some("steer-recovered".into());
+            session.bind_adjustments("steer-recovered").unwrap();
+            let mut previous = None;
+            for attempt in 0..3 {
+                session.lease_token += 1;
+                session.version += 1;
+                agent_session::Entity::update_many()
+                    .filter(agent_session::Column::Id.eq(row.id))
+                    .col_expr(agent_session::Column::Version, Expr::value(session.version))
+                    .col_expr(
+                        agent_session::Column::LeaseToken,
+                        Expr::value(session.lease_token as i64),
+                    )
+                    .col_expr(
+                        agent_session::Column::StateJson,
+                        Expr::value(session.encode_json_for_storage().unwrap()),
+                    )
+                    .exec(&txn)
+                    .await
+                    .unwrap();
+                let upper = Usage {
+                    model_calls: 1,
+                    tool_calls: 0,
+                    tokens: if attempt == 0 { 100 } else { 120 },
+                };
+                let result = reserve_call_budget_on(
+                    &txn,
+                    &session,
+                    "model:steer-recovered:1",
+                    kind,
+                    &"a".repeat(64),
+                    upper,
+                    None,
+                    now,
+                )
+                .await
+                .unwrap();
+                if attempt == 2 {
+                    assert!(
+                        matches!(result, BudgetAdmission::Settled(_, _)),
+                        "a dispatched call cannot be reopened"
+                    );
+                    break;
+                }
+                let BudgetAdmission::Reserved(reservation) = result else {
+                    panic!("new lease must be able to prepare an unsent call")
+                };
+                if let Some(old) = &previous {
+                    assert!(
+                        settle_budget_on(&txn, old, Some(Usage::default()), now)
+                            .await
+                            .is_err(),
+                        "a late release must not cancel the new lease's reservation"
+                    );
+                    assert!(
+                        SubAgentStore::link_model_receipt_on(&txn, old, "old", now)
+                            .await
+                            .is_err()
+                    );
+                    SubAgentStore::link_model_receipt_on(&txn, &reservation, "new", now)
+                        .await
+                        .unwrap();
+                    settle_budget_on(&txn, &reservation, Some(upper), now)
+                        .await
+                        .unwrap();
+                } else if kind == DelegationCallKind::ContextSummary {
+                    settle_budget_on(&txn, &reservation, Some(Usage::default()), now)
+                        .await
+                        .unwrap();
+                }
+                previous = Some(reservation);
+            }
+            let group = groups::Entity::find()
+                .filter(groups::Column::GroupId.eq(budget))
+                .one(&txn)
+                .await
+                .unwrap()
+                .unwrap();
+            let ledger = desk_agent_data_store::delegation_group::decode_group(&group)
+                .unwrap()
+                .budget;
+            assert_eq!(ledger.outstanding, Usage::default());
+            assert_eq!(
+                ledger.charged,
+                Usage {
+                    model_calls: 1,
+                    tool_calls: 0,
+                    tokens: 120
+                }
+            );
+            txn.rollback().await.unwrap();
+        }
     }
 
     #[tokio::test]

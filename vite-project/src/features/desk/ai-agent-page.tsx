@@ -1184,10 +1184,13 @@ export function AiAgentWorkspace({
                         )}
 
 
-                        {chat.recoveringInput && <div role="status" className="flex items-center justify-between gap-2 text-sm">
-                            {t('pages.aiAgent.unconfirmedInput')}
+                        {chat.checkingInputs && <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
+                            <span className="flex-auto">{t('pages.aiAgent.unconfirmedInput')}</span>
                             <Button type="button" size="sm" variant="outline" onClick={() => void chat.recoverInputs()}>
                                 {t('pages.aiAgent.checkInput')}
+                            </Button>
+                            <Button type="button" size="sm" variant="ghost" onClick={chat.stopCheckingInputs}>
+                                {t('pages.aiAgent.stopCheckingInputs')}
                             </Button>
                         </div>}
                         {!startGoal && inputMode.disabled && <p role="status" className="text-sm text-muted-foreground">

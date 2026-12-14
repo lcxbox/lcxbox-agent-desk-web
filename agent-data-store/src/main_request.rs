@@ -1516,6 +1516,11 @@ pub async fn mark_claimed(
                 && last.input_revision == session.input_revision
         })
     {
+        // The previous command can become unknown after the executor's scan.
+        // Reject this session CAS without consuming the round or its retries.
+        if session.execution_state.unknown().is_some() {
+            return Ok(false);
+        }
         let result = request::Entity::update_many()
             .col_expr(request::Column::UpdatedAtMs, Expr::value(now_ms))
             .col_expr(

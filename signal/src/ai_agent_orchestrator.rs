@@ -1578,6 +1578,9 @@ async fn prepare_composed_turn(
         .and_then(OwnerQueueTurn::activation_progress)
     {
         Some(_) => (String::new(), browser_connection_id),
+        None if main_request::steering::stream::preparing() => {
+            (String::new(), browser_connection_id)
+        }
         None => (browser_connection_id, String::new()),
     };
     if !matches!(
@@ -2416,7 +2419,10 @@ async fn prepare_composed_turn(
                                     })
                                 })
                                 .map_or_else(
-                                    || uuid::Uuid::new_v4().to_string(),
+                                    || {
+                                        main_request::steering::stream::turn_id()
+                                            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+                                    },
                                     |permission_request_id| {
                                         crate::agent_session_store::permission_resume::turn_id(
                                             &conversation_id,
@@ -3600,7 +3606,7 @@ async fn prepare_composed_turn(
                 return Ok(None);
             }
         };
-        let browser_connection_id = if progress.is_some() {
+        let browser_connection_id = if progress.is_some() || main_request::steering::stream::preparing() {
             admitted_browser
         } else {
             browser_connection_id
@@ -3614,6 +3620,7 @@ async fn prepare_composed_turn(
             ack.already_handled
         );
         desk_diagnose_core::future::boxed(|| async {
+            if main_request::steering::stream::preparing() { return; }
             let accepted=AgentEvent::status(&request_id,1,"accepted");
             if admission.activation().is_some() {
                 stream_progress(connections.as_ref(),&browser_connection_id,&accepted).await;
@@ -3711,7 +3718,7 @@ async fn prepare_composed_turn(
         });
         let mut sink = StreamingTurnSink::starting_at(
             move |event: AiAgentEvent| {
-                let _ = tx.send(event);
+                main_request::steering::stream::forward(&tx, event);
             },
             request_id,
             2,

@@ -24,6 +24,25 @@ describe('AgentQueuedMessages', () => {
         expect(cancel).not.toBeDisabled();
     });
 
+    it('lets the owner act after abandoning an unresolved conversion while its old query is still pending', () => {
+        const target = { inputRevision: 1, controlRevision: 1, phaseVersion: 9, anchor: 'work-a' };
+        const onSteer = vi.fn(() => new Promise<void>(() => {}));
+        const onCancel = vi.fn(async () => {});
+        const props = { onSteer, onCancel, steerTarget: target, steerable: new Set(['b']),
+            items: [{ id: 'mb', text: 'Waiting', requestId: 'b', state: 'queued' as const }] };
+        const { rerender } = render(<AgentQueuedMessages {...props} />);
+        const adjust = () => fireEvent.click(screen.getByRole('button', { name: 'Adjust now' }));
+        adjust();
+        expect(onSteer).toHaveBeenCalledWith('b', target);
+        rerender(<AgentQueuedMessages {...props} promotions={{ b: { state: 'checking', expected: target } }} />);
+        expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+        expect(screen.queryByRole('button', { name: 'Adjust now' })).toBeNull();
+        rerender(<AgentQueuedMessages {...props} />);
+        adjust();
+        expect(onSteer).toHaveBeenCalledTimes(2);
+        expect(onCancel).not.toHaveBeenCalled();
+    });
+
     it('folds a long input and expands it locally', () => {
         const text = Array.from({ length: 8 }, (_, line) => `Line ${line + 1}`).join('\n');
         render(<AgentQueuedMessages onCancel={vi.fn()} items={[

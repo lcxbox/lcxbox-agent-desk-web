@@ -40,10 +40,14 @@ function QueuedMessage({ item, onCancel, onSteer, onCheck, target, promotion }: 
     const long = item.text.length > FOLDED_CHARACTERS || item.text.split('\n').length > FOLDED_LINES;
     const perform = (steer: boolean) => {
         if (locked.current || pending || !item.requestId) return;
+        if (steer) {
+            // The chat owns the promotion lock, including explicit dismissal during a lookup.
+            if (target) void onSteer?.(item.requestId, target);
+            return;
+        }
         locked.current = true;
-        setCancelling(!steer);
-        const action = steer && onSteer && target ? onSteer(item.requestId, target) : onCancel(item.requestId);
-        void action.finally(() => { locked.current = false; setCancelling(false); });
+        setCancelling(true);
+        void onCancel(item.requestId).finally(() => { locked.current = false; setCancelling(false); });
     };
     return <li data-agent-queued-message={item.id} className="ml-auto flex max-w-[90%] flex-col items-end gap-1">
         <div className="w-full rounded-lg bg-muted px-3 py-2 text-sm">

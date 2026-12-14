@@ -213,6 +213,7 @@ pub(super) async fn dispatch_forget(
             &receipt,
         )
         .map_err(invalid)?;
+        session.advance_steering_phase();
         deps.session_seam.save(session).await?;
         for call in calls {
             finish_tool(session, &call.id, false, sink);
