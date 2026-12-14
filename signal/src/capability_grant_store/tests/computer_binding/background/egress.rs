@@ -10,6 +10,77 @@ use tokio::{
     net::TcpListener,
 };
 
+async fn lose_completion_lease(
+    f: &Fixture,
+    listener: TcpListener,
+    event_id: &str,
+    original_count: usize,
+) {
+    use crate::agent_session_store::{EventAppend, SignalAgentSessionStore};
+    use crate::entity::model_egress_receipt;
+    // Hold the response open until the real model call is cancelled by renewal.
+    let publication = actix_web::rt::spawn(publish_as_runtime_task(f.store.db.clone()));
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut prefix = [0; 5];
+    socket.read_exact(&mut prefix).await.unwrap();
+    assert_eq!(&prefix, b"POST ");
+    let row = agent_session::Entity::find()
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut current = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    assert!(current.turn_state.is_active());
+    current.lease_token += 1;
+    current.version = row.version + 1;
+    set_session(f, &current).await;
+    let replacement = agent_session::Entity::find_by_id(row.id)
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let store = SignalAgentSessionStore::new(f.store.db.clone());
+    assert!(matches!(
+        store
+            .prune_auto_trigger(
+                &current.conversation_id,
+                event_id,
+                &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                None
+            )
+            .await
+            .unwrap(),
+        EventAppend::Busy
+    ));
+
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    tokio::time::resume();
+    tokio::time::timeout(std::time::Duration::from_secs(5), publication)
+        .await
+        .expect("lost lease must stop the pending model call")
+        .unwrap();
+    let after = agent_session::Entity::find_by_id(row.id)
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after, replacement);
+    assert_eq!(
+        model_egress_receipt::Entity::find()
+            .all(&f.store.db)
+            .await
+            .unwrap()
+            .len(),
+        original_count + 1
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
 async fn capture(listener: TcpListener) -> String {
     let (mut socket, _) = listener.accept().await.unwrap();
     let mut raw = Vec::new();
@@ -247,6 +318,7 @@ async fn exercise(stack_bytes: Option<usize>) {
     );
     for case in [
         "running",
+        "lost-lease",
         "crash",
         "secret",
         "unselected",
@@ -258,6 +330,9 @@ async fn exercise(stack_bytes: Option<usize>) {
         "expired-label",
         "legacy-replay",
     ] {
+        if case == "lost-lease" && stack_bytes.is_some() {
+            continue;
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let config = crate::model_provider::ModelProviderConfig {
             wire_protocol: Some(
@@ -414,6 +489,20 @@ async fn exercise(stack_bytes: Option<usize>) {
             .all(&f.store.db)
             .await
             .unwrap();
+        if case == "lost-lease" {
+            tokio::time::timeout(
+                SCENARIO_TIMEOUT,
+                lose_completion_lease(
+                    &f,
+                    listener,
+                    &original.work.completion_event_id,
+                    original_receipts.len(),
+                ),
+            )
+            .await
+            .unwrap();
+            continue;
+        }
         // A changed model of the gateway family still publishes the result.
         let allowed = matches!(
             case,

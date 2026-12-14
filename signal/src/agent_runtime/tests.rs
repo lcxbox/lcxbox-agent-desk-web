@@ -90,3 +90,69 @@ fn completion_follow_up_uses_the_configured_turn_limits() {
     config.max_same_tool_calls_per_turn = model_provider::MAX_SAME_TOOL_CALLS_MAX;
     assert_eq!(completion_turn_limits(&config), (1_000, 500));
 }
+
+#[actix_web::test]
+async fn completion_heartbeat_reports_lost_lease_at_the_next_boundary() {
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let store = crate::agent_session_store::SignalAgentSessionStore::new(db.clone());
+    db.close().await.unwrap();
+    let heartbeat = SignalStoreHeartbeat {
+        store,
+        cancel: tokio_util::sync::CancellationToken::new(),
+    };
+    let model_db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let model = heartbeat
+        .completion_model(
+            &crate::model_provider::ModelProviderConfig {
+                wire_protocol: Some(
+                    desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+                ),
+                model: Some("fake-model".into()),
+                base_url: Some("http://127.0.0.1/v1".into()),
+                api_key: Some("fixture-key".into()),
+                max_context_bytes: Some(131_072),
+                runtime_max_output_tokens: 4096,
+                ..Default::default()
+            },
+            model_db,
+        )
+        .unwrap();
+    assert!(!model.dispatch_cancelled());
+    tokio::time::pause();
+    let _guard = heartbeat.start("completion".into(), 1);
+    tokio::task::yield_now().await;
+    assert!(heartbeat.check_current().await);
+    tokio::time::advance(std::time::Duration::from_secs(
+        crate::agent_session_store::LEASE_TTL_SECS as u64,
+    ))
+    .await;
+    tokio::task::yield_now().await;
+    assert!(!heartbeat.check_current().await);
+    assert!(model.dispatch_cancelled());
+}
+
+#[actix_web::test]
+async fn dropping_the_completion_guard_stops_renewals() {
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let heartbeat = SignalStoreHeartbeat {
+        store: crate::agent_session_store::SignalAgentSessionStore::new(db.clone()),
+        cancel: tokio_util::sync::CancellationToken::new(),
+    };
+    db.close().await.unwrap();
+    tokio::time::pause();
+    let guard = heartbeat.start("stopped".into(), 1);
+    tokio::task::yield_now().await;
+    drop(guard);
+    tokio::time::advance(std::time::Duration::from_secs(
+        crate::agent_session_store::LEASE_TTL_SECS as u64,
+    ))
+    .await;
+    tokio::task::yield_now().await;
+    assert!(heartbeat.check_current().await);
+}

@@ -44,9 +44,7 @@ use desk_diagnose_core::model_capability::{
 use desk_diagnose_core::prompt::ResponseFormatSpec;
 #[cfg(test)]
 use desk_diagnose_core::seam::ModelRequest;
-use desk_diagnose_core::seam::{
-    ClaimTurnParams, HeartbeatGuard, LeaseHeartbeat, ModelSeam, SessionSeam, TurnSink,
-};
+use desk_diagnose_core::seam::{ClaimTurnParams, LeaseHeartbeat, ModelSeam, TurnSink};
 use desk_diagnose_core::session::{AgentSessionSurface, TriggerOrigin};
 use desk_diagnose_core::stream::StreamingTurnSink;
 use desk_signal_facade::model::connection::{ConnectionState, SharedConnectionMap};
@@ -68,7 +66,7 @@ pub use scheduled::resume_scheduled_turn;
 mod scheduled_permission;
 pub use scheduled_permission::{ClaimedScheduledPermission, claim_scheduled_permission};
 
-const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+use crate::agent_runtime::SignalStoreHeartbeat;
 const SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const BUSY_FOLLOWUP_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
 use desk_diagnose_core::permission_resume::authorized_permission_resume_message;
@@ -953,51 +951,6 @@ pub async fn update_object_context(
         desk_diagnose_core::future::boxed(|| async { send_frame(&browser, &frame).await }).await
     {
         log::warn!("[ai-agent] failed to send object context update: {error}");
-    }
-}
-
-struct SignalStoreHeartbeat {
-    cancel: tokio_util::sync::CancellationToken,
-    store: crate::agent_session_store::SignalAgentSessionStore,
-}
-
-impl LeaseHeartbeat for SignalStoreHeartbeat {
-    fn is_healthy(&self) -> bool {
-        !self.cancel.is_cancelled()
-    }
-    fn start(&self, conversation_id: String, lease_token: u64) -> Box<dyn HeartbeatGuard> {
-        let store = Box::new(self.store.clone());
-        let cancel = self.cancel.clone();
-        let handle = actix_web::rt::spawn(async move {
-            let error = desk_signal_facade::service::lease_heartbeat::renew_until_lost(
-                HEARTBEAT_INTERVAL,
-                std::time::Duration::from_secs(crate::agent_session_store::LEASE_TTL_SECS as u64),
-                || async {
-                    store
-                        .heartbeat(
-                            &conversation_id,
-                            lease_token,
-                            &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
-                        )
-                        .await
-                },
-            )
-            .await;
-            log::warn!(
-                "[agent-lease] renewal stopped: conversation_id={conversation_id}, kind={:?}",
-                error.kind
-            );
-            cancel.cancel();
-        });
-        Box::new(SignalHeartbeatGuard(handle))
-    }
-}
-
-struct SignalHeartbeatGuard(actix_web::rt::task::JoinHandle<()>);
-impl HeartbeatGuard for SignalHeartbeatGuard {}
-impl Drop for SignalHeartbeatGuard {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 
