@@ -928,3 +928,167 @@ async fn enqueue_tracked_distinguishes_replay_and_cancel_cleans_linked_uploads()
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn steering_head_serializes_release_and_invalidates_inflight_activation() {
+    use desk_diagnose_core::{
+        model_message_labels::model_bound_user_message,
+        session::{AgentSessionSurface, PersistedAgentSession, TurnState},
+    };
+    let TestStore { db } = setup().await;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut session = PersistedAgentSession::new(
+        "root",
+        "owner",
+        "",
+        1,
+        desk_agent_protocol::AgentScope {
+            granted: vec![],
+            expires_at: None,
+            policy_name: None,
+        },
+        "now",
+    );
+    session.surface = AgentSessionSurface::AiAgent;
+    session.input_revision = 1;
+    session.turn_state = TurnState::Running;
+    session.current_turn_id = Some("turn-1".into());
+    session.bind_agent_input_targets(&[]).unwrap();
+    let message =
+        |id: &str| model_bound_user_message(id.into(), id.into(), destination("model")).unwrap();
+    session.conversation.push(message("original"));
+    let expected = session.steer_target().unwrap();
+    let mut ids = Vec::new();
+    for (index, id) in ["b", "c", "d"].into_iter().enumerate() {
+        let txn = db.begin().await.unwrap();
+        let row = queue::enqueue(
+            &txn,
+            "owner",
+            "root",
+            &input(id, id),
+            Some(if index == 0 {
+                "browser"
+            } else {
+                "other-browser"
+            }),
+            1,
+            now,
+        )
+        .await
+        .unwrap();
+        let old_claim = queue::claim_activation(&txn, &row).await.unwrap().unwrap();
+        let row = queue::load(&txn, "owner", "root", &row.request_id)
+            .await
+            .unwrap()
+            .unwrap();
+        queue::steering::check_target(&txn, &mut session, &expected, &row, &[], &message(id), now)
+            .await
+            .unwrap();
+        session.input_revision += 1;
+        session.bind_agent_input_targets(&[]).unwrap();
+        session.conversation.push(message(id));
+        assert!(
+            queue::steering::activate(&txn, &row, &session, now)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            queue::record_activation_failure(&txn, &row, old_claim, now, None)
+                .await
+                .unwrap(),
+            queue::ActivationFailureOutcome::Stale
+        );
+        ids.push(row.request_id.clone());
+        let turn = format!("turn-{}", index + 2);
+        session.current_turn_id = Some(turn.clone());
+        session.bind_adjustments(&turn).unwrap();
+        assert!(
+            queue::mark_claimed(&txn, &row.request_id, &session, id, now)
+                .await
+                .unwrap()
+        );
+        txn.commit().await.unwrap();
+        let heads = queue::steering::next_page(&db, 0, 8).await.unwrap();
+        assert_eq!(heads.len(), 1);
+        assert_eq!(heads[0].request_id, ids[if index == 2 { 2 } else { 0 }]);
+        if index == 1 {
+            queue::steering::run(&db, "root", Some(2), async {
+                assert!(queue::steering::release_on(&db, None).await.is_err());
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    queue::steering::wait_for_adjustment(),
+                )
+                .await
+                .unwrap();
+            })
+            .await;
+            queue::steering::run(&db, "root", Some(3), async {
+                let txn = db.begin().await.unwrap();
+                queue::steering::release_on(&txn, Some(session.lease_token))
+                    .await
+                    .unwrap();
+                txn.rollback().await.unwrap();
+                assert_eq!(
+                    queue::steering::next_page(&db, 0, 8).await.unwrap().len(),
+                    1
+                );
+                // A lost preparer has no right to release the next attempt,
+                // even though all members and input revisions are unchanged.
+                let previous_lease = session.lease_token;
+                let txn = db.begin().await.unwrap();
+                queue::steering::reopen_preparing(&txn, &mut session)
+                    .await
+                    .unwrap();
+                txn.commit().await.unwrap();
+                assert!(session.steering.as_ref().unwrap().turn_id.is_none());
+                assert!(
+                    session
+                        .conversation
+                        .iter()
+                        .skip(1)
+                        .all(|m| m.turn_id.is_none())
+                );
+                assert!(
+                    queue::steering::release_on(&db, Some(previous_lease))
+                        .await
+                        .is_err()
+                );
+                session.lease_token += 1;
+                session.current_turn_id = Some("recovered-turn".into());
+                session.bind_adjustments("recovered-turn").unwrap();
+                let txn = db.begin().await.unwrap();
+                assert!(
+                    queue::mark_claimed(&txn, &row.request_id, &session, id, now)
+                        .await
+                        .unwrap()
+                );
+                txn.commit().await.unwrap();
+                assert!(
+                    queue::steering::release_on(&db, Some(previous_lease))
+                        .await
+                        .is_err()
+                );
+                let txn = db.begin().await.unwrap();
+                queue::steering::release_on(&txn, Some(session.lease_token))
+                    .await
+                    .unwrap();
+                txn.commit().await.unwrap();
+            })
+            .await;
+            assert!(
+                queue::steering::next_page(&db, 0, 8)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(session.steering.as_ref().unwrap().members.len(), 2);
+            assert_eq!(
+                queue::reply_for_input(&db, "owner", "root", 3)
+                    .await
+                    .unwrap(),
+                Some((ids[0].clone(), "browser".into()))
+            );
+        }
+    }
+    assert_eq!(session.steering.unwrap().members.len(), 1);
+}

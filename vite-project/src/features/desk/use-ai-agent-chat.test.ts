@@ -9,6 +9,7 @@ import {
     SIGNALING_TYPE_CODE_AI_AGENT_OBJECT_CONTEXT_UPDATED,
     SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED,
     SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+    SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
     SIGNALING_TYPE_CODE_SELECT_AI_AGENT_SESSION,
     SIGNALING_TYPE_CODE_UPDATE_AI_AGENT_CONTEXT,
     SIGNALING_TYPE_CODE_UPDATE_AI_AGENT_OBJECT_CONTEXT,
@@ -34,6 +35,12 @@ function stubSnapshotFetch<Args extends unknown[]>(fetchSnapshot: (...args: Args
     vi.stubGlobal('fetch', (...args: Args) => String(args[0]).includes('/ai-agent-session/requests?')
         ? Promise.resolve({ ok: true, json: async () => ({ success: true, data: { sessionId: 'session', items: [] } }) })
         : fetchSnapshot(...args));
+}
+
+function expectRetry(next: unknown[], original: unknown[]) {
+    expect(next.slice(0, 3)).toEqual(original.slice(0, 3));
+    expect(next[3]).toEqual(expect.any(String));
+    expect(next[3]).not.toBe(original[3]);
 }
 
 describe('useAiAgentChat', () => {
@@ -75,7 +82,7 @@ describe('useAiAgentChat', () => {
         expect(sendMessage.mock.calls[0][1]).toMatchObject({ selected_issues: [{
             connection_ref: 'forge', owner: 'Org', repository: 'Project', issue_number: 4,
         }] });
-        expect(sendMessage.mock.calls[1]).toEqual(sendMessage.mock.calls[0]);
+        expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
     });
 
     it.each([false, true])('retries a personal request with its original device selection and temporary mode %s', async (temporary) => {
@@ -91,7 +98,7 @@ describe('useAiAgentChat', () => {
         rerender({ targets: ['linux'] });
         await act(async () => { await result.current.retryDelivery(); });
         expect(sendMessage.mock.calls[0][1]).toMatchObject({ target_refs: ['mac', 'linux'], temporary_conversation: temporary });
-        expect(sendMessage.mock.calls[1]).toEqual(sendMessage.mock.calls[0]);
+        expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
     });
 
     it('samples the sending client timezone per input and freezes it for retries', async () => {
@@ -113,7 +120,7 @@ describe('useAiAgentChat', () => {
             timezone = 'America/Los_Angeles';
             offline = false;
             await act(async () => { await result.current.retryDelivery(); });
-            expect(sendMessage.mock.calls[1]).toEqual(sendMessage.mock.calls[0]);
+            expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
             act(() => result.current.reset());
             act(() => { expect(result.current.start('昨天做了什么？')).toBe(true); });
             expect(sendMessage.mock.calls[2][1]).toMatchObject({ client_timezone: 'America/Los_Angeles' });
@@ -430,8 +437,7 @@ describe('useAiAgentChat', () => {
         }));
         act(() => { expect(result.current.start('Finish the report', 'zh', [], true, 'completed-goal')).toBe(true); });
         expect(sendMessage.mock.calls.at(-1)?.[1]).toMatchObject({
-            start_goal: true,
-            previous_completed_goal_id: 'completed-goal',
+            intent: { kind: 'start_goal', previous_completed_goal_id: 'completed-goal' },
         });
         unmount();
     });
@@ -567,7 +573,7 @@ describe('useAiAgentChat', () => {
                 await retry;
             });
             expect(sendMessage).toHaveBeenCalledTimes(2);
-            expect(sendMessage.mock.calls[1]).toEqual(sendMessage.mock.calls[0]);
+            expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
         } finally { unmount(); vi.useRealTimers(); }
     });
     it('shows a retry state when no server receipt arrives and ignores unrelated receipts', async () => {
@@ -607,10 +613,14 @@ describe('useAiAgentChat', () => {
         const original = sendMessage.mock.calls[0];
         expect(original[1]).toMatchObject({ temporary_conversation: true });
         await act(async () => { await result.current.retryDelivery(); });
-        expect(sendMessage.mock.calls[1]).toEqual(original);
+        expectRetry(sendMessage.mock.calls[1], original);
         expect(result.current.messages.filter(m => m.role === 'user')).toHaveLength(1);
         act(() => subscriber?.({ request_id: original[3], signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
             signaling_data: { request_id: original[3], seq: 1, kind: 'status', status: 'accepted' } }));
+        expect(result.current.deliveryState).toBe('sending');
+        const retry = sendMessage.mock.calls[1][3]!;
+        act(() => subscriber?.({ request_id: retry, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+            signaling_data: { request_id: retry, seq: 1, kind: 'status', status: 'accepted' } }));
         expect(result.current.deliveryState).toBeNull();
         expect(result.current.acceptedInput?.question).toBe('Keep this message');
         unmount();
@@ -641,7 +651,7 @@ describe('useAiAgentChat', () => {
                 expect(result.current.messages.at(-1)?.text).toBe('Log in with <secret:in1>');
                 for (const delay of [1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]) {
                     const sends = sendMessage.mock.calls.length;
-                    act(() => subscriber?.(retryEvent(original[3]!)));
+                    act(() => subscriber?.(retryEvent(sendMessage.mock.calls.at(-1)![3]!)));
                     expect(result.current.deliveryState).toBe('sending');
                     expect(result.current.error).toBeNull();
                     await act(async () => { await vi.advanceTimersByTimeAsync(delay - 1); });
@@ -651,12 +661,12 @@ describe('useAiAgentChat', () => {
                     // No snapshot exists yet: the queue receipt is checked before resending.
                     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/ai-agent-session/requests?'))).toBe(true);
                     expect(sendMessage).toHaveBeenCalledTimes(sends + 1);
-                    expect(sendMessage.mock.calls.at(-1)).toEqual(original);
+                    expectRetry(sendMessage.mock.calls.at(-1)!, original);
                 }
-                act(() => subscriber?.(retryEvent(original[3]!)));
+                act(() => subscriber?.(retryEvent(sendMessage.mock.calls.at(-1)![3]!)));
                 await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
                 expect(sendMessage).toHaveBeenCalledTimes(8);
-                expect(result.current.deliveryState).toBeNull();
+                expect(result.current.deliveryState).toBe('unconfirmed');
                 expect(result.current.error).toBe('The send result is unknown. Check the conversation, then send again.');
                 expect(result.current.messages.some(message => message.role === 'user')).toBe(false);
                 expect(result.current.acceptedInput).toBeNull();
@@ -675,7 +685,7 @@ describe('useAiAgentChat', () => {
                 act(() => { result.current.start('Check the backups'); });
                 const original = sendMessage.mock.calls[0];
                 const input = original[1] as { client_message_id: string };
-                act(() => subscriber?.(retryEvent(original[3]!)));
+                act(() => subscriber?.(retryEvent(sendMessage.mock.calls.at(-1)![3]!)));
                 queued = [{ requestId: 'durable', clientMessageId: input.client_message_id, state: 'queued', acceptedAtMs: 1 }];
                 await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
                 expect(sendMessage).toHaveBeenCalledTimes(1);
@@ -868,7 +878,7 @@ describe('useAiAgentChat', () => {
         const frame = { descriptor: { preview_id: 'preview', page_count: 3 }, page: { page: 1 }, preview_data_url: 'data:image/png;base64,AAAA' };
         act(() => {
             ['device-a', 'device-b'].forEach((device, seq) => subscriber?.({ request_id: requestId,
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED, signaling_data: {
+                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, signaling_data: {
                     request_id: requestId, seq: seq + 1, kind: 'document_preview', document_preview: frame, document_preview_target_ref: device,
                 } }));
         });
@@ -1257,7 +1267,7 @@ describe('useAiAgentChat', () => {
             act(() => { result.current.start('Long task'); });
             const request_id = sendMessage.mock.calls[0][3]!;
             const emit = (seq: number, data: Record<string, unknown>) => act(() => subscriber?.({ request_id,
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED, signaling_data: { request_id, seq, ...data } }));
+                signaling_type: data.status === 'accepted' ? SIGNALING_TYPE_CODE_AI_AGENT_UPDATED : SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, signaling_data: { request_id, seq, ...data } }));
             emit(1, { kind: 'status', status: 'accepted' });
             expect(result.current.contextCompressing).toBe(false);
             emit(2, { kind: 'status', status: 'context_compressing', checkpoint_generation: 1 });
@@ -2128,7 +2138,7 @@ describe('useAiAgentChat', () => {
             });
             subscriber?.({
                 request_id: 'agent-request-1',
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
                 signaling_data: {
                     request_id: 'agent-request-1',
                     seq: 1,
@@ -2140,7 +2150,7 @@ describe('useAiAgentChat', () => {
             });
             subscriber?.({
                 request_id: 'agent-request-1',
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
                 signaling_data: {
                     request_id: 'agent-request-1',
                     seq: 2,
@@ -2152,7 +2162,7 @@ describe('useAiAgentChat', () => {
             });
             subscriber?.({
                 request_id: 'agent-request-1',
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
                 signaling_data: {
                     request_id: 'agent-request-1',
                     seq: 3,
@@ -2207,7 +2217,7 @@ describe('useAiAgentChat', () => {
         act(() => {
             subscriber?.({
                 request_id: 'agent-request-1',
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
                 signaling_data: {
                     request_id: 'agent-request-1', seq: 0, kind: 'visual_evidence',
                     visual_evidence: evidence,
@@ -2215,7 +2225,7 @@ describe('useAiAgentChat', () => {
             });
             subscriber?.({
                 request_id: 'agent-request-1',
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
                 signaling_data: {
                     request_id: 'agent-request-1', seq: 1, kind: 'visual_evidence',
                     visual_evidence: {
@@ -2246,7 +2256,7 @@ describe('useAiAgentChat', () => {
         act(() => {
             subscriber?.({
                 request_id: 'stale',
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
                 signaling_data: {
                     request_id: 'stale',
                     seq: 99,
@@ -2341,7 +2351,7 @@ describe('useAiAgentChat', () => {
         const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: '', connected: true,
             subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; }, sendMessage }));
         const deliver = (requestId: string, data: Record<string, unknown>) => subscriber?.({
-            request_id: requestId, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+            request_id: requestId, signaling_type: data.status === 'queued' ? SIGNALING_TYPE_CODE_AI_AGENT_UPDATED : SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
             signaling_data: { request_id: requestId, ...data },
         });
         const receipt = (submission: string, request: string) => deliver(submission, { seq: 1,
@@ -2388,7 +2398,7 @@ describe('useAiAgentChat', () => {
         const { result } = renderHook(() => useAiAgentChat({ deskId: '', connected: true,
             subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; }, sendMessage }));
         const deliver = (id: string, data: Record<string, unknown>) => subscriber?.({
-            request_id: id, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+            request_id: id, signaling_type: data.status === 'queued' ? SIGNALING_TYPE_CODE_AI_AGENT_UPDATED : SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
             signaling_data: { request_id: id, ...data },
         });
         act(() => { expect(result.current.start('Check disk space')).toBe(true); });
@@ -2428,7 +2438,7 @@ describe('useAiAgentChat', () => {
         const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: '', connected: true,
             targetRefs: ['mac', 'linux'], subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; }, sendMessage }));
         const deliver = (id: string, event: Record<string, unknown>) => subscriber?.({
-            request_id: id, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+            request_id: id, signaling_type: event.status === 'queued' ? SIGNALING_TYPE_CODE_AI_AGENT_UPDATED : SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
             signaling_data: { request_id: id, ...event },
         });
         try {
@@ -2474,7 +2484,7 @@ describe('useAiAgentChat', () => {
         const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: '', connected: true,
             targetRefs: ['mac', 'linux'], subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; }, sendMessage }));
         const deliver = (id: string, event: Record<string, unknown>) => subscriber?.({
-            request_id: id, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+            request_id: id, signaling_type: event.status === 'queued' ? SIGNALING_TYPE_CODE_AI_AGENT_UPDATED : SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
             signaling_data: { request_id: id, ...event },
         });
         try {
@@ -2531,7 +2541,7 @@ describe('useAiAgentChat', () => {
         const reopened = renderHook(() => useAiAgentChat({ deskId: '', initialConversationId: 'shared-chat',
             subscribe: () => () => undefined, sendMessage }));
         const deliver = (id: string, seq: number, event: Record<string, unknown>) => subscriber?.({
-            request_id: id, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+            request_id: id, signaling_type: event.status === 'queued' ? SIGNALING_TYPE_CODE_AI_AGENT_UPDATED : SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
             signaling_data: { request_id: id, seq, ...event },
         });
         const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
@@ -3238,8 +3248,8 @@ describe('sectioned snapshot reads', () => {
         expect(result.current.messages.at(-1)?.uploads).toEqual([preview]);
 
         await act(async () => { await result.current.retryDelivery(); });
-        expect(sendMessage.mock.calls[1]).toEqual(sendMessage.mock.calls[0]);
-        const reqId = sendMessage.mock.calls[0][3]!;
+        expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
+        const reqId = sendMessage.mock.calls[1][3]!;
 
         act(() => {
             listener?.({
@@ -3291,7 +3301,7 @@ describe('sectioned snapshot reads', () => {
             const requestId = sendMessage.mock.calls[0][3]!;
             const emit = (seq: number, data: Record<string, unknown>) => act(() => subscriber?.({
                 request_id: requestId,
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_type: data.status === 'accepted' ? SIGNALING_TYPE_CODE_AI_AGENT_UPDATED : SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
                 signaling_data: { request_id: requestId, seq, ...data },
             }));
             emit(0, { kind: 'status', status: 'accepted' });
@@ -3355,7 +3365,7 @@ describe('sectioned snapshot reads', () => {
             const userId = (sendMessage.mock.calls[0][1] as { client_message_id: string }).client_message_id;
             const emit = (seq: number, data: Record<string, unknown>) => act(() => subscriber?.({
                 request_id: requestId,
-                signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_type: data.status === 'accepted' ? SIGNALING_TYPE_CODE_AI_AGENT_UPDATED : SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
                 signaling_data: { request_id: requestId, seq, ...data },
             }));
             emit(0, { kind: 'status', status: 'accepted' });
@@ -3482,7 +3492,7 @@ describe('sectioned snapshot reads', () => {
             await act(async () => {
                 subscriber?.({
                     request_id: requestId,
-                    signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                    signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
                     signaling_data: { request_id: requestId, seq: 0, kind: 'answer', answer: 'Diagnostics ready.' },
                 });
                 resolvers[0]?.({

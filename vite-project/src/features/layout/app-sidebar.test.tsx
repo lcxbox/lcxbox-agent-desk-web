@@ -90,6 +90,7 @@ describe("AppSidebar logout", () => {
     })
 
     it("waits for server logout, guards re-entry, then navigates", async () => {
+        sessionStorage.setItem("ai-agent-pending:fixture", "receipt")
         const request = deferred<void>()
         logout.mockReturnValue(request.promise)
         render(
@@ -110,7 +111,9 @@ describe("AppSidebar logout", () => {
         expect(button).toHaveTextContent("Signing out…")
         expect(screen.getByTestId("location")).toHaveTextContent("/desk/list")
 
+        expect(sessionStorage.getItem("ai-agent-pending:fixture")).toBe("receipt")
         act(() => request.resolve())
         await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/user/login"))
+        expect(sessionStorage.getItem("ai-agent-pending:fixture")).toBeNull()
     })
 })

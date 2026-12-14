@@ -232,6 +232,7 @@ pub(super) async fn reserve_budget_for_session_on(
         ),
     );
     let reservation = DelegationCallReservation {
+        adjustment_budget_group_id: session.adjustment_budget_group_id.clone(),
         reservation_id: reservation_id.clone(),
         logical_call_id: logical_call_id.into(),
         root_conversation_id: root.into(),
@@ -260,6 +261,7 @@ pub(super) async fn reserve_budget_for_session_on(
             || existing.upper != reservation.upper
             || existing.input_revision != reservation.input_revision
             || existing.control_revision != reservation.control_revision
+            || existing.adjustment_budget_group_id != reservation.adjustment_budget_group_id
             || existing.ledger != reservation.ledger
             || existing.root_conversation_id != reservation.root_conversation_id
             || existing.conversation_id != reservation.conversation_id
@@ -353,10 +355,25 @@ pub(super) async fn reserve_budget_for_session_on(
                 return Ok(BudgetAdmission::Rejected(CallRejection::Budget(dimension)));
             }
         }
-        Some((row, mut group)) => {
+        Some((row, group)) => {
             if !group.can_interpret(session.input_revision, session.control_revision) {
                 return Err(invalid());
             }
+            let (row, mut group) = if let Some(owner) = &reservation.adjustment_budget_group_id {
+                let budget_row = desk_diagnose_core::future::boxed(|| async {
+                    group_row::Entity::find()
+                        .filter(group_row::Column::GroupId.eq(owner))
+                        .filter(group_row::Column::RootConversationId.eq(root))
+                        .one(txn)
+                        .await
+                })
+                .await?
+                .ok_or_else(invalid)?;
+                let original = Box::new(decode_group(&budget_row)?);
+                (budget_row, original)
+            } else {
+                (row, group)
+            };
             if let Err(error) = group.budget.reserve(group.limits, upper) {
                 return Ok(BudgetAdmission::Rejected(
                     CallRejection::from_reserve(error).ok_or_else(|| invalid())?,
@@ -442,6 +459,10 @@ pub(crate) async fn settle_budget_on(
         // A subagent's quota counts calls, which its admission already
         // charged in full.
         if let CallLedger::Source { group_id, .. } = &reservation.ledger {
+            let group_id = reservation
+                .adjustment_budget_group_id
+                .as_ref()
+                .unwrap_or(group_id);
             let group_row = group_row::Entity::find()
                 .filter(group_row::Column::GroupId.eq(group_id))
                 .filter(group_row::Column::RootConversationId.eq(&reservation.root_conversation_id))

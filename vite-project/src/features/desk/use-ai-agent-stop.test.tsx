@@ -44,7 +44,7 @@ describe('durable owner stop', () => {
         expect(sendMessage).toHaveBeenCalledOnce();
         expect(sendMessage).toHaveBeenCalledWith(SIGNALING_TYPE_CODE_ASK_AI_AGENT, expect.objectContaining({
             question: 'Summarize this question', conversation_id: expect.any(String),
-            selected_capability_ids: [], selected_attachment_ids: [], start_goal: false,
+            selected_capability_ids: [], selected_attachment_ids: [], intent: { kind: 'queue' },
         }), undefined, expect.any(String));
         // Personal entry carries the explicit conversation mode, so a temporary chat can start there too.
         expect(sendMessage.mock.calls[0][1]).toHaveProperty('temporary_conversation', false);

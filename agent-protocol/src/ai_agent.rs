@@ -56,6 +56,10 @@ pub enum MainRequestFailure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MainRequestReceipt {
+    pub can_steer: bool,
+    pub steer_retry_at_ms: Option<i64>,
+    pub steer_target: Option<SteerTarget>,
+    pub steering_head_id: Option<String>,
     pub request_id: String,
     pub client_message_id: String,
     pub state: MainRequestState,
@@ -123,6 +127,68 @@ pub struct ExplicitSkillInvocation {
     pub arguments: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SteerMember {
+    pub main_request_id: String,
+    pub client_message_id: String,
+    pub input_revision: u64,
+}
+
+/// Opaque to clients. A phase changes when the current work enters a new tool or wait.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SteerTarget {
+    pub input_revision: u64,
+    pub control_revision: u64,
+    pub phase_version: i64,
+    pub anchor: String,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentInputIntent {
+    Queue {},
+    Steer {
+        expected: SteerTarget,
+    },
+    StartGoal {
+        previous_completed_goal_id: Option<String>,
+    },
+}
+
+impl Default for AgentInputIntent {
+    fn default() -> Self {
+        Self::Queue {}
+    }
+}
+
+impl AgentInputIntent {
+    pub fn starts_goal(&self) -> bool {
+        matches!(self, Self::StartGoal { .. })
+    }
+
+    pub fn previous_goal(&self) -> Option<&str> {
+        match self {
+            Self::StartGoal {
+                previous_completed_goal_id,
+            } => previous_completed_goal_id.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn steering(&self) -> Option<&SteerTarget> {
+        match self {
+            Self::Steer { expected } => Some(expected),
+            _ => None,
+        }
+    }
+}
+
 /// Browser to central brain: one owner-authenticated AI Agent turn.
 #[derive(
     Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
@@ -157,12 +223,7 @@ pub struct AiAgentAsk {
     /// ObjectRef directly from model arguments.
     #[serde(default)]
     pub selected_attachment_ids: Vec<String>,
-    /// The owner explicitly asks the server to open a durable, bounded goal
-    /// with server-selected limits. This is not permission for device actions.
-    #[serde(default)]
-    pub start_goal: bool,
-    /// Explicitly continue one completed goal. Valid only with start_goal.
-    pub previous_completed_goal_id: Option<String>,
+    pub intent: AgentInputIntent,
     /// Exact external issues selected for this input. The host resolves their
     /// account and native identities before durable admission.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -408,10 +469,18 @@ impl AiAgentAsk {
             &self.client_message_id,
             "invalid AI Agent client message id",
         )?;
-        if let Some(goal_id) = &self.previous_completed_goal_id {
-            if !self.start_goal {
-                return Err("previous completed goal requires start_goal");
+        if let Some(target) = self.intent.steering() {
+            validate_wire_id(&target.anchor, "invalid steering anchor")?;
+            if self
+                .conversation_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+                || target.input_revision == 0
+            {
+                return Err("steering requires an existing conversation and input");
             }
+        }
+        if let Some(goal_id) = self.intent.previous_goal() {
             validate_wire_id(goal_id, "invalid previous completed goal id")?;
         }
         validate_selected_capability_ids(&self.selected_capability_ids)
@@ -509,6 +578,10 @@ mod tests {
     #[test]
     fn activation_failure_receipt_carries_its_wire_reason_and_error_code() {
         let receipt = MainRequestReceipt {
+            can_steer: false,
+            steer_retry_at_ms: None,
+            steer_target: None,
+            steering_head_id: None,
             request_id: "request-1".into(),
             client_message_id: "message-1".into(),
             state: MainRequestState::Failed,
@@ -539,7 +612,7 @@ mod tests {
 
     #[test]
     fn owner_inputs_require_an_explicit_client_timezone() {
-        let missing = serde_json::json!({"question":"昨天做了什么", "client_message_id":"input"});
+        let missing = serde_json::json!({"intent":{"kind":"queue"},"question":"昨天做了什么", "client_message_id":"input"});
         assert!(serde_json::from_value::<AiAgentAsk>(missing.clone()).is_err());
         for timezone in ["Asia/Shanghai", "America/Los_Angeles"] {
             let mut value = missing.clone();
@@ -561,8 +634,7 @@ mod tests {
             locale: Some("en-US".into()),
             selected_capability_ids: vec!["desktop.session.inspect".into()],
             selected_attachment_ids: Vec::new(),
-            start_goal: false,
-            previous_completed_goal_id: None,
+            intent: AgentInputIntent::Queue {},
             selected_issues: Vec::new(),
             secret_inputs: Vec::new(),
             upload_ids: Vec::new(),
@@ -581,6 +653,7 @@ mod tests {
         let mut ask: AiAgentAsk = serde_json::from_value(serde_json::json!({
             "question": "Compare these devices",
             "client_message_id": "message-1",
+            "intent": {"kind":"queue"},
             "client_timezone": "UTC",
             "target_refs": ["mac", "linux"]
         }))
@@ -599,6 +672,7 @@ mod tests {
         let wire = serde_json::json!({
             "question": "log in with <secret:in1>",
             "client_message_id": "message-3",
+            "intent": {"kind":"queue"},
             "client_timezone": "UTC",
             "secret_inputs": ["pa ss\"word"]
         });
@@ -618,33 +692,49 @@ mod tests {
         let mut ask: AiAgentAsk = serde_json::from_value(serde_json::json!({
             "question": "Keep working on the report",
             "client_message_id": "message-2",
+            "intent": {"kind":"queue"},
             "client_timezone": "Asia/Shanghai"
         }))
         .unwrap();
-        assert!(!ask.start_goal);
-        ask.start_goal = true;
+        assert!(!ask.intent.starts_goal());
+        ask.intent = AgentInputIntent::StartGoal {
+            previous_completed_goal_id: None,
+        };
         let wire = serde_json::to_value(&ask).unwrap();
-        assert_eq!(wire["start_goal"], true);
+        assert_eq!(wire["intent"]["kind"], "start_goal");
         assert!(wire.get("approval").is_none());
         assert_eq!(serde_json::from_value::<AiAgentAsk>(wire).unwrap(), ask);
     }
 
     #[test]
     fn previous_completed_goal_requires_explicit_goal_start() {
-        let mut ask = AiAgentAsk {
-            client_timezone: "UTC".into(),
-            temporary_conversation: None,
-            question: "Continue unfinished work".into(),
-            client_message_id: "message-1".into(),
-            previous_completed_goal_id: Some("goal-1".into()),
-            ..Default::default()
-        };
-        assert_eq!(
-            ask.validate(),
-            Err("previous completed goal requires start_goal")
-        );
-        ask.start_goal = true;
-        assert!(ask.validate().is_ok());
+        let mut wire = serde_json::json!({
+            "question":"Continue", "client_timezone":"UTC", "client_message_id":"input",
+            "intent":{"kind":"queue","previous_completed_goal_id":"goal-1"}
+        });
+        assert!(serde_json::from_value::<AiAgentAsk>(wire.clone()).is_err());
+        wire["intent"]["kind"] = "start_goal".into();
+        let ask: AiAgentAsk = serde_json::from_value(wire).unwrap();
+        assert_eq!(ask.intent.previous_goal(), Some("goal-1"));
+        ask.validate().unwrap();
+    }
+
+    #[test]
+    fn steering_binds_a_conversation_and_cannot_be_combined_with_goal_entry() {
+        let mut wire = serde_json::json!({
+            "question":"Adjust", "client_timezone":"UTC", "client_message_id":"m"
+        });
+        assert!(serde_json::from_value::<AiAgentAsk>(wire.clone()).is_err());
+        wire["intent"] = serde_json::json!({"kind":"steer","expected":{
+            "inputRevision":1,"controlRevision":0,"phaseVersion":4,"anchor":"turn-1"
+        }});
+        let mut ask: AiAgentAsk = serde_json::from_value(wire.clone()).unwrap();
+        assert!(ask.validate().is_err());
+        ask.conversation_id = Some("chat-1".into());
+        ask.validate().unwrap();
+        assert_eq!(ask.intent.steering().unwrap().phase_version, 4);
+        wire["intent"]["previous_completed_goal_id"] = "goal-1".into();
+        assert!(serde_json::from_value::<AiAgentAsk>(wire).is_err());
     }
 
     #[test]
@@ -652,6 +742,7 @@ mod tests {
         let wire = serde_json::json!({
             "question": "/review src/auth.rs",
             "client_message_id": "message-4",
+            "intent": {"kind":"queue"},
             "client_timezone": "UTC",
             "explicit_skills": [{
                 "skill_ref": "personal/review",

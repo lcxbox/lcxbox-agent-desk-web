@@ -239,6 +239,12 @@ impl SignalAgentSessionStore {
             _ => None,
         };
         Ok(Some(SessionSnapshot {
+            steer_target: session.steer_target(),
+            steering_members: session
+                .steering
+                .as_ref()
+                .map(|round| round.members.clone())
+                .unwrap_or_default(),
             control_revision: session.control_revision,
             main_stopped: session.main_stopped,
             subagents: Default::default(),
@@ -1078,6 +1084,11 @@ impl SignalAgentSessionStore {
                 .map_err(|_| internal("commit owner question recovery"))?;
             return Ok(true);
         }
+        desk_diagnose_core::future::boxed(|| {
+            desk_agent_data_store::main_request::steering::reopen_preparing(&txn, &mut session)
+        })
+        .await
+        .map_err(|e| e.into_agent_error())?;
         let recovered_goal = if session.trigger_origin
             == desk_diagnose_core::session::TriggerOrigin::GoalContinuation
         {
@@ -1647,6 +1658,8 @@ impl CompletionInput {
 
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
+    pub steer_target: Option<desk_agent_protocol::ai_agent::SteerTarget>,
+    pub steering_members: Vec<desk_agent_protocol::ai_agent::SteerMember>,
     pub temporary_conversation: Option<bool>,
     pub control_revision: u64,
     pub main_stopped: bool,
@@ -1707,6 +1720,12 @@ fn snapshot_from_session(
         _ => None,
     };
     SessionSnapshot {
+        steer_target: session.steer_target(),
+        steering_members: session
+            .steering
+            .as_ref()
+            .map(|round| round.members.clone())
+            .unwrap_or_default(),
         control_revision: session.control_revision,
         main_stopped: session.main_stopped,
         subagents: Default::default(),
@@ -1807,7 +1826,7 @@ async fn find(
 /// of these calls can have an in-flight mutating task; the explicit tool-call id
 /// carried into recovery prevents binding its identity to a different call.
 async fn find_recovery_task(
-    db: &DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
     conversation_id: &str,
     unclosed_tool_call_ids: &[String],
 ) -> Result<Option<agent_exec_task::Model>, sea_orm::DbErr> {
@@ -1846,6 +1865,15 @@ async fn recover_dangling_calls(
     {
         return Ok(());
     }
+    recover_command_on(db, session, task, now).await
+}
+
+async fn recover_command_on(
+    db: &impl crate::config::ConfigConnection,
+    session: &mut PersistedAgentSession,
+    task: Option<agent_exec_task::Model>,
+    now: &str,
+) -> Result<(), AgentError> {
     match task {
         // A background command still in flight keeps its task id as a
         // running service; only its durable state can make it unknown.
@@ -1859,6 +1887,7 @@ async fn recover_dangling_calls(
         {
             session.recover_session(
                 RecoveryVerdict::BackgroundRunning {
+                    run_mode: crate::agent_exec_store::run_mode(&task),
                     tool_call_id: task.tool_call_id.clone(),
                     action: ActionIdentity::agent_exec(
                         task.id,
@@ -2964,12 +2993,9 @@ impl SessionSeam for SignalAgentSessionStore {
                 return Ok(false);
             }
             if current.surface != AgentSessionSurface::AiAgent
-                || !matches!(current.execution_state, ExecutionState::None)
+                || current.current_turn_id != stale_session.current_turn_id
             {
-                txn.rollback().await.ok();
-                return Err(internal(
-                    "only read-only AI Agent turns may be superseded in Stage 2",
-                ));
+                return Ok(false);
             }
 
             // New user messages were appended to the authoritative row while the
@@ -2991,10 +3017,41 @@ impl SessionSeam for SignalAgentSessionStore {
                 !pending
             });
 
+            let open = current.unclosed_tool_call_ids();
+            let command = desk_diagnose_core::future::boxed(|| {
+                find_recovery_task(&txn, &current.conversation_id, &open)
+            })
+            .await
+            .map_err(|e| internal(format!("load command during supersession: {e}")))?;
+            if !open.is_empty() {
+                let computer=desk_diagnose_core::future::boxed(||crate::capability_grant_store::SignalCapabilityGrantStore::recover_computer_session_on(&txn,&mut current,now))
+                    .await.map_err(|e|internal(format!("recover action during supersession: {e}")))?;
+                if !computer && let Some(task) = command {
+                    if task.status == crate::agent_exec_store::STATUS_RUNNING {
+                        let action = ActionIdentity::agent_exec(
+                            task.id,
+                            &task.exec_request_id,
+                            &task.execution_generation,
+                        );
+                        current.recover_session(
+                            RecoveryVerdict::BackgroundRunning {
+                                run_mode: crate::agent_exec_store::run_mode(&task),
+                                tool_call_id: task.tool_call_id.clone(),
+                                action,
+                            },
+                            now,
+                        );
+                    } else {
+                        desk_diagnose_core::future::boxed(|| {
+                            recover_command_on(&txn, &mut current, Some(task), now)
+                        })
+                        .await?;
+                    }
+                }
+            }
             let known_call_ids = current
-                .conversation
-                .iter()
-                .flat_map(|message| message.tool_calls.iter().map(|call| call.id.as_str()))
+                .unclosed_tool_call_ids()
+                .into_iter()
                 .collect::<std::collections::BTreeSet<_>>();
             let current_message_ids = current
                 .conversation

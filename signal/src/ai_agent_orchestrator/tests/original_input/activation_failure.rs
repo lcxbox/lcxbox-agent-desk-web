@@ -6,6 +6,8 @@ use crate::entity::agent_main_request as request;
 use desk_agent_protocol::ai_agent::{MainRequestFailure, MainRequestState};
 use sea_orm::{ColumnTrait, ConnectionTrait, QueryFilter, sea_query::Expr};
 
+mod steering;
+
 struct Host {
     db: DatabaseConnection,
     listener: std::sync::Arc<TcpListener>,
@@ -99,26 +101,30 @@ impl Host {
             .unwrap()
     }
 
-    /// The submitting browser is connected and authenticated as the owner.
-    async fn attach_browser(&self, row: &request::Model) -> actix_web::HttpResponse {
+    async fn owner_browser(&self, name: &str) -> (ConnectionState, actix_web::HttpResponse) {
         use desk_signal_facade::model::{
             auth_context::AuthContext, os::OperationSystemEnum, signal::RemoteDeskTypeEnum,
         };
-        let peer = register_request_device(
-            &self.connections,
-            "activation-browser",
-            "Browser",
-            OperationSystemEnum::Mac,
-        )
-        .await;
+        let peer =
+            register_request_device(&self.connections, name, "Browser", OperationSystemEnum::Mac)
+                .await;
         let mut connections = self.connections.write().await;
-        let mut browser = connections.get("live-activation-browser").unwrap().clone();
+        let id = format!("live-{name}");
+        let mut browser = connections.get(&id).unwrap().clone();
+        let model = std::sync::Arc::make_mut(&mut browser.model);
+        model.peer.remote_desk_type = RemoteDeskTypeEnum::Browser;
+        model.device_id = None;
         browser.auth_context = AuthContext::cookie(
             crate::control_authorizer::SINGLE_ACCOUNT_USER_ID,
             RemoteDeskTypeEnum::Browser,
         );
-        connections.insert("live-activation-browser".into(), browser);
-        drop(connections);
+        connections.insert(id, browser.clone());
+        (browser, peer)
+    }
+
+    /// The submitting browser is connected and authenticated as the owner.
+    async fn attach_browser(&self, row: &request::Model) -> actix_web::HttpResponse {
+        let (_, peer) = self.owner_browser("activation-browser").await;
         request::Entity::update_many()
             .col_expr(
                 request::Column::ReplyConnectionId,
@@ -281,7 +287,11 @@ async fn a_turn_that_fails_after_admission_keeps_its_session_failure() {
     let frame = tokio::time::timeout(MODEL_IO_TIMEOUT, receive_device_frame_from(&mut body))
         .await
         .unwrap();
-    assert_eq!(frame.request_id, row.request_id);
+    assert_eq!(frame.signaling_type, SignalingType::AiAgentProgressChanged);
+    assert_ne!(frame.request_id, row.request_id);
+    let event: AiAgentEvent = frame.get_data().unwrap();
+    assert_eq!(event.request_id, row.request_id);
+    assert_eq!(event.status.as_deref(), Some("accepted"));
 }
 
 /// Another instance changed the second request between the batch read and its

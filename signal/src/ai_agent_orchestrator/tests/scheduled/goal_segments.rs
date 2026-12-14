@@ -127,7 +127,9 @@ async fn segments_and_continuations() {
             actor,
             String::new(),
             AiAgentAsk {
-                start_goal: true,
+                intent: desk_agent_protocol::ai_agent::AgentInputIntent::StartGoal {
+                    previous_completed_goal_id: None,
+                },
                 target_refs: vec![DEVICE.into()],
                 question: "Keep checking the Mac".into(),
                 client_message_id: "segments-input".into(),

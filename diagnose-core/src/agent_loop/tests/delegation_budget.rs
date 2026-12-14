@@ -61,6 +61,7 @@ impl SessionSeam for BudgetSessions {
             ));
         }
         let receipt = DelegationCallReservation {
+            adjustment_budget_group_id: None,
             reservation_id: format!("receipt-{}", self.reservations.borrow().len()),
             logical_call_id: logical_id.into(),
             root_conversation_id: session.agent_role.subagent().map_or_else(

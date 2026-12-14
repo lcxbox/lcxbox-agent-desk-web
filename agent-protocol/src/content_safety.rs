@@ -155,6 +155,7 @@ pub enum StreamRetractionReason {
     SafeRedirect,
     SafetyUnavailable,
     Incomplete,
+    Superseded,
 }
 
 #[cfg(test)]

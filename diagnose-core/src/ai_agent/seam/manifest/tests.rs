@@ -181,6 +181,7 @@ fn main_agent_budget_reservations_do_not_turn_its_data_request_into_a_child_requ
     let manifest =
         AgentModelDataManifest::for_direct_request(&session, &request, &access, &[]).unwrap();
     let reservation = DelegationCallReservation {
+        adjustment_budget_group_id: None,
         reservation_id: "budget".into(),
         logical_call_id: "model-call".into(),
         root_conversation_id: session.conversation_id.clone(),

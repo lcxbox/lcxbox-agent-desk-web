@@ -77,7 +77,13 @@ async fn measure() {
     let client = "isolated-attachment";
     let run = derive_agent_conversation_key(&owner, AgentConversationScope::Personal, client);
     let ask = |id: &str, question: &str, goal| AiAgentAsk {
-        start_goal: goal,
+        intent: if goal {
+            desk_agent_protocol::ai_agent::AgentInputIntent::StartGoal {
+                previous_completed_goal_id: None,
+            }
+        } else {
+            Default::default()
+        },
         target_refs: vec!["fixture-device".into()],
         question: question.into(),
         client_message_id: id.into(),

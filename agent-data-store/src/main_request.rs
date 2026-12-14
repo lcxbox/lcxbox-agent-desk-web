@@ -34,6 +34,7 @@ pub use activation::{
     record_activation_failure, tracks_activation,
 };
 
+pub mod steering;
 pub const QUEUED: &str = "queued";
 const ACTIVATED: &str = "activated";
 const CANCELLED: &str = "cancelled";
@@ -44,7 +45,7 @@ pub const PENDING_PER_CONVERSATION: u64 = 32;
 /// Only ordinary conversational input enters the queue. Native Goal entry
 /// points retain their separate admission contract.
 pub fn accepts_owner_ask(ask: &AiAgentAsk) -> bool {
-    !ask.start_goal
+    !ask.intent.starts_goal()
         && ask
             .conversation_id
             .as_deref()
@@ -147,6 +148,10 @@ impl OwnerQueueTurn {
 
 #[derive(Clone, Copy)]
 pub enum OwnerAdmission<'a> {
+    Promote {
+        request_id: &'a str,
+        expected: &'a desk_agent_protocol::ai_agent::SteerTarget,
+    },
     Native,
     Enqueue {
         ask: &'a AiAgentAsk,
@@ -170,6 +175,13 @@ pub enum OwnerAdmission<'a> {
 }
 
 impl<'a> OwnerAdmission<'a> {
+    pub fn steering(self) -> Option<&'a desk_agent_protocol::ai_agent::SteerTarget> {
+        match self {
+            Self::Enqueue { ask, .. } => ask.intent.steering(),
+            Self::Promote { expected, .. } => Some(expected),
+            _ => None,
+        }
+    }
     /// The activated request and, for a first activation, its row claim.
     pub fn activation(self) -> Option<(&'a str, Option<i64>)> {
         match self {
@@ -177,7 +189,7 @@ impl<'a> OwnerAdmission<'a> {
             Self::ClaimedActivate {
                 request_id, claim, ..
             } => Some((request_id, Some(claim))),
-            Self::Native | Self::Enqueue { .. } => None,
+            Self::Promote { .. } | Self::Native | Self::Enqueue { .. } => None,
         }
     }
 
@@ -186,7 +198,7 @@ impl<'a> OwnerAdmission<'a> {
             Self::Activate { issue_source, .. } | Self::ClaimedActivate { issue_source, .. } => {
                 issue_source
             }
-            Self::Native | Self::Enqueue { .. } => None,
+            Self::Promote { .. } | Self::Native | Self::Enqueue { .. } => None,
         }
     }
 }
@@ -390,7 +402,13 @@ pub async fn recovery_heads(
     let active = Condition::all()
         .add(Column::State.eq(ACTIVATED))
         .add(Column::PendingInputJson.is_not_null())
-        .add(retry_due(now_ms));
+        .add(retry_due(now_ms))
+        .add(activation_due(now_ms))
+        .add(
+            Condition::any()
+                .add(Column::SteeringHeadId.is_null())
+                .add(Expr::col(Column::SteeringHeadId).equals(Column::RequestId)),
+        );
     let heads = request::Entity::find()
         .select_only()
         .expr(Func::coalesce([
@@ -420,6 +438,7 @@ pub async fn retire_superseded(
 ) -> Result<(), AgentStoreError> {
     if let Some(revision) = row.input_revision {
         clear_payload(request::Entity::update_many(), now_ms)
+            .filter(request::Column::SteeringHeadId.is_null())
             .col_expr(request::Column::State, Expr::value(SUPERSEDED))
             .filter(request::Column::Id.eq(row.id))
             .filter(request::Column::RequestId.eq(&row.request_id))
@@ -481,7 +500,11 @@ pub async fn fail_unclaimed(
         || session.latest_input_seq <= session.handled_input_seq
         || !desk_diagnose_core::permission_resume::latest_user_requirement(&session.conversation)
             .is_some_and(|message| {
-                message.message_id == row.client_message_id && message.turn_id.is_none()
+                message.message_id == row.client_message_id
+                    && (message.turn_id.is_none()
+                        || (row.steering_head_id.is_some()
+                            && session.turn_state
+                                == desk_diagnose_core::session::TurnState::Failed))
             })
     {
         return Ok(false);
@@ -500,6 +523,19 @@ pub async fn fail_unclaimed(
     .await?;
     if updated.rows_affected != 1 {
         return Ok(false);
+    }
+    if let Some(head) = &row.steering_head_id {
+        fail_payload(
+            request::Entity::update_many(),
+            now.timestamp_millis(),
+            reason,
+        )
+        .filter(request::Column::SteeringHeadId.eq(head))
+        .filter(request::Column::State.eq(ACTIVATED))
+        .filter(request::Column::PendingInputJson.is_not_null())
+        .exec(txn)
+        .await?;
+        session.steering = None;
     }
     session.handled_input_seq = session.latest_input_seq;
     session.finish_turn(
@@ -665,8 +701,7 @@ impl FrozenRequestInput {
         else {
             return Err(invalid());
         };
-        if ask.start_goal
-            || ask.previous_completed_goal_id.is_some()
+        if ask.intent.starts_goal()
             || desk_agent_protocol::ai_agent::validate_explicit_skills(&ask.explicit_skills)
                 .is_err()
             || ask.question != message.text
@@ -1030,79 +1065,71 @@ pub async fn receipts(
 ) -> Result<Vec<MainRequestReceipt>, AgentStoreError> {
     use request::Column;
     let query = request::Entity::find()
-        .select_only()
-        .columns([
-            Column::RequestId,
-            Column::ClientMessageId,
-            Column::State,
-            Column::Failure,
-            Column::InputRevision,
-            Column::AcceptedAtMs,
-            Column::FailureErrorCode,
-            Column::PendingInputJson,
-        ])
         .filter(Column::ActorId.eq(actor_id))
         .filter(Column::ConversationId.eq(conversation_id));
-    let rows: Vec<ReceiptInputRow> = match request_id {
+    let rows = match request_id {
         Some(id) => {
             query
                 .filter(Column::RequestId.eq(id))
                 .limit(1)
-                .into_tuple()
                 .all(db)
                 .await?
         }
         None => {
-            let mut rows: Vec<ReceiptInputRow> = query
+            let mut rows = query
                 .clone()
                 .filter(recoverable_condition())
+                .filter(Column::SteeringHeadId.is_null())
                 .order_by_asc(Column::Id)
                 .limit(PENDING_PER_CONVERSATION + 1)
-                .into_tuple()
                 .all(db)
                 .await?;
-            // Recent failures by when they failed, not when they were submitted.
             rows.extend(
                 query
                     .filter(Column::State.eq(FAILED))
                     .order_by_desc(Column::UpdatedAtMs)
                     .order_by_desc(Column::Id)
                     .limit(8)
-                    .into_tuple::<ReceiptInputRow>()
                     .all(db)
                     .await?,
             );
             rows
         }
     };
-    rows.into_iter()
-        .map(
-            |(id, message, state, failure, revision, accepted, code, input)| {
-                let mut receipt =
-                    decode_receipt((id, message, state, failure, revision, accepted, code))?;
-                if matches!(
-                    receipt.state,
-                    MainRequestState::Queued | MainRequestState::Activated
-                ) && let Some(input) = input.as_deref()
-                {
-                    receipt.question = owner_question(input)?;
-                }
-                Ok(receipt)
-            },
-        )
-        .collect()
+    let now = jiff::Timestamp::now().as_millisecond();
+    rows.into_iter().map(|row| receipt(row, now)).collect()
 }
 
-type ReceiptInputRow = (
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<i64>,
-    i64,
-    Option<i32>,
-    Option<String>,
-);
+fn receipt(row: request::Model, now: i64) -> Result<MainRequestReceipt, AgentStoreError> {
+    let eligible = steering::can_promote(&row, now);
+    let mut receipt = decode_receipt((
+        row.request_id,
+        row.client_message_id,
+        row.state,
+        row.failure,
+        row.input_revision,
+        row.accepted_at_ms,
+        row.failure_error_code,
+    ))?;
+    if matches!(
+        receipt.state,
+        MainRequestState::Queued | MainRequestState::Activated
+    ) && let Some(input) = row.pending_input_json.as_deref()
+    {
+        receipt.question = owner_question(input)?;
+    }
+    receipt.steer_target = row
+        .steer_target_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| AgentStoreError::Invalid("Invalid steering target"))?;
+    receipt.steering_head_id = row.steering_head_id;
+    receipt.steer_retry_at_ms =
+        std::cmp::max(row.retry_at_ms, row.activation_retry_at_ms).filter(|t| *t > now);
+    receipt.can_steer = eligible && receipt.question.is_some();
+    Ok(receipt)
+}
 
 /// Reads only the question of a frozen input. Subscription-sourced requests
 /// carry a generated requirement rather than owner text, so they stay blank.
@@ -1156,6 +1183,10 @@ pub(crate) fn decode_receipt(
         }
     };
     Ok(MainRequestReceipt {
+        can_steer: false,
+        steer_retry_at_ms: None,
+        steer_target: None,
+        steering_head_id: None,
         request_id,
         client_message_id,
         state,
@@ -1259,7 +1290,9 @@ pub async fn enqueue_tracked(
         }
         return Ok((existing, false));
     }
-    if pending_for(actor_id, conversation_id).count(txn).await? >= pending_limit {
+    if input.ask.intent.steering().is_none()
+        && pending_for(actor_id, conversation_id).count(txn).await? >= pending_limit
+    {
         return Err(AgentStoreError::Capacity);
     }
     let row = request::Entity::insert(request::ActiveModel {
@@ -1475,6 +1508,27 @@ pub async fn mark_claimed(
     {
         return Ok(false);
     }
+    if let Some(round) = &session.steering
+        && let Some(head) = round.members.first()
+        && round.members.last().is_some_and(|last| {
+            last.main_request_id == request_id
+                && last.client_message_id == message_id
+                && last.input_revision == session.input_revision
+        })
+    {
+        let result = request::Entity::update_many()
+            .col_expr(request::Column::UpdatedAtMs, Expr::value(now_ms))
+            .col_expr(
+                request::Column::SteeringLease,
+                Expr::value(signed(session.lease_token)?),
+            )
+            .filter(request::Column::SteeringHeadId.eq(&head.main_request_id))
+            .filter(request::Column::State.eq(ACTIVATED))
+            .filter(request::Column::PendingInputJson.is_not_null())
+            .exec(txn)
+            .await?;
+        return Ok(result.rows_affected == round.members.len() as u64);
+    }
     Ok(
         clear_recovery_payload(request::Entity::update_many(), now_ms)
             .filter(request::Column::RequestId.eq(request_id))
@@ -1535,17 +1589,37 @@ pub async fn reply_for_input(
     use request::Column;
     let row = request::Entity::find()
         .select_only()
-        .columns([Column::RequestId, Column::ReplyConnectionId])
+        .columns([
+            Column::RequestId,
+            Column::ReplyConnectionId,
+            Column::SteeringHeadId,
+        ])
         .filter(Column::ActorId.eq(actor))
         .filter(Column::ConversationId.eq(conversation))
         .filter(Column::InputRevision.eq(signed(revision)?))
         .filter(Column::State.eq(ACTIVATED))
         .filter(Column::PendingInputJson.is_null())
-        .filter(Column::ReplyConnectionId.is_not_null())
-        .into_tuple::<(String, String)>()
+        .into_tuple::<(String, Option<String>, Option<String>)>()
         .one(db)
         .await?;
-    Ok(row)
+    let Some((id, conn, head)) = row else {
+        return Ok(None);
+    };
+    // The latest input may come from another browser. Continue on the
+    // original planning stream, including after an approval pause.
+    if let Some(head) = head.filter(|head| head != &id) {
+        return Ok(request::Entity::find()
+            .select_only()
+            .columns([Column::RequestId, Column::ReplyConnectionId])
+            .filter(Column::ActorId.eq(actor))
+            .filter(Column::ConversationId.eq(conversation))
+            .filter(Column::RequestId.eq(head))
+            .filter(Column::ReplyConnectionId.is_not_null())
+            .into_tuple::<(String, String)>()
+            .one(db)
+            .await?);
+    }
+    Ok(conn.map(|conn| (id, conn)))
 }
 
 fn fail_payload(

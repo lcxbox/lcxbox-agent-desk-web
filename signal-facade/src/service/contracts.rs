@@ -127,6 +127,7 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::DesktopSwitching
         | SignalingType::DesktopReady
         | SignalingType::ExecutionProgressUpdated
+        | SignalingType::AiAgentProgressChanged
         | SignalingType::ComputerUseReadinessUpdated => Notification,
 
         SignalingType::Offer | SignalingType::Answer | SignalingType::IceCandidate => WebRtc,

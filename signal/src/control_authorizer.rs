@@ -1477,7 +1477,7 @@ mod tests {
                 serde_json::json!({
                     "question": question,
                     "client_message_id": format!("message-{}", question.len()),
-                    "client_timezone": "UTC",
+                    "intent":{"kind":"queue"}, "client_timezone": "UTC",
                     "conversation_id": "secret-conversation",
                     "secret_inputs": inputs,
                 })
@@ -1493,7 +1493,7 @@ mod tests {
             };
             // A decode error never repeats the payload.
             let reply = refused(serde_json::json!({
-                "question": "q", "client_message_id": "m", "client_timezone": "UTC",
+                "question": "q", "client_message_id": "m", "intent":{"kind":"queue"}, "client_timezone": "UTC",
                 "secret_inputs": "sk-private-value",
             }))
             .await;

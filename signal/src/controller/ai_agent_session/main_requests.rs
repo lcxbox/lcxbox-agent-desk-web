@@ -9,6 +9,7 @@ use desk_diagnose_core::subagent::valid_id;
         ("connection" = Option<String>, Query, description = "Device connection for an original conversation intent"),
         ("conversation" = Option<String>, Query, description = "Client conversation intent"),
         ("session" = Option<String>, Query, description = "Opaque agent session id"),
+        ("clientMessageId" = Option<String>, Query, description = "Original owner message id, mutually exclusive with request"),
         ("request" = Option<String>, Query, description = "Durable request id"),
     ),
     responses((status = 200, body = RestResponse<AiAgentMainRequestsDto>)),
@@ -18,7 +19,7 @@ pub async fn list_ai_agent_main_requests(
     connection_map: web::Data<SharedConnectionMap>,
     query: web::Query<AiAgentMainRequestQuery>,
 ) -> Result<HttpResponse, DeskSignalError> {
-    if query.request.as_deref().is_some_and(|id| !valid_id(id)) {
+    if !query.valid_request_selector() {
         return Ok(not_accessible());
     }
     let db = crate::db::get_db();
@@ -49,11 +50,127 @@ pub async fn list_ai_agent_main_requests(
         }
         _ => return Ok(not_accessible()),
     };
+    let original = query
+        .client_message_id
+        .as_deref()
+        .map(|id| main_request::owner_request_id(&actor, &session_id, id));
     response(
-        main_request::receipts(db, &actor, &session_id, query.request.as_deref())
-            .await
-            .map(|items| AiAgentMainRequestsDto { session_id, items }),
+        main_request::receipts(
+            db,
+            &actor,
+            &session_id,
+            query.request.as_deref().or(original.as_deref()),
+        )
+        .await
+        .map(|items| AiAgentMainRequestsDto { session_id, items }),
     )
+}
+
+#[utoipa::path(
+    tag = TAG,
+    summary = "Apply a queued owner message to the current work",
+    request_body = AiAgentMainRequestSteerBody,
+    responses((status = 200, body = RestResponse<MainRequestReceipt>)),
+)]
+#[post("/my/ai-agent-session/requests/steer")]
+pub async fn steer_ai_agent_main_request(
+    body: web::Json<AiAgentMainRequestSteerBody>,
+) -> Result<HttpResponse, DeskSignalError> {
+    if !valid_id(&body.session) || !valid_id(&body.request_id) {
+        return Ok(not_accessible());
+    }
+    let actor = SINGLE_ACCOUNT_USER_ID.to_string();
+    let db = crate::db::get_db().clone();
+    use crate::agent_run_event_store::{AppendUserFollowupParams, SignalAgentRunEventStore};
+    use desk_diagnose_core::model_message_labels::model_bound_user_message;
+    let stale = || AgentStoreError::Stale {
+        current_revision: body.expected.input_revision,
+    };
+    let read_receipt = || async {
+        let receipt = main_request::receipts(&db, &actor, &body.session, Some(&body.request_id))
+            .await?
+            .pop()
+            .ok_or(AgentStoreError::Inaccessible)?;
+        if receipt.steer_target.as_ref() != Some(&body.expected) {
+            return Err(stale());
+        }
+        Ok(receipt)
+    };
+    let row = match main_request::load(&db, &actor, &body.session, &body.request_id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return Ok(not_accessible()),
+        Err(e) => return response::<MainRequestReceipt>(Err(e)),
+    };
+    if row.steer_target_json.is_some() {
+        return response(read_receipt().await);
+    }
+    if !main_request::steering::can_promote(&row, jiff::Timestamp::now().as_millisecond()) {
+        return response::<MainRequestReceipt>(Err(stale()));
+    }
+    let Ok(frozen) = main_request::FrozenRequestInput::decode(&row) else {
+        return Ok(not_accessible());
+    };
+    if frozen.issue_source.is_some()
+        || SignalAgentSessionStore::new(db.clone())
+            .recovery_device(&body.session, &actor)
+            .await
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(&frozen.device_id)
+    {
+        return Ok(not_accessible());
+    }
+    let Ok(Some(snapshot)) = SignalAgentSessionStore::new(db.clone())
+        .read_snapshot_for_subject(&body.session, &actor, &frozen.device_id)
+        .await
+    else {
+        return Ok(not_accessible());
+    };
+    let ask = frozen.ask;
+    let Ok(message) = model_bound_user_message(
+        ask.client_message_id.clone(),
+        ask.question,
+        frozen.destination,
+    ) else {
+        return Ok(not_accessible());
+    };
+    let input = Box::new(AppendUserFollowupParams {
+        event_id: ask.client_message_id,
+        surface: desk_diagnose_core::session::AgentSessionSurface::AiAgent,
+        client_timezone: ask.client_timezone,
+        temporary_conversation: ask.temporary_conversation,
+        run_id: body.session.clone(),
+        actor_id: actor.clone(),
+        device_id: frozen.device_id,
+        target_refs: ask.target_refs,
+        client_conversation_id: ask.conversation_id,
+        policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
+        current_scope: snapshot.scope_snapshot,
+        read_context: Some(frozen.reads),
+        message,
+        created_at: jiff::Timestamp::now().to_string(),
+        entered_secret_refs: Vec::new(),
+        upload_ids: ask.upload_ids,
+        explicit_skills: ask.explicit_skills,
+    });
+    let store = SignalAgentRunEventStore::new(db.clone());
+    let admission = main_request::OwnerAdmission::Promote {
+        request_id: &body.request_id,
+        expected: &body.expected,
+    };
+    let applied =
+        desk_diagnose_core::future::boxed(|| store.admit_user_input(&input, None, admission)).await;
+    if let Err(error) = applied {
+        if let Ok(receipt) = read_receipt().await {
+            return response(Ok(receipt));
+        }
+        return Ok(HttpResponse::Ok().json(RestResponse::<()>::failed(
+            DeskErrorCode::PRECONDITION_FAILED,
+            error.message,
+        )));
+    }
+    response(read_receipt().await)
 }
 
 #[utoipa::path(

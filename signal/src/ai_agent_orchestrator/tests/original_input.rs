@@ -5662,7 +5662,9 @@ async fn selectable_goal_retains_its_device_across_signal_segments() {
         .unwrap();
     let actor = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID;
     let ask = AiAgentAsk {
-        start_goal: true,
+        intent: desk_agent_protocol::ai_agent::AgentInputIntent::StartGoal {
+            previous_completed_goal_id: None,
+        },
         target_refs: vec!["goal-mac".into()],
         question: "Investigate the selected Mac".into(),
         client_message_id: "goal-input".into(),

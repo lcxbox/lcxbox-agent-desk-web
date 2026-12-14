@@ -227,7 +227,9 @@ impl SignalAgentRunEventStore {
                         })?;
                     // A newer attempt took the row over and admitted it; this
                     // stale first activation must not resume its input.
-                    if claim.is_some_and(|claim| queued.activation_claim != claim) {
+                    if claim.is_some_and(|claim| {
+                        queued.activation_claim != claim || queued.steering_head_id.is_some()
+                    }) {
                         return Ok(OwnerAdmissionResult::Waiting);
                     }
                     if queued.first_worker_request_id.is_some() {
@@ -386,19 +388,6 @@ impl SignalAgentRunEventStore {
                     limit,
                     reply_connection_id,
                 } => {
-                    if !params.explicit_skills.is_empty() {
-                        let mut dry_run = session.skills.clone();
-                        let _ = admit_explicit_skills_on(
-                            &txn,
-                            &params.actor_id,
-                            &mut dry_run,
-                            session.input_revision.saturating_add(1),
-                            &params.explicit_skills,
-                            true,
-                            false,
-                        )
-                        .await?;
-                    }
                     let (queued, waiting) = desk_diagnose_core::future::send_phase(|| {
                         enqueue_admitted_input_on(
                             &txn,
@@ -413,13 +402,46 @@ impl SignalAgentRunEventStore {
                         )
                     })
                     .await?;
-                    txn.commit()
-                        .await
-                        .map_err(|_| internal("commit queued agent input"))?;
-                    return Ok(OwnerAdmissionResult::Queued {
-                        row: queued,
-                        waiting,
-                    });
+                    if ask.intent.steering().is_none() {
+                        txn.commit()
+                            .await
+                            .map_err(|_| internal("commit queued agent input"))?;
+                        return Ok(OwnerAdmissionResult::Queued {
+                            row: queued,
+                            waiting,
+                        });
+                    }
+                    Some(*queued)
+                }
+                OwnerAdmission::Promote { request_id, .. } => {
+                    let queued = desk_diagnose_core::future::send_phase(|| async {
+                        let queued =
+                            main_request::load(&txn, &params.actor_id, queue_id, request_id)
+                                .await
+                                .map_err(|error| error.into_agent_error())?
+                                .ok_or_else(|| internal("queue entry unavailable"))?;
+                        let frozen = FrozenRequestInput::decode(&queued)
+                            .map_err(|e| e.into_agent_error())?;
+                        check_queue_intent(params, &frozen.ask)?;
+                        if params.read_context.as_ref() != Some(&frozen.reads)
+                            || !matches!(
+                                frozen
+                                    .authorized_issue_on(
+                                        &txn,
+                                        &params.actor_id,
+                                        now.timestamp_millis()
+                                    )
+                                    .await
+                                    .map_err(|e| e.into_agent_error())?,
+                                main_request::IssueAuthorization::Owner
+                            )
+                        {
+                            return Err(internal("queued input scope changed"));
+                        }
+                        Ok::<_, AgentError>(Box::new(queued))
+                    })
+                    .await?;
+                    Some(*queued)
                 }
                 OwnerAdmission::Activate { request_id, .. }
                 | OwnerAdmission::ClaimedActivate { request_id, .. } => {
@@ -442,33 +464,38 @@ impl SignalAgentRunEventStore {
                     {
                         return Ok(OwnerAdmissionResult::Waiting);
                     }
-                    let frozen = FrozenRequestInput::decode(&head)
-                        .map_err(|error| error.into_agent_error())?;
-                    if frozen.issue_source.as_deref() != admission.issue_source() {
-                        return Err(internal("queued subscription source changed"));
-                    }
-                    check_queue_intent(params, &frozen.ask)?;
-                    if frozen
-                        != frozen
-                            .capture_activation(
-                                &params.device_id,
-                                &targets,
-                                params.read_context.as_ref(),
-                                &params.message,
+                    let authorization = desk_diagnose_core::future::send_phase(|| async {
+                        let frozen = FrozenRequestInput::decode(&head)
+                            .map_err(|error| error.into_agent_error())?;
+                        if frozen.issue_source.as_deref() != admission.issue_source() {
+                            return Err(internal("queued subscription source changed"));
+                        }
+                        check_queue_intent(params, &frozen.ask)?;
+                        if frozen
+                            != frozen
+                                .capture_activation(
+                                    &params.device_id,
+                                    &targets,
+                                    params.read_context.as_ref(),
+                                    &params.message,
+                                )
+                                .map_err(|error| error.into_agent_error())?
+                        {
+                            return Err(internal(
+                                "queued agent input scope or destination changed",
+                            ));
+                        }
+                        frozen
+                            .authorized_issue_on(
+                                &txn,
+                                &params.actor_id,
+                                jiff::Timestamp::now().as_millisecond(),
                             )
-                            .map_err(|error| error.into_agent_error())?
-                    {
-                        return Err(internal("queued agent input scope or destination changed"));
-                    }
-                    match frozen
-                        .authorized_issue_on(
-                            &txn,
-                            &params.actor_id,
-                            jiff::Timestamp::now().as_millisecond(),
-                        )
-                        .await
-                        .map_err(|error| error.into_agent_error())?
-                    {
+                            .await
+                            .map_err(|error| error.into_agent_error())
+                    })
+                    .await?;
+                    match authorization {
                         main_request::IssueAuthorization::Owner => {}
                         main_request::IssueAuthorization::Subscribed(source) => {
                             session.bind_issue_work_source(&source).map_err(internal)?;
@@ -481,6 +508,27 @@ impl SignalAgentRunEventStore {
                     Some(head)
                 }
             };
+            if let Some(expected) = admission.steering() {
+                let queued = activation
+                    .as_ref()
+                    .ok_or_else(|| internal("steering input missing"))?;
+                desk_diagnose_core::future::send_phase(|| {
+                    main_request::steering::check_target(
+                        &txn,
+                        &mut session,
+                        expected,
+                        queued,
+                        &targets,
+                        &params.message,
+                        now.timestamp_millis(),
+                    )
+                })
+                .await
+                .map_err(|e| e.into_agent_error())?;
+            } else {
+                session.steering = None;
+                session.adjustment_budget_group_id = None;
+            }
             let prior_task_retrieval =
                 desk_diagnose_core::ai_agent::data_access::task_retrieval_snapshot(&session);
             desk_diagnose_core::future::send_phase(|| {
@@ -668,19 +716,32 @@ impl SignalAgentRunEventStore {
                 txn.rollback().await.ok();
                 continue;
             }
-            if let Some(queued) = &activation
-                && !main_request::activate_with_dispatch(
-                    &txn,
-                    queued,
-                    admission.activation().and_then(|(_, claim)| claim),
-                    session.input_revision,
-                    now.timestamp_millis(),
-                    dispatched.as_deref(),
-                )
-                .await
-                .map_err(|error| error.into_agent_error())?
-            {
-                return Err(internal("queued agent input changed before activation"));
+            if let Some(queued) = &activation {
+                let changed = if admission.steering().is_some() {
+                    desk_diagnose_core::future::boxed(|| {
+                        main_request::steering::activate(
+                            &txn,
+                            queued,
+                            &session,
+                            now.timestamp_millis(),
+                        )
+                    })
+                    .await
+                } else {
+                    main_request::activate_with_dispatch(
+                        &txn,
+                        queued,
+                        admission.activation().and_then(|(_, claim)| claim),
+                        session.input_revision,
+                        now.timestamp_millis(),
+                        dispatched.as_deref(),
+                    )
+                    .await
+                }
+                .map_err(|error| error.into_agent_error())?;
+                if !changed {
+                    return Err(internal("queued agent input changed before activation"));
+                }
             }
             desk_diagnose_core::future::send_phase(|| {
                 persist_upload_tails_on(
@@ -707,6 +768,19 @@ impl SignalAgentRunEventStore {
                     now.timestamp_millis(),
                     crate::model_metrics::runtime::submit,
                 );
+            }
+            if admission.steering().is_some() {
+                main_request::steering::notify();
+                let mut row = activation.expect("steering requires a request");
+                row.input_revision = Some(session.input_revision as i64);
+                row.state = "activated".into();
+                row.steer_target_json = admission
+                    .steering()
+                    .map(|target| serde_json::to_string(target).expect("serializable target"));
+                return Ok(OwnerAdmissionResult::Queued {
+                    row: Box::new(row),
+                    waiting: Some(false),
+                });
             }
             if dispatched.is_some() {
                 return Ok(OwnerAdmissionResult::Dispatched);
@@ -769,6 +843,19 @@ async fn enqueue_admitted_input_on(
     ),
     AgentError,
 > {
+    if !params.explicit_skills.is_empty() {
+        let mut dry_run = session.skills.clone();
+        let _ = admit_explicit_skills_on(
+            txn,
+            &params.actor_id,
+            &mut dry_run,
+            session.input_revision.saturating_add(1),
+            &params.explicit_skills,
+            true,
+            false,
+        )
+        .await?;
+    }
     let frozen = FrozenRequestInput::capture(
         ask,
         &params.device_id,
@@ -1099,6 +1186,9 @@ async fn prepare_input_goals_on(
         .one(db)
         .await
         .map_err(|error| internal(format!("load active goal: {error}")))?;
+    if session.steering.is_some() && active_goal_row.is_some() {
+        return Err(internal("Goal inputs cannot be steered"));
+    }
     goals.opened_goal = if let Some(start) = &goal_start {
         if active_goal_row.is_some() {
             return Err(internal("this conversation already has an active goal"));
@@ -3905,6 +3995,138 @@ pub(crate) mod tests {
         assert_eq!(
             committed[0].question, None,
             "committed text lives in the session"
+        );
+    }
+
+    #[tokio::test]
+    async fn steering_promotes_in_place_and_preserves_queue_order() {
+        verify_steering(true).await;
+        verify_steering(false).await;
+    }
+
+    async fn verify_steering(personal: bool) {
+        use desk_agent_protocol::ai_agent::{AgentInputIntent, AiAgentAsk};
+        use desk_diagnose_core::seam::{ClaimTurnParams, SessionSeam};
+        let directory = tempfile::tempdir().unwrap();
+        let db = file_db(&directory.path().join("steering.sqlite")).await;
+        let store = SignalAgentRunEventStore::new(db.clone());
+        let make = |id: &str| {
+            let mut first = goal_input(id, id, id);
+            if personal {
+                first.device_id.clear();
+                first.run_id = desk_diagnose_core::conversation_key::derive_agent_conversation_key(
+                    &first.actor_id,
+                    desk_diagnose_core::conversation_key::AgentConversationScope::Personal,
+                    first.client_conversation_id.as_deref().unwrap(),
+                );
+            }
+            first
+        };
+        let first = make("original");
+        let ack = store.append_user_followup(&first).await.unwrap();
+        let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
+            .with_client_metadata(first.client_conversation_id.clone(), first.surface)
+            .with_expected_input_revision(ack.input_revision);
+        let running = sessions
+            .claim_turn(ClaimTurnParams {
+                conversation_id: first.run_id.clone(),
+                actor_id: first.actor_id.clone(),
+                device_id: first.device_id.clone(),
+                policy_revision: first.policy_revision,
+                current_pdp_scope: first.current_scope.clone(),
+                turn_id: "turn-original".into(),
+                request_id: None,
+                connection_id: None,
+                trigger_origin: desk_diagnose_core::session::TriggerOrigin::User,
+                now: first.created_at.clone(),
+            })
+            .await
+            .unwrap();
+
+        let target = running.steer_target().unwrap();
+        let mut queued = vec![];
+        for id in ["first", "second", "third", "immediate"] {
+            let mut request = make(id);
+            request.read_context =
+                Some(ReadContextSelection::capture(&[], &request.current_scope).unwrap());
+            let ask = AiAgentAsk {
+                question: request.message.text.clone(),
+                client_message_id: request.message.message_id.clone(),
+                client_timezone: request.client_timezone.clone(),
+                conversation_id: request.client_conversation_id.clone(),
+                intent: if id == "immediate" {
+                    AgentInputIntent::Steer {
+                        expected: target.clone(),
+                    }
+                } else {
+                    Default::default()
+                },
+                ..Default::default()
+            };
+            let OwnerAdmissionResult::Queued { row, .. } = store
+                .admit_user_input(
+                    &request,
+                    None,
+                    OwnerAdmission::Enqueue {
+                        ask: &ask,
+                        limit: 3,
+                        reply_connection_id: Some("browser"),
+                    },
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("missing owner receipt")
+            };
+            queued.push((request, row.request_id));
+        }
+        for index in [2, 0] {
+            let (request, request_id) = &queued[index];
+            let admission = OwnerAdmission::Promote {
+                request_id,
+                expected: &target,
+            };
+            store
+                .admit_user_input(request, None, admission)
+                .await
+                .unwrap();
+            let receipt =
+                main_request::receipts(&db, &first.actor_id, &first.run_id, Some(request_id))
+                    .await
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+            assert_eq!(receipt.steer_target.as_ref(), Some(&target));
+            assert_eq!(receipt.steering_head_id.as_ref(), Some(&queued[3].1));
+            assert!(!receipt.can_steer);
+        }
+        let waiting = main_request::receipts(&db, &first.actor_id, &first.run_id, None)
+            .await
+            .unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].request_id, queued[1].1);
+        let heads = main_request::recovery_heads(&db, 0, 10).await.unwrap();
+        assert_eq!(heads.len(), 1);
+        assert_eq!(heads[0].request_id, queued[3].1);
+        let driver = main_request::steering::driver(&db, heads[0].clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(driver.request_id, queued[0].1);
+        assert_eq!(driver.input_revision, Some(4));
+        main_request::steering::run(&db, &first.run_id, Some(1), async {
+            assert!(main_request::steering::superseded().await);
+            assert!(main_request::steering::release_on(&db, None).await.is_err());
+        })
+        .await;
+        main_request::steering::run(&db, &first.run_id, Some(4), async {
+            assert!(!main_request::steering::superseded().await);
+            main_request::steering::release_on(&db, None).await.unwrap();
+        })
+        .await;
+        assert_eq!(
+            main_request::recovery_heads(&db, 0, 10).await.unwrap()[0].request_id,
+            queued[1].1
         );
     }
 

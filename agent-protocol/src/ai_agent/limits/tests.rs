@@ -302,7 +302,7 @@ fn remaining_product_capacities_round_trip_without_old_fixed_ceilings() {
 #[test]
 fn ordinary_questions_use_configured_utf8_bytes_at_the_external_boundary() {
     let ask: crate::ai_agent::AiAgentAsk = serde_json::from_value(serde_json::json!({
-        "question": "中".repeat(12000), "client_message_id":"input-1", "client_timezone":"Asia/Shanghai", "selected_capability_ids":[], "selected_attachment_ids":[]
+        "question": "中".repeat(12000), "client_message_id":"input-1", "intent":{"kind":"queue"}, "client_timezone":"Asia/Shanghai", "selected_capability_ids":[], "selected_attachment_ids":[]
     })).unwrap();
     assert!(ask.validate_with_limits(&Default::default()).is_err());
     let mut limits = AgentConversationLimits {

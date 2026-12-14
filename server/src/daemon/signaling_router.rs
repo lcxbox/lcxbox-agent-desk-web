@@ -334,6 +334,7 @@ pub fn classify(signaling_type: SignalingType) -> RouteOwnership {
         // daemon-owned so a legacy/plain relay cannot forward them to a worker.
         SignalingType::AskAiAgent
         | SignalingType::AiAgentUpdated
+        | SignalingType::AiAgentProgressChanged
         | SignalingType::ManageScheduledTasks
         | SignalingType::ScheduledTasksManaged
         | SignalingType::CancelAiAgent
@@ -1399,6 +1400,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         | SignalingType::ManageScheduledTasks
         | SignalingType::ScheduledTasksManaged
         | SignalingType::AiAgentUpdated
+        | SignalingType::AiAgentProgressChanged
         | SignalingType::CancelAiAgent
         | SignalingType::GetAiAgentCapabilities
         | SignalingType::AiAgentCapabilitiesUpdated

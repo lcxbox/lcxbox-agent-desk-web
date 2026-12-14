@@ -436,8 +436,13 @@ def required_patterns(package, profile, binary=False):
             'desk_diagnose_core::agent_loop::fresh_task::resume_claimed_fresh_task_turn::{closure#0}')
         # input::drive awaits read_user_input_state. Its concrete poll contains
         # lock_input_subject, decode, input_fingerprint, replay and commit.
-        owners['::read_user_input_state::'] = pinned_future_poll(
-            host + '::agent_loop_driver::input::drive::{closure#0}')
+        drive = host + '::agent_loop_driver::input::drive::{closure#0}'
+        # A scoped owner input is polled inside Tokio's concrete revision scope.
+        scoped = ('<tokio::task::task_local::TaskLocalFuture<'
+                  'desk_agent_data_store::main_request::steering::Revision, '
+                  + drive + '> as core::future::future::Future>::poll')
+        owners['::read_user_input_state::'] = (
+            '(?:' + pinned_future_poll(drive) + '|^physical: ' + re.escape(scoped) + '$)')
         module = host + '::schedule_store::'
         impl = '_<impl ' + module + 'ScheduleStore>::'
         trait = ('^_<' + module + 'session_host::ManagerScheduleHost as '

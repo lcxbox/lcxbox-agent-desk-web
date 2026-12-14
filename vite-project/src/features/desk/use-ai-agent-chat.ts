@@ -10,10 +10,16 @@ import { agentErrorMessage } from '@/lib/agent-error-i18n';
 import { useToast } from '@/hooks/use-toast';
 import { isTargetGoneCode } from './target-refresh';
 import { v4 } from 'uuid';
+import { sameSteerTarget } from './agent-input-steering';
+import { REQUEST_QUEUE_PATH, lookupInput, readInputIdentities, storeInputIdentity, forgetInputIdentities,
+    type PendingInputIdentity, type Promotion } from './agent-input-recovery';
 import { agentMessageId } from './agent-native-ids';
 
 import type {
     AiAgentAsk,
+    AiAgentMainRequestSteerBody,
+    SteerMember,
+    SteerTarget,
     ExplicitSkillInvocation,
     IssueSelection,
     AgentCitation,
@@ -43,6 +49,7 @@ import {
     SIGNALING_TYPE_CODE_AI_AGENT_OBJECT_CONTEXT_UPDATED,
     SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED,
     SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+    SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
     SIGNALING_TYPE_CODE_DOCUMENT_PREVIEW_PAGE_UPDATED,
     SIGNALING_TYPE_CODE_REQUEST_DOCUMENT_PREVIEW_PAGE,
     SIGNALING_TYPE_CODE_SELECT_AI_AGENT_SESSION,
@@ -61,7 +68,6 @@ const SNAPSHOT_TIMEOUT_MS = 30_000;
 /** Earlier pages a source jump may load before giving up. */
 const REVEAL_PAGE_LIMIT = 5;
 type MessagePage = { hasMore: boolean; nextBeforeMessageId: string | null };
-const REQUEST_QUEUE_PATH = '/api/my/ai-agent-session/requests';
 /**
  * Waits before resending an input the host asked to retry (it was still
  * deciding about the same message). About a minute in total; afterwards the
@@ -109,6 +115,7 @@ type SentInput = {
     conversation: string;
     streamId: string;
     busy: boolean;
+    inputRevision?: number;
     requestId?: string;
     confirmedOrder?: number;
     uploads?: MessageUploadDto[];
@@ -358,6 +365,8 @@ export type PersistedSnapshot = {
     latestInputSeq?: number;
     inputRevision?: number;
     handledInputSeq?: number;
+    steerTarget?: SteerTarget | null;
+    steeringMembers?: SteerMember[];
     mainRequests?: AiAgentMainRequestsDto['items'];
     taskStatusProjection?: AiAgentTaskStatusProjection | null;
     permissionRequests?: PermissionRequestDto[];
@@ -540,7 +549,7 @@ export function useAiAgentChat({
     const [directoryError, setDirectoryError] = useState<string | null>(null);
     const pendingDelivery = useRef<{
         id: string; question: string; conversation: string; requestId: string;
-        payload: Record<string, unknown>; sentAt: number;
+        payload: AiAgentAsk; sentAt: number; draftGeneration?: object;
         /** Resends the host asked for, and when it first asked. */
         hostRetries?: { count: number; since: number };
     } | null>(null);
@@ -554,7 +563,7 @@ export function useAiAgentChat({
     // snapshot refresh of that pending state must not hide why it failed.
     const decisionFailure = useRef<{ requestId: string; message: string } | null>(null);
     const [deliveryState, setDeliveryState] = useState<'sending' | 'unconfirmed' | null>(null);
-    const [acceptedInput, setAcceptedInput] = useState<{ id: string; question: string } | null>(null);
+    const [acceptedInput, setAcceptedInput] = useState<{ id: string; question: string; draftGeneration?: object } | null>(null);
     const sentInputs = useRef<SentInput[]>([]);
     const [sentInputView, setSentInputView] = useState<SentInput[]>([]);
     const updateSentInputs = useCallback((update: (items: SentInput[]) => SentInput[]) => {
@@ -573,12 +582,13 @@ export function useAiAgentChat({
         console.info('[agent-input] accepted', { messageId: pending.id, requestId: pending.requestId });
         const order = snapshotRequestOrder.current;
         patchSentInput(item => item.id === pending.id && item.confirmedOrder === undefined, () => ({ confirmedOrder: order }));
-        setAcceptedInput({ id: pending.id, question: pending.question });
+        storeInputIdentity(conversationStorageScope, pending.conversation, pending.id);
+        setAcceptedInput({ id: pending.id, question: pending.question, draftGeneration: pending.draftGeneration });
         clearDeliveryRetry();
         pendingDelivery.current = null;
         deliveryFailure.current = null;
         setDeliveryState(null);
-    }, [clearDeliveryRetry, patchSentInput]);
+    }, [clearDeliveryRetry, conversationStorageScope, patchSentInput]);
     useEffect(() => {
         if (deliveryState !== 'sending') return;
         const timer = window.setInterval(() => {
@@ -632,6 +642,28 @@ export function useAiAgentChat({
     const [grantRevoking, setGrantRevoking] = useState<string | null>(null);
     const [pendingInputCount, setPendingInputCount] = useState(0);
     const [requestQueue, setRequestQueue] = useState<(AiAgentMainRequestsDto & { conversation: string }) | null>(null);
+    const [steerTarget, setSteerTarget] = useState<SteerTarget | null>(null);
+    const [steerWaiting, setSteerWaiting] = useState(false);
+    const [recoveringInput, setRecoveringInput] = useState(false);
+    const [promotions, setPromotions] = useState<Record<string, Promotion>>({});
+    const promotionLocks = useRef(new Map<string, PendingInputIdentity>());
+    const appliedSteers = useRef(new Map<string, number>());
+    const joinedRequests = useRef(new Set<string>());
+    const stream = useRef<{ id: string; turn?: string | null; revision: number } | null>(null);
+    const earlyProgress = useRef(new Map<string, SignalingMessage[]>());
+    const priorTurns = useRef(new Set<string>());
+    const resetSteering = useCallback(() => {
+        stream.current = null;
+        earlyProgress.current.clear();
+        priorTurns.current.clear();
+        appliedSteers.current.clear();
+        joinedRequests.current.clear();
+        promotionLocks.current.clear();
+        setPromotions({});
+        setSteerTarget(null);
+        setSteerWaiting(false);
+        setRecoveringInput(false);
+    }, []);
     const [resumingQueue, setResumingQueue] = useState(false);
     // Sending reads the latest rendered state, not the one its callback captured.
     const visibleWork = useRef({ remoteActive, mainStopped, decisionPause, permissionRequests, requestQueue });
@@ -726,6 +758,37 @@ export function useAiAgentChat({
     } | null>(null);
     const olderRequest = useRef<object | null>(null);
     const lastSeq = useRef(-1);
+    const applySteer = useCallback((conversation: string, requestId: string, id: string, revision: number, head?: string | null) => {
+        if (conversationId.current !== conversation || appliedSteers.current.has(requestId)) return;
+        appliedSteers.current.set(requestId, revision);
+        if (head && head !== requestId) joinedRequests.current.add(requestId);
+        rememberQueueStream(head ?? requestId);
+        const previous = snapshotWatermark.current;
+        if (revision > (previous?.inputRevision ?? 0) && revision > (stream.current?.revision ?? 0)) {
+            snapshotAcceptanceFloor.current = snapshotRequestOrder.current + 1;
+            if (activeRequest.current !== (head ?? requestId)) {
+                if (activeRequest.current) previous?.settledRequestIds.add(activeRequest.current);
+                if (snapshotActiveRequest.current) previous?.settledRequestIds.add(snapshotActiveRequest.current);
+                activeRequest.current = null;
+                activeRequestAck.current = null;
+                snapshotActiveRequest.current = null;
+                clearPartial();
+                setSteerWaiting(true);
+                setRemoteActive(true);
+                setDraft(null);
+            }
+        }
+        queueReadOrder.current++;
+        const receipt = visibleWork.current.requestQueue?.items.find(item => item.requestId === requestId);
+        setRequestQueue(current => current && { ...current, items: current.items.filter(item => item.requestId !== requestId) });
+        updateSentInputs(items => {
+            if (items.some(item => item.id === id)) return items.map(item => item.id === id
+                ? { ...item, busy: false, inputRevision: revision, requestId } : item);
+            return receipt?.question ? [...items, { id, conversation, streamId: requestId, requestId, busy: false,
+                inputRevision: revision, question: receipt.question, confirmedOrder: snapshotRequestOrder.current }] : items;
+        });
+    }, [clearPartial, rememberQueueStream, updateSentInputs]);
+
     const sessionTargetRequest = useRef<string | null>(null);
 
     /**
@@ -735,6 +798,12 @@ export function useAiAgentChat({
      */
     const observeQueue = useCallback((conversation: string, queue: AiAgentMainRequestsDto, snapshotOrder?: number) => {
         queuedSession.current = { conversation, sessionId: queue.sessionId };
+        for (const item of queue.items) {
+            if (item.steerTarget && item.inputRevision != null) {
+                applySteer(conversation, item.requestId, item.clientMessageId, item.inputRevision, item.steeringHeadId);
+            }
+        }
+        queue = { ...queue, items: queue.items.filter(item => !appliedSteers.current.has(item.requestId)) };
         setRequestQueue(current => {
             if (snapshotOrder !== undefined || current?.conversation !== conversation
                 || current.sessionId !== queue.sessionId) return { ...queue, conversation };
@@ -753,7 +822,7 @@ export function useAiAgentChat({
         const pending = pendingDelivery.current;
         if (pending?.conversation === conversation
             && queue.items.some(item => item.clientMessageId === pending.id)
-            && !pending.payload.start_goal) {
+            && pending.payload.intent.kind === 'queue') {
             acknowledgeDelivery();
         }
         const failed = new Set(queue.items.filter(item => item.state === 'failed').map(item => item.clientMessageId));
@@ -763,7 +832,7 @@ export function useAiAgentChat({
         removeSentInputs(item => item.conversation === conversation && (failed.has(item.id)
             || (snapshotOrder !== undefined && item.confirmedOrder !== undefined
                 && snapshotOrder > item.confirmedOrder && !waiting.has(item.id))));
-    }, [acknowledgeDelivery, rememberQueueStream, removeSentInputs]);
+    }, [acknowledgeDelivery, applySteer, rememberQueueStream, removeSentInputs]);
 
     const loadRequestQueue = useCallback(async (expectedConversation: string) => {
         const order = ++queueReadOrder.current;
@@ -918,16 +987,6 @@ export function useAiAgentChat({
                 return missing && !reportFailure ? 'missing' : failed();
             }
             let snapshot = completed as unknown as PersistedSnapshot;
-            const pending = pendingDelivery.current;
-            if (pending?.conversation === expectedConversationId
-                && snapshot.messages.some(message => message.id === pending.id && message.role === 'user')) {
-                if (!pending.payload.start_goal && snapshot.requestId !== pending.requestId
-                    && activeRequest.current === pending.requestId) {
-                    activeRequest.current = null;
-                    activeRequestAck.current = null;
-                }
-                acknowledgeDelivery();
-            }
             if (
                 typeof snapshot.sessionId !== 'string'
                 || snapshot.sessionId.length === 0
@@ -955,6 +1014,21 @@ export function useAiAgentChat({
                     )
                 )
             ) return 'ignored';
+            if (watermark?.sessionId === snapshot.sessionId
+                && (snapshot.inputRevision ?? 0) < Math.max(0, ...appliedSteers.current.values(), stream.current?.revision ?? 0)) {
+                return 'ignored';
+            }
+            if (watermark && watermark.sessionId !== snapshot.sessionId) resetSteering();
+            const pending = pendingDelivery.current;
+            if (pending?.conversation === expectedConversationId && pending.payload.intent.kind !== 'steer'
+                && snapshot.messages.some(message => message.id === pending.id && message.role === 'user')) {
+                if (pending.payload.intent.kind !== 'start_goal' && snapshot.requestId !== pending.requestId
+                    && activeRequest.current === pending.requestId) {
+                    activeRequest.current = null;
+                    activeRequestAck.current = null;
+                }
+                acknowledgeDelivery();
+            }
             // Unchanged content keeps the objects already applied, so it does
             // not re-render what shows it.
             const current = snapshotSections.current?.conversationId === expectedConversationId
@@ -965,8 +1039,35 @@ export function useAiAgentChat({
                 temporaryConversationRef.current = snapshot.temporaryConversation;
                 setTemporaryConversation(snapshot.temporaryConversation);
             }
-            const settledRequestIds = new Set<string>();
-            if (!snapshot.active && snapshot.requestId) settledRequestIds.add(snapshot.requestId);
+            const settledRequestIds = new Set(watermark?.sessionId === snapshot.sessionId ? watermark.settledRequestIds : []);
+            const members = snapshot.steeringMembers ?? [];
+            const head = members[0];
+            if (head) rememberQueueStream(head.mainRequestId);
+            for (const member of members) {
+                appliedSteers.current.set(member.mainRequestId, member.inputRevision);
+                if (member !== head) joinedRequests.current.add(member.mainRequestId);
+            }
+            if (members.length) patchSentInput(item => members.some(member => member.clientMessageId === item.id), item => ({
+                busy: false, inputRevision: members.find(member => member.clientMessageId === item.id)?.inputRevision,
+            }));
+            setSteerTarget(snapshot.steerTarget ?? null);
+            const waitingForClaim = !!head && !snapshot.mainStopped && !snapshot.terminalError
+                && (!snapshot.active || (snapshot.requestId !== head.mainRequestId
+                    && (stream.current?.revision ?? 0) < head.inputRevision));
+            setSteerWaiting(waitingForClaim);
+            if (head) {
+                const previous = activeRequest.current ?? snapshotActiveRequest.current;
+                if (previous && previous !== head.mainRequestId && (stream.current?.revision ?? 0) < head.inputRevision) {
+                    settledRequestIds.add(previous);
+                }
+                if (waitingForClaim && snapshot.requestId && snapshot.requestId !== head.mainRequestId) {
+                    settledRequestIds.add(snapshot.requestId);
+                }
+            }
+            if (!snapshot.active && snapshot.requestId && snapshot.requestId !== head?.mainRequestId) {
+                settledRequestIds.add(snapshot.requestId);
+            }
+            if (snapshot.active && snapshot.requestId && !waitingForClaim) settledRequestIds.delete(snapshot.requestId);
             const inputHandled = !snapshot.active && (snapshot.latestInputSeq ?? 0) > 0
                 && snapshot.handledInputSeq === snapshot.latestInputSeq;
             // A continuation keeps the input revision and uses a new stream ID.
@@ -974,7 +1075,8 @@ export function useAiAgentChat({
                 for (const item of snapshot.mainRequests) {
                     if (item.state === 'activated' && typeof item.inputRevision === 'number'
                         && item.inputRevision <= snapshot.inputRevision
-                        && (inputHandled || (snapshot.active && snapshot.requestId && snapshot.requestId !== item.requestId))) {
+                        && (inputHandled || (!item.steerTarget && !appliedSteers.current.has(item.requestId)
+                            && snapshot.active && snapshot.requestId && snapshot.requestId !== item.requestId))) {
                         settledRequestIds.add(item.requestId);
                     }
                 }
@@ -996,7 +1098,7 @@ export function useAiAgentChat({
             setStopConfirmation(current => current && (current.session !== snapshot.sessionId
                 || current.inputRevision !== snapshot.inputRevision || current.controlRevision !== snapshot.controlRevision)
                 ? null : current);
-            snapshotActiveRequest.current = snapshot.active ? snapshot.requestId ?? null : null;
+            snapshotActiveRequest.current = snapshot.active && !waitingForClaim ? snapshot.requestId ?? null : null;
             const local = activeRequest.current;
             if (local && snapshot.active && snapshot.requestId === local) acknowledgeActiveRequest(local);
             const ack = activeRequestAck.current;
@@ -1088,7 +1190,7 @@ export function useAiAgentChat({
             removeSentInputs(item => item.conversation === expectedConversationId
                 && windowMessages.some(message => message.id === item.id));
             setTools(windowTools);
-            setDraft(projected.draft);
+            setDraft(waitingForClaim ? null : projected.draft);
             if (activeRequest.current) {
                 const snapshotAdvanced = !watermark
                     || snapshot.sessionId !== watermark.sessionId
@@ -1123,7 +1225,7 @@ export function useAiAgentChat({
                     });
                 }
             }
-            setRemoteActive(Boolean(snapshot.active || activeRequest.current));
+            setRemoteActive(Boolean(snapshot.active || activeRequest.current || waitingForClaim));
             if (!activeRequest.current) {
                 clearPartial();
                 const last = projected.messages.at(-1);
@@ -1195,7 +1297,7 @@ export function useAiAgentChat({
                 setHydrating(false);
             }
         }
-    }, [acknowledgeDelivery, clearPartial, deskId, observeQueue, queueOnly, removeSentInputs]);
+    }, [acknowledgeDelivery, clearPartial, deskId, observeQueue, patchSentInput, queueOnly, rememberQueueStream, removeSentInputs, resetSteering]);
 
     const timelineRead = useRef<{ conversation: string; epoch: number; invalidated: boolean; abortCurrent: (() => void) | null } | null>(null);
     const refreshTimeline = useCallback((invalidated = false) => {
@@ -1234,6 +1336,108 @@ export function useAiAgentChat({
             }
         })();
     }, [loadRequestQueue, loadSnapshot]);
+
+    const settlePromotion = useCallback((conversation: string, identity: PendingInputIdentity, failed: boolean) => {
+        const { requestId, clientMessageId, intent } = identity;
+        if (!requestId || intent.kind !== 'steer' || conversationId.current !== conversation) return;
+        promotionLocks.current.delete(requestId);
+        storeInputIdentity(conversationStorageScope, conversation, clientMessageId);
+        setPromotions(current => {
+            const next = { ...current };
+            if (failed) next[requestId] = { expected: intent.expected, state: 'failed' };
+            else delete next[requestId];
+            return next;
+        });
+    }, [conversationStorageScope]);
+
+    const recoverInputs = useCallback(async (only?: string) => {
+        const conversation = conversationId.current;
+        if (!conversation) return;
+        const pending = pendingDelivery.current;
+        const entries = readInputIdentities(conversationStorageScope, conversation);
+        for (const identity of promotionLocks.current.values()) {
+            if (!entries.some(item => item.requestId === identity.requestId)) entries.push(identity);
+        }
+        if (pending && pending.payload.intent.kind !== 'start_goal'
+            && !entries.some(item => item.clientMessageId === pending.id)) {
+            entries.push({ clientMessageId: pending.id, intent: pending.payload.intent,
+                session: snapshotWatermark.current?.sessionId });
+        }
+        await Promise.all(entries.map(async identity => {
+            const { intent, requestId, clientMessageId } = identity;
+            if (only && clientMessageId !== only) return;
+            if (requestId && intent.kind === 'steer') {
+                promotionLocks.current.set(requestId, identity);
+                setPromotions(current => ({ ...current, [requestId]: { expected: intent.expected, state: 'checking' } }));
+            } else if (!pending) setRecoveringInput(true);
+            const receipt = await lookupInput(identity, conversation, deskId);
+            if (conversationId.current !== conversation || (identity.session && snapshotWatermark.current
+                && identity.session !== snapshotWatermark.current.sessionId)) return;
+            if (!receipt) return;
+            if (requestId && intent.kind === 'steer') {
+                if (!promotionLocks.current.has(requestId)) return;
+                const converted = sameSteerTarget(receipt.steerTarget, intent.expected);
+                if (receipt.state === 'queued') return;
+                settlePromotion(conversation, identity, !converted);
+            } else {
+                if (intent.kind === 'steer' && !sameSteerTarget(receipt.steerTarget, intent.expected)) return;
+                if (pendingDelivery.current?.id === clientMessageId) acknowledgeDelivery();
+                storeInputIdentity(conversationStorageScope, conversation, clientMessageId);
+                setRecoveringInput(false);
+            }
+            if (receipt.steerTarget && receipt.inputRevision != null) {
+                applySteer(conversation, receipt.requestId, clientMessageId, receipt.inputRevision, receipt.steeringHeadId);
+            }
+            refreshTimeline(true);
+        }));
+    }, [acknowledgeDelivery, applySteer, conversationStorageScope, deskId, refreshTimeline, settlePromotion]);
+
+    const steerQueuedRequest = useCallback(async (requestId: string, expected: SteerTarget) => {
+        const saved = queuedSession.current;
+        const receipt = visibleWork.current.requestQueue?.items.find(item => item.requestId === requestId);
+        if (!saved || conversationId.current !== saved.conversation || !receipt?.canSteer || receipt.state !== 'queued'
+            || promotionLocks.current.has(requestId) || appliedSteers.current.has(requestId)
+            || !sameSteerTarget(steerTarget, expected) || stopPending.current || connected === false) return;
+        const { sessionId: session, conversation } = saved;
+        const identity: PendingInputIdentity = { requestId, session, clientMessageId: receipt.clientMessageId,
+            intent: { kind: 'steer', expected } };
+        promotionLocks.current.set(requestId, identity);
+        setPromotions(current => ({ ...current, [requestId]: { expected, state: 'sending' } }));
+        if (!temporaryConversationRef.current) storeInputIdentity(conversationStorageScope, conversation, receipt.clientMessageId, identity);
+        const current = () => conversationId.current === conversation && queuedSession.current?.sessionId === session
+            && promotionLocks.current.has(requestId);
+        try {
+            const response = await fetch(REQUEST_QUEUE_PATH + '/steer', {
+                method: 'POST', credentials: 'include',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify({ session, requestId, expected } satisfies AiAgentMainRequestSteerBody),
+                signal: AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS),
+            });
+            const body = response.ok ? await response.json() : null;
+            if (!current()) return;
+            const result = body?.data;
+            if (body?.success === false) {
+                settlePromotion(conversation, identity, true);
+            } else if (body?.success && result?.requestId === requestId && result.clientMessageId === receipt.clientMessageId
+                && sameSteerTarget(result.steerTarget, expected) && result.inputRevision != null) {
+                applySteer(conversation, requestId, receipt.clientMessageId, result.inputRevision, result.steeringHeadId);
+                settlePromotion(conversation, identity, false);
+            } else throw new Error('Unknown promotion outcome');
+        } catch {
+            if (!current()) return;
+            setPromotions(current => ({ ...current, [requestId]: { expected, state: 'checking' } }));
+            await recoverInputs(identity.clientMessageId);
+        }
+        if (conversationId.current === conversation) refreshTimeline(true);
+    }, [applySteer, connected, conversationStorageScope, recoverInputs, refreshTimeline, settlePromotion, steerTarget]);
+
+    useEffect(() => {
+        const retryAt = Math.min(...(requestQueue?.items.flatMap(item => item.steerRetryAtMs
+            && !item.canSteer && item.steerRetryAtMs > Date.now() ? [item.steerRetryAtMs] : []) ?? []));
+        if (!Number.isFinite(retryAt)) return;
+        const timer = window.setTimeout(() => refreshTimeline(true), Math.max(1, retryAt - Date.now()));
+        return () => window.clearTimeout(timer);
+    }, [refreshTimeline, requestQueue]);
 
     const loadOlderMessages = useCallback(async (): Promise<boolean> => {
         const cursor = messagePageRef.current.nextBeforeMessageId;
@@ -1310,6 +1514,7 @@ export function useAiAgentChat({
         snapshotWatermark.current = null;
         queuedSession.current = null;
         queueStreamIds.current.clear();
+        resetSteering();
         setRequestQueue(null);
         historyWindow.current = null;
         olderRequest.current = null;
@@ -1376,7 +1581,15 @@ export function useAiAgentChat({
         void loadSnapshot(stored, true).then(outcome => {
             if (outcome === 'missing') return loadRequestQueue(stored);
         });
-    }, [clearPartial, conversationStorageScope, initialConversationId, loadRequestQueue, loadSnapshot, removeSentInputs]);
+    }, [clearPartial, conversationStorageScope, initialConversationId, loadRequestQueue, loadSnapshot, removeSentInputs, resetSteering]);
+
+    useEffect(() => {
+        if (connected === false) {
+            if (pendingDelivery.current) setDeliveryState('unconfirmed');
+            return;
+        }
+        void recoverInputs();
+    }, [connected, initialConversationId, recoverInputs]);
 
     useEffect(() => {
         const interval = window.setInterval(() => refreshTimeline(false), 2_000);
@@ -1427,6 +1640,12 @@ export function useAiAgentChat({
             snapshotWatermark.current = null;
             queuedSession.current = null;
             queueStreamIds.current.clear();
+            resetSteering();
+            clearDeliveryRetry();
+            pendingDelivery.current = null;
+            setDeliveryState(null);
+            setAcceptedInput(null);
+            removeSentInputs(() => true);
             setRequestQueue(null);
             historyWindow.current = null;
             olderRequest.current = null;
@@ -1457,6 +1676,7 @@ export function useAiAgentChat({
             setStatus('idle');
             if (event.newValue) {
                 const selected = event.newValue;
+                void recoverInputs();
                 void loadSnapshot(selected, true).then(outcome => {
                     if (outcome === 'missing') return loadRequestQueue(selected);
                 });
@@ -1464,14 +1684,15 @@ export function useAiAgentChat({
         };
         window.addEventListener('storage', onStorage);
         return () => window.removeEventListener('storage', onStorage);
-    }, [clearPartial, conversationStorageScope, loadRequestQueue, loadSnapshot]);
+    }, [clearDeliveryRetry, clearPartial, conversationStorageScope, loadRequestQueue, loadSnapshot, recoverInputs,
+        removeSentInputs, resetSteering]);
 
     useEffect(() => () => {
         if (contextTimer.current !== null) window.clearTimeout(contextTimer.current);
         clearDeliveryRetry();
     }, [clearDeliveryRetry]);
 
-    useEffect(() => subscribe((message: SignalingMessage) => {
+    const handleFrame = useCallback((message: SignalingMessage) => {
         // Inbound frames name this client's own signaling connection; an
         // interactive command's terminal carrier is bound to it.
         if (message.to_connection_id) setBrowserConnectionId(message.to_connection_id);
@@ -1484,6 +1705,7 @@ export function useAiAgentChat({
             const failure = agentErrorMessage(translate.current, message.response_state?.error_code,
                 message.response_state?.message, 'The message could not be delivered.');
             deliveryFailure.current = failure;
+            storeInputIdentity(conversationStorageScope, rejected.conversation, rejected.id);
             pendingDelivery.current = null;
             setDeliveryState(null);
             removeSentInputs(item => item.id === rejected.id);
@@ -1571,11 +1793,27 @@ export function useAiAgentChat({
             }
             return;
         }
-        if (message.signaling_type !== SIGNALING_TYPE_CODE_AI_AGENT_UPDATED) return;
+        const progress = message.signaling_type === SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED;
+        if (!progress && message.signaling_type !== SIGNALING_TYPE_CODE_AI_AGENT_UPDATED) return;
         const event = message.signaling_data as AiAgentEvent;
-        if (!event || message.request_id !== event.request_id) return;
+        if (!event?.request_id || (!progress && message.request_id !== event.request_id)) return;
         const pending = pendingDelivery.current;
-        const currentSubmission = pending?.requestId === event.request_id;
+        const currentSubmission = !progress && pending?.requestId === event.request_id;
+        const currentSession = snapshotWatermark.current?.sessionId ?? queuedSession.current?.sessionId;
+        if (event.main_request_session_id && currentSession && event.main_request_session_id !== currentSession) return;
+        if (!progress && (!currentSubmission || (event.client_message_id && event.client_message_id !== pending.id)
+            || (event.kind !== 'status' && event.kind !== 'error'))) return;
+        if (progress && event.status === 'queued') return;
+        if (currentSubmission && event.kind === 'status' && !['accepting', 'queued', 'accepted'].includes(event.status ?? '')) return;
+        if (currentSubmission && pending.payload.intent.kind === 'steer' && event.kind === 'status') {
+            if (event.status !== 'accepted' || !event.main_request_id || !event.main_request_session_id
+                || event.client_message_id !== pending.id || event.input_revision == null) return;
+            applySteer(pending.conversation, event.main_request_id, pending.id, event.input_revision);
+            acknowledgeDelivery();
+            refreshTimeline(true);
+            return;
+        }
+        if (currentSubmission && event.status === 'accepting' && pending.payload.intent.kind !== 'start_goal') return;
         if (event.kind === 'status' && event.status === 'queued') {
             // The server's view of whether this input waits decides where it
             // shows; without it, the guess made at sending stays.
@@ -1605,7 +1843,7 @@ export function useAiAgentChat({
         if (currentSubmission && event.kind === 'error' && event.seq <= 1 && !stopPending.current
             && isDeliveryRetry(event.error)) {
             // The host is still deciding about this same input: keep the
-            // payload and both ids, and check for a receipt before resending.
+            // payload and business id, and check for a receipt before resending.
             const retries = pending.hostRetries ?? { count: 0, since: Date.now() };
             pending.hostRetries = { count: retries.count + 1, since: retries.since };
             const delay = DELIVERY_RETRY_DELAYS_MS[retries.count];
@@ -1613,8 +1851,7 @@ export function useAiAgentChat({
             if (delay === undefined || Date.now() - retries.since + delay > DELIVERY_RETRY_WINDOW_MS) {
                 const unknown = translate.current('pages.aiAgent.deliveryOutcomeUnknown');
                 deliveryFailure.current = unknown;
-                pendingDelivery.current = null;
-                setDeliveryState(null);
+                setDeliveryState('unconfirmed');
                 removeSentInputs(item => item.id === pending.id);
                 if (activeRequest.current === pending.requestId) {
                     activeRequest.current = null;
@@ -1631,7 +1868,7 @@ export function useAiAgentChat({
             }, delay);
             return;
         }
-        if (currentSubmission && !pending.payload.start_goal
+        if (currentSubmission && pending.payload.intent.kind !== 'start_goal'
             && event.kind === 'error' && event.seq <= 1 && !stopPending.current) {
             const failure = agentErrorMessage(translate.current, event.error?.error_code,
                 event.error?.message, 'The AI Agent turn could not complete.');
@@ -1641,6 +1878,7 @@ export function useAiAgentChat({
                 toastRef.current({ title: translate.current('pages.aiAgent.deviceReconnectedInputKept') });
             }
             deliveryFailure.current = failure;
+            storeInputIdentity(conversationStorageScope, pending.conversation, pending.id);
             pendingDelivery.current = null;
             setDeliveryState(null);
             removeSentInputs(item => item.id === pending.id);
@@ -1649,29 +1887,67 @@ export function useAiAgentChat({
             if (conversationId.current) void loadSnapshot(conversationId.current);
             return;
         }
-        const currentSession = snapshotWatermark.current?.sessionId ?? queuedSession.current?.sessionId;
         const streamSettled = snapshotWatermark.current?.settledRequestIds.has(event.request_id);
-        const resumesQueuedStream = !streamSettled && event.kind === 'turn_started'
+        if (progress && (streamSettled || joinedRequests.current.has(event.request_id))) return;
+        if (progress && event.kind !== 'turn_started' && event.turn_id && stream.current?.id === event.request_id
+            && stream.current.turn && event.turn_id !== stream.current.turn) {
+            if (!priorTurns.current.has(event.turn_id)) refreshTimeline(false);
+            return;
+        }
+        if (progress && event.kind === 'turn_started' && event.turn_id && priorTurns.current.has(event.turn_id)) return;
+        if (progress && event.input_revision != null && event.input_revision < (stream.current?.revision ?? 0)
+            && event.request_id !== stream.current?.id) return;
+        const mainId = event.main_request_id ?? event.request_id;
+        const steeredRevision = appliedSteers.current.get(mainId);
+        if (progress && event.request_id !== activeRequest.current
+            && event.request_id !== snapshotActiveRequest.current && !steeredRevision
+            && (pending?.payload.intent.kind === 'steer' || promotionLocks.current.has(mainId))) {
+            const frames = earlyProgress.current.get(mainId) ?? [];
+            if (frames.length < 64 && earlyProgress.current.size < 32) {
+                frames.push(message);
+                earlyProgress.current.set(mainId, frames);
+            }
+            if (frames.length === 1) {
+                refreshTimeline(true);
+                if (pending?.payload.intent.kind === 'steer') void recoverInputs(pending.id);
+            }
+            return;
+        }
+        const resumesQueuedStream = event.kind === 'turn_started'
             && event.main_request_session_id === currentSession
             && !!event.main_request_id && queueStreamIds.current.has(event.main_request_id);
-        const beginsQueuedStream = resumesQueuedStream || (!streamSettled && queueStreamIds.current.has(event.request_id)
+        const beginsQueuedStream = resumesQueuedStream || (queueStreamIds.current.has(event.request_id)
             && (event.kind === 'turn_started' || (event.kind === 'status' && event.status === 'accepted')));
-        const observesSnapshotStream = !streamSettled && snapshotActiveRequest.current === event.request_id;
-        if ((!activeRequest.current && (currentSubmission || beginsQueuedStream || observesSnapshotStream))
-            || (resumesQueuedStream && activeRequest.current === event.main_request_id)) {
+        const observesSnapshotStream = snapshotActiveRequest.current === event.request_id;
+        const isNewTurn = progress && event.kind === 'turn_started' && event.turn_id && event.turn_id !== stream.current?.turn;
+        const matchesLocalStream = progress && pending?.requestId === event.request_id && pending.payload.intent.kind !== 'steer';
+        if ((!activeRequest.current && (currentSubmission || matchesLocalStream || beginsQueuedStream || observesSnapshotStream))
+            || (resumesQueuedStream && activeRequest.current === event.main_request_id && activeRequest.current !== event.request_id)
+            || (isNewTurn && (observesSnapshotStream || (beginsQueuedStream && steeredRevision
+                && steeredRevision >= (stream.current?.revision ?? 0))))) {
             activeRequest.current = event.request_id;
             lastSeq.current = -1;
             clearPartial();
             setRemoteActive(true);
         }
-        if (message.request_id !== activeRequest.current) return;
+        if (event.request_id !== activeRequest.current) {
+            if (progress) refreshTimeline(false);
+            return;
+        }
+        if (progress && event.kind === 'turn_started') {
+            if (event.turn_id) priorTurns.current.add(event.turn_id);
+            stream.current = { id: event.request_id, turn: event.turn_id,
+                revision: event.input_revision ?? steeredRevision ?? snapshotWatermark.current?.inputRevision ?? 0 };
+            setSteerWaiting(false);
+        }
         if (event.seq <= lastSeq.current) return;
+        if (progress && lastSeq.current >= 0 && event.seq > lastSeq.current + 1) refreshTimeline(false);
         lastSeq.current = event.seq;
         // The linked resume starts after the native claim. An ordinary start
         // and its intake acknowledgement can precede the claim.
         if (resumesQueuedStream || (event.kind !== 'turn_started' && event.status !== 'accepting'
             && !(event.status === 'accepted' && queueStreamIds.current.has(event.request_id)))) {
-            acknowledgeActiveRequest(message.request_id);
+            acknowledgeActiveRequest(event.request_id);
         }
 
         if (event.kind === 'status' && event.status === 'accepted' && currentSubmission) acknowledgeDelivery();
@@ -1749,6 +2025,15 @@ export function useAiAgentChat({
             case 'error':
             case 'retracted':
                 queueStreamIds.current.delete(event.request_id);
+                if (event.retraction_reason === 'superseded') {
+                    snapshotWatermark.current?.settledRequestIds.add(event.request_id);
+                    activeRequest.current = null;
+                    activeRequestAck.current = null;
+                    snapshotActiveRequest.current = null;
+                    clearPartial();
+                    refreshTimeline(true);
+                    return;
+                }
                 setError(agentErrorMessage(translate.current, event.error?.error_code,
                     event.error?.message, 'The AI Agent turn could not complete.'));
                 clearPartial();
@@ -1759,7 +2044,16 @@ export function useAiAgentChat({
                 if (conversationId.current) void loadSnapshot(conversationId.current);
                 break;
         }
-    }), [acknowledgeDelivery, clearDeliveryRetry, clearPartial, holdPartialForSnapshot, loadRequestQueue, loadSnapshot, patchSentInput, refreshTimeline, rememberQueueStream, removeSentInputs, subscribe]);
+    }, [acknowledgeDelivery, applySteer, clearDeliveryRetry, clearPartial, conversationStorageScope, holdPartialForSnapshot,
+        loadRequestQueue, loadSnapshot, patchSentInput, recoverInputs, refreshTimeline, rememberQueueStream, removeSentInputs]);
+    useEffect(() => subscribe(handleFrame), [handleFrame, subscribe]);
+    useEffect(() => {
+        for (const [id, frames] of earlyProgress.current) {
+            if (!appliedSteers.current.has(id) && id !== snapshotActiveRequest.current) continue;
+            earlyProgress.current.delete(id);
+            for (const frame of frames) handleFrame(frame);
+        }
+    }, [handleFrame, requestQueue, sentInputView, messages]);
 
     const ensureConversation = useCallback(() => {
         if (!conversationId.current) {
@@ -1945,14 +2239,17 @@ export function useAiAgentChat({
         uploadIds: readonly string[] = [],
         uploadPreviews: readonly MessageUploadDto[] = [],
         explicitSkills: readonly ExplicitSkillInvocation[] = [],
+        expected?: SteerTarget | null,
+        draftGeneration?: object,
     ) => {
         const trimmed = question.trim();
-        if (!trimmed || hydrating || historyRestoreFailed || approvalInitializing || contextRequest.current
+        if (!trimmed || recoveringInput || hydrating || historyRestoreFailed || approvalInitializing || contextRequest.current
             || !sessionTargetReady || pendingDelivery.current || stopPending.current) return false;
         if (startGoal && !deskId && requestTargetRefs?.length !== 1) {
             setError('pages.aiAgent.goalSelectDevice');
             return false;
         }
+        if (expected && (queueOnly || startGoal || !sameSteerTarget(expected, steerTarget))) return false;
         const nativeTurn = Boolean(startGoal);
         if (nativeTurn && (activeRequest.current || remoteActive)) return false;
         const selectedObjects = attachments.filter(attachment =>
@@ -1975,7 +2272,7 @@ export function useAiAgentChat({
         if (!queueOnly) {
             // Placement guess until the server reports whether the input waits.
             const view = visibleWork.current;
-            const busy = !nativeTurn && (Boolean(activeRequest.current || snapshotActiveRequest.current)
+            const busy = !nativeTurn && !expected && (Boolean(activeRequest.current || snapshotActiveRequest.current)
                 || view.remoteActive || view.mainStopped || Boolean(view.decisionPause)
                 || view.permissionRequests.some(request => request.state === 'pending')
                 || (view.requestQueue?.conversation === conversation
@@ -2008,8 +2305,8 @@ export function useAiAgentChat({
                 locale,
                 ...(!deskId && requestTargetRefs?.length ? { target_refs: [...requestTargetRefs] } : {}),
                 selected_capability_ids: deskId ? [...selectedCapabilityIds] : [],
-                start_goal: startGoal,
-                previous_completed_goal_id: startGoal ? previousCompletedGoalId : null,
+                intent: startGoal ? { kind: 'start_goal', previous_completed_goal_id: previousCompletedGoalId }
+                    : expected ? { kind: 'steer', expected } : { kind: 'queue' },
                 selected_attachment_ids: selectedObjects
                     .map((attachment) => attachment.id),
                 ...(selectedIssues.length ? { selected_issues: selectedIssues.map(issue => ({ ...issue })) } : {}),
@@ -2019,7 +2316,9 @@ export function useAiAgentChat({
                 ...(explicitSkills.length ? { explicit_skills: explicitSkills.map(item => ({ ...item })) } : {}),
             } satisfies AiAgentAsk;
         pendingDelivery.current = { id: clientMessageId, question: trimmed,
-            conversation: conversationId.current!, requestId, payload, sentAt: Date.now() };
+            conversation, requestId, payload, sentAt: Date.now(), draftGeneration };
+        if (!nativeTurn && !temporaryConversationRef.current) storeInputIdentity(conversationStorageScope, conversation,
+            clientMessageId, { clientMessageId, intent: payload.intent, session: snapshotWatermark.current?.sessionId });
         setDeliveryState('sending');
         if (nativeTurn) activeRequest.current = requestId;
         console.info('[agent-input] dispatch', { messageId: clientMessageId, requestId });
@@ -2033,24 +2332,45 @@ export function useAiAgentChat({
         }
         return true;
     }, [attachments, deskId, targetRefs, ensureConversation, sendMessage, sessionTargetReady, hydrating, historyRestoreFailed,
-        approvalInitializing, remoteActive, queueOnly, updateSentInputs, patchSentInput]);
+        approvalInitializing, remoteActive, queueOnly, updateSentInputs, patchSentInput, conversationStorageScope, recoveringInput, steerTarget]);
 
     /** Look for a receipt of the pending input first; resend it unchanged only without one. */
     const resendPending = useCallback(async (pending: NonNullable<typeof pendingDelivery.current>) => {
         setDeliveryState('sending');
         pending.sentAt = Date.now();
         // Before its first snapshot a conversation can only show a queued receipt.
-        if (queueOnly || await loadSnapshot(pending.conversation) === 'missing') await loadRequestQueue(pending.conversation);
+        const snapshot = queueOnly ? null : loadSnapshot(pending.conversation);
+        if (pending.payload.intent.kind !== 'start_goal') {
+            const receipt = await lookupInput({ clientMessageId: pending.id, intent: pending.payload.intent,
+                session: snapshotWatermark.current?.sessionId }, pending.conversation, deskId);
+            if (pendingDelivery.current !== pending) return;
+            if (receipt) {
+                if (pending.payload.intent.kind === 'steer' && !sameSteerTarget(receipt.steerTarget, pending.payload.intent.expected)) {
+                    setDeliveryState('unconfirmed');
+                    return;
+                }
+                if (receipt.steerTarget && receipt.inputRevision != null) {
+                    applySteer(pending.conversation, receipt.requestId, pending.id, receipt.inputRevision, receipt.steeringHeadId);
+                }
+                acknowledgeDelivery();
+                if (queueOnly) await loadRequestQueue(pending.conversation);
+                else await loadSnapshot(pending.conversation);
+                return;
+            }
+        }
+        if (queueOnly || await snapshot === 'missing') await loadRequestQueue(pending.conversation);
         if (pendingDelivery.current !== pending || conversationId.current !== pending.conversation) return;
-        if (pending.payload.start_goal) {
+        pending.requestId = v4();
+        patchSentInput(item => item.id === pending.id, () => ({ streamId: pending.requestId }));
+        if (pending.payload.intent.kind === 'start_goal') {
             activeRequest.current = pending.requestId;
             lastSeq.current = -1;
         }
         console.info('[agent-input] retry', { messageId: pending.id, requestId: pending.requestId });
         try {
-            sendMessage(SIGNALING_TYPE_CODE_ASK_AI_AGENT, pending.payload, deskId || undefined, pending.requestId);
+            pending.requestId = sendMessage(SIGNALING_TYPE_CODE_ASK_AI_AGENT, pending.payload, deskId || undefined, pending.requestId);
         } catch { setDeliveryState('unconfirmed'); }
-    }, [loadSnapshot, loadRequestQueue, queueOnly, sendMessage, deskId]);
+    }, [acknowledgeDelivery, applySteer, loadSnapshot, loadRequestQueue, patchSentInput, queueOnly, sendMessage, deskId]);
     const resendDelivery = useRef(resendPending);
     resendDelivery.current = resendPending;
 
@@ -2440,6 +2760,7 @@ export function useAiAgentChat({
         snapshotWatermark.current = null;
         queuedSession.current = null;
         queueStreamIds.current.clear();
+        resetSteering();
         setRequestQueue(null);
         historyWindow.current = null;
         olderRequest.current = null;
@@ -2494,13 +2815,14 @@ export function useAiAgentChat({
         } catch {
             // Nothing else to clear.
         }
-    }, [clearPartial, conversationStorageScope, deskId, removeSentInputs, sendMessage]);
+    }, [clearDeliveryRetry, clearPartial, conversationStorageScope, deskId, removeSentInputs, resetSteering, sendMessage]);
 
     const forgetConversation = useCallback((id: string | null) => {
+        if (id) forgetInputIdentities(conversationStorageScope, id);
         if (!id || conversationId.current !== id) return false;
         reset();
         return true;
-    }, [reset]);
+    }, [conversationStorageScope, reset]);
 
     const selectConversation = useCallback((id: string) => {
         // Navigation must never cancel a turn or race an in-flight decision.
@@ -2511,11 +2833,12 @@ export function useAiAgentChat({
         try {
             localStorage.setItem(storageKey(conversationStorageScope), id);
         } catch { /* Continuation still works without local storage. */ }
+        void recoverInputs();
         void loadSnapshot(id, true, true);
         void loadRequestQueue(id);
         return true;
     }, [remoteActive, contextUpdating, permissionUpdating, grantRevoking,
-        hydrating, reset, conversationStorageScope, loadRequestQueue, loadSnapshot]);
+        hydrating, reset, conversationStorageScope, loadRequestQueue, loadSnapshot, recoverInputs]);
 
     const refreshSnapshot = useCallback(() => {
         if (conversationId.current) void loadSnapshot(conversationId.current);
@@ -2558,7 +2881,8 @@ export function useAiAgentChat({
         const visibleQueue = requestQueue?.conversation === currentConversation ? requestQueue.items : [];
         const unsavedInputs = sentInputView.filter(item => item.conversation === currentConversation
             && !messages.some(message => message.id === item.id));
-        const idle = unsavedInputs.filter(item => !item.busy);
+        const idle = unsavedInputs.filter(item => !item.busy).sort((a, b) =>
+            (a.inputRevision ?? Number.MAX_SAFE_INTEGER) - (b.inputRevision ?? Number.MAX_SAFE_INTEGER));
         const queued = [
             ...unsavedInputs.filter(item => item.busy).flatMap(item => {
                 const receipt = visibleQueue.find(receipt => receipt.clientMessageId === item.id);
@@ -2599,6 +2923,14 @@ export function useAiAgentChat({
         contextNotices,
         messages: conversationMessages,
         queuedMessages,
+        steerTarget,
+        steerWaiting,
+        promotions,
+        steerQueuedRequest,
+        recoveringInput,
+        recoverInputs,
+        steerableRequests: new Set(requestQueue?.items.filter(item => item.canSteer && item.state === 'queued')
+            .map(item => item.requestId)),
         tools,
         draft,
         partial,

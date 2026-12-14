@@ -1,16 +1,19 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AiAgentConversationChoices } from './ai-agent-conversations';
 import { PersonalAiAgentPage } from './ai-agent-page';
-import { SIGNALING_TYPE_CODE_ASK_AI_AGENT } from './constants';
+import type { SignalingSubscriber } from './use-desk-signaling';
+import { SIGNALING_TYPE_CODE_ASK_AI_AGENT, SIGNALING_TYPE_CODE_AI_AGENT_UPDATED } from './constants';
 import { resetAgentSecretsAvailability } from './agent-secret-input';
 import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(module => module.reactI18nextMock()));
 const account = vi.hoisted(() => ({ user_id: null as number | null, name: 'Owner' }));
-const signaling = vi.hoisted(() => ({ isConnected: true, subscribe: () => () => {},
+const listeners = vi.hoisted(() => new Set<SignalingSubscriber>());
+const signaling = vi.hoisted(() => ({ isConnected: true,
+    subscribe(handler: SignalingSubscriber) { listeners.add(handler); return () => listeners.delete(handler); },
     sendMessage: vi.fn().mockReturnValue('personal-request') }));
 const connections = vi.hoisted(() => ({ data: [] as unknown[] }));
 const selections = vi.hoisted(() => new Map<string, { revision: number; targetRefs: string[] }>());
@@ -28,7 +31,10 @@ vi.mock('@/services/clients', async importOriginal => ({
         return { success: true, data };
     },
 }));
-vi.mock('./use-desk-signaling', () => ({ useDeskSignaling: () => signaling }));
+vi.mock('./use-desk-signaling', async importOriginal => ({
+    ...await importOriginal<typeof import('./use-desk-signaling')>(),
+    useDeskSignaling: () => signaling,
+}));
 const secretSettings = vi.hoisted(() => ({ available: false }));
 vi.mock('./agent-data-api', async importOriginal => ({
     ...await importOriginal<typeof import('./agent-data-api')>(),
@@ -52,7 +58,7 @@ vi.mock('@/services/hooks/systemController/useQueryServerInfo', () => ({
     } } } }),
 }));
 afterEach(() => {
-    secretSettings.available = false; resetAgentSecretsAvailability(); sessionStorage.clear();
+    listeners.clear(); secretSettings.available = false; resetAgentSecretsAvailability(); sessionStorage.clear();
     vi.unstubAllGlobals(); localStorage.clear(); signaling.sendMessage.mockClear(); connections.data = []; selections.clear();
 });
 
@@ -87,7 +93,7 @@ it.each([null, 7])('opens and sends a personal conversation from an empty device
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Summarize this idea' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     expect(signaling.sendMessage).toHaveBeenCalledExactlyOnceWith(SIGNALING_TYPE_CODE_ASK_AI_AGENT,
-        expect.objectContaining({ question: 'Summarize this idea', start_goal: false }), undefined, expect.any(String));
+        expect.objectContaining({ question: 'Summarize this idea', intent: { kind: 'queue' } }), undefined, expect.any(String));
     expect(localStorage.getItem(`ai-agent-conversation:personal:${userId ?? 'owner'}`)).toBeTruthy();
 });
 
@@ -236,4 +242,36 @@ it('offers no secret insertion when the host cannot store secrets', async () => 
     expect(screen.queryByRole('button', { name: 'Insert secret' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     expect(signaling.sendMessage.mock.calls[0][1]).not.toHaveProperty('secret_inputs');
+});
+
+it.each([false, true])('applies an adjustment confirmation only to the submitted draft generation (retyped %s)', async retyped => {
+    const target = { anchor: 'a', inputRevision: 1, controlRevision: 1, phaseVersion: 8 };
+    const data = { ...fullSnapshotSections(), sessionId: 'session', requestId: 'a', seq: 1, active: true, inputRevision: 1,
+        controlRevision: 1, mainStopped: false, messages: [], steerTarget: target,
+        subagents: { subagents: [], parent_session_id: null, subagent_id: null } };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, data }) }));
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/ai-agent/conversation?conversation=work']}>
+        <Routes><Route path="/ai-agent/conversation" element={<PersonalAiAgentPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    const input = await screen.findByRole('textbox');
+    await screen.findByRole('button', { name: 'Queue message' });
+    fireEvent.change(input, { target: { value: 'Keep working' } });
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Send mode' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Adjust now' }));
+    const send = screen.getByRole('button', { name: 'Adjust now' });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    const submission = signaling.sendMessage.mock.calls.find(([type]) => type === SIGNALING_TYPE_CODE_ASK_AI_AGENT)!;
+    expect(submission[1]).toMatchObject({ intent: { kind: 'steer', expected: target } });
+    if (retyped) {
+        fireEvent.change(input, { target: { value: 'Another instruction' } });
+        fireEvent.change(input, { target: { value: 'Keep working' } });
+    }
+    await act(async () => listeners.forEach(notify => notify({ request_id: 'personal-request',
+        signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+        signaling_data: { request_id: 'personal-request', seq: 1, kind: 'status', status: 'accepted',
+            main_request_id: 'b', main_request_session_id: 'session', input_revision: 2,
+            client_message_id: submission[1].client_message_id } })));
+    expect(input).toHaveValue(retyped ? 'Keep working' : '');
 });

@@ -439,7 +439,13 @@ async fn run_desktop_history_case(
             client_timezone: "UTC".into(),
             temporary_conversation: None,
             question: "Inspect the desktop session".into(),
-            start_goal: goal_route,
+            intent: if goal_route {
+                desk_agent_protocol::ai_agent::AgentInputIntent::StartGoal {
+                    previous_completed_goal_id: None,
+                }
+            } else {
+                Default::default()
+            },
             target_refs: selected_targets.clone(),
             client_message_id: "input".into(),
             conversation_id: Some(client_id.into()),

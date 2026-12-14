@@ -52,6 +52,8 @@ pub struct AiAgentDeviceRosterDto {
 
 #[derive(Debug, Deserialize)]
 pub struct AiAgentMainRequestQuery {
+    #[serde(rename = "clientMessageId")]
+    pub client_message_id: Option<String>,
     pub connection: Option<String>,
     pub conversation: Option<String>,
     pub session: Option<String>,
@@ -59,6 +61,18 @@ pub struct AiAgentMainRequestQuery {
 }
 
 impl AiAgentMainRequestQuery {
+    pub fn valid_request_selector(&self) -> bool {
+        !(self.request.is_some() && self.client_message_id.is_some())
+            && self
+                .request
+                .as_deref()
+                .is_none_or(desk_diagnose_core::subagent::valid_id)
+            && self
+                .client_message_id
+                .as_deref()
+                .is_none_or(|id| !id.trim().is_empty() && id.len() <= 256)
+    }
+
     pub fn session_selector(&self) -> Option<AiAgentSnapshotSelection<'_>> {
         use AiAgentSnapshotSelection::{DeviceIntent, PersonalIntent, Saved};
         match (
@@ -93,6 +107,14 @@ impl AiAgentMainRequestQuery {
 pub struct AiAgentMainRequestsDto {
     pub session_id: String,
     pub items: Vec<MainRequestReceipt>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAgentMainRequestSteerBody {
+    pub session: String,
+    pub request_id: String,
+    pub expected: desk_agent_protocol::ai_agent::SteerTarget,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1013,6 +1035,8 @@ impl DecisionPauseDto {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AiAgentSessionSnapshotDto {
+    pub steer_target: Option<desk_agent_protocol::ai_agent::SteerTarget>,
+    pub steering_members: Vec<desk_agent_protocol::ai_agent::SteerMember>,
     /// None until the first owner input freezes this conversation's mode.
     #[schema(required = false)]
     pub temporary_conversation: Option<bool>,
@@ -4382,6 +4406,8 @@ mod snapshot_section_tests {
             latest_input_seq: 1,
             input_revision: 1,
             handled_input_seq: 1,
+            steer_target: None,
+            steering_members: Vec::new(),
             main_requests: Vec::new(),
             task_status_projection: None,
             permission_requests: Vec::new(),

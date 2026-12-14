@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentFailedRequests } from './agent-failed-requests';
 
-import { SIGNALING_TYPE_CODE_AI_AGENT_UPDATED } from './constants';
+import { SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, SIGNALING_TYPE_CODE_AI_AGENT_UPDATED } from './constants';
 import type { SignalingSubscriber } from './use-desk-signaling';
 import { useAiAgentChat } from './use-ai-agent-chat';
 import { deskErrorCodeEnum } from '@/services/types';
@@ -14,6 +14,7 @@ vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reac
 
 type Receipt = {
     requestId: string; clientMessageId: string; state: 'queued' | 'activated' | 'cancelled' | 'failed';
+    canSteer?: boolean; inputRevision?: number; steerTarget?: object; steeringHeadId?: string;
     acceptedAtMs: number; question?: string | null; failure?: string | null; errorCode?: number;
 };
 type Snapshot = Record<string, unknown> & { seq: number; messages: unknown[]; mainRequests: Receipt[] };
@@ -27,12 +28,18 @@ async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boo
             seq: 1, active: false, messages: [], mainRequests: [], ...initial } as Snapshot,
         /** List reads mirror the snapshot receipts unless set. */
         list: null as Receipt[] | null,
+        promote: undefined as undefined | ((id: string) => Promise<unknown>),
+        exact: undefined as undefined | Receipt[],
         holdSnapshots: false,
         holdLists: false,
     };
     const held: Array<() => void> = [];
     const hold = () => new Promise<void>(resolve => held.push(resolve));
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/requests/steer')) {
+            const data = await server.promote?.(JSON.parse(String(init?.body)).requestId);
+            return { ok: true, json: async () => ({ success: !!data, data }) };
+        }
         if (url.endsWith('/requests/cancel')) {
             const { requestId } = JSON.parse(String(init?.body)) as { requestId: string };
             server.snapshot.mainRequests = server.snapshot.mainRequests.filter(item => item.requestId !== requestId);
@@ -40,7 +47,8 @@ async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boo
             return { ok: true, json: async () => ({ success: true, data: true }) };
         }
         if (url.includes('/requests?')) {
-            const items = structuredClone(server.list ?? server.snapshot.mainRequests);
+            const exact = /[?&](request|clientMessageId)=/.test(url);
+            const items = structuredClone((exact ? server.exact : undefined) ?? server.list ?? server.snapshot.mainRequests);
             if (server.holdLists) await hold();
             return { ok: true, json: async () => ({ success: true, data: { sessionId: 'root', items } }) };
         }
@@ -66,6 +74,11 @@ async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boo
             signaling_data: { request_id: stream, ...event } }));
         await settle();
     };
+    const progress = async (stream: string, event: Record<string, unknown>) => {
+        await act(async () => subscriber?.({ request_id: 'notification-' + event.seq, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
+            signaling_data: { request_id: stream, ...event } }));
+        await settle();
+    };
     const queued = (index: number, requestId: string, waiting?: boolean) => deliver(input(index).stream, {
         seq: 1, kind: 'status', status: 'queued', main_request_id: requestId, main_request_session_id: 'root',
         ...(waiting === undefined ? {} : { main_request_waiting: waiting }) });
@@ -85,14 +98,14 @@ async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boo
         messages: hook.result.current.messages.filter(message => message.role === 'user').map(message => message.text),
         queued: hook.result.current.queuedMessages.map(item => `${item.text}:${item.state ?? 'sending'}`),
     });
-    return { ...hook, server, fetchMock, sendMessage, input, deliver, queued, refresh, release, send, settle, view };
+    return { ...hook, server, fetchMock, sendMessage, input, deliver, progress, queued, refresh, release, send, settle, view };
 }
 
 const receipt = (requestId: string, clientMessageId: string, state: Receipt['state'], acceptedAtMs: number, question?: string): Receipt =>
     ({ requestId, clientMessageId, state, acceptedAtMs, ...(question === undefined ? {} : { question }) });
 
 describe('agent queued messages', () => {
-    afterEach(() => { vi.unstubAllGlobals(); });
+    afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear(); });
 
     it('keeps an idle send at the end of the conversation until it is saved', async () => {
         const chat = await setup({ messages: [{ id: 'earlier', role: 'user', text: 'Earlier' }] });
@@ -162,7 +175,9 @@ describe('agent queued messages', () => {
             await act(async () => { await chat.result.current.retryDelivery(); });
             await chat.settle();
             expect(chat.view().queued).toEqual(['Retry me:sending']);
-            await chat.deliver(chat.input(0).stream, { seq: 1, kind: 'error', error: { message: 'Rejected' } });
+            await chat.deliver(chat.input(0).stream, { seq: 1, kind: 'error', error: { message: 'Stale rejection' } });
+            expect(chat.view().queued).toEqual(['Retry me:sending']);
+            await chat.deliver(chat.input(1).stream, { seq: 1, kind: 'error', error: { message: 'Rejected' } });
             expect(chat.view()).toEqual({ messages: [], queued: [] });
         } finally { chat.unmount(); }
     });
@@ -340,4 +355,159 @@ describe('agent queued messages', () => {
             expect(chat.result.current.messages).toEqual([]);
         } finally { chat.unmount(); }
     });
+});
+
+describe('immediate owner adjustments', () => {
+    const target = { inputRevision: 1, controlRevision: 1, phaseVersion: 9, anchor: 'work-a' };
+    const running = { active: true, requestId: 'a', steerTarget: target };
+    const item = (id: string, index: number) => ({ ...receipt(id, 'message-' + id, 'queued', index, id), canSteer: true });
+    const adjusted = (id: string, revision: number) => ({
+        ...receipt(id, 'message-' + id, 'activated', 1, id), inputRevision: revision, steerTarget: target, steeringHeadId: 'b',
+    });
+    afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear(); });
+
+    it('binds the displayed target and separates progress notifications from the submission response', async () => {
+        const chat = await setup(running);
+        try {
+            await chat.progress('a', { seq: 1, kind: 'partial', partial_summary: 'old text' });
+            expect(chat.result.current.partial).toBe('old text');
+            const generation = {};
+            act(() => { expect(chat.result.current.start('Adjust A', 'en', [], false, null, [], undefined, [],
+                [], [], [], target, generation)).toBe(true); });
+            const { id, stream } = chat.input(0);
+            expect(chat.sendMessage.mock.calls[0][1]).toMatchObject({ intent: { kind: 'steer', expected: target } });
+            expect(chat.view()).toEqual({ messages: ['Adjust A'], queued: [] });
+            const accepted = { seq: 1, kind: 'status', status: 'accepted', main_request_id: 'b',
+                main_request_session_id: 'root', client_message_id: id, input_revision: 2 };
+            await chat.progress(stream, accepted);
+            expect(chat.result.current.acceptedInput).toBeNull();
+            await chat.deliver(stream, { ...accepted, client_message_id: 'someone-else' });
+            expect(chat.result.current.acceptedInput).toBeNull();
+            await chat.progress('b', { kind: 'turn_started', seq: 0, turn_id: 'new', main_request_session_id: 'root' });
+            await chat.progress('b', { kind: 'partial', seq: 1, partial_summary: 'new text' });
+            expect(chat.result.current.acceptedInput).toBeNull();
+            await chat.deliver(stream, accepted);
+            expect(chat.result.current.acceptedInput?.draftGeneration).toBe(generation);
+            expect(chat.result.current.partial).toBe('new text');
+            await chat.progress('a', { seq: 90, kind: 'partial', partial_summary: 'late' });
+            await chat.progress('a', { seq: 91, kind: 'retracted', retraction_reason: 'superseded' });
+            await chat.progress('a', { seq: 92, kind: 'answer', answer: 'late' });
+            expect(chat.result.current.partial).toBe('new text');
+            expect(chat.result.current.error).toBeNull();
+            expect(chat.result.current.turnRunning).toBe(true);
+        } finally { chat.unmount(); }
+    });
+
+    it('promotes different items in parallel, keeps other queued inputs and applies receipts in revision order', async () => {
+        const chat = await setup({ ...running, mainRequests: ['b', 'c', 'd', 'q'].map(item) });
+        try {
+            const finish = new Map<string, (value: unknown) => void>();
+            chat.server.promote = id => new Promise(resolve => finish.set(id, resolve));
+            const submit = chat.result.current.steerQueuedRequest;
+            act(() => { for (const id of ['b', 'c', 'b', 'd']) void submit(id, target); });
+            expect([...finish.keys()]).toEqual(['b', 'c', 'd']);
+            expect(chat.view().queued).toEqual(['b:queued', 'c:queued', 'd:queued', 'q:queued']);
+            expect(chat.fetchMock.mock.calls.filter(([url]) => url.endsWith('/steer')).map(([, init]) =>
+                JSON.parse(String(init?.body)))).toEqual(['b', 'c', 'd'].map(requestId => ({ requestId, expected: target, session: 'root' })));
+            await act(async () => finish.get('d')!(adjusted('d', 3)));
+            expect(chat.result.current.promotions.b.state).toBe('sending');
+            await act(async () => finish.get('c')!(null));
+            await act(async () => finish.get('b')!(adjusted('b', 2)));
+            await chat.settle();
+            expect(chat.view()).toEqual({ messages: ['b', 'd'], queued: ['c:queued', 'q:queued'] });
+            expect(chat.result.current.acceptedInput).toBeNull();
+            expect(chat.result.current.promotions.c.state).toBe('failed');
+            chat.server.snapshot = { ...chat.server.snapshot, inputRevision: 3, requestId: 'b',
+                steeringMembers: [{ mainRequestId: 'b', clientMessageId: 'message-b', inputRevision: 2 },
+                    { mainRequestId: 'd', clientMessageId: 'message-d', inputRevision: 3 }],
+                messages: ['b', 'd'].map(id => ({ role: 'user', id: 'message-' + id, text: id })) };
+            await chat.refresh();
+            expect(chat.view()).toEqual({ messages: ['b', 'd'], queued: ['c:queued', 'q:queued'] });
+            await chat.progress('d', { kind: 'turn_started', turn_id: 'old-activation', seq: 0 });
+            await chat.progress('d', { kind: 'partial', seq: 1, partial_summary: 'duplicate' });
+            expect(chat.result.current.partial).toBe('');
+            await chat.progress('b', { kind: 'turn_started', turn_id: 'merged', seq: 0 });
+            await chat.progress('b', { kind: 'partial', seq: 1, partial_summary: 'one answer' });
+            await chat.progress('b', { kind: 'status', turn_id: 'old-activation', status: 'using_tool', seq: 29 });
+            await chat.progress('b', { kind: 'partial', seq: 2, partial_summary: ' for both' });
+            expect(chat.result.current.partial).toBe('one answer for both');
+        } finally { chat.unmount(); }
+    });
+
+    it('checks the exact request after losing a conversion response and never posts it twice', async () => {
+        const chat = await setup({ ...running, mainRequests: [item('b', 0)] });
+        try {
+            chat.server.promote = async () => { throw new Error('offline'); };
+            chat.server.exact = [adjusted('b', 2)];
+            await act(async () => chat.result.current.steerQueuedRequest('b', target));
+            expect(chat.fetchMock.mock.calls.some(([url]) => url.includes('/requests?session=root&request=b'))).toBe(true);
+            expect(chat.view()).toEqual({ messages: ['b'], queued: [] });
+            await act(async () => chat.result.current.steerQueuedRequest('b', target));
+            expect(chat.fetchMock.mock.calls.filter(([url]) => url.endsWith('/steer'))).toHaveLength(1);
+        } finally { chat.unmount(); }
+    });
+
+    it('retains only a scoped identity on reload, then reconciles by clientMessageId outside the snapshot window', async () => {
+        const chat = await setup(running);
+        act(() => { chat.result.current.start('Private note', 'en', [], false, null, [], undefined, ['never save this'], [], [], [], target); });
+        const id = chat.input(0).id;
+        chat.unmount();
+        const stored = JSON.stringify(sessionStorage);
+        expect(stored).toContain(id);
+        expect(stored).not.toContain('Private note');
+        expect(stored).not.toContain('never save this');
+        const reopened = await setup(running);
+        try {
+            expect(reopened.result.current.recoveringInput).toBe(true);
+            reopened.server.exact = [{ ...adjusted('b', 2), clientMessageId: id }];
+            await act(async () => reopened.result.current.recoverInputs());
+            expect(reopened.fetchMock.mock.calls.some(([url]) => url.includes('session=root&clientMessageId=' + id))).toBe(true);
+            expect(reopened.result.current.recoveringInput).toBe(false);
+            expect(reopened.result.current.acceptedInput).toBeNull();
+            expect(reopened.sendMessage).not.toHaveBeenCalled();
+            expect(JSON.stringify(sessionStorage)).not.toContain(id);
+        } finally { reopened.unmount(); }
+    });
+
+    it('withdraws the previous text on a new member snapshot and ignores late frames from the previous stream', async () => {
+        const chat = await setup(running);
+        try {
+            await chat.progress('a', { kind: 'partial', seq: 1, partial_summary: 'stale answer' });
+            expect(chat.result.current.partial).toBe('stale answer');
+            chat.server.snapshot = { ...chat.server.snapshot, inputRevision: 2,
+                steeringMembers: [{ mainRequestId: 'b', clientMessageId: 'message-b', inputRevision: 2 }],
+                messages: [{ role: 'user', id: 'message-b', text: 'b' }] };
+            await chat.refresh();
+            expect(chat.result.current.steerWaiting).toBe(true);
+            expect(chat.result.current.partial).toBe('');
+            await chat.progress('a', { kind: 'error', seq: 2, error: { message: 'late failure' } });
+            expect(chat.result.current.error).toBeNull();
+            await chat.progress('b', { kind: 'turn_started', turn_id: 'work-b', seq: 0 });
+            await chat.progress('b', { kind: 'partial', seq: 1, partial_summary: 'current answer' });
+            expect(chat.result.current.steerWaiting).toBe(false);
+            expect(chat.result.current.partial).toBe('current answer');
+        } finally { chat.unmount(); }
+    });
+
+    it('recovers a temporary conversion only in memory and leaves a full queue visible through a rejected conversion', async () => {
+        const mainRequests = Array.from({ length: 32 }, (_, index) => item('q-' + index, index));
+        const chat = await setup({ ...running, temporaryConversation: true, mainRequests });
+        try {
+            expect(chat.result.current.queuedMessages).toHaveLength(32);
+            chat.server.promote = async () => null;
+            await act(async () => chat.result.current.steerQueuedRequest('q-0', target));
+            expect(chat.result.current.queuedMessages).toHaveLength(32);
+            chat.server.promote = async () => { throw new Error('offline'); };
+            chat.server.exact = [];
+            await act(async () => chat.result.current.steerQueuedRequest('q-31', target));
+            expect(chat.result.current.promotions['q-31'].state).toBe('checking');
+            expect(JSON.stringify(sessionStorage)).not.toContain('message-q-31');
+            chat.server.exact = [adjusted('q-31', 2)];
+            await act(async () => chat.result.current.recoverInputs());
+            expect(chat.result.current.queuedMessages).toHaveLength(31);
+            expect(chat.view().messages).toEqual(['q-31']);
+            expect(chat.result.current.promotions['q-31']).toBeUndefined();
+        } finally { chat.unmount(); }
+    });
+
 });
