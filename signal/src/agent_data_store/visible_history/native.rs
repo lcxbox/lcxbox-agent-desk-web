@@ -6,21 +6,7 @@ use desk_diagnose_core::ai_agent::{
 };
 mod inputs;
 
-#[derive(Clone)]
-pub(crate) struct RetainedSources {
-    pub policy: SourceUsePolicy,
-    pub read_roots: Vec<desk_diagnose_core::ai_agent::seam::AgentReadRoot>,
-}
-
-pub(crate) fn retained_sources(root: &ArchivedAgentOutput) -> Option<RetainedSources> {
-    root.retained_policy
-        .clone()
-        .filter(|policy| policy.history_retention_allowed && !policy.no_copy)
-        .map(|policy| RetainedSources {
-            policy,
-            read_roots: root.retained_roots.clone(),
-        })
-}
+use desk_agent_data_store::history_window::RetainedSources;
 
 /// Resolve copy policy from the authenticated original input snapshot.
 pub(crate) fn resolve_policy_on<'a>(

@@ -129,41 +129,15 @@ async fn validate_usage_on<C: ConnectionTrait + crate::config::ConfigConnection>
     control: Option<&super::memory_control::PendingControl>,
     memory_devices: Option<&BTreeSet<String>>,
 ) -> Result<Option<u64>, AgentStoreError> {
-    usage.validate().map_err(AgentStoreError::Invalid)?;
-    access.validate().map_err(AgentStoreError::Invalid)?;
-    platform.validate().map_err(AgentStoreError::Invalid)?;
-    if usage.policy_revision != access.policy_revision
-        || usage.policy_revision != platform.revision
-        || usage.control_generation != access.control_generation
-        || usage.memory_state_generation != access.memory_state_generation
-        || usage.expires_at_unix_ms.is_some_and(|until| until <= now)
-    {
-        return Err(AgentStoreError::Inaccessible);
-    }
-    let independent = match usage.purpose {
-        SourceReadPurpose::OwnerHistory => return Err(AgentStoreError::Inaccessible),
-        SourceReadPurpose::ModelHistory => {
-            if !access.settings.model_history_search_enabled || !usage.memories.is_empty() {
-                return Err(AgentStoreError::Inaccessible);
-            }
-            let scope = scope.ok_or(AgentStoreError::Inaccessible)?;
-            scope.validate().map_err(AgentStoreError::Invalid)?;
-            if scope.actor_id != actor
-                || scope.current_device_ref != current_device
-                || scope.retrieval_episode_id != usage.retrieval_episode_id
-                || scope.expires_at_unix_ms.is_some_and(|until| until <= now)
-            {
-                return Err(AgentStoreError::Inaccessible);
-            }
-            false
-        }
-        SourceReadPurpose::MemoryEvidence | SourceReadPurpose::ModelMemory => {
-            if !access.settings.automatic_memory_enabled {
-                return Err(AgentStoreError::Inaccessible);
-            }
-            true
-        }
-    };
+    let independent = desk_agent_data_store::model_sources::validate_usage(
+        actor,
+        current_device,
+        usage,
+        access,
+        scope,
+        platform,
+        now,
+    )?;
     let mut deadline = usage.expires_at_unix_ms;
     let mut covered = BTreeMap::new();
     let mut memory_roots = BTreeSet::new();

@@ -156,7 +156,7 @@ impl SubAgentStore {
             .one(&txn)
             .await?
             .ok_or_else(|| invalid())?;
-        if budget::decode_reservation(&row)? != *reservation {
+        if super::decode_reservation(&row)? != *reservation {
             return Err(invalid());
         }
         let actual = if row.provider_receipt_id.is_some() {

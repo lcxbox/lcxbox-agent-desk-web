@@ -213,7 +213,7 @@ impl SubAgentStore {
             .one(txn)
             .await?
             .ok_or_else(|| invalid())?;
-        if budget::decode_reservation(&old)? != *reservation
+        if super::decode_reservation(&old)? != *reservation
             || old.state != "reserved"
             || old.provider_receipt_id.is_some()
             || old.provider_receipt_kind.is_some()
@@ -281,7 +281,7 @@ impl SubAgentStore {
             .one(&txn)
             .await?
             .ok_or_else(|| invalid())?;
-        if budget::decode_reservation(&row)? != *reservation {
+        if super::decode_reservation(&row)? != *reservation {
             return Err(invalid());
         }
         if row.state == "settled" || row.provider_receipt_id.is_some() {
@@ -360,7 +360,7 @@ impl SubAgentStore {
         let mut settled = 0;
         for row in rows {
             let result = async {
-                let receipt = budget::decode_reservation(&row)?;
+                let receipt = super::decode_reservation(&row)?;
                 if row.provider_receipt_id.is_none() {
                     return self
                         .reconcile_unstarted_model(

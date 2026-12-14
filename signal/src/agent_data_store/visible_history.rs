@@ -29,7 +29,7 @@ pub(crate) mod citations;
 mod fence;
 pub(crate) mod native;
 mod snapshot;
-pub(crate) use native::retained_sources as retained_native_sources;
+pub(crate) use desk_agent_data_store::history_window::retained_sources as retained_native_sources;
 
 struct Draft {
     role: &'static str,
@@ -368,7 +368,7 @@ pub(crate) async fn prepare_on<'a>(
             return Err(AgentStoreError::Inaccessible);
         }
         let now = unsigned(jiff::Timestamp::now().as_millisecond())?;
-        let (policy, mut omit_policy, read_roots) = match native::retained_sources(proof) {
+        let (policy, mut omit_policy, read_roots) = match retained_native_sources(proof) {
             Some(value) => (value.policy, false, value.read_roots),
             None => (
                 unresolved_policy(proof.source_set.context.policy_revision)?,

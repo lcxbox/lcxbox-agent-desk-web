@@ -5,6 +5,7 @@ pub mod agent_control_receipt;
 pub mod agent_data_authorization;
 pub mod agent_decision_resume;
 pub mod agent_delegation_group;
+pub mod agent_delegation_reservation;
 pub mod agent_device_roster;
 pub mod agent_history;
 pub mod agent_history_conversation;
@@ -83,6 +84,7 @@ pub fn register_schema(schema: sea_orm::SchemaBuilder) -> sea_orm::SchemaBuilder
         .register(agent_memory_tombstone::Entity)
         .register(agent_memory_use::Entity)
         .register(agent_delegation_group::Entity)
+        .register(agent_delegation_reservation::Entity)
         .register(agent_subagent::Entity)
         .register(agent_subagent_task::Entity)
         .register(agent_subagent_mailbox::Entity)

@@ -32,7 +32,7 @@ pub(super) async fn reserve_on(
         .one(txn)
         .await?
         .ok_or_else(|| invalid())?;
-    if budget::decode_reservation(&row)? != *reservation {
+    if super::decode_reservation(&row)? != *reservation {
         return Err(invalid());
     }
     if !newly_reserved {

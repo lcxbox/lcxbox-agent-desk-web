@@ -13,21 +13,19 @@ use super::{
     unsigned,
 };
 use crate::config::connection::{DatabaseConnection, DatabaseTransaction};
+use desk_agent_data_store::history_window::{decision_use, page_cursor, window_anchor};
 use desk_agent_protocol::ai_agent::{
     history::{ConversationReadRequest, ConversationReadResult, ConversationReadView},
     source::{SourceAvailability, SourceReadPurpose},
 };
-use desk_diagnose_core::{
-    ai_agent::{
-        retrieval_query::{PageAnchor, QuerySourceVersion},
-        retrieval_response::{ToolReplyBudget, WindowLayout, WindowPageTokens, fit_window},
-        retrieval_state::{
-            FrozenRetrievalQuery, FrozenRetrievalRequest, QueryCursor, RetrievalQueryBinding,
-            RetrievalSelection, RetrievalWatermark,
-        },
-        seam::{AgentDataCall, AgentDataRead, AgentDataReadUse},
+use desk_diagnose_core::ai_agent::{
+    retrieval_query::PageAnchor,
+    retrieval_response::{ToolReplyBudget, WindowLayout, WindowPageTokens, fit_window},
+    retrieval_state::{
+        FrozenRetrievalQuery, FrozenRetrievalRequest, RetrievalQueryBinding, RetrievalSelection,
+        RetrievalWatermark,
     },
-    native_ids::{self, Kind},
+    seam::{AgentDataCall, AgentDataRead},
 };
 use sea_orm::TransactionTrait;
 use std::collections::BTreeSet;
@@ -464,20 +462,6 @@ async fn prepare_query_on(
     Ok(Box::new(PreparedWindow { query, anchor }))
 }
 
-fn window_anchor(
-    query: &FrozenRetrievalQuery,
-) -> Result<(&QuerySourceVersion, &str), AgentStoreError> {
-    if let FrozenRetrievalRequest::Window {
-        anchor,
-        conversation_id,
-        ..
-    } = &query.request
-    {
-        Ok((anchor, conversation_id))
-    } else {
-        Err(AgentStoreError::Inaccessible)
-    }
-}
 fn position(view: &AuthorizedHistoryView) -> Result<WindowPosition, AgentStoreError> {
     Ok(WindowPosition {
         admitted_generation: unsigned(view.source.row.admitted_generation)?,
@@ -485,24 +469,4 @@ fn position(view: &AuthorizedHistoryView) -> Result<WindowPosition, AgentStoreEr
             .map_err(|_| AgentStoreError::Inaccessible)?,
         history_id: view.source.row.id,
     })
-}
-pub(super) fn page_cursor(
-    query_id: &str,
-    logical_call_id: &str,
-    forward: bool,
-) -> Result<(String, String), AgentStoreError> {
-    let page = native_ids::stable(
-        Kind::AgentPageCursor,
-        &("window-page-v1", query_id, logical_call_id, forward),
-    );
-    let cursor = QueryCursor::new(query_id, &page)
-        .map_err(AgentStoreError::Invalid)?
-        .encode();
-    Ok((page, cursor))
-}
-
-fn decision_use(anchor: &AgentDataReadUse) -> AgentDataReadUse {
-    let mut decision = anchor.clone();
-    decision.decision_roots = std::mem::take(&mut decision.roots);
-    decision
 }

@@ -628,7 +628,7 @@ pub(crate) async fn settle_review_call_on(
             .one(txn)
             .await?
             .ok_or_else(|| invalid())?;
-        let reservation = budget::decode_reservation(&cost_row)?;
+        let reservation = super::decode_reservation(&cost_row)?;
         if reservation.review_authority.as_ref() != Some(&authority)
             || cost_row.provider_receipt_id != row.provider_receipt_id
             || cost_row.provider_receipt_kind != row.provider_receipt_kind

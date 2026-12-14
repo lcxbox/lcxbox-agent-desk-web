@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i64,
-    #[sea_orm(unique)]
+    #[sea_orm(unique_key = "reservation_id")]
     pub reservation_id: String,
     #[sea_orm(indexed)]
     pub root_conversation_id: String,
@@ -25,7 +25,7 @@ pub struct Model {
     pub reservation_json: String,
     pub actual_json: Option<String>,
     pub provider_receipt_kind: Option<String>,
-    #[sea_orm(unique)]
+    #[sea_orm(unique_key = "provider_receipt_id")]
     pub provider_receipt_id: Option<String>,
     pub provider_started_at_ms: Option<i64>,
     /// Original scheduled occurrence quota; independent of the planner lease.

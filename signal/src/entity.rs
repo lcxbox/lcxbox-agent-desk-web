@@ -42,7 +42,7 @@ pub use desk_agent_data_store::entity::{
     agent_subagent, agent_subagent_mailbox, agent_subagent_task,
 };
 
-pub mod agent_delegation_reservation;
+pub use desk_agent_data_store::entity::agent_delegation_reservation;
 
 pub mod agent_approval_trace;
 pub mod agent_approval_trace_part;
