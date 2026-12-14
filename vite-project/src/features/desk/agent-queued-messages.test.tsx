@@ -24,9 +24,10 @@ describe('AgentQueuedMessages', () => {
         expect(cancel).not.toBeDisabled();
     });
 
-    it('lets the owner act after abandoning an unresolved conversion while its old query is still pending', () => {
+    it('lets the owner act after abandoning a lookup and ignores its late completion during a new conversion', async () => {
         const target = { inputRevision: 1, controlRevision: 1, phaseVersion: 9, anchor: 'work-a' };
-        const onSteer = vi.fn(() => new Promise<void>(() => {}));
+        const finish: Array<() => void> = [];
+        const onSteer = vi.fn(() => new Promise<void>(resolve => finish.push(resolve)));
         const onCancel = vi.fn(async () => {});
         const props = { onSteer, onCancel, steerTarget: target, steerable: new Set(['b']),
             items: [{ id: 'mb', text: 'Waiting', requestId: 'b', state: 'queued' as const }] };
@@ -39,7 +40,11 @@ describe('AgentQueuedMessages', () => {
         expect(screen.queryByRole('button', { name: 'Adjust now' })).toBeNull();
         rerender(<AgentQueuedMessages {...props} />);
         adjust();
+        await act(async () => finish[0]());
+        adjust();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
         expect(onSteer).toHaveBeenCalledTimes(2);
+        await act(async () => finish[1]());
         expect(onCancel).not.toHaveBeenCalled();
     });
 

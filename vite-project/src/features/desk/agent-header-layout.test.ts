@@ -21,7 +21,7 @@ it('keeps the context trigger below the input beside send or stop', () => {
     const page = readFileSync('src/features/desk/ai-agent-page.tsx', 'utf8');
     const composer = page.slice(page.indexOf('<form onSubmit={submit} className="agent-composer'), page.indexOf('</form>', page.indexOf('<form onSubmit={submit} className="agent-composer')));
     const input = composer.indexOf('<AgentComposerInput');
-    const actions = composer.indexOf('<div className="flex min-w-0 items-center gap-1">');
+    const actions = composer.indexOf('className="agent-composer-tools ');
     const add = composer.indexOf('<AgentComposerMenu');
     const status = composer.indexOf('<AgentComposerStatus');
     const statusEnd = composer.indexOf('/>', status);

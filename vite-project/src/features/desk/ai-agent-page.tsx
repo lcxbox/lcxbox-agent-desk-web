@@ -1244,73 +1244,75 @@ export function AiAgentWorkspace({
                                 current.filter(item => item.skill.skillRef !== skillRef),
                             )}
                         />
-                        <AgentComposerInput
-                            ref={goalReplyRef}
-                            sendDisabled={sendDisabled}
-                            value={question}
-                            onCompositionStart={() => inputMode.setComposing(true)}
-                            onCompositionEnd={() => inputMode.setComposing(false)}
-                            secretKeys={secretKeys}
-                            onChange={(event) => { setSlashDismissedFor(null); setQuestion(event.target.value); }}
-                            onKeyDown={(event) => {
-                                if (!slashMatch || !slashCandidates.length) return;
-                                const visibleCount = Math.min(8, slashCandidates.length);
-                                if (event.key === 'ArrowDown') {
-                                    event.preventDefault();
-                                    setSlashActiveIndex(index => (index + 1) % visibleCount);
-                                } else if (event.key === 'ArrowUp') {
-                                    event.preventDefault();
-                                    setSlashActiveIndex(index => (index - 1 + visibleCount) % visibleCount);
-                                } else if (event.key === 'Escape') {
-                                    event.preventDefault();
-                                    setSlashDismissedFor(question);
-                                } else if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-                                    event.preventDefault();
-                                    const picked = slashCandidates[Math.min(slashActiveIndex, visibleCount - 1)];
-                                    if (picked) selectSlashSkill(picked);
-                                }
-                            }}
-                            placeholder={t('pages.aiAgent.questionPlaceholder')}
-                            disabled={composerDisabled}
-                            className="min-h-16 max-h-40 w-full resize-y rounded-md border-0 bg-background px-3 py-2 shadow-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-                        />
-                        <div className="flex min-w-0 items-center gap-1">
-                            <AgentComposerMenu
-                                key={`${permissionHistoryKey}:${subagents.selected?.subagent_id ?? 'main'}`}
-                                sections={menuSections}
-                                onUploadFiles={composerDisabled ? undefined : () => fileInputRef.current?.click()}
-                                onContext={hasDevice || issueSources ? () => setPanel('context') : undefined}
-                                goal={(hasDevice || personalScope) ? {
-                                    checked: startGoal, disabled: !agentEnabled || chat.turnRunning || !!chat.deliveryState,
-                                    onCheckedChange: checked => { setStartGoal(checked); setPreviousCompletedGoalId(null); },
-                                    summary: startGoal && goalBudgetPolicy ? <GoalLimitsSummary policy={goalBudgetPolicy} /> : undefined,
-                                } : undefined}
+                        <div className="agent-composer-controls">
+                            <AgentComposerInput
+                                ref={goalReplyRef}
+                                sendDisabled={sendDisabled}
+                                value={question}
+                                onCompositionStart={() => inputMode.setComposing(true)}
+                                onCompositionEnd={() => inputMode.setComposing(false)}
+                                secretKeys={secretKeys}
+                                onChange={(event) => { setSlashDismissedFor(null); setQuestion(event.target.value); }}
+                                onKeyDown={(event) => {
+                                    if (!slashMatch || !slashCandidates.length) return;
+                                    const visibleCount = Math.min(8, slashCandidates.length);
+                                    if (event.key === 'ArrowDown') {
+                                        event.preventDefault();
+                                        setSlashActiveIndex(index => (index + 1) % visibleCount);
+                                    } else if (event.key === 'ArrowUp') {
+                                        event.preventDefault();
+                                        setSlashActiveIndex(index => (index - 1 + visibleCount) % visibleCount);
+                                    } else if (event.key === 'Escape') {
+                                        event.preventDefault();
+                                        setSlashDismissedFor(question);
+                                    } else if ((event.key === 'Enter' || event.key === 'Tab') && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+                                        event.preventDefault();
+                                        const picked = slashCandidates[Math.min(slashActiveIndex, visibleCount - 1)];
+                                        if (picked) selectSlashSkill(picked);
+                                    }
+                                }}
+                                placeholder={t('pages.aiAgent.questionPlaceholder')}
+                                disabled={composerDisabled}
+                                className="min-h-16 max-h-40 w-full resize-y rounded-md border-0 bg-background px-3 py-2 shadow-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                             />
-                            {secretsAvailable && <SecretInsertButton target={goalReplyRef} count={secretKeys.size} onInsert={insertSecret}
-                                disabled={!agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing} />}
-                            {startGoal && personalScope && <DropdownMenu>
-                                <DropdownMenuTrigger asChild><Button type="button" variant="outline" size="sm">
-                                    {goalDevice?.name || t('pages.aiAgent.goalSelectDevice')}
-                                </Button></DropdownMenuTrigger>
-                                <DropdownMenuContent>
-                                    {requestDevices.selected.map(device => <DropdownMenuItem key={device.id}
-                                        onSelect={() => setGoalTargetRef(device.id)}>{device.name}</DropdownMenuItem>)}
-                                </DropdownMenuContent>
-                            </DropdownMenu>}
-                            {personalScope && <AgentRequestDevices selected={requestDevices.selected}
-                                disabled={!requestDevices.ready || chat.hydrating} onChange={requestDevices.update} />}
-                            {personalScope && requestDevices.error && <Button type="button" variant="ghost" size="sm"
-                                aria-label={t(requestDevices.error)} onClick={requestDevices.reload}>
-                                <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                            </Button>}
-                            {!hasDevice && selectedIssues.length > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => setPanel('context')}>
-                                {t('pages.aiAgent.issueSources.selected', { count: selectedIssues.length })}
-                            </Button>}
-                            {(hasDevice || noReview || automaticApproval) && <AgentComposerStatus automaticApproval={automaticApproval} noReview={noReview}
-                                onApprovalSettings={() => setApprovalSettingsOpen(true)}
-                                contextCount={selectedContextCount} onContext={() => setPanel('context')} startGoal={startGoal}
-                                onClearGoal={() => { setStartGoal(false); setPreviousCompletedGoalId(null); }} />}
-                            <div className="ml-auto flex shrink-0 items-center gap-1">
+                            <div className="agent-composer-tools flex min-w-0 flex-wrap items-center gap-1">
+                                <AgentComposerMenu
+                                    key={`${permissionHistoryKey}:${subagents.selected?.subagent_id ?? 'main'}`}
+                                    sections={menuSections}
+                                    onUploadFiles={composerDisabled ? undefined : () => fileInputRef.current?.click()}
+                                    onContext={hasDevice || issueSources ? () => setPanel('context') : undefined}
+                                    goal={(hasDevice || personalScope) ? {
+                                        checked: startGoal, disabled: !agentEnabled || chat.turnRunning || !!chat.deliveryState,
+                                        onCheckedChange: checked => { setStartGoal(checked); setPreviousCompletedGoalId(null); },
+                                        summary: startGoal && goalBudgetPolicy ? <GoalLimitsSummary policy={goalBudgetPolicy} /> : undefined,
+                                    } : undefined}
+                                />
+                                {secretsAvailable && <SecretInsertButton target={goalReplyRef} count={secretKeys.size} onInsert={insertSecret}
+                                    disabled={!agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing} />}
+                                {startGoal && personalScope && <DropdownMenu>
+                                    <DropdownMenuTrigger asChild><Button type="button" variant="outline" size="sm">
+                                        {goalDevice?.name || t('pages.aiAgent.goalSelectDevice')}
+                                    </Button></DropdownMenuTrigger>
+                                    <DropdownMenuContent>
+                                        {requestDevices.selected.map(device => <DropdownMenuItem key={device.id}
+                                            onSelect={() => setGoalTargetRef(device.id)}>{device.name}</DropdownMenuItem>)}
+                                    </DropdownMenuContent>
+                                </DropdownMenu>}
+                                {personalScope && <AgentRequestDevices selected={requestDevices.selected}
+                                    disabled={!requestDevices.ready || chat.hydrating} onChange={requestDevices.update} />}
+                                {personalScope && requestDevices.error && <Button type="button" variant="ghost" size="sm"
+                                    aria-label={t(requestDevices.error)} onClick={requestDevices.reload}>
+                                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                                </Button>}
+                                {!hasDevice && selectedIssues.length > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => setPanel('context')}>
+                                    {t('pages.aiAgent.issueSources.selected', { count: selectedIssues.length })}
+                                </Button>}
+                                {(hasDevice || noReview || automaticApproval) && <AgentComposerStatus automaticApproval={automaticApproval} noReview={noReview}
+                                    onApprovalSettings={() => setApprovalSettingsOpen(true)}
+                                    contextCount={selectedContextCount} onContext={() => setPanel('context')} startGoal={startGoal}
+                                    onClearGoal={() => { setStartGoal(false); setPreviousCompletedGoalId(null); }} />}
+                            </div>
+                            <div className="agent-composer-send flex flex-wrap items-center justify-end gap-1">
                                 <AgentContextMeter usage={chat.contextUsage} draft={question} />
                                 <AgentComposerActions turnRunning={chat.turnRunning} canStop={chat.canStop}
                                     stopping={chat.stopping} onStop={chat.stop}

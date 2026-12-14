@@ -112,7 +112,7 @@ In the Web and desktop AI Agent, **Enter** sends a message and **Shift+Enter** i
 
 On macOS, the hints and menu show **↩**, **⇧↩** and **⌘↩**. Windows and Linux show Enter, Shift+Enter and Ctrl+Enter. Labels follow the system running your browser or desktop client, independently of the remote device.
 
-In a personal conversation, choose how to send your message while the main agent is busy.
+In a personal conversation, choose how to send your message while the main agent is busy. On narrow screens in the web app, tap the arrow next to the send button to check or change the mode. The paper plane queues your message and the lightning bolt applies it to the current task.
 
 - **Queue message** is the default. Use it for a separate task, such as checking disk usage after the agent finishes reviewing logs.
 - **Adjust now** changes the current request. For example, while the agent reviews logs, you can add “Only check the last hour.” You can also select **Adjust now** beside a queued message. Once accepted, that message moves into the conversation. Other queued messages keep their order.

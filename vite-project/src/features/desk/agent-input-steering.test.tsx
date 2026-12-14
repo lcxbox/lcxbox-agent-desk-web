@@ -71,7 +71,9 @@ describe('agent input mode', () => {
         expect(screen.getByRole('button', { name: 'Adjust now' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Stop' })).toBeEnabled();
         fireEvent.keyDown(screen.getByRole('button', { name: 'Send mode' }), { key: 'Enter' });
-        fireEvent.click(await screen.findByRole('menuitem', { name: 'Adjust now' }));
+        const selected = await screen.findByRole('menuitemradio', { name: 'Adjust now', checked: true });
+        expect(screen.getByRole('menuitemradio', { name: 'Queue message', checked: false })).toBeEnabled();
+        fireEvent.click(selected);
         expect(choose).toHaveBeenCalledWith('steer');
     });
 

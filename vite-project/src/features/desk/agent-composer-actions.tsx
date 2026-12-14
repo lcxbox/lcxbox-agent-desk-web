@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, LoaderCircle, Send, X } from 'lucide-react';
+import { ChevronDown, LoaderCircle, Send, X, Zap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import type { AgentInputMode } from './agent-input-steering';
 
 export function AgentComposerActions({ mode, canSteer, onModeChange, turnRunning, canStop, stopping, sendDisabled, allowQueue = false, onStop }: {
@@ -17,6 +17,7 @@ export function AgentComposerActions({ mode, canSteer, onModeChange, turnRunning
 }) {
     const { t } = useTranslation();
     const stopLabel = t(stopping ? 'pages.aiAgent.stopping' : 'pages.aiAgent.stop');
+    const SendIcon = mode === 'steer' ? Zap : Send;
     const sendLabel = t(mode === 'steer' ? 'pages.aiAgent.steer' : mode === 'queue' ? 'pages.aiAgent.queueSend' : 'pages.aiAgent.send');
     return <>
         {(turnRunning || canStop || stopping) && <Button type="button" className="agent-action agent-primary-action"
@@ -32,14 +33,20 @@ export function AgentComposerActions({ mode, canSteer, onModeChange, turnRunning
                 </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => onModeChange?.('queue')}>{t('pages.aiAgent.queueSend')}</DropdownMenuItem>
-                <DropdownMenuItem disabled={!canSteer} onSelect={() => onModeChange?.('steer')}>{t('pages.aiAgent.steer')}</DropdownMenuItem>
+                <DropdownMenuRadioGroup value={mode}>
+                    <DropdownMenuRadioItem value="queue" className="gap-2" onSelect={() => onModeChange?.('queue')}>
+                        <Send className="size-4" aria-hidden="true" />{t('pages.aiAgent.queueSend')}
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="steer" className="gap-2" disabled={!canSteer} onSelect={() => onModeChange?.('steer')}>
+                        <Zap className="size-4" aria-hidden="true" />{t('pages.aiAgent.steer')}
+                    </DropdownMenuRadioItem>
+                </DropdownMenuRadioGroup>
             </DropdownMenuContent>
         </DropdownMenu>}
-        {(!turnRunning || allowQueue) && !stopping && <Button type="submit" className={mode ? 'agent-action gap-1' : 'agent-action agent-primary-action'}
-            aria-label={sendLabel} disabled={sendDisabled}>
-            <Send aria-hidden="true" className="h-4 w-4 shrink-0" />
-            <span className={mode ? undefined : 'agent-action-label'}>{sendLabel}</span>
+        {(!turnRunning || allowQueue) && !stopping && <Button type="submit" className="agent-action agent-primary-action"
+            title={sendLabel} aria-label={sendLabel} disabled={sendDisabled}>
+            <SendIcon aria-hidden="true" className="h-4 w-4 shrink-0" />
+            <span className="agent-action-label">{sendLabel}</span>
         </Button>}
     </>;
 }

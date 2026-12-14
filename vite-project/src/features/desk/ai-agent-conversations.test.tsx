@@ -258,7 +258,8 @@ it.each([false, true])('applies an adjustment confirmation only to the submitted
     await screen.findByRole('button', { name: 'Queue message' });
     fireEvent.change(input, { target: { value: 'Keep working' } });
     fireEvent.keyDown(screen.getByRole('button', { name: 'Send mode' }), { key: 'Enter' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Adjust now' }));
+    expect(await screen.findByRole('menuitemradio', { name: 'Queue message', checked: true })).toBeEnabled();
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Adjust now', checked: false }));
     const send = screen.getByRole('button', { name: 'Adjust now' });
     expect(send).toBeEnabled();
     fireEvent.click(send);
@@ -274,4 +275,45 @@ it.each([false, true])('applies an adjustment confirmation only to the submitted
             main_request_id: 'b', main_request_session_id: 'session', input_revision: 2,
             client_message_id: submission[1].client_message_id } })));
     expect(input).toHaveValue(retyped ? 'Keep working' : '');
+});
+
+it('moves only the selected queued message into a resumed task and leaves the draft intact', async () => {
+    const target = { anchor: 'proposal-resume', inputRevision: 1, controlRevision: 1, phaseVersion: 8 };
+    const mainRequests = ['First', 'Second'].map((question, i) => ({
+        question, requestId: 'r' + i, clientMessageId: 'm' + i, acceptedAtMs: i + 1, state: 'queued', canSteer: true,
+    }));
+    const snapshot = { ...fullSnapshotSections(), sessionId: 'session', requestId: 'a', seq: 1, active: true,
+        controlRevision: 1, inputRevision: 1, mainStopped: false, messages: [] as { id: string; role: string; text: string }[],
+        mainRequests, steerTarget: target,
+        subagents: { subagents: [], parent_session_id: null, subagent_id: null } };
+    const submitted = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/requests/steer')) {
+            submitted(JSON.parse(String(init?.body)));
+            const selected = snapshot.mainRequests[1];
+            snapshot.mainRequests = snapshot.mainRequests.slice(0, 1);
+            snapshot.messages = [{ id: selected.clientMessageId, role: 'user', text: selected.question }];
+            const data = { ...selected, state: 'activated', inputRevision: 2, steerTarget: target, steeringHeadId: 'r1' };
+            snapshot.seq++;
+            snapshot.inputRevision++;
+            return { ok: true, json: async () => ({ success: true, data }) };
+        }
+        return { ok: true, json: async () => ({ success: true, data: snapshot }) };
+    }));
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/ai-agent/conversation?conversation=work']}>
+        <Routes><Route path="/ai-agent/conversation" element={<PersonalAiAgentPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+    const queue = within(await screen.findByTestId('agent-queued-messages'));
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'Separate draft' } });
+    const actions = queue.getAllByRole('button', { name: 'Adjust now' });
+    expect(actions).toHaveLength(2);
+    fireEvent.click(actions[1]);
+    await waitFor(() => expect(queue.getAllByRole('listitem')).toHaveLength(1));
+    expect(submitted).toHaveBeenCalledExactlyOnceWith({ session: 'session', requestId: 'r1', expected: target });
+    expect(queue.getByText('First')).toBeVisible();
+    expect(queue.queryByText('Second')).toBeNull();
+    expect(await screen.findByText('Second')).toBeVisible();
+    expect(input).toHaveValue('Separate draft');
 });
