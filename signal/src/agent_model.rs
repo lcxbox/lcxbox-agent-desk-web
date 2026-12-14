@@ -210,7 +210,13 @@ impl ModelSeam for MeteredModel {
         }
         preflight.reason(desk_diagnose_core::model_observability::NotStartedReason::Admission);
         let permit =
-            desk_diagnose_core::future::boxed(|| async { self.inner.acquire_admission().await })
+            desk_diagnose_core::future::boxed(|| async {
+                tokio::select! {
+                    biased;
+                    permit=self.inner.acquire_admission()=>permit,
+                    _=desk_agent_data_store::main_request::steering::wait_for_adjustment()=>Err(desk_agent_data_store::main_request::steering::interrupted()),
+                }
+            })
                 .await
                 .inspect_err(|error| {
                     if error.kind == AgentErrorKind::Cancelled {
@@ -297,14 +303,17 @@ impl ModelSeam for MeteredModel {
         let delegated = authorized.request.delegation_call.is_some();
         let compression_identity = authorized.request.compression_identity.clone();
         let mut turn = match desk_diagnose_core::future::boxed(|| async {
-            self.inner
+            tokio::select! {
+                biased;
+                result=self.inner
                 .call_admitted_until(
                     &authorized.request,
                     sink,
                     permit,
                     dispatch.agent_data_deadline,
-                )
-                .await
+                ) => result,
+                _=desk_agent_data_store::main_request::steering::wait_for_adjustment() => Err(desk_agent_data_store::main_request::steering::interrupted()),
+            }
         })
         .await
         {

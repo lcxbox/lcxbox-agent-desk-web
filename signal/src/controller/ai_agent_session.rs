@@ -57,6 +57,7 @@ mod workbenches;
 pub use directories::control_ai_agent_directory;
 pub use main_requests::{
     cancel_ai_agent_main_request, list_ai_agent_main_requests, resume_ai_agent_main_requests,
+    steer_ai_agent_main_request,
 };
 pub use stop::stop_ai_agent_session;
 pub use subagents::{
@@ -704,6 +705,10 @@ pub async fn get_ai_agent_session(
                 latest_input_seq: snapshot.latest_input_seq,
                 input_revision: snapshot.input_revision,
                 handled_input_seq: snapshot.handled_input_seq,
+                steer_target: snapshot
+                    .steer_target
+                    .filter(|_| goal.as_ref().is_none_or(|goal| goal.state.is_terminal())),
+                steering_members: snapshot.steering_members,
                 main_requests: main_requests.map_err(|error| {
                     DeskSignalError::new_custom_error(
                         DeskErrorCode::SYSTEM_ERROR,
@@ -1241,8 +1246,7 @@ pub(crate) async fn decide_permission_on(
             // active context is not authority to expand a permission resume.
             selected_capability_ids: Vec::new(),
             selected_attachment_ids: Vec::new(),
-            start_goal: false,
-            previous_completed_goal_id: None,
+            intent: Default::default(),
             secret_inputs: Vec::new(),
             upload_ids: Vec::new(),
             explicit_skills: Vec::new(),

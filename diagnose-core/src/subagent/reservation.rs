@@ -153,6 +153,8 @@ pub enum CallLedger {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DelegationCallReservation {
+    /// A revision keeps its own source authority but reserves against the original task.
+    pub adjustment_budget_group_id: Option<String>,
     pub reservation_id: String,
     pub logical_call_id: String,
     pub root_conversation_id: String,
@@ -460,6 +462,7 @@ mod tests {
 
     fn receipt() -> DelegationCallReservation {
         DelegationCallReservation {
+            adjustment_budget_group_id: None,
             reservation_id: "reservation".into(),
             logical_call_id: "review:candidate".into(),
             root_conversation_id: "root".into(),

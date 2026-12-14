@@ -1050,6 +1050,74 @@ export type AgentHistoryWindow = {
 */
 export type AgentImageBytes = Blob;
 
+/**
+ * @description Opaque to clients. A phase changes when the current work enters a new tool or wait.
+*/
+export type SteerTarget = {
+    /**
+     * @type string
+    */
+    anchor: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    controlRevision: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    inputRevision: number;
+    /**
+     * @type integer, int64
+    */
+    phaseVersion: number;
+};
+
+export const agentInputIntentKindEnum = {
+    queue: "queue"
+} as const;
+
+export type AgentInputIntentKindEnumKey = (typeof agentInputIntentKindEnum)[keyof typeof agentInputIntentKindEnum];
+
+export const agentInputIntentKindEnum2 = {
+    steer: "steer"
+} as const;
+
+export type AgentInputIntentKindEnum2Key = (typeof agentInputIntentKindEnum2)[keyof typeof agentInputIntentKindEnum2];
+
+export const agentInputIntentKindEnum3 = {
+    start_goal: "start_goal"
+} as const;
+
+export type AgentInputIntentKindEnum3Key = (typeof agentInputIntentKindEnum3)[keyof typeof agentInputIntentKindEnum3];
+
+export type AgentInputIntent = ({
+    /**
+     * @type string
+    */
+    kind: AgentInputIntentKindEnumKey;
+} | {
+    /**
+     * @description Opaque to clients. A phase changes when the current work enters a new tool or wait.
+     * @type object
+    */
+    expected: SteerTarget;
+    /**
+     * @type string
+    */
+    kind: AgentInputIntentKindEnum2Key;
+} | {
+    /**
+     * @type string
+    */
+    kind: AgentInputIntentKindEnum3Key;
+    /**
+     * @type string,null
+    */
+    previous_completed_goal_id?: string | null;
+});
+
 export type AgentProcessingStatus = {
     /**
      * @type array
@@ -1208,16 +1276,12 @@ export type AiAgentAsk = {
      * @type array | undefined
     */
     explicit_skills?: ExplicitSkillInvocation[];
+    intent: AgentInputIntent;
     /**
      * @description BCP-47 response locale (for example `zh-CN`).
      * @type string,null
     */
     locale?: string | null;
-    /**
-     * @description Explicitly continue one completed goal. Valid only with start_goal.
-     * @type string,null
-    */
-    previous_completed_goal_id?: string | null;
     /**
      * @description The owner\'s natural-language request.
      * @type string
@@ -1243,11 +1307,6 @@ export type AiAgentAsk = {
      * @type array | undefined
     */
     selected_issues?: IssueSelection[];
-    /**
-     * @description The owner explicitly asks the server to open a durable, bounded goal\nwith server-selected limits. This is not permission for device actions.
-     * @type boolean | undefined
-    */
-    start_goal?: boolean;
     /**
      * @description Stable device references selected for this personal-conversation input.
      * @type array | undefined
@@ -1996,6 +2055,22 @@ export type AiAgentMainRequestResumeDto = {
     controlRevision: number;
 };
 
+export type AiAgentMainRequestSteerBody = {
+    /**
+     * @description Opaque to clients. A phase changes when the current work enters a new tool or wait.
+     * @type object
+    */
+    expected: SteerTarget;
+    /**
+     * @type string
+    */
+    requestId: string;
+    /**
+     * @type string
+    */
+    session: string;
+};
+
 export const mainRequestFailureEnum = {
     source_unavailable: "source_unavailable",
     destination_changed: "destination_changed",
@@ -2028,6 +2103,10 @@ export type MainRequestReceipt = {
     */
     acceptedAtMs: number;
     /**
+     * @type boolean
+    */
+    canSteer: boolean;
+    /**
      * @type string
     */
     clientMessageId: string;
@@ -2055,6 +2134,15 @@ export type MainRequestReceipt = {
      * @type string
     */
     state: MainRequestState;
+    /**
+     * @type integer,null, int64
+    */
+    steerRetryAtMs?: number | null;
+    steerTarget?: (null | SteerTarget);
+    /**
+     * @type string,null
+    */
+    steeringHeadId?: string | null;
 };
 
 export type AiAgentMainRequestsDto = {
@@ -4176,6 +4264,22 @@ export type SkillProposalView = {
     status: SkillProposalStatus;
 };
 
+export type SteerMember = {
+    /**
+     * @type string
+    */
+    clientMessageId: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    inputRevision: number;
+    /**
+     * @type string
+    */
+    mainRequestId: string;
+};
+
 export const taskStatusDtoEnum = {
     todo: "todo",
     in_progress: "in_progress",
@@ -4670,6 +4774,11 @@ export type AiAgentSessionSnapshotDto = {
      * @type array | undefined
     */
     skillProposals?: SkillProposalView[];
+    steerTarget?: (null | SteerTarget);
+    /**
+     * @type array
+    */
+    steeringMembers: SteerMember[];
     /**
      * @type object
     */
@@ -13793,6 +13902,11 @@ export type RestResponseAiAgentSessionSnapshotDto = {
          * @type array | undefined
         */
         skillProposals?: SkillProposalView[];
+        steerTarget?: (null | SteerTarget);
+        /**
+         * @type array
+        */
+        steeringMembers: SteerMember[];
         /**
          * @type object
         */
@@ -16299,6 +16413,10 @@ export type RestResponseMainRequestReceipt = {
         */
         acceptedAtMs: number;
         /**
+         * @type boolean
+        */
+        canSteer: boolean;
+        /**
          * @type string
         */
         clientMessageId: string;
@@ -16326,6 +16444,15 @@ export type RestResponseMainRequestReceipt = {
          * @type string
         */
         state: MainRequestState;
+        /**
+         * @type integer,null, int64
+        */
+        steerRetryAtMs?: number | null;
+        steerTarget?: (null | SteerTarget);
+        /**
+         * @type string,null
+        */
+        steeringHeadId?: string | null;
     };
     /**
      * @type string,null
@@ -25814,6 +25941,11 @@ export type ListAiAgentMainRequestsQueryParams = {
     */
     session?: string;
     /**
+     * @description Original owner message id, mutually exclusive with request
+     * @type string | undefined
+    */
+    clientMessageId?: string;
+    /**
      * @description Durable request id
      * @type string | undefined
     */
@@ -25851,6 +25983,18 @@ export type ResumeAiAgentMainRequestsMutationResponse = ResumeAiAgentMainRequest
 export type ResumeAiAgentMainRequestsMutation = {
     Response: ResumeAiAgentMainRequests200;
     Request: ResumeAiAgentMainRequestsMutationRequest;
+    Errors: any;
+};
+
+export type SteerAiAgentMainRequest200 = RestResponseMainRequestReceipt;
+
+export type SteerAiAgentMainRequestMutationRequest = AiAgentMainRequestSteerBody;
+
+export type SteerAiAgentMainRequestMutationResponse = SteerAiAgentMainRequest200;
+
+export type SteerAiAgentMainRequestMutation = {
+    Response: SteerAiAgentMainRequest200;
+    Request: SteerAiAgentMainRequestMutationRequest;
     Errors: any;
 };
 

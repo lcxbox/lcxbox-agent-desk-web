@@ -929,7 +929,12 @@ impl SignalAgentTools {
             self.pending.cancel_result(&request_id);
             return Ok(SignalDispatch::Unknown(task));
         }
-        match tokio::time::timeout(FOREGROUND_THRESHOLD, rx).await {
+        let disposition = tokio::select! {
+            biased;
+            result=tokio::time::timeout(FOREGROUND_THRESHOLD,rx)=>result,
+            _=desk_agent_data_store::main_request::steering::wait_for_adjustment()=>return Ok(SignalDispatch::Dispatched(task)),
+        };
+        match disposition {
             Ok(Ok(disposition)) => Ok(SignalDispatch::Settled { task, disposition }),
             Ok(Err(_)) => {
                 self.pending.cancel_result(&request_id);
@@ -1578,6 +1583,9 @@ impl ToolSeam for SignalAgentTools {
             };
         let deadline = tokio::time::Instant::now() + WAIT_FOR_TASK_TIMEOUT;
         'poll: loop {
+            if desk_agent_data_store::main_request::steering::superseded().await {
+                return Ok(WaitOutcome::Adjusted);
+            }
             let Some(task) = store.find(exec_request_id, execution_id).await? else {
                 return Err(safe(
                     AgentErrorKind::InvalidInput,

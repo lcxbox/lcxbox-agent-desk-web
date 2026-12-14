@@ -23,6 +23,9 @@ export type AiAgentEvent = {
     status?: string | null;
     main_request_id?: string | null;
     main_request_session_id?: string | null;
+    client_message_id?: string | null;
+    input_revision?: number | null;
+    retraction_reason?: string | null;
     /** Whether a newly queued input waits behind other work; omitted on replay. */
     main_request_waiting?: boolean | null;
     partial_summary?: string | null;

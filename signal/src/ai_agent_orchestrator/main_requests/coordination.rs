@@ -24,6 +24,21 @@ pub(super) async fn close_unclaimed(
     else {
         return Ok(());
     };
+    if reason == MainRequestFailure::ActivationFailed
+        && head.steering_head_id.is_some()
+        && !desk_diagnose_core::future::boxed(|| {
+            main_request::steering::exhausted_on(
+                &txn,
+                head,
+                &session,
+                jiff::Timestamp::now().as_millisecond(),
+            )
+        })
+        .await
+        .map_err(|e| e.into_agent_error())?
+    {
+        return txn.commit().await.map_err(storage);
+    }
     if main_request::fail_unclaimed(
         &txn,
         head,
@@ -91,7 +106,7 @@ impl SignalMainRequestExecutor {
         owner: i32,
         claim: Option<i64>,
     ) -> Result<bool, AgentError> {
-        let (batch, request) = match self.reserve_batch(head, device, claim).await? {
+        let (batch, request) = match phase(|| self.reserve_batch(head, device, claim)).await? {
             Reservation::Reserved(batch) => *batch,
             Reservation::Unbatched => return Ok(false),
             // The rolled-back round ends here; the next scan starts afresh.
@@ -100,7 +115,7 @@ impl SignalMainRequestExecutor {
         let cancel = cancellation::register(owner, &batch.id);
         let result = tokio::time::timeout(
             Duration::from_secs(coordination::MODEL_TIMEOUT_SECS),
-            self.call_batch(head, &batch, request, (*cancel).clone()),
+            phase(|| self.call_batch(head, &batch, request, (*cancel).clone())),
         )
         .await
         .ok()

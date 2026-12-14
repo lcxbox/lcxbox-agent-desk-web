@@ -23,6 +23,7 @@ export type DeviceConnectionResolution =
 
 export interface DeviceTarget {
     kind: 'device' | 'session';
+    accountKey?: string | null;
     orgId?: number;
     path: (page?: string) => string;
     connectionId: string;
@@ -151,11 +152,11 @@ function ResolvedDeviceTarget({ accountKey, orgId, deviceId, children }: { accou
         }
     }, [client, expected, queryKey]);
     const value = useMemo<DeviceTarget | undefined>(() => active ? {
-        kind: 'device', orgId, claimSignalingSocket, discoveryRevision: query.dataUpdatedAt, path: (page = '') => devicePath(deviceId, page, orgId), connectionId: active.connection_id, deviceId,
+        kind: 'device', accountKey, orgId, claimSignalingSocket, discoveryRevision: query.dataUpdatedAt, path: (page = '') => devicePath(deviceId, page, orgId), connectionId: active.connection_id, deviceId,
         connection: active, basePath: devicePath(deviceId, '', orgId), exitPath: devicePath(deviceId, '', orgId),
         resolution: { status: 'persistent', connection: active, deviceKey: `device:${deviceId}` },
         assertCurrent, refresh, resume, remount,
-    } : undefined, [active, assertCurrent, claimSignalingSocket, deviceId, orgId, query.dataUpdatedAt, refresh, resume, remount]);
+    } : undefined, [accountKey, active, assertCurrent, claimSignalingSocket, deviceId, orgId, query.dataUpdatedAt, refresh, resume, remount]);
     if (!value) return query.isPending || (query.isFetching && !denied)
         ? <Skeleton className="m-6 h-48" />
         // Automatic retries keep fetching; only a manual retry disables the button.

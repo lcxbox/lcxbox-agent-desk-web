@@ -325,6 +325,19 @@ async fn link_dispatch_context_on(
     request: &desk_diagnose_core::seam::ModelRequest,
     receipt_id: &str,
 ) -> Result<(), DbErr> {
+    if request.use_case == desk_diagnose_core::model_profile::ModelUseCase::Agent {
+        desk_diagnose_core::future::boxed(|| {
+            desk_agent_data_store::main_request::steering::release_on(
+                txn,
+                request
+                    .delegation_call
+                    .as_ref()
+                    .and_then(|call| call.planning_lease_token),
+            )
+        })
+        .await
+        .map_err(|_| denied())?;
+    }
     desk_diagnose_core::future::boxed(|| crate::issue_replies::authorize_model_on(txn, request))
         .await?;
     if request.agent_data.is_some() && request.context_conversation_id.is_none() {

@@ -650,6 +650,9 @@ fn progress_counts_only_an_uncancelled_attempt_that_neither_waited_nor_was_admit
     assert!(!cancelled.failed());
 
     let mut row = request::Model {
+        steer_target_json: None,
+        steering_head_id: None,
+        steering_lease: None,
         id: 1,
         request_id: "r".into(),
         conversation_id: "root".into(),

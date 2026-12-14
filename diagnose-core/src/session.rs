@@ -23,6 +23,7 @@ mod continuation_tests;
 mod envelope_probe;
 mod executions;
 pub mod management;
+pub mod steering;
 pub mod stop;
 pub mod task_control_recovery;
 pub use executions::{BackgroundExecution, UnknownExecution};
@@ -40,7 +41,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 58;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 59;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -671,6 +672,11 @@ pub struct PersistedAgentSession {
     pub stopped_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_coordination: Option<MainCoordinationLease>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering: Option<Box<steering::SteeringRound>>,
+    #[serde(default)]
+    pub steering_phase: i64,
+    pub adjustment_budget_group_id: Option<String>,
     /// The work occupying a workbench's coordination slot. The work's native
     /// turn owns the lease and releases the slot as soon as it settles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1753,6 +1759,9 @@ impl PersistedAgentSession {
             main_stopped: false,
             stopped_at: None,
             main_coordination: None,
+            steering: None,
+            steering_phase: 0,
+            adjustment_budget_group_id: None,
             coordinating_work: None,
             delegation_group_id: None,
             subagent_wait: None,
@@ -2764,6 +2773,7 @@ impl PersistedAgentSession {
         self.turn_state = TurnState::Running;
         self.terminal_error = None;
         self.terminal_permission_request_id = None;
+        self.steering_phase = self.version;
         self.current_turn_id = Some(turn_id.into());
         self.current_request_id = request_id;
         self.active_control_connection_id = connection_id;
@@ -2987,6 +2997,11 @@ impl PersistedAgentSession {
         match origin {
             TriggerOrigin::User | TriggerOrigin::ScheduledTask | TriggerOrigin::SubAgentMailbox => {
                 self.chain_id = turn_id.to_string();
+                if origin == TriggerOrigin::User
+                    && self.steering.as_ref().is_some_and(|s| s.turn_id.is_none())
+                {
+                    return;
+                }
                 self.automation_turns_used = 0;
                 self.review_denials.clear();
             }
@@ -4135,18 +4150,17 @@ impl PersistedAgentSession {
             RecoveryVerdict::BackgroundRunning {
                 tool_call_id,
                 action,
+                run_mode,
             } => {
                 if unclosed.iter().any(|call_id| call_id == &tool_call_id) {
                     self.insert_call_result(crate::chat::ChatMessage::background_task_running(
                         recovery_message_id(&tool_call_id),
                         &tool_call_id,
                         &action.action_request_id,
-                        desk_agent_protocol::exec::ExecRunMode::Background,
+                        run_mode,
                     ));
-                    self.execution_state.insert(ExecutionState::Executing {
-                        action,
-                        run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
-                    });
+                    self.execution_state
+                        .insert(ExecutionState::Executing { action, run_mode });
                 } else {
                     self.execution_state
                         .insert(ExecutionState::Interrupted { since: now.clone() });
@@ -4392,10 +4406,9 @@ pub enum RecoveryVerdict {
     /// No recoverable identity is known; close conservatively and bar further
     /// mutation without fabricating an unreconcilable identity.
     InterruptedUnknown,
-    /// A `run_in_background` command whose durable task is still in flight:
-    /// the call keeps its task id and the task stays a running service. Its
-    /// outcome becomes unknown only from the host's durable state.
+    /// The durable command is still executing. Ordinary commands remain waitable.
     BackgroundRunning {
+        run_mode: desk_agent_protocol::exec::ExecRunMode,
         tool_call_id: String,
         action: ActionIdentity,
     },
@@ -6316,6 +6329,7 @@ mod tests {
         let action = ActionIdentity::agent_exec(9, "rq-9", "exec-9");
         s.recover_session(
             RecoveryVerdict::BackgroundRunning {
+                run_mode: desk_agent_protocol::exec::ExecRunMode::Background,
                 tool_call_id: "call-bg".into(),
                 action: action.clone(),
             },

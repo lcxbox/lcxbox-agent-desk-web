@@ -534,6 +534,9 @@ pub enum SignalingType {
     /// Device edge -> host: acknowledgement that one staged payload chunk was verified/stored.
     #[wincode(tag = 654)]
     ComputerActionPayloadStaged = 654,
+    /// Independent progress stream for an admitted AI agent turn.
+    #[wincode(tag = 655)]
+    AiAgentProgressChanged = 655,
 
     /// Error
     #[wincode(tag = -1)]

@@ -840,6 +840,8 @@ pub struct ReadCompletion {
 /// legacy results become the wait call's own tool result.
 #[derive(Debug, Clone)]
 pub enum WaitOutcome {
+    /// The observer yielded to an owner adjustment. The underlying command is unchanged.
+    Adjusted,
     /// The original Provider action remains unknown. Reconciliation must retain
     /// that call's existing result anchor, never the new wait call's identity.
     UnknownWithIdentity {

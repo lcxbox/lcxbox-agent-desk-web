@@ -63,6 +63,7 @@ export type { ResumeAiAgentMainRequestsMutationKey } from "./useResumeAiAgentMai
 export type { RevokeAiAgentCapabilityGrantMutationKey } from "./useRevokeAiAgentCapabilityGrant.ts";
 export type { SaveAiAgentIssueSubscriptionMutationKey } from "./useSaveAiAgentIssueSubscription.ts";
 export type { SetAiAgentIssueSubscriptionEnabledMutationKey } from "./useSetAiAgentIssueSubscriptionEnabled.ts";
+export type { SteerAiAgentMainRequestMutationKey } from "./useSteerAiAgentMainRequest.ts";
 export type { StopAiAgentSessionMutationKey } from "./useStopAiAgentSession.ts";
 export type { UpdateAiAgentApprovalModeMutationKey } from "./useUpdateAiAgentApprovalMode.ts";
 export type { UpdateAiAgentDeviceRosterMutationKey } from "./useUpdateAiAgentDeviceRoster.ts";
@@ -262,6 +263,9 @@ export { useSaveAiAgentIssueSubscription } from "./useSaveAiAgentIssueSubscripti
 export { setAiAgentIssueSubscriptionEnabledMutationKey } from "./useSetAiAgentIssueSubscriptionEnabled.ts";
 export { setAiAgentIssueSubscriptionEnabledMutationOptions } from "./useSetAiAgentIssueSubscriptionEnabled.ts";
 export { useSetAiAgentIssueSubscriptionEnabled } from "./useSetAiAgentIssueSubscriptionEnabled.ts";
+export { steerAiAgentMainRequestMutationKey } from "./useSteerAiAgentMainRequest.ts";
+export { steerAiAgentMainRequestMutationOptions } from "./useSteerAiAgentMainRequest.ts";
+export { useSteerAiAgentMainRequest } from "./useSteerAiAgentMainRequest.ts";
 export { stopAiAgentSessionMutationKey } from "./useStopAiAgentSession.ts";
 export { stopAiAgentSessionMutationOptions } from "./useStopAiAgentSession.ts";
 export { useStopAiAgentSession } from "./useStopAiAgentSession.ts";

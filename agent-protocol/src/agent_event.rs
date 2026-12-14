@@ -81,6 +81,10 @@ pub struct AgentEvent {
     /// Display hint only; absent when the admission replayed an earlier row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_request_waiting: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_revision: Option<u64>,
     /// `kind = Partial`: an incremental summary fragment.
     #[serde(default)]
     pub partial_summary: Option<String>,
@@ -170,6 +174,8 @@ impl AgentEvent {
             main_request_id: None,
             main_request_session_id: None,
             main_request_waiting: None,
+            client_message_id: None,
+            input_revision: None,
             partial_summary: None,
             error: None,
             retraction_reason: None,
@@ -222,6 +228,16 @@ impl AgentEvent {
             main_request_waiting: waiting,
             ..Self::status(request_id, seq, "queued")
         }
+    }
+
+    pub fn with_admission(mut self, client_message_id: String, adjustment: Option<u64>) -> Self {
+        self.client_message_id = Some(client_message_id);
+        if let Some(revision) = adjustment {
+            self.status = Some("accepted".into());
+            self.input_revision = Some(revision);
+            self.main_request_waiting = Some(false);
+        }
+        self
     }
 
     /// A lifecycle status associated with one agent turn.

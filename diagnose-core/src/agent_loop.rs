@@ -288,6 +288,8 @@ pub enum LoopOutcome {
     TurnBusy,
     /// The owner input was durably accepted for later execution.
     RequestQueued {
+        client_message_id: String,
+        adjustment: Option<u64>,
         request_id: String,
         session_id: String,
         /// Display hint: the input waits behind other work at admission.
@@ -2427,7 +2429,7 @@ async fn settle_if_superseded(
     let Some(current_input_revision) = input_revision_advanced(deps, session).await? else {
         return Ok(None);
     };
-    sink.on_turn_retracted(StreamRetractionReason::Incomplete, None);
+    sink.on_turn_retracted(StreamRetractionReason::Superseded, None);
     if !deps
         .session_seam
         .settle_superseded(session, &(deps.clock)())
@@ -4599,6 +4601,21 @@ async fn run_wait<F: FnMut() -> String>(
             } else {
                 finish_tool(session, &call.id, true, sink);
             }
+        }
+        Ok(WaitOutcome::Adjusted) => {
+            let content = crate::model_content::ModelContent::constant(
+                "Waiting ended because the owner adjusted the request. The command was not cancelled. Its result will be delivered separately.",
+            );
+            let message = ChatMessage::tool_result(mint(), &call.id, content.text());
+            push_mutating_result(
+                deps,
+                session,
+                call,
+                message,
+                &content,
+                ServerResultSource::RecoverToolCall,
+            )?;
+            finish_tool(session, &call.id, true, sink);
         }
         Ok(WaitOutcome::StillRunning) => {
             append_background_running(

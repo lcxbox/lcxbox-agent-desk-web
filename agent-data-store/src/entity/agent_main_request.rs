@@ -18,7 +18,7 @@ pub struct Model {
     #[sea_orm(indexed)]
     pub state: String,
     pub failure: Option<String>,
-    /// Removed when the first native claim commits or the request is discarded.
+    /// Retained until native claim, or until the first planning dispatch for adjustments.
     pub pending_input_json: Option<String>,
     /// The authenticated connection that submitted this input, for live output.
     pub reply_connection_id: Option<String>,
@@ -40,6 +40,10 @@ pub struct Model {
     /// The `DeskErrorCode` recorded when activation failed for good.
     pub failure_error_code: Option<i32>,
     pub input_revision: Option<i64>,
+    /// Set only for accepted revisions, including a promoted independent input.
+    pub steer_target_json: Option<String>,
+    pub steering_head_id: Option<String>,
+    pub steering_lease: Option<i64>,
     pub accepted_at_ms: i64,
     pub updated_at_ms: i64,
 }

@@ -147,6 +147,9 @@ impl SignalAgentSessionStore {
                 return Err(ClaimError::Busy);
             }
             message.turn_id = Some(params.turn_id.clone());
+            session
+                .bind_adjustments(&params.turn_id)
+                .map_err(|_| ClaimError::Busy)?;
         }
         let old_version = row.version;
         let new_version = old_version + 1;

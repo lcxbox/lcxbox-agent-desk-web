@@ -1336,7 +1336,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         .count()
                 })
                 .unwrap_or_default();
+            // A steering round already places all of its individual corrections
+            // at the end of the transcript in acceptance order.
             if consecutive_user_inputs > 1
+                && session.steering.is_none()
                 && let Some(latest_user) = latest_user
                 && crate::permission_resume::is_anchor_candidate(&latest_user)
             {

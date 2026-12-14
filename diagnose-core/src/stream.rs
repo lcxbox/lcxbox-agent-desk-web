@@ -137,7 +137,20 @@ impl<S: AgentFrameSink> StreamingTurnSink<S> {
     /// is sent. Committed platform waits close without model text;
     /// rejected outcomes receive a terminal error.
     pub fn finish_outcome(&mut self, outcome: &LoopOutcome) {
+        if matches!(outcome, LoopOutcome::Superseded { .. }) && !self.terminated {
+            let seq = self.next_seq();
+            self.sink.emit(AgentEvent::retracted(
+                &self.request_id,
+                seq,
+                StreamRetractionReason::Superseded,
+                None,
+            ));
+            self.terminated = true;
+            return;
+        }
         if let LoopOutcome::RequestQueued {
+            client_message_id,
+            adjustment,
             request_id,
             session_id,
             waiting,
@@ -145,13 +158,10 @@ impl<S: AgentFrameSink> StreamingTurnSink<S> {
         {
             if !self.terminated {
                 let seq = self.next_seq();
-                self.sink.emit(AgentEvent::queued(
-                    &self.request_id,
-                    seq,
-                    request_id,
-                    session_id,
-                    *waiting,
-                ));
+                self.sink.emit(
+                    AgentEvent::queued(&self.request_id, seq, request_id, session_id, *waiting)
+                        .with_admission(client_message_id.clone(), *adjustment),
+                );
                 self.terminated = true;
             }
             return;
@@ -525,6 +535,8 @@ mod tests {
             let (store, sink) = recorder();
             let mut bridge = StreamingTurnSink::new(sink, "req-1");
             bridge.finish_outcome(&LoopOutcome::RequestQueued {
+                client_message_id: "user".into(),
+                adjustment: None,
                 request_id: "main-1".into(),
                 session_id: "session-1".into(),
                 waiting,

@@ -283,6 +283,8 @@ fn restore_text(
 }
 
 /// Restore exactly the dispatched entries, under one vault lock.
+// Keep the synchronous restore frame measurable independently of the writer closure.
+#[inline(never)]
 pub(crate) fn restore(
     target: &ObjectRef,
     action: &FilePatchAction,

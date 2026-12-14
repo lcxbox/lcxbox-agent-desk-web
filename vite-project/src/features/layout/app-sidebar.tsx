@@ -10,6 +10,7 @@ import {
 import { useLocation, Link, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { useLogoutAccount } from "@/services/hooks/authController/useLogoutAccount"
+import { clearPendingAgentInputs } from "@/features/desk/agent-input-recovery"
 import { clearAllGrants } from "@/features/desk/session-grant"
 import { startupModeLabel } from "@/features/layout/sidebar-nav"
 import { useNavItems } from "@/features/layout/use-nav-items"
@@ -63,6 +64,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         clearAllGrants()
         try {
             await logout()
+            clearPendingAgentInputs()
             navigate("/user/login", { replace: true })
         } catch {
             logoutPendingRef.current = false

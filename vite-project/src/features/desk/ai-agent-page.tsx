@@ -12,6 +12,7 @@ import { ApprovalReviews, useOwnApprovalAccess } from '@/features/approval/revie
 import { AgentGoalPanel, goalPlanningAction } from './agent-goal-panel';
 import { AgentConversationMessages } from './agent-conversation-messages';
 import { AgentConversationHistory } from './agent-conversation-history';
+import { useAgentInputMode } from './agent-input-steering';
 import { AgentQueuedMessages } from './agent-queued-messages';
 import { AgentCapabilityGrants } from './agent-capability-grants';
 import { AgentAttachments } from './agent-attachments';
@@ -294,11 +295,14 @@ export function AiAgentWorkspace({
     });
     const navigate = useNavigate();
     const setupOrigin = useLocation();
+    const target = useOptionalDeviceTarget();
+    const draftScope = personalScope ?? (target?.accountKey
+        ? JSON.stringify([target.accountKey, target.orgId, stableDeviceId]) : stableDeviceId);
     const chat = useAiAgentChat({
         initialConversationId,
         deskId,
         connected: isConnected,
-        conversationStorageScope: personalScope ?? stableDeviceId,
+        conversationStorageScope: draftScope,
         subscribe,
         sendMessage,
     });
@@ -315,7 +319,6 @@ export function AiAgentWorkspace({
         deskId: contextConnection ?? null, subscribe, sendMessage,
         enabled: !!contextConnection && agentEnabled && isConnected,
     });
-    const target = useOptionalDeviceTarget();
     const recoveryConnection = target?.connection;
     const defaultDeviceRef = useMemo(
         () => deriveDefaultDeviceRef({
@@ -370,7 +373,6 @@ export function AiAgentWorkspace({
     const provider = useGetModelProvider();
     const providerConfig = provider.data?.data;
     const modelMissing = agentModelMissing(provider);
-    const draftScope = personalScope ?? stableDeviceId;
     // Inserted secrets: the draft keeps their markers, their values stay in memory.
     const [question, setQuestion] = useState(() => stripUnknownSecretMarkers(readAgentDraft(draftScope), rememberedSecretValues(draftScope)));
     const [selectedSkills, setSelectedSkills] = useState<SelectedSkillDraft[]>([]);
@@ -387,10 +389,6 @@ export function AiAgentWorkspace({
         rememberSecretValues(draftScope, referencedSecretValues([question, ...skillArgTexts], secretValues));
         if (!question && skillArgTexts.every(arg => !arg) && secretValues.size) setSecretValues(new Map());
     }, [draftScope, question, skillArgTexts, secretValues]);
-    const secretValuesRef = useRef(secretValues);
-    secretValuesRef.current = secretValues;
-    const selectedSkillsRef = useRef(selectedSkills);
-    selectedSkillsRef.current = selectedSkills;
     const [secretsOpen, setSecretsOpen] = useState(false);
     const insertSecret = (value: string) => {
         const key = nextSecretKey([question], secretValues);
@@ -548,32 +546,33 @@ export function AiAgentWorkspace({
         }
     };
 
+    const busy = !!chat.steerTarget || chat.turnRunning || !!chat.queuedMessages.length
+        || !!chat.decisionPause || pendingPermissionCount > 0 || chat.mainStopped || !!chat.pendingInputCount;
+    const inputMode = useAgentInputMode(JSON.stringify([draftScope, chat.conversationId]),
+        providerConfig?.model ?? '', draftScope, !!question || !!uploads.items.length || !!selectedSkills.length,
+        busy, chat.steerTarget, !chat.temporaryConversation);
+    const deviceSelection = JSON.stringify(requestDevices.selected.map(device => device.id));
+    const capabilitySelection = JSON.stringify(selectedCapabilityIds);
+    const draftGeneration = useMemo(() => ({}), [question, selectedSkills, secretValues, uploads.items, selectedIssues,
+        capabilitySelection, deviceSelection, startGoal, previousCompletedGoalId, goalTargetRef, inputMode.binding]);
+    const handledInput = useRef<string | null>(null);
     useEffect(() => {
         const accepted = chat.acceptedInput;
-        if (!accepted) return;
-        const activeSkills = selectedSkillsRef.current;
-        setQuestion(current => {
-            const effective = effectiveQuestionForSkills(current, activeSkills);
-            const texts = serializeSecretTexts(
-                [effective, ...activeSkills.map(item => item.arguments)],
-                secretValuesRef.current,
-            ).texts;
-            if (texts[0].trim() === accepted.question) {
-                setSelectedSkills([]);
-                return '';
-            }
-            return current;
-        });
+        if (!accepted || handledInput.current === accepted.id) return;
+        handledInput.current = accepted.id;
+        if (accepted.draftGeneration !== draftGeneration) return;
+        setQuestion('');
+        setSelectedSkills([]);
         setStartGoal(false);
         setGoalTargetRef(null);
         setPreviousCompletedGoalId(null);
         setSelectedCapabilityIds(current => current.filter(id => id !== CURRENT_SCREEN_CAPABILITY_ID));
         clearUploads();
-    }, [chat.acceptedInput, clearUploads]);
+    }, [chat.acceptedInput, clearUploads, draftGeneration]);
 
     const canQueueInput = !startGoal;
     const composerDisabled = !agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing;
-    const sendDisabled = (!canQueueInput && chat.turnRunning) || chat.stopping || !!chat.deliveryState
+    const sendDisabled = chat.recoveringInput || (canQueueInput && inputMode.disabled) || (!canQueueInput && chat.turnRunning) || chat.stopping || !!chat.deliveryState
         || !agentEnabled || (!question.trim() && selectedSkills.length === 0) || !isConnected || chat.hydrating || chat.historyRestoreFailed || !chat.sessionTargetReady
         || chat.sessionTargetResolving || chat.contextUpdating || modelMissing || uploads.uploading
         || !requestDevices.ready || (startGoal && (!goalBudgetPolicy || (!hasDevice && !goalDevice)));
@@ -611,18 +610,16 @@ export function AiAgentWorkspace({
         const explicitSkills = buildExplicitSkills(selectedSkills, texts.slice(1));
         chat.start(texts[0], i18n.language, selectedContext, startGoal, previousCompletedGoalId, selectedIssues,
             startGoal && goalDevice ? [goalDevice.id] : requestDevices.selected.map(device => device.id),
-            secretInputs, uploads.uploadIds, uploads.readyUploads, explicitSkills);
+            secretInputs, uploads.uploadIds, uploads.readyUploads, explicitSkills, startGoal ? undefined : inputMode.expected, draftGeneration);
     };
 
     const resetConversation = (temporary = false) => {
         chat.reset(temporary);
         setSelectedCapabilityIds([]);
         setSelectedIssues([]);
-        setSelectedSkills([]);
         setSlashDismissedFor(null);
         setStartGoal(false);
         setPreviousCompletedGoalId(null);
-        uploads.discardAll();
     };
 
     const displayNameForTool = useCallback((name: string) => {
@@ -958,10 +955,10 @@ export function AiAgentWorkspace({
                                 onDeleted={id => { if (chat.forgetConversation(id)) { setSelectedCapabilityIds([]); setSelectedIssues([]); uploads.discardAll(); } }}
                                 onSelect={(id) => {
                                     if (!chat.selectConversation(id)) return false;
-                                    setQuestion('');
                                     setSelectedCapabilityIds([]);
                                     setSelectedIssues([]);
-                                    uploads.discardAll();
+                                    setStartGoal(false);
+                                    setPreviousCompletedGoalId(null);
                                     return true;
                                 }} onNew={resetConversation} />
                         </div>
@@ -1115,7 +1112,11 @@ export function AiAgentWorkspace({
                             </div>
                         );
                     })}
-                    <AgentQueuedMessages items={chat.queuedMessages} onCancel={chat.cancelQueuedRequest} />
+                    {chat.steerWaiting && <p role="status" className="text-sm text-muted-foreground">{t('pages.aiAgent.steerWaiting')}</p>}
+                    <AgentQueuedMessages items={chat.queuedMessages} onCancel={chat.cancelQueuedRequest}
+                        onSteer={chat.steerQueuedRequest} onCheck={chat.recoverInputs}
+                        steerTarget={composerDisabled || chat.stopping ? null : chat.steerTarget}
+                        steerable={chat.steerableRequests} promotions={chat.promotions} />
                     {chat.error && (
                         <Alert variant="destructive">
                             <AlertTitle>{t(chat.error === 'history_restore_failed'
@@ -1183,6 +1184,17 @@ export function AiAgentWorkspace({
                         )}
 
 
+                        {chat.recoveringInput && <div role="status" className="flex items-center justify-between gap-2 text-sm">
+                            {t('pages.aiAgent.unconfirmedInput')}
+                            <Button type="button" size="sm" variant="outline" onClick={() => void chat.recoverInputs()}>
+                                {t('pages.aiAgent.checkInput')}
+                            </Button>
+                        </div>}
+                        {!startGoal && inputMode.disabled && <p role="status" className="text-sm text-muted-foreground">
+                            {t(inputMode.stale ? 'pages.aiAgent.staleSteer' : 'pages.aiAgent.noSteer')}
+                        </p>}
+                        {chat.steerTarget && chat.subagents.subagents.some(child => child.unfinished_tasks > 0)
+                            && <p className="text-sm text-muted-foreground">{t('pages.aiAgent.steerMainOnly')}</p>}
                         {chat.deliveryState && <div role="status" className="flex items-center justify-between gap-2 text-sm">
                             <span>{t(chat.deliveryState === 'sending' ? 'pages.aiAgent.deliverySending' : 'pages.aiAgent.deliveryUnconfirmed')}</span>
                             {chat.deliveryState === 'unconfirmed' && <Button type="button" size="sm" variant="outline"
@@ -1233,6 +1245,8 @@ export function AiAgentWorkspace({
                             ref={goalReplyRef}
                             sendDisabled={sendDisabled}
                             value={question}
+                            onCompositionStart={() => inputMode.setComposing(true)}
+                            onCompositionEnd={() => inputMode.setComposing(false)}
                             secretKeys={secretKeys}
                             onChange={(event) => { setSlashDismissedFor(null); setQuestion(event.target.value); }}
                             onKeyDown={(event) => {
@@ -1297,6 +1311,8 @@ export function AiAgentWorkspace({
                                 <AgentContextMeter usage={chat.contextUsage} draft={question} />
                                 <AgentComposerActions turnRunning={chat.turnRunning} canStop={chat.canStop}
                                     stopping={chat.stopping} onStop={chat.stop}
+                                    mode={canQueueInput && inputMode.visible ? inputMode.mode : undefined}
+                                    canSteer={!!chat.steerTarget} onModeChange={inputMode.choose}
                                     allowQueue={canQueueInput}
                                     sendDisabled={sendDisabled} />
                             </div>

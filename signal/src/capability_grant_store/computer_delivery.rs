@@ -321,132 +321,137 @@ impl SignalCapabilityGrantStore {
             return Ok(false);
         }
         let txn = crate::db::begin_write(&self.db, crate::entity::agent_session::Entity).await?;
-        let result = async {
-            let rows = agent_action_item::Entity::find()
-                .filter(agent_action_item::Column::ConversationId.eq(&session.conversation_id))
-                .filter(agent_action_item::Column::Kind.eq(CAPABILITY_WORK_KIND))
-                .filter(agent_action_item::Column::IsSideEffecting.eq(true))
-                .order_by_desc(agent_action_item::Column::Id)
-                .all(&txn)
-                .await?;
-            let unclosed = session.unclosed_tool_call_ids();
-            for row in rows {
-                let matches_open = session.current_turn_id.as_deref() == Some(&row.turn_id)
-                    && unclosed.iter().any(|call| {
-                        desk_diagnose_core::native_ids::background_action(
-                            &session.conversation_id,
-                            &row.turn_id,
-                            call,
-                        ) == row.action_request_id
-                    });
-                let matches_current = session.execution_state.tasks().into_iter().any(|action| {
-                    action.work_id == row.id && action.kind == WorkKind::ComputerAction
-                });
-                if !matches_open && !matches_current {
-                    continue;
-                }
-                if row.actor_id != session.actor_id {
-                    return Err(invalid());
-                }
-                let outbox = agent_capability_dispatch_outbox::Entity::find()
-                    .filter(agent_capability_dispatch_outbox::Column::WorkId.eq(row.id))
-                    .one(&txn)
-                    .await?;
-                // A command of this conversation's open call, dispatched to the
-                // device its task row records, is recovered from that task:
-                // a personal conversation has no fixed device to compare.
-                if let Some(outbox) = &outbox
-                    && outbox.computer_binding_json.is_none()
-                    && crate::entity::agent_exec_task::Entity::find()
-                        .filter(
-                            crate::entity::agent_exec_task::Column::ExecutionGeneration
-                                .eq(&outbox.dispatch_id),
-                        )
-                        .filter(
-                            crate::entity::agent_exec_task::Column::ConversationId
-                                .eq(&session.conversation_id),
-                        )
-                        .filter(
-                            crate::entity::agent_exec_task::Column::ExecRequestId
-                                .eq(&row.action_request_id),
-                        )
-                        .filter(
-                            crate::entity::agent_exec_task::Column::ToolCallId
-                                .is_in(unclosed.clone()),
-                        )
-                        .filter(
-                            crate::entity::agent_exec_task::Column::TargetDeviceId
-                                .eq(&row.target_device_id),
-                        )
-                        .one(&txn)
-                        .await?
-                        .is_some()
-                {
-                    return Ok(false);
-                }
-                if row.target_device_id != session.device_id {
-                    return Err(invalid());
-                }
-                let Some(outbox) = outbox else {
-                    continue;
-                };
-                if !matches!(
-                    outbox.state.as_str(),
-                    DISPATCH_OUTBOX_SENDING
-                        | DISPATCH_OUTBOX_OUTCOME_UNKNOWN
-                        | DISPATCH_OUTBOX_COMPLETED
-                ) {
-                    continue;
-                }
-                if outbox.computer_binding_json.is_none() {
-                    session.recover_session(RecoveryVerdict::InterruptedUnknown, now);
-                    return Ok(true);
-                }
-                let computer_original = original_on(&txn, &outbox.dispatch_id).await?;
-                let (outbox, work, payload) = computer_original.as_ref();
-                let binding = bound(outbox, work, payload)?;
-                let action = desk_diagnose_core::session::ActionIdentity::new(
-                    work.id,
-                    &payload.call_id,
-                    &payload.dispatch_id,
-                    WorkKind::ComputerAction,
-                );
-                if matches_current && !session.execution_state.contains(&action) {
-                    return Err(invalid());
-                }
-                if matches_open {
-                    session.recover_session(
-                        RecoveryVerdict::OutcomeUnknown {
-                            tool_call_id: binding.origin.tool_call_id.clone(),
-                            action,
-                        },
-                        now,
-                    );
-                } else {
-                    let execution = session.execution_state.clone();
-                    session.recover_session(RecoveryVerdict::NotExecuted, now);
-                    session.execution_state = execution;
-                    session.mark_execution_unknown(
-                        &payload.dispatch_id,
-                        &binding.origin.tool_call_id,
-                        now,
-                    );
-                }
-                for call in &unclosed {
-                    refresh_control_label(session, call)?;
-                }
-                if !matches_open {
-                    refresh_control_label(session, &binding.origin.tool_call_id)?;
-                }
-                // Recovery records uncertainty only. Original completion delivery
-                // validates and applies the native receipt in its own transaction.
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        .await;
+        let result = Self::recover_computer_session_on(&txn, session, now).await;
         txn.rollback().await?;
         result
+    }
+
+    pub(crate) async fn recover_computer_session_on(
+        txn: &impl crate::config::ConfigConnection,
+        session: &mut PersistedAgentSession,
+        now: &str,
+    ) -> Result<bool, DbErr> {
+        let rows = agent_action_item::Entity::find()
+            .filter(agent_action_item::Column::ConversationId.eq(&session.conversation_id))
+            .filter(agent_action_item::Column::Kind.eq(CAPABILITY_WORK_KIND))
+            .filter(agent_action_item::Column::IsSideEffecting.eq(true))
+            .order_by_desc(agent_action_item::Column::Id)
+            .all(txn)
+            .await?;
+        let unclosed = session.unclosed_tool_call_ids();
+        for row in rows {
+            let matches_open = session.current_turn_id.as_deref() == Some(&row.turn_id)
+                && unclosed.iter().any(|call| {
+                    desk_diagnose_core::native_ids::background_action(
+                        &session.conversation_id,
+                        &row.turn_id,
+                        call,
+                    ) == row.action_request_id
+                });
+            let matches_current =
+                session.execution_state.tasks().into_iter().any(|action| {
+                    action.work_id == row.id && action.kind == WorkKind::ComputerAction
+                });
+            if !matches_open && !matches_current {
+                continue;
+            }
+            if row.actor_id != session.actor_id {
+                return Err(invalid());
+            }
+            let outbox = agent_capability_dispatch_outbox::Entity::find()
+                .filter(agent_capability_dispatch_outbox::Column::WorkId.eq(row.id))
+                .one(txn)
+                .await?;
+            // A command of this conversation's open call, dispatched to the
+            // device its task row records, is recovered from that task:
+            // a personal conversation has no fixed device to compare.
+            if let Some(outbox) = &outbox
+                && outbox.computer_binding_json.is_none()
+                && crate::entity::agent_exec_task::Entity::find()
+                    .filter(
+                        crate::entity::agent_exec_task::Column::ExecutionGeneration
+                            .eq(&outbox.dispatch_id),
+                    )
+                    .filter(
+                        crate::entity::agent_exec_task::Column::ConversationId
+                            .eq(&session.conversation_id),
+                    )
+                    .filter(
+                        crate::entity::agent_exec_task::Column::ExecRequestId
+                            .eq(&row.action_request_id),
+                    )
+                    .filter(
+                        crate::entity::agent_exec_task::Column::ToolCallId.is_in(unclosed.clone()),
+                    )
+                    .filter(
+                        crate::entity::agent_exec_task::Column::TargetDeviceId
+                            .eq(&row.target_device_id),
+                    )
+                    .one(txn)
+                    .await?
+                    .is_some()
+            {
+                return Ok(false);
+            }
+            if row.target_device_id != session.device_id {
+                return Err(invalid());
+            }
+            let Some(outbox) = outbox else {
+                continue;
+            };
+            if !matches!(
+                outbox.state.as_str(),
+                DISPATCH_OUTBOX_SENDING
+                    | DISPATCH_OUTBOX_OUTCOME_UNKNOWN
+                    | DISPATCH_OUTBOX_COMPLETED
+            ) {
+                continue;
+            }
+            if outbox.computer_binding_json.is_none() {
+                session.recover_session(RecoveryVerdict::InterruptedUnknown, now);
+                return Ok(true);
+            }
+            let computer_original = original_on(txn, &outbox.dispatch_id).await?;
+            let (outbox, work, payload) = computer_original.as_ref();
+            let binding = bound(outbox, work, payload)?;
+            let action = desk_diagnose_core::session::ActionIdentity::new(
+                work.id,
+                &payload.call_id,
+                &payload.dispatch_id,
+                WorkKind::ComputerAction,
+            );
+            if matches_current && !session.execution_state.contains(&action) {
+                return Err(invalid());
+            }
+            if matches_open {
+                session.recover_session(
+                    RecoveryVerdict::OutcomeUnknown {
+                        tool_call_id: binding.origin.tool_call_id.clone(),
+                        action,
+                    },
+                    now,
+                );
+            } else {
+                let execution = session.execution_state.clone();
+                session.recover_session(RecoveryVerdict::NotExecuted, now);
+                session.execution_state = execution;
+                session.mark_execution_unknown(
+                    &payload.dispatch_id,
+                    &binding.origin.tool_call_id,
+                    now,
+                );
+            }
+            for call in &unclosed {
+                refresh_control_label(session, call)?;
+            }
+            if !matches_open {
+                refresh_control_label(session, &binding.origin.tool_call_id)?;
+            }
+            // Recovery records uncertainty only. Original completion delivery
+            // validates and applies the native receipt in its own transaction.
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub(crate) async fn publish_computer_results_once(&self) -> Result<(), DbErr> {

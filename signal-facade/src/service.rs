@@ -1264,6 +1264,7 @@ impl<U: SignalingUser> SignalingHandler<U> {
             // AI host → control-end responses are plain relayed types (no
             // authorization injection on the reply path).
             | SignalingType::AgentCapabilityCompleted
+            | SignalingType::AiAgentProgressChanged
             | SignalingType::AiAgentUpdated
             | SignalingType::AiAgentCapabilitiesUpdated
             | SignalingType::AiAgentContextUpdated

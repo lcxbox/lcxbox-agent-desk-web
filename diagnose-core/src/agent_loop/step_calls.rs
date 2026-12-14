@@ -113,6 +113,7 @@ pub(super) async fn run<M: FnMut() -> String>(
             }));
         }
 
+        session.enter_tool_phase();
         if let Err(error) = ensure_lease_healthy(deps).await {
             for skipped in &calls[call_index..] {
                 append_internal_tool_result(

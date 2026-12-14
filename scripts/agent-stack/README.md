@@ -172,3 +172,5 @@ Release 中 LLVM 可能将 `schedule::proposal::invalid_input` 与另一个错�
 租约续租还须覆盖两宿主实例化的共享 `desk_signal_facade::service::lease_heartbeat::renew_until_lost` 实际 poll。复用原心跳任务与 guard，擦除前检查 16 KiB 原始 future；确定性时钟测试覆盖暂时数据库故障、恢复、真实失去租约和卡住的存储，失败重试不得越过最后确认的租约。普通会话的子任务通知更新投影，显式等待恢复继续原任务并核验原授权。工作台报告可在原工作及原预算内驱动有界协调，审批恢复优先，重复或迟到通知仍按持久报告状态和原来源判断。保留已发布定时合同的报告收尾边界。
 
 Manager 的 release 构建可能把目标请求接纳、定时会话的需求留存以及续跑领取和检索截止查询内联到直接调用方。此时分别以 `ManagerRunEventStore::admit_user_input`、`ManagerScheduleHost` 两个留存方法、`ScheduleStore` 对应领取和截止查询的实际 poll 帧覆盖。debug 继续采集独立子 poll；两种构建均检查 128 KiB 单帧硬上限，原始 future 和小栈组合测试继续执行。
+
+Manager 普通输入绑定执行版本后，release 可能将 `read_user_input_state` 内联进 `input::drive`。除独立执行帧和直接装箱的执行帧外，只接受同时绑定 `steering::Revision` 与 `input::drive` 的实际 `TaskLocalFuture::poll`。其他上下文、构造和 drop 均不计入覆盖。同步的设备文件恢复保留独立编译边界，继续测量 `command_changes::restore` 本身。

@@ -7318,7 +7318,9 @@ impl ToolSeam for SignalAiAgentTools {
             }
             // A receipt-bearing Provider completion already has its own durable
             // lineage. It must not be recorded as a legacy command completion.
-            WaitOutcome::StillRunning | WaitOutcome::FailedWithReceipt { .. } => {}
+            WaitOutcome::Adjusted
+            | WaitOutcome::StillRunning
+            | WaitOutcome::FailedWithReceipt { .. } => {}
         }
         Ok(outcome)
     }

@@ -1,0 +1,1 @@
+{"type":"object","required":["mainRequestId","clientMessageId","inputRevision"],"properties":{"clientMessageId":{"type":"string"},"inputRevision":{"type":"integer","format":"int64","minimum":0},"mainRequestId":{"type":"string"}},"x-readme-ref-name":"SteerMember"}

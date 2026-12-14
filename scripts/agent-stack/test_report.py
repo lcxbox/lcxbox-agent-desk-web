@@ -322,6 +322,21 @@ class Reports(unittest.TestCase):
                 data = {'frames': {physical: 4096}, 'execution_names': []}
                 self.assertEqual(not report.check_ceiling(data, report.HARD_FRAME_LIMIT, patterns), physical == poll)
 
+    def test_steering_requires_the_drive_poll_in_the_revision_scope(self):
+        poll = ('<tokio::task::task_local::TaskLocalFuture<'
+                'desk_agent_data_store::main_request::steering::Revision, '
+                'lcxbox_agent_desk_manager::service::agent_loop_driver::input::drive::{closure#0}>'
+                ' as core::future::future::Future>::poll')
+        patterns = [p for p in gate.required_patterns('lcxbox-agent-desk-manager', 'release')
+                    if 'read_user_input_state' in p]
+        self.assertEqual(len(patterns), 1)
+        for name in (poll, poll.replace('Revision', 'Other'), poll.replace('drive', 'other'),
+                     poll.replace('closure#0', 'closure#1'), 'core::ptr::drop_in_place<' + poll + '>'):
+            data = {'frames': {name: 5664}, 'execution_names': []}
+            self.assertEqual(not report.check_ceiling(data, report.HARD_FRAME_LIMIT, patterns), name == poll)
+        data = {'frames': {poll: report.HARD_FRAME_LIMIT + 1}, 'execution_names': []}
+        self.assertTrue(report.check_ceiling(data, report.HARD_FRAME_LIMIT, patterns))
+
     def test_lease_renewal_requires_the_real_shared_poll(self):
         constructor = 'desk_signal_facade::service::lease_heartbeat::renew_until_lost'
         poll = constructor + '::_{{closure}}::_{{closure}}'

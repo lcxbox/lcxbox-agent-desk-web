@@ -140,6 +140,7 @@ export type { ResumeAiAgentMainRequestsMutationKey } from "./aiAgentSessionContr
 export type { RevokeAiAgentCapabilityGrantMutationKey } from "./aiAgentSessionController/useRevokeAiAgentCapabilityGrant.ts";
 export type { SaveAiAgentIssueSubscriptionMutationKey } from "./aiAgentSessionController/useSaveAiAgentIssueSubscription.ts";
 export type { SetAiAgentIssueSubscriptionEnabledMutationKey } from "./aiAgentSessionController/useSetAiAgentIssueSubscriptionEnabled.ts";
+export type { SteerAiAgentMainRequestMutationKey } from "./aiAgentSessionController/useSteerAiAgentMainRequest.ts";
 export type { StopAiAgentSessionMutationKey } from "./aiAgentSessionController/useStopAiAgentSession.ts";
 export type { UpdateAiAgentApprovalModeMutationKey } from "./aiAgentSessionController/useUpdateAiAgentApprovalMode.ts";
 export type { UpdateAiAgentDeviceRosterMutationKey } from "./aiAgentSessionController/useUpdateAiAgentDeviceRoster.ts";
@@ -774,6 +775,9 @@ export { useSaveAiAgentIssueSubscription } from "./aiAgentSessionController/useS
 export { setAiAgentIssueSubscriptionEnabledMutationKey } from "./aiAgentSessionController/useSetAiAgentIssueSubscriptionEnabled.ts";
 export { setAiAgentIssueSubscriptionEnabledMutationOptions } from "./aiAgentSessionController/useSetAiAgentIssueSubscriptionEnabled.ts";
 export { useSetAiAgentIssueSubscriptionEnabled } from "./aiAgentSessionController/useSetAiAgentIssueSubscriptionEnabled.ts";
+export { steerAiAgentMainRequestMutationKey } from "./aiAgentSessionController/useSteerAiAgentMainRequest.ts";
+export { steerAiAgentMainRequestMutationOptions } from "./aiAgentSessionController/useSteerAiAgentMainRequest.ts";
+export { useSteerAiAgentMainRequest } from "./aiAgentSessionController/useSteerAiAgentMainRequest.ts";
 export { stopAiAgentSessionMutationKey } from "./aiAgentSessionController/useStopAiAgentSession.ts";
 export { stopAiAgentSessionMutationOptions } from "./aiAgentSessionController/useStopAiAgentSession.ts";
 export { useStopAiAgentSession } from "./aiAgentSessionController/useStopAiAgentSession.ts";

@@ -80,7 +80,7 @@ pub fn validate_agent_ask_scope(ask: &AiAgentAsk, device_bound: bool) -> Result<
     {
         return Err("personal input requires a valid continuation id");
     }
-    if ((ask.start_goal || ask.previous_completed_goal_id.is_some()) && ask.target_refs.len() != 1)
+    if (ask.intent.starts_goal() && ask.target_refs.len() != 1)
         || !ask.selected_capability_ids.is_empty()
         || (!ask.selected_attachment_ids.is_empty() && ask.target_refs.is_empty())
     {

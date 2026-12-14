@@ -50,11 +50,13 @@
   "asks": {
     "minimal": {
       "question": "检查当前设备状态",
+      "intent": {"kind": "queue"},
       "client_message_id": "message-min",
       "client_timezone": "Asia/Shanghai"
     },
     "full": {
       "question": "Inspect the selected desktop context.",
+      "intent": {"kind": "queue"},
       "client_message_id": "message-full",
       "conversation_id": "conversation-1",
       "locale": "en-US",

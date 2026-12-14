@@ -395,10 +395,25 @@ async fn send_frame(conn: &ConnectionState, frame: &SignalingModel) -> Result<()
     .map_err(|e| format!("send to {}: {e}", conn.model.connection_id))
 }
 
-async fn stream_event(
+async fn stream_event(connections: &SharedConnectionMap, browser: &str, event: &AiAgentEvent) {
+    send_agent_frame(connections, browser, event, SignalingType::AiAgentUpdated).await;
+}
+
+async fn stream_progress(connections: &SharedConnectionMap, browser: &str, event: &AiAgentEvent) {
+    send_agent_frame(
+        connections,
+        browser,
+        event,
+        SignalingType::AiAgentProgressChanged,
+    )
+    .await;
+}
+
+async fn send_agent_frame(
     connections: &SharedConnectionMap,
     browser_connection_id: &str,
     event: &AiAgentEvent,
+    kind: SignalingType,
 ) {
     let browser = {
         let map = connections.read().await;
@@ -408,8 +423,12 @@ async fn stream_event(
         return;
     };
     let frame = SignalingModel::new(
-        &event.request_id,
-        SignalingType::AiAgentUpdated,
+        &if kind == SignalingType::AiAgentProgressChanged {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            event.request_id.clone()
+        },
+        kind,
         None,
         Some(browser_connection_id.to_string()),
         serde_json::to_value(event).ok(),
@@ -1544,7 +1563,7 @@ async fn prepare_composed_turn(
         && (resume_conversation_id.is_some()
             || scheduled.is_some()
             || goal_resume.is_some()
-            || ask.start_goal
+            || ask.intent.starts_goal()
             || actor_user_id.to_string() != runtime.session().actor_id
             || target_device_id != runtime.session().device_id
             || ask.locale != runtime.session().response_locale
@@ -1561,16 +1580,20 @@ async fn prepare_composed_turn(
         Some(_) => (String::new(), browser_connection_id),
         None => (browser_connection_id, String::new()),
     };
-    desk_diagnose_core::future::boxed(|| async {
-        stream_event(
-            connections.as_ref(),
-            &browser_connection_id,
-            &AgentEvent::status(&request_id, 0, "accepting"),
-        )
-        .await
-    })
-    .await;
-
+    if !matches!(
+        owner_queue.as_deref(),
+        Some(OwnerQueueTurn::Activate { .. })
+    ) {
+        desk_diagnose_core::future::boxed(|| async {
+            stream_event(
+                connections.as_ref(),
+                &browser_connection_id,
+                &AgentEvent::status(&request_id, 0, "accepting"),
+            )
+            .await
+        })
+        .await;
+    }
     let config = match desk_diagnose_core::future::boxed(|| async {
         crate::model_provider::load(&db).await
     })
@@ -3300,7 +3323,10 @@ async fn prepare_composed_turn(
                                                 ));
                                                 sink.turn_started(&turn_id);
                                                 let outcome = desk_diagnose_core::future::boxed(|| {
-                                                    resume_agent_turn_after_permission(&deps, claim, bridge, &mut sink)
+                                                    main_request::steering::run(
+                                                        &db, &claim.conversation_id, snapshot.as_ref().map(|s| s.input_revision),
+                                                        resume_agent_turn_after_permission(&deps, claim.clone(), bridge, &mut sink),
+                                                    )
                                                 })
                                                 .await?;
                                                 sink.finish_outcome(&outcome);
@@ -3374,10 +3400,10 @@ async fn prepare_composed_turn(
                             let mut start = AgentEvent::turn_started(&event.request_id, 0, &resumed_turn_id);
                             start.main_request_id = Some(parent_request.clone());
                             start.main_request_session_id = Some(session_id.clone());
-                            stream_event(connections.as_ref(), &browser, &start).await;
+                            stream_progress(connections.as_ref(), &browser, &start).await;
                             started = true;
                         }
-                        stream_event(connections.as_ref(), &browser, &event).await;
+                        stream_progress(connections.as_ref(), &browser, &event).await;
                     }
                 });
                 Some((send, task))
@@ -3412,7 +3438,10 @@ async fn prepare_composed_turn(
                 Some(desk_utils::datetime::rfc3339(jiff::Timestamp::now())),
             ));
             match desk_diagnose_core::future::boxed(|| {
-                resume_agent_turn_after_permission(&deps, claim, decision_message, &mut sink)
+                main_request::steering::run(
+                    &db, &claim.conversation_id, snapshot.as_ref().map(|s| s.input_revision),
+                    resume_agent_turn_after_permission(&deps, claim.clone(), decision_message, &mut sink),
+                )
             })
             .await
             {
@@ -3467,12 +3496,7 @@ async fn prepare_composed_turn(
             }
         };
         let user = Box::new(user);
-        if !ask.start_goal && ask.previous_completed_goal_id.is_some() {
-            return Err(transport_error(
-                "previous completed goal requires start_goal",
-            ));
-        }
-        let goal_start = if ask.start_goal {
+        let goal_start = if ask.intent.starts_goal() {
             let model_binding = GoalModelBinding::from_destination(&destination)
                 .map_err(|_| transport_error("goal model binding is unavailable"))?;
             Some(crate::agent_run_event_store::StartUserGoal {
@@ -3480,7 +3504,7 @@ async fn prepare_composed_turn(
                     desk_diagnose_core::native_ids::Kind::Goal,
                     &(&conversation_id, &ask.client_message_id),
                 ),
-                previous_completed_goal_id: ask.previous_completed_goal_id.clone(),
+                previous_completed_goal_id: ask.intent.previous_goal().map(str::to_owned),
                 model_binding,
             })
         } else {
@@ -3520,13 +3544,14 @@ async fn prepare_composed_turn(
                 ack
             }
             Ok(OwnerAdmissionResult::Queued { row, waiting }) => {
-                let event = AgentEvent::queued(&request_id, 1, &row.request_id, &row.conversation_id, waiting);
+                let event = AgentEvent::queued(&request_id, 1, &row.request_id, &row.conversation_id, waiting).with_admission(row.client_message_id.clone(),row.steer_target_json.as_ref().and(row.input_revision).map(|rev|rev as u64));
                 desk_diagnose_core::future::boxed(|| stream_event(
                     connections.as_ref(), &browser_connection_id,
                     &event,
                 )).await;
                 main_requests::wake();
                 return Ok(Some(LoopOutcome::RequestQueued {
+                    client_message_id: row.client_message_id, adjustment:row.steer_target_json.as_ref().and(row.input_revision).map(|rev|rev as u64),
                     request_id: row.request_id,
                     session_id: row.conversation_id,
                     waiting,
@@ -3588,12 +3613,14 @@ async fn prepare_composed_turn(
             ack.input_seq,
             ack.already_handled
         );
-        desk_diagnose_core::future::boxed(|| async { stream_event(
-            connections.as_ref(),
-            &browser_connection_id,
-            &AgentEvent::status(&request_id, 1, "accepted"),
-        )
-        .await }).await;
+        desk_diagnose_core::future::boxed(|| async {
+            let accepted=AgentEvent::status(&request_id,1,"accepted");
+            if admission.activation().is_some() {
+                stream_progress(connections.as_ref(),&browser_connection_id,&accepted).await;
+            } else {
+                stream_event(connections.as_ref(),&browser_connection_id,&accepted).await;
+            }
+        }).await;
         if let Err(error) = tools.bind_original_input(
             ack.input_revision,
             read_context,
@@ -3666,7 +3693,7 @@ async fn prepare_composed_turn(
             turn_id: turn_id.clone(),
             request_id: Some(request_id.clone()),
             connection_id: Some(browser_connection_id.clone()),
-            trigger_origin: if ask.start_goal {
+            trigger_origin: if ask.intent.starts_goal() {
                 TriggerOrigin::GoalContinuation
             } else {
                 request_origin
@@ -3679,7 +3706,7 @@ async fn prepare_composed_turn(
         let forward_browser = browser_connection_id.clone();
         let forwarder = actix_web::rt::spawn(async move {
             while let Some(event) = desk_diagnose_core::future::boxed(|| async { rx.recv().await }).await {
-                desk_diagnose_core::future::boxed(|| async { stream_event(forward_connections.as_ref(), &forward_browser, &event).await }).await;
+                desk_diagnose_core::future::boxed(|| async { stream_progress(forward_connections.as_ref(), &forward_browser, &event).await }).await;
             }
         });
         let mut sink = StreamingTurnSink::starting_at(
@@ -3694,7 +3721,7 @@ async fn prepare_composed_turn(
             Some(desk_utils::datetime::rfc3339(jiff::Timestamp::now())),
         ));
         sink.turn_started(&turn_id);
-        if ask.start_goal {
+        if ask.intent.starts_goal() {
             let goal_id = goal_id.as_deref().ok_or_else(|| transport_error("goal id is unavailable"))?;
             let claimed = desk_diagnose_core::future::boxed(|| crate::agent_goal_store::claim_slice(
                 &db, &claim, goal_id, None, &turn_id, None,
@@ -3721,7 +3748,7 @@ async fn prepare_composed_turn(
         }
         loop {
             match desk_diagnose_core::future::boxed(|| {
-                run_agent_turn(&deps, claim.clone(), input.message.clone(), &mut sink)
+                main_request::steering::run(&db,&claim.conversation_id,Some(ack.input_revision),run_agent_turn(&deps, claim.clone(), input.message.clone(), &mut sink))
             })
             .await
             {

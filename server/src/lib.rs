@@ -353,6 +353,7 @@ pub fn configure_api_surface(
                         .service(desk_signal::controller::ai_agent_session::set_ai_agent_issue_subscription_enabled)
                         .service(desk_signal::controller::ai_agent_session::list_ai_agent_main_requests)
                         .service(desk_signal::controller::ai_agent_session::cancel_ai_agent_main_request)
+                        .service(desk_signal::controller::ai_agent_session::steer_ai_agent_main_request)
                         .service(desk_signal::controller::ai_agent_session::resume_ai_agent_main_requests)
                         .service(desk_signal::controller::ai_agent_session::update_ai_agent_device_roster)
                         .service(desk_signal::controller::ai_agent_session::list_ai_agent_subagent_tasks)
