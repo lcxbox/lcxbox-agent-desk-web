@@ -51,7 +51,10 @@ pub(crate) use wake::{deliver_to_goal_slice_on, goal_wait_ready_on};
 mod scheduled_budget;
 mod scheduled_control;
 mod scheduled_initialization;
-pub(crate) use budget::{BudgetAdmission, replace_group_on, settle_budget_on};
+use desk_agent_data_store::delegation_budget::decode_reservation;
+pub(crate) use desk_agent_data_store::delegation_budget::{
+    BudgetAdmission, replace_group_on, settle_budget_on,
+};
 pub(crate) use initialization::{
     initialize_continuation_group_on, initialize_goal_group_on, initialize_input_group_on,
 };

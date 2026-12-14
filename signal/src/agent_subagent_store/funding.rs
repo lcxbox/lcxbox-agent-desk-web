@@ -309,7 +309,7 @@ pub(crate) async fn settle_call_budget_on(
         .one(txn)
         .await?
         .ok_or_else(|| invalid())?;
-    if budget::decode_reservation(&old)? != *reservation
+    if super::decode_reservation(&old)? != *reservation
         || actual.is_none() && actual_goal.is_some()
         || actual.is_some() && (goal_upper_of(reservation).is_some() != actual_goal.is_some())
     {

@@ -57,7 +57,7 @@ fn calls(session: &PersistedAgentSession, anchor: &str) -> Vec<ToolCall> {
     let query = FrozenRetrievalQuery::query_id(&binding, &logical(0)).unwrap();
     (0..8).map(|index| ToolCall { id: format!("window-call-{index}"), name: data_tools::READ_CONVERSATION.into(),
         arguments_json: serde_json::json!({"source_id":anchor,"view":"latest","limit":20,"max_bytes":8192,
-            "cursor":if index == 0 { None } else { Some(conversation_window::page_cursor(&query, &logical(index-1), false).unwrap().1) }}).to_string() }).collect()
+            "cursor":if index == 0 { None } else { Some(desk_agent_data_store::history_window::page_cursor(&query, &logical(index-1), false).unwrap().1) }}).to_string() }).collect()
 }
 async fn capture(frame: &Frame, name: &str, body: &str, recorded: u64) -> String {
     capture_at(
