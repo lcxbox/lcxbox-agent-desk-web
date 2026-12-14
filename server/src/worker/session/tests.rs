@@ -1238,3 +1238,62 @@ mod inbound_reader {
             .expect("the reader did not panic");
     }
 }
+
+#[tokio::test]
+async fn worker_shutdown_waits_for_final_receipts_and_bounds_stuck_jobs() {
+    use crate::worker::exec_registry::ExecRegistry;
+    use desk_ipc_protocol::dual_transport::inprocess;
+    use std::time::Duration;
+    for stuck in [false, true] {
+        let registry = ExecRegistry::new();
+        let (cancel, guard) = registry.register("worker-exit");
+        let cancelled = cancel.subscribe();
+        let (sender, mut receiver) = inprocess::make_event::<WorkerToService>();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let writer = spawn_profiled_event_forwarder_task(
+            rx,
+            sender,
+            WorkerProfile::SessionUser,
+            Some(stopped),
+        );
+        let producer = tx.clone();
+        registry.cancel_all();
+        assert!(*cancelled.borrow());
+        let grace = if stuck {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(2)
+        };
+        let shutdown = runtime::finish_worker_events(&registry, tx, stop, writer, grace);
+        tokio::pin!(shutdown);
+        if !stuck {
+            tokio::select! {
+                biased;
+                _ = &mut shutdown => panic!("writer closed before the execution finished"),
+                _ = tokio::task::yield_now() => {}
+            }
+        }
+        producer
+            .send(WorkerToService::ExecOutputRead(
+                desk_ipc_protocol::message::ExecOutputReadPayload {
+                    request_id: "last".into(),
+                    execution_generation: "worker-exit".into(),
+                    tail: None,
+                },
+            ))
+            .unwrap();
+        let mut guard = Some(guard);
+        if !stuck {
+            drop(guard.take());
+        }
+        tokio::time::timeout(Duration::from_secs(1), shutdown)
+            .await
+            .unwrap();
+        assert!(
+            matches!(receiver.recv().await, Some(WorkerToService::ExecOutputRead(reply)) if reply.request_id == "last")
+        );
+        assert!(receiver.recv().await.is_none());
+        assert!(producer.send(WorkerToService::Ready).is_err());
+    }
+}
