@@ -77,9 +77,23 @@ impl SubAgentStore {
         limit: u64,
     ) -> Result<(Vec<MailboxCandidate>, Option<i64>), DbErr> {
         use desk_agent_data_store::entity::agent_subagent as subagent;
-        use sea_orm::QuerySelect;
+        use sea_orm::{ExprTrait, QuerySelect, QueryTrait, sea_query::Expr};
+
+        // Exclude unexecutable sessions before paging so they cannot stall the cursor.
+        let executable = session_row::Entity::find()
+            .select_only()
+            .column(session_row::Column::Id)
+            .filter(
+                Expr::col((session_row::Entity, session_row::Column::ConversationId))
+                    .equals((subagent::Entity, subagent::Column::ChildConversationId)),
+            )
+            .filter(session_row::Column::ConversationSchemaVersion.eq(i32::from(
+                desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
+            )))
+            .into_query();
         let rows = subagent::Entity::find()
             .filter(subagent::Column::Id.gt(after_id))
+            .filter(Expr::exists(executable))
             .filter(subagent::Column::DeletedAtMs.is_null())
             .order_by_asc(subagent::Column::Id)
             .limit(limit)

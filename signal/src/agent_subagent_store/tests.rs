@@ -270,6 +270,60 @@ async fn assigned_run() -> AssignedRun {
     }
 }
 
+#[tokio::test]
+async fn mailbox_pages_only_executable_children_before_decoding() {
+    let (db, _, _, mut root) = desk_diagnose_core::future::boxed(scheduled_root).await;
+    for name in ["previous", "current"] {
+        let created = execute(
+            &db,
+            &mut root,
+            name,
+            core_tools::CREATE,
+            serde_json::json!({"name":name,"instructions":"Check the disks"}),
+        )
+        .await
+        .unwrap();
+        if name == "current" {
+            execute(&db, &mut root, "assign", core_tools::ASSIGN,
+                serde_json::json!({"subagent_id":created["subagent_id"],"title":"Disk usage",
+                    "details":"Check the free space","acceptance_criteria":["Report the free space"]}))
+                .await.unwrap();
+        }
+    }
+    let rows = subagent_row::Entity::find()
+        .order_by_asc(subagent_row::Column::Id)
+        .all(&db)
+        .await
+        .unwrap();
+    let store = SubAgentStore::new(db.clone());
+    let current = i32::from(desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION);
+    for version in [Some(current - 1), None, Some(current)] {
+        session_row::Entity::update_many()
+            .set(session_row::ActiveModel {
+                conversation_schema_version: Set(version),
+                state_json: Set("invalid".into()),
+                ..Default::default()
+            })
+            .filter(session_row::Column::ConversationId.eq(&rows[0].child_conversation_id))
+            .exec(&db)
+            .await
+            .unwrap();
+        let page = store.mailbox_candidates(0, 1).await;
+        if version == Some(current) {
+            assert!(page.is_err());
+        } else {
+            let (candidates, cursor) = page.unwrap();
+            assert_eq!(cursor, Some(rows[1].id));
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(
+                candidates[0].session.conversation_id,
+                rows[1].child_conversation_id
+            );
+            assert!(candidates[0].has_input);
+        }
+    }
+}
+
 async fn mailbox(db: &DatabaseConnection, direction: MailboxDirection) -> Vec<mailbox_row::Model> {
     mailbox_row::Entity::find()
         .filter(mailbox_row::Column::Direction.eq(direction.as_str()))
