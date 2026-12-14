@@ -26,13 +26,7 @@ pub enum WakeOutcome {
     Idle,
 }
 
-/// A main conversation with undelivered subagent updates.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WakeCandidate {
-    pub root_conversation_id: String,
-    pub actor_id: String,
-    pub device_id: String,
-}
+pub use desk_agent_data_store::subagent_store::wake::WakeCandidate;
 
 /// Whether the entries end the conversation's current wait, or wake it when
 /// it waits for nothing.
@@ -169,38 +163,11 @@ impl SubAgentStore {
         parent_on(&self.db, root, actor, device).await
     }
 
+    #[cfg(test)]
     pub async fn wake_candidates(&self, limit: u64) -> Result<Vec<WakeCandidate>, DbErr> {
-        use desk_agent_data_store::entity::{
-            agent_subagent as subagent, agent_subagent_mailbox as entry,
-        };
-        use sea_orm::QuerySelect;
-        let roots: Vec<String> = entry::Entity::find()
-            .select_only()
-            .column(entry::Column::RootConversationId)
-            .filter(entry::Column::Direction.eq(MailboxDirection::ToMain.as_str()))
-            .filter(entry::Column::ConsumedAtMs.is_null())
-            .filter(entry::Column::VoidedAtMs.is_null())
-            .filter(entry::Column::RootConversationId.not_like("schedule-run-%"))
-            .distinct()
-            .limit(limit)
-            .into_tuple()
-            .all(&self.db)
-            .await?;
-        let mut candidates = Vec::new();
-        for root in roots {
-            if let Some(row) = subagent::Entity::find()
-                .filter(subagent::Column::RootConversationId.eq(&root))
-                .one(&self.db)
-                .await?
-            {
-                candidates.push(WakeCandidate {
-                    root_conversation_id: root,
-                    actor_id: row.actor_id,
-                    device_id: row.device_id,
-                });
-            }
-        }
-        Ok(candidates)
+        subagent_store::wake::WakeCursor::default()
+            .next_page(&self.db, limit)
+            .await
     }
 
     /// Claim a wake turn of the main conversation with its pending updates.
@@ -238,19 +205,9 @@ impl SubAgentStore {
             return Err(invalid());
         }
         if session.version != row.version
-            || !session.turn_state.can_claim()
+            || subagent_store::wake::should_defer(&session)
             || row.lease_deadline.is_some_and(|deadline| deadline > now)
-            || session.terminal_permission_request_id.is_some()
-            || session.decision_pause.is_some()
-            || session
-                .owner_question
-                .as_ref()
-                .is_some_and(|question| question.open)
-            || !session.pending_auto_triggers.is_empty()
             || !session.unclosed_tool_call_ids().is_empty()
-            // A scheduled run holds the conversation until its settlement; the
-            // mailbox keeps the updates for the wake after the release.
-            || session.scheduled_request.is_some()
             || (session.subagent_wait.is_none()
                 && session.automation_turns_used >= automation_limit)
         {

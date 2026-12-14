@@ -34,15 +34,24 @@ async fn create(
     db: &DatabaseConnection,
     id: &str,
 ) -> Result<(subagent_row::Model, bool), AgentStoreError> {
+    create_at(db, "root", "", id).await
+}
+
+async fn create_at(
+    db: &DatabaseConnection,
+    root: &str,
+    device: &str,
+    id: &str,
+) -> Result<(subagent_row::Model, bool), AgentStoreError> {
     let label = label();
     create_on(
         db,
         NewSubAgent {
             subagent_id: id,
             child_conversation_id: &format!("child-{id}"),
-            root_conversation_id: "root",
+            root_conversation_id: root,
             actor_id: "1",
-            device_id: "",
+            device_id: device,
             origin_key: &format!("create:{id}"),
             name: "Disk checker",
             instructions: "Check disks",
@@ -71,6 +80,75 @@ async fn pending(db: &DatabaseConnection, direction: MailboxDirection, owner: &s
         .into_iter()
         .map(|row| row.kind)
         .collect()
+}
+
+async fn wake_notice(db: &DatabaseConnection, root: &str, id: &str) -> subagent_row::Model {
+    let (child, _) = create_at(db, root, "device", id).await.unwrap();
+    send_message_on(
+        db,
+        &child,
+        MailboxDirection::ToMain,
+        &format!("update:{id}"),
+        None,
+        "Ready",
+        &label(),
+        None,
+        2,
+    )
+    .await
+    .unwrap();
+    child
+}
+
+#[tokio::test]
+async fn wake_pages_reach_blocked_roots_after_wrap_and_ignore_new_entries_in_flight() {
+    let db = db().await;
+    for i in 0..33 {
+        wake_notice(&db, &format!("root-{i:02}"), &format!("agent-{i}")).await;
+    }
+    wake_notice(&db, "root-01", "sibling").await;
+    wake_notice(&db, "schedule-run-excluded", "scheduled").await;
+    let mut cursor = wake::WakeCursor::default();
+    let first = cursor.next_page(&db, 32).await.unwrap();
+    assert_eq!(first.len(), 32);
+    assert_eq!(first[0].root_conversation_id, "root-00");
+    assert_eq!(first[31].root_conversation_id, "root-31");
+    // None of the first page could claim. New roots on either side of the
+    // cursor must wait for the next sweep, including those sorting later.
+    wake_notice(&db, "root-99", "late").await;
+    wake_notice(&db, "root-00-new", "early").await;
+    let [ready]: [_; 1] = cursor.next_page(&db, 32).await.unwrap().try_into().unwrap();
+    assert_eq!(ready.root_conversation_id, "root-32");
+    assert_eq!(ready.actor_id, "1");
+    assert_eq!(ready.device_id, "device");
+    let messages = pending_on(&db, MailboxDirection::ToMain, "root-32", 2)
+        .await
+        .unwrap();
+    consume_on(&db, &messages, "wake", 3).await.unwrap();
+    let wrapped = cursor.next_page(&db, 32).await.unwrap();
+    assert_eq!(wrapped[0].root_conversation_id, "root-00");
+    assert_eq!(wrapped[1].root_conversation_id, "root-00-new");
+    let tail = cursor.next_page(&db, 32).await.unwrap();
+    assert_eq!(tail.len(), 2);
+    assert_eq!(tail[0].root_conversation_id, "root-31");
+    assert_eq!(tail[1].root_conversation_id, "root-99");
+}
+
+#[tokio::test]
+async fn wake_pages_advance_past_a_root_without_an_identity() {
+    let db = db().await;
+    let missing = wake_notice(&db, "a", "missing").await;
+    wake_notice(&db, "b", "live").await;
+    subagent_row::Entity::delete_by_id(missing.id)
+        .exec(&db)
+        .await
+        .unwrap();
+    let mut cursor = wake::WakeCursor::default();
+    assert!(cursor.next_page(&db, 1).await.unwrap().is_empty());
+    assert_eq!(
+        cursor.next_page(&db, 1).await.unwrap()[0].root_conversation_id,
+        "b"
+    );
 }
 
 #[tokio::test]

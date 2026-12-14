@@ -2,6 +2,7 @@
 //! only its own conversation's lease.
 use super::*;
 use crate::agent_subagent_store::{MailboxCandidate, SubAgentStore, SubAgentTurn, WakeCandidate};
+use desk_agent_data_store::subagent_store::wake;
 use desk_diagnose_core::future::phase;
 use std::time::Instant;
 
@@ -66,9 +67,10 @@ impl SignalScheduleExecutor {
 
     pub(super) async fn run_subagent_waits(self) {
         let store = SubAgentStore::new(self.db.clone());
+        let mut cursor = wake::WakeCursor::default();
         loop {
             if self.gate.is_enabled() {
-                match store.wake_candidates(BATCH_SIZE).await {
+                match phase(|| cursor.next_page(&self.db, BATCH_SIZE)).await {
                     Ok(candidates) => {
                         let mut wakes = stream::iter(
                             candidates
@@ -148,6 +150,7 @@ impl SignalScheduleExecutor {
         })
         .await
         {
+            Ok(session) if wake::should_defer(&session) => return,
             Ok(session) => session,
             Err(error) => {
                 log::warn!("[subagent-executor] root {key} unavailable: {error}");

@@ -4292,7 +4292,13 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(waiting.len(), 1);
         assert_eq!(waiting[0].request_id, queued[1].1);
-        let heads = main_request::recovery_heads(&db, 0, 10).await.unwrap();
+        assert!(
+            main_request::recovery_heads(&db, 0, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let heads = main_request::steering::next_page(&db, 0, 10).await.unwrap();
         assert_eq!(heads.len(), 1);
         assert_eq!(heads[0].request_id, queued[3].1);
         let driver = main_request::steering::driver(&db, heads[0].clone())

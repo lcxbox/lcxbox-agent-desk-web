@@ -871,6 +871,15 @@ async fn a_stop_with_subagents_keeps_their_background_services_and_deletion_stop
 /// release claims it once.
 #[tokio::test]
 async fn a_main_wake_waits_for_the_release_of_a_scheduled_binding() {
+    main_wake_after_release(false).await;
+}
+
+#[tokio::test]
+async fn main_wake_yields_to_adjustments_and_consumes_once_after_recovery() {
+    main_wake_after_release(true).await;
+}
+
+async fn main_wake_after_release(adjust: bool) {
     use sea_orm::ActiveModelTrait;
     let db = database().await;
     let mut session = PersistedAgentSession::new(
@@ -964,8 +973,8 @@ async fn a_main_wake_waits_for_the_release_of_a_scheduled_binding() {
         .unwrap(),
         read_context: None,
     };
-    mailbox_row::ActiveModel {
-        entry_key: Set("update".into()),
+    let notice = |key: &str| mailbox_row::ActiveModel {
+        entry_key: Set(key.into()),
         subagent_id: Set("agent-1".into()),
         root_conversation_id: Set("wake-root".into()),
         direction: Set(MailboxDirection::ToMain.as_str().into()),
@@ -974,10 +983,8 @@ async fn a_main_wake_waits_for_the_release_of_a_scheduled_binding() {
         payload_json: Set(payload.encode().unwrap()),
         created_at: Set(0),
         ..Default::default()
-    }
-    .insert(&db)
-    .await
-    .unwrap();
+    };
+    notice("update").insert(&db).await.unwrap();
     let store = SubAgentStore::new(db.clone());
     let params = desk_diagnose_core::seam::ClaimTurnParams {
         conversation_id: "wake-root".into(),
@@ -1001,6 +1008,98 @@ async fn a_main_wake_waits_for_the_release_of_a_scheduled_binding() {
         .unwrap();
     assert!(kept.consumed_at_ms.is_none());
     session.scheduled_request = None;
+    if adjust {
+        use desk_diagnose_core::session::{TriggerOrigin, TurnState};
+        // The scanner saw an eligible root before the adjustment arrived.
+        write(session.clone()).await;
+        let stale = store
+            .main_session("wake-root", "1", &params.device_id)
+            .await
+            .unwrap();
+        assert!(!subagent_store::wake::should_defer(&stale));
+        session.current_request_id = None;
+        session.adopt_trigger(TriggerOrigin::User, "original");
+        session.current_turn_id = Some("original".into());
+        session.turn_state = TurnState::Running;
+        session.input_revision = 1;
+        let target = session.steer_target().unwrap();
+        session
+            .accept_adjustment(&target, "request-b", "adjustment")
+            .unwrap();
+        session.input_revision = 2;
+        session.latest_input_seq = 2;
+        session.handled_input_seq = 1;
+        session.begin_focus_epoch(2, []).unwrap();
+        session.bind_agent_input_targets(&[]).unwrap();
+        session.conversation.push(
+            desk_diagnose_core::model_message_labels::model_bound_user_message(
+                "adjustment".into(),
+                "Continue".into(),
+                destination(),
+            )
+            .unwrap(),
+        );
+        session.finish_turn(TurnState::Idle, &params.now);
+        write(session.clone()).await;
+        assert!(matches!(
+            store.claim_main_wake(&params, 20).await.unwrap(),
+            WakeOutcome::Idle
+        ));
+        // A second notice arrives after admission. Neither notice may
+        // start an owner message, even if the owner never got a turn.
+        notice("update-after").insert(&db).await.unwrap();
+        let mut blocked = session.clone();
+        for state in [TurnState::Idle, TurnState::Failed] {
+            blocked.steering = None;
+            if state == TurnState::Failed {
+                blocked.handled_input_seq = blocked.latest_input_seq;
+            }
+            blocked.finish_turn(state, &params.now);
+            write(blocked.clone()).await;
+            assert!(matches!(
+                store.claim_main_wake(&params, 20).await.unwrap(),
+                WakeOutcome::Idle
+            ));
+        }
+        session.bind_adjustments("owner").unwrap();
+        session.handled_input_seq = session.latest_input_seq;
+        session.current_turn_id = Some("owner".into());
+        session.main_stopped = true;
+        write(session.clone()).await;
+        assert!(matches!(
+            store.claim_main_wake(&params, 20).await.unwrap(),
+            WakeOutcome::Idle
+        ));
+        let retained = store
+            .main_session("wake-root", "1", &params.device_id)
+            .await
+            .unwrap();
+        assert_eq!(retained.automation_turns_used, 0);
+        assert!(
+            mailbox(&db, MailboxDirection::ToMain)
+                .await
+                .iter()
+                .all(|row| row.consumed_at_ms.is_none())
+        );
+        // The owner has claimed the input. A stale lease no longer
+        // prevents the recovered, settled conversation from waking.
+        session.main_stopped = false;
+        session.finish_turn(TurnState::Failed, &params.now);
+        session_row::Entity::update_many()
+            .col_expr(
+                session_row::Column::LeaseDeadline,
+                sea_orm::sea_query::Expr::value(
+                    desk_agent_data_store::datetime::utc_now()
+                        - desk_agent_data_store::datetime::database_interval(
+                            jiff::SignedDuration::from_secs(60),
+                        ),
+                ),
+            )
+            .filter(session_row::Column::ConversationId.eq("wake-root"))
+            .exec(&db)
+            .await
+            .unwrap();
+    }
     write(session).await;
     let WakeOutcome::Claimed(claimed) = store.claim_main_wake(&params, 20).await.unwrap() else {
         panic!("the released conversation is woken");
@@ -1018,12 +1117,17 @@ async fn a_main_wake_waits_for_the_release_of_a_scheduled_binding() {
             .text
             .contains("120 GB free")
     );
-    assert_eq!(
-        mailbox(&db, MailboxDirection::ToMain).await[0]
-            .consumer_turn_id
-            .as_deref(),
-        Some("wake-turn")
-    );
+    let delivered = mailbox(&db, MailboxDirection::ToMain).await;
+    assert_eq!(delivered.len(), if adjust { 2 } else { 1 });
+    for row in delivered {
+        assert_eq!(row.consumer_turn_id.as_deref(), Some("wake-turn"));
+    }
+    assert_eq!(claimed.session.automation_turns_used, 1);
+    assert!(store.wake_candidates(8).await.unwrap().is_empty());
+    assert!(matches!(
+        store.claim_main_wake(&params, 20).await.unwrap(),
+        WakeOutcome::Idle
+    ));
 }
 
 #[tokio::test]

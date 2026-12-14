@@ -80,7 +80,7 @@ pub async fn check_target(
     if let Some(round) = session.steering.as_mut()
         && round.turn_id.is_some()
         && let Some(head) = round.members.first()
-        && lock_open_round(txn, &head.main_request_id).await?
+        && lock_open_round(txn, &head.main_request_id, None).await?
     {
         // A resumed claim has a fresh turn target. Keep its pending members
         // together without restoring the target invalidated by the stop.
@@ -195,12 +195,17 @@ pub async fn earlier_inputs(
 
 /// The same head row serializes an append and the first planning release.
 /// UPDATE acquires the write lock on both SQLite and PostgreSQL.
-async fn lock_open_round(db: &impl ConnectionTrait, head: &str) -> Result<bool, AgentStoreError> {
+pub(super) async fn lock_open_round(
+    db: &impl ConnectionTrait,
+    head: &str,
+    claim: Option<i64>,
+) -> Result<bool, AgentStoreError> {
     use request::Column;
     Ok(request::Entity::update_many()
         .filter(Column::RequestId.eq(head))
         .filter(Column::State.eq(ACTIVATED))
         .filter(Column::PendingInputJson.is_not_null())
+        .apply_if(claim, |q, c| q.filter(Column::ActivationClaim.eq(c)))
         .col_expr(Column::UpdatedAtMs, Expr::col(Column::UpdatedAtMs))
         .exec(db)
         .await?
@@ -269,7 +274,11 @@ impl Revision {
             // A different lease may have already released the same revision.
             return Ok(!stream::preparing() && !self.advanced(txn).await?);
         };
-        if !lock_open_round(txn, &head).await? || self.advanced(txn).await? {
+        let claim = stream::claim(&head, self.input);
+        if (stream::preparing() && claim.is_none())
+            || !lock_open_round(txn, &head, claim).await?
+            || self.advanced(txn).await?
+        {
             return Ok(false);
         }
         if let Some(token) = lease
@@ -345,25 +354,8 @@ pub fn notify() {
     READY.notify_one();
 }
 
-pub async fn next_page(
-    db: &impl ConnectionTrait,
-    after: i64,
-    limit: u64,
-) -> Result<Vec<request::Model>, AgentStoreError> {
-    use request::Column;
-    let now = jiff::Timestamp::now().as_millisecond();
-    Ok(request::Entity::find()
-        .filter(Column::Id.gt(after))
-        .filter(Column::State.eq(ACTIVATED))
-        .filter(Column::PendingInputJson.is_not_null())
-        .filter(Expr::col(Column::SteeringHeadId).equals(Column::RequestId))
-        .filter(retry_due(now))
-        .filter(activation_due(now))
-        .order_by_asc(Column::Id)
-        .limit(limit)
-        .all(db)
-        .await?)
-}
+pub mod scan;
+pub use scan::next_page;
 
 pub async fn wait_for_scan() {
     tokio::select! {
@@ -380,14 +372,24 @@ pub async fn stop_preparing_on(
     now_ms: i64,
 ) -> Result<(), AgentStoreError> {
     use request::Column;
-    let Some(round) = session
-        .steering
-        .as_ref()
-        .filter(|round| round.turn_id.is_some())
-    else {
+    let Some(round) = &session.steering else {
         return Ok(());
     };
     let head = round.members.first().ok_or(AgentStoreError::Inaccessible)?;
+    if round.turn_id.is_none() {
+        // Invalidate preparations even across a stop followed immediately by resume.
+        request::Entity::update_many()
+            .filter(Column::RequestId.eq(&head.main_request_id))
+            .filter(Column::State.eq(ACTIVATED))
+            .filter(Column::PendingInputJson.is_not_null())
+            .col_expr(
+                Column::ActivationClaim,
+                Expr::col(Column::ActivationClaim).add(1_i64),
+            )
+            .exec(txn)
+            .await?;
+        return Ok(());
+    }
     clear_recovery_payload(request::Entity::update_many(), now_ms)
         .filter(Column::SteeringHeadId.eq(&head.main_request_id))
         .filter(Column::State.eq(ACTIVATED))
@@ -501,6 +503,10 @@ pub async fn reopen_preparing(
         .filter(Column::State.eq(ACTIVATED))
         .filter(Column::PendingInputJson.is_not_null())
         .col_expr(Column::SteeringLease, Expr::value(None::<i64>))
+        .col_expr(
+            Column::ActivationClaim,
+            Expr::col(Column::ActivationClaim).add(1_i64),
+        )
         .exec(txn)
         .await?;
     if reopened.rows_affected == 0 {
@@ -520,6 +526,74 @@ pub async fn reopen_preparing(
     Ok(())
 }
 
+// The session lock serializes a new member, a stop and a native claim.
+// The head CAS also fences a previous owner of this same input revision.
+fn preparation_update(
+    driver: &request::Model,
+    session: &PersistedAgentSession,
+    now: i64,
+) -> Result<Option<sea_orm::UpdateMany<request::Entity>>, AgentStoreError> {
+    use request::Column;
+    let Some(head) = &driver.steering_head_id else {
+        return Ok(None);
+    };
+    if session.main_stopped
+        || session.turn_state.is_active()
+        || session.has_live_main_coordination(now)
+        || session.execution_state.has_unresolved_outcome()
+        || Some(signed(session.input_revision)?) != driver.input_revision
+        || !session.steering.as_ref().is_some_and(|round| {
+            round
+                .members
+                .first()
+                .is_some_and(|m| &m.main_request_id == head)
+                && round
+                    .members
+                    .last()
+                    .is_some_and(|m| m.main_request_id == driver.request_id)
+        })
+    {
+        return Ok(None);
+    }
+    Ok(Some(
+        request::Entity::update_many()
+            .filter(Column::RequestId.eq(head))
+            .filter(Column::State.eq(ACTIVATED))
+            .filter(Column::PendingInputJson.is_not_null())
+            .filter(Column::ActivationAttempts.eq(driver.activation_attempts))
+            .filter(Column::ActivationClaim.eq(driver.activation_claim))
+            .filter(activation_due(now))
+            .filter(retry_due(now)),
+    ))
+}
+
+/// Take over the preparation without charging a failure for an interrupted owner.
+pub async fn claim_preparation_on(
+    txn: &impl ConnectionTrait,
+    driver: &mut request::Model,
+    session: &PersistedAgentSession,
+    now: i64,
+) -> Result<bool, AgentStoreError> {
+    let Some(update) = preparation_update(driver, session, now)? else {
+        return Ok(false);
+    };
+    let next = driver
+        .activation_claim
+        .checked_add(1)
+        .ok_or(AgentStoreError::Inaccessible)?;
+    if update
+        .col_expr(request::Column::ActivationClaim, Expr::value(next))
+        .exec(txn)
+        .await?
+        .rows_affected
+        == 0
+    {
+        return Ok(false);
+    }
+    driver.activation_claim = next;
+    Ok(true)
+}
+
 /// Called by the host under the same subject and session lock as fail_unclaimed.
 /// A stale preparation does not consume a newer input's retry allowance.
 pub async fn exhausted_on(
@@ -530,25 +604,11 @@ pub async fn exhausted_on(
     now: i64,
 ) -> Result<bool, AgentStoreError> {
     use request::Column;
-    let Some(head) = &driver.steering_head_id else {
+    let Some(update) = preparation_update(driver, session, now)? else {
         return Ok(false);
     };
-    if session.main_stopped
-        || session.turn_state.is_active()
-        || session.execution_state.has_unresolved_outcome()
-        || Some(signed(session.input_revision)?) != driver.input_revision
-    {
-        return Ok(false);
-    }
     let attempts = driver.activation_attempts + 1;
-    let mut update = request::Entity::update_many()
-        .filter(Column::RequestId.eq(head))
-        .filter(Column::State.eq(ACTIVATED))
-        .filter(Column::PendingInputJson.is_not_null())
-        .filter(Column::ActivationAttempts.eq(driver.activation_attempts))
-        .filter(Column::ActivationClaim.eq(driver.activation_claim))
-        .filter(activation_due(now))
-        .col_expr(Column::ActivationAttempts, Expr::value(attempts));
+    let mut update = update.col_expr(Column::ActivationAttempts, Expr::value(attempts));
     let exhausted = reason != MainRequestFailure::ActivationFailed
         || attempts >= MAX_ACTIVATION_ATTEMPTS
         || (session.turn_state == desk_diagnose_core::session::TurnState::Failed

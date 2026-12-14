@@ -11,6 +11,7 @@ schema-sync = ["sea-orm/schema-sync"]
 
 [dependencies]
 tokio = { workspace = true }
+futures-util = { workspace = true }
 jiff.workspace = true
 log.workspace = true
 # Owner secrets at rest; the same version as the device-side bridge cipher.

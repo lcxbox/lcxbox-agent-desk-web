@@ -15,7 +15,8 @@ struct Stream {
     revision: u64,
     sender: OnceCell<WeakUnboundedSender<AgentEvent>>,
     next: Cell<u32>,
-    receipt_conflict: Cell<bool>,
+    claim: i64,
+    failure: Cell<MainRequestFailure>,
 }
 
 tokio::task_local! {
@@ -38,26 +39,35 @@ pub async fn attempt<F: Future>(
         revision: row.input_revision.expect("admitted steering revision") as u64,
         sender: OnceCell::new(),
         next: Cell::new(0),
-        receipt_conflict: Cell::new(false),
+        claim: row.activation_claim,
+        failure: Cell::new(MainRequestFailure::ActivationFailed),
     });
     STREAM
         .scope(stream, async {
             let result = work.await;
-            let reason = if STREAM.with(|s| s.receipt_conflict.get()) {
-                MainRequestFailure::SourceUnavailable
-            } else {
-                MainRequestFailure::ActivationFailed
-            };
-            (result, reason)
+            (result, STREAM.with(|s| s.failure.get()))
         })
         .await
+}
+
+pub(in crate::main_request) fn claim(head: &str, revision: i64) -> Option<i64> {
+    STREAM
+        .try_with(|s| (s.head == head && s.revision == revision as u64).then_some(s.claim))
+        .ok()
+        .flatten()
+}
+
+pub fn note_destination_changed() -> bool {
+    STREAM
+        .try_with(|s| s.failure.set(MainRequestFailure::DestinationChanged))
+        .is_ok()
 }
 
 /// Replay compares the accepted input with its prepared context. Repeating an
 /// incompatible receipt cannot repair it. Database errors never enter here.
 pub fn note_receipt_conflict() {
     let _ = STREAM.try_with(|s| {
-        s.receipt_conflict.set(true);
+        s.failure.set(MainRequestFailure::SourceUnavailable);
         log::warn!(
             "agent adjustment request={} input_revision={} reason=receipt_conflict",
             s.head,

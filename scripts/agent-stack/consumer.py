@@ -18,7 +18,8 @@ SCOPED = re.compile(
     r'|::schedule_executor::(?:Signal)?ScheduleExecutor>::'
     r'(?:process_goal\w*|load_goal_context|prepare_goal_turn|dispatch_goal|settle_goal|scan_once|scan_goals(?:_once)?|scan_scheduled_runs|'
     r'drive_subagent\w*|process_mailbox|process_wake|run_subagent\w*|run_approval_reviews|scan_(?:default|permission|command)_reviews|run)(?=::|$)'
-    r'|::(?:main_request_executor::MainRequestExecutor|main_requests::SignalMainRequestExecutor)>::run(?:_requests|_replies|_sources)?(?=::|$)'
+    r'|::(?:main_request_executor::MainRequestExecutor|main_requests::SignalMainRequestExecutor)>::run(?:_requests|_adjustments|_replies|_sources)?(?=::|$)'
+    r'|desk_agent_data_store::main_request::steering::scan::'
     r'|::(?:agent_)?approval_dispatch::(?:process_pending_permission_review|review_and_settle|finish_permission_review)(?=::|$)'
     r'|::agent_approval_store::(?:claim_permission_review|prepare_permission_review_batch|settle_permission_review|authorize_claim_on|check_settlement_source_on)(?=::|$)'
     r'|::agent_approval_dispatch::PermissionReviewDispatch>::(?:prepare|review_candidates|run_claimed|finalize_batch|deny_goal|deny_directory)(?=::|$)'
@@ -71,7 +72,9 @@ def poll(owner, method):
 def stream_polls(host, scheduler, method, candidate):
     # Match the Stream method on this exact iterator. A drop or a helper whose
     # arguments merely mention the scheduler has different ownership.
-    row = re.escape(host + '::agent_subagent_store::' + candidate)
+    store = ('desk_agent_data_store::subagent_store' if candidate == 'wake::WakeCandidate'
+             else host + '::agent_subagent_store')
+    row = re.escape(store + '::' + candidate)
     factory = re.escape('<' + host + '::schedule_executor::' + scheduler + '>::' + method)
     factory += r'::\{closure#0\}::\{closure#\d+\}'
     iterator = (r'futures_util::stream::iter::Iter<core::iter::adapters::map::Map<'
@@ -136,7 +139,7 @@ def business_polls(package):
     else:
         methods.extend(['process_goal', 'scan_scheduled_runs', 'scan_goals'])
     patterns = [poll(owner, method) for method in methods]
-    patterns.extend(poll(host + '::' + requests, method) for method in ('run_requests', 'run_replies', 'run_sources'))
+    patterns.extend(poll(host + '::' + requests, method) for method in ('run_requests', 'run_adjustments', 'run_replies', 'run_sources'))
     return patterns
 
 

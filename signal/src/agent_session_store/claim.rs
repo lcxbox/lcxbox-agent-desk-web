@@ -1,7 +1,69 @@
 //! Compare-and-swap attempts for existing and newly created conversations.
 use super::*;
+use desk_diagnose_core::session::TriggerOrigin;
 
 impl SignalAgentSessionStore {
+    /// A publisher can be between writing a result and acknowledging its
+    /// delivery. Settle only the events retired by the failed first claim,
+    /// in the same transaction as the conversation and request.
+    pub(crate) async fn settle_owner_turn_completions(
+        txn: &crate::config::connection::DatabaseTransaction,
+        session: &PersistedAgentSession,
+        prior: &[PendingAutoTrigger],
+    ) -> Result<(), AgentError> {
+        use crate::agent_exec_store::{DELIVERY_CONSUMED, DELIVERY_PENDING, DELIVERY_PUBLISHED};
+        use crate::entity::agent_action_item;
+        if prior.len() == session.pending_auto_triggers.len() {
+            return Ok(());
+        }
+        let kept: std::collections::HashSet<_> = session
+            .pending_auto_triggers
+            .iter()
+            .map(|pending| &pending.event_id)
+            .collect();
+        let mut commands = Vec::new();
+        let mut actions = Vec::new();
+        for pending in prior {
+            if kept.contains(&pending.event_id) {
+                continue;
+            }
+            if pending.kind == WorkKind::AgentExec {
+                commands.push(pending.event_id.as_str());
+            } else {
+                actions.push(pending.event_id.as_str());
+            }
+        }
+        if !commands.is_empty() {
+            use agent_exec_task::Column;
+            agent_exec_task::Entity::update_many()
+                .col_expr(Column::DeliveryState, Expr::value(DELIVERY_CONSUMED))
+                .filter(Column::ConversationId.eq(&session.conversation_id))
+                .filter(Column::EventId.is_in(commands))
+                .filter(Column::DeliveryState.is_in([DELIVERY_PENDING, DELIVERY_PUBLISHED]))
+                .exec(txn)
+                .await
+                .map_err(|error| internal(format!("settle command deliveries: {error}")))?;
+        }
+        if !actions.is_empty() {
+            use agent_action_item::Column;
+            agent_action_item::Entity::update_many()
+                .col_expr(
+                    Column::CompletionDeliveryState,
+                    Expr::value(DELIVERY_CONSUMED),
+                )
+                .filter(Column::ConversationId.eq(&session.conversation_id))
+                .filter(Column::ActorId.eq(&session.actor_id))
+                .filter(Column::CompletionEventId.is_in(actions))
+                .filter(
+                    Column::CompletionDeliveryState.is_in([DELIVERY_PENDING, DELIVERY_PUBLISHED]),
+                )
+                .exec(txn)
+                .await
+                .map_err(|error| internal(format!("settle action deliveries: {error}")))?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn claim_existing(
         &self,
         row: agent_session::Model,
@@ -10,8 +72,7 @@ impl SignalAgentSessionStore {
     ) -> Result<Option<Box<PersistedAgentSession>>, ClaimError> {
         if matches!(
             params.trigger_origin,
-            desk_diagnose_core::session::TriggerOrigin::WorkCompletion { .. }
-                | desk_diagnose_core::session::TriggerOrigin::WorkContinuation
+            TriggerOrigin::WorkCompletion { .. } | TriggerOrigin::WorkContinuation
         ) && crate::agent_goal_store::load_latest_for_subject(
             &self.db,
             &params.conversation_id,
@@ -41,6 +102,26 @@ impl SignalAgentSessionStore {
         session
             .validate_request_origin(params.trigger_origin)
             .map_err(|error| ClaimError::Backend(internal(error)))?;
+        if matches!(
+            params.trigger_origin,
+            TriggerOrigin::WorkCompletion { .. }
+                | TriggerOrigin::WorkContinuation
+                | TriggerOrigin::ExecCompletion
+        ) && desk_agent_data_store::main_request::awaiting_owner_turn(&session)
+        {
+            return Err(ClaimError::Busy);
+        }
+        let personal_continuation =
+            params.trigger_origin == TriggerOrigin::WorkContinuation && params.device_id.is_empty();
+        if !personal_continuation
+            && let Some(event_id) = &self.work_event
+            && !session
+                .pending_auto_triggers
+                .iter()
+                .any(|pending| &pending.event_id == event_id && pending.is_current(&session))
+        {
+            return Err(ClaimError::Busy);
+        }
         if session.agent_role.workbench_id().is_some()
             && params.trigger_origin.is_request_input()
             && (session.agent_role.workbench_request_id().is_none()
@@ -84,8 +165,9 @@ impl SignalAgentSessionStore {
                 self.expected_input_revision.ok_or(ClaimError::Busy)?,
             )
             .map_err(|_| ClaimError::Busy)?;
-        } else if let (Some(event_id), Some(revision)) =
-            (&self.work_event, self.expected_input_revision)
+        } else if personal_continuation
+            && let (Some(event_id), Some(revision)) =
+                (&self.work_event, self.expected_input_revision)
         {
             desk_diagnose_core::agent_policy::validate_personal_work_claim(
                 &session, params, revision, event_id,
@@ -262,7 +344,7 @@ impl SignalAgentSessionStore {
                 .await
                 .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
             result
-        } else if let Some(event_id) = &self.work_event {
+        } else if personal_continuation && let Some(event_id) = &self.work_event {
             desk_diagnose_core::future::phase(|| {
                 self.claim_continuation(update, &row, &session, event_id, now)
             })
@@ -367,6 +449,9 @@ impl SignalAgentSessionStore {
         params: &ClaimTurnParams,
         now: sea_orm::prelude::DateTimeUtc,
     ) -> Result<Option<Box<PersistedAgentSession>>, ClaimError> {
+        if self.work_event.is_some() {
+            return Err(ClaimError::Busy);
+        }
         desk_diagnose_core::agent_policy::validate_claim(self.surface, None, params)
             .map_err(ClaimError::Backend)?;
         if self.expected_input_revision.is_some()
