@@ -24,13 +24,13 @@ pub(super) async fn close_unclaimed(
     else {
         return Ok(());
     };
-    if reason == MainRequestFailure::ActivationFailed
-        && head.steering_head_id.is_some()
+    if head.steering_head_id.is_some()
         && !desk_diagnose_core::future::boxed(|| {
             main_request::steering::exhausted_on(
                 &txn,
                 head,
                 &session,
+                reason,
                 jiff::Timestamp::now().as_millisecond(),
             )
         })

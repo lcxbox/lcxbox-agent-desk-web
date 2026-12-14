@@ -29,6 +29,8 @@ In a personal conversation, choose how to send your message while the main agent
 - **Queue message** is the default. Use it for a separate task, such as checking disk usage after the agent finishes reviewing logs.
 - **Adjust now** changes the current request. For example, while the agent reviews logs, you can add “Only check the last hour.” You can also select **Adjust now** beside a queued message. If the agent starts or finishes using a tool as you tap, the adjustment can still take effect in the same turn. Once accepted, that message moves into the conversation. Other queued messages keep their order.
 
+If approval comes through as you tap, the adjustment can still take effect when the agent resumes the same task. The message keeps the read scope it had when queued. Desktop access granted later does not automatically apply.
+
 The agent considers adjustments in the order the server receives them. Messages received before the next model call are considered together. A later adjustment can change an answer already in progress. If the task has ended or changed, review the conversation before sending your saved draft.
 
 After a disconnect, you can check again to see whether a message or adjustment went through. **Stop checking** lets you continue, but the original request may still arrive. Check the conversation and queue before sending it again to avoid duplicates.

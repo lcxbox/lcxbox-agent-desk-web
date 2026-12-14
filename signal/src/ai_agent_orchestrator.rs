@@ -73,6 +73,30 @@ use desk_diagnose_core::permission_resume::authorized_permission_resume_message;
 #[cfg(test)]
 use desk_diagnose_core::permission_resume::model_bound_permission_resume_message;
 
+// A later grant may authorize a new request, but cannot expand an enqueued receipt.
+fn resumed_desktop_reads(
+    provider_registry: &desk_diagnose_core::provider_registry::ProviderRegistry,
+    grants: &[desk_agent_protocol::capability_grant::CapabilityGrant],
+    now_unix_ms: u64,
+    frozen_tools: Option<&[String]>,
+) -> Vec<String> {
+    provider_registry
+        .registered_tools()
+        .into_iter()
+        .filter(|tool| frozen_tools.is_none_or(|names| names.iter().any(|n| n == tool.name())))
+        .filter(|tool| {
+            provider_registry
+                .capability_for_tool(tool.name())
+                .is_some_and(|descriptor| {
+                    descriptor.exposure
+                        == desk_diagnose_core::tool_exposure::ExposureRequirement::DesktopRead
+                })
+        })
+        .filter(|tool| has_active_resume_desktop_read_grant(grants, tool.name(), now_unix_ms))
+        .map(|tool| tool.spec.name)
+        .collect()
+}
+
 fn has_active_resume_desktop_read_grant(
     grants: &[desk_agent_protocol::capability_grant::CapabilityGrant],
     tool_name: &str,
@@ -2244,26 +2268,33 @@ async fn prepare_composed_turn(
                         })
                         .cloned()
                         .collect::<Vec<_>>();
-                    let resumed_desktop_reads = provider_registry
-                        .registered_tools()
-                        .into_iter()
-                        .filter(|tool| {
-                            provider_registry
-                                .capability_for_tool(tool.name())
-                                .is_some_and(|descriptor| {
-                                    descriptor.exposure
-                        == desk_diagnose_core::tool_exposure::ExposureRequirement::DesktopRead
-                                })
-                        })
-                        .filter(|tool| {
-                            has_active_resume_desktop_read_grant(
-                                &current_desktop_grants,
-                                tool.name(),
-                                now_unix_ms,
-                            )
-                        })
-                        .map(|tool| tool.spec.name)
-                        .collect::<Vec<_>>();
+                    // The frozen read selection of a queued input, read once here.
+                    let frozen_selection = if original_read_context.is_none() {
+                        main_request::frozen_read_selection(
+                            &db,
+                            owner_queue.as_deref(),
+                            &actor_id,
+                            &conversation_id,
+                            &target_device_id,
+                            &ask,
+                        )
+                        .await
+                        .map_err(|error| error.into_agent_error())?
+                        .map(Box::new)
+                    } else {
+                        None
+                    };
+                    let resumed_desktop_reads = resumed_desktop_reads(
+                        &provider_registry,
+                        &current_desktop_grants,
+                        now_unix_ms,
+                        match owner_queue.as_deref() {
+                            Some(OwnerQueueTurn::Activate { .. }) => {
+                                frozen_selection.as_ref().map(|s| s.tool_names.as_slice())
+                            }
+                            _ => None,
+                        },
+                    );
                     let mut selected_source_tools = ask
                         .selected_capability_ids
                         .iter()
@@ -2576,21 +2607,6 @@ async fn prepare_composed_turn(
                                 &mut registry,
                                 &selected_tool_capability_ids,
                             );
-                            // The frozen read selection of a queued input, read once here.
-                            let frozen_selection = if original_read_context.is_none() {
-                                main_request::frozen_read_selection(
-                                    &db,
-                                    owner_queue.as_deref(),
-                                    &actor_id,
-                                    &conversation_id,
-                                    &target_device_id,
-                                    &ask,
-                                )
-                                .await
-                                .map_err(|error| error.into_agent_error())?
-                            } else {
-                                None
-                            };
                             if let Some(original) = original_read_context.as_ref() {
                                 let recorded = &original.tool_names;
                                 // Object reads retain the original selection. Desktop reads remain planning
@@ -4133,7 +4149,27 @@ mod tests {
                 name,
                 500
             ));
+            let recorded = vec![name.to_owned()];
+            let grants = std::slice::from_ref(&current);
+            assert_eq!(
+                resumed_desktop_reads(&providers, grants, 500, None),
+                recorded
+            );
+            assert_eq!(
+                resumed_desktop_reads(&providers, grants, 500, Some(&recorded)),
+                recorded
+            );
+            assert!(resumed_desktop_reads(&providers, grants, 500, Some(&[])).is_empty());
             current.revoked_at_unix_ms = Some(400);
+            assert!(
+                resumed_desktop_reads(
+                    &providers,
+                    std::slice::from_ref(&current),
+                    500,
+                    Some(&recorded)
+                )
+                .is_empty()
+            );
             assert!(!has_active_resume_desktop_read_grant(
                 std::slice::from_ref(&current),
                 name,

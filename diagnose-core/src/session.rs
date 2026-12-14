@@ -676,6 +676,9 @@ pub struct PersistedAgentSession {
     pub steering: Option<Box<steering::SteeringRound>>,
     #[serde(default)]
     pub steering_phase: i64,
+    /// Keep the approval group as the steering anchor until its resume turn ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steering_permission_id: Option<String>,
     pub adjustment_budget_group_id: Option<String>,
     /// The work occupying a workbench's coordination slot. The work's native
     /// turn owns the lease and releases the slot as soon as it settles.
@@ -1761,6 +1764,7 @@ impl PersistedAgentSession {
             main_coordination: None,
             steering: None,
             steering_phase: 0,
+            steering_permission_id: None,
             adjustment_budget_group_id: None,
             coordinating_work: None,
             delegation_group_id: None,
@@ -2774,6 +2778,10 @@ impl PersistedAgentSession {
         self.terminal_error = None;
         self.terminal_permission_request_id = None;
         self.steering_phase = self.version;
+        self.steering_permission_id = self
+            .released_permission_call
+            .as_ref()
+            .map(|call| call.request_id.clone());
         self.current_turn_id = Some(turn_id.into());
         self.current_request_id = request_id;
         self.active_control_connection_id = connection_id;
@@ -2952,6 +2960,7 @@ impl PersistedAgentSession {
         // A released call belongs to the turn that claimed it. Whatever ended the
         // turn, it no longer holds the conversation's input slot.
         self.released_permission_call = None;
+        self.steering_permission_id = None;
         self.turn_state = terminal;
         self.terminal_error = None;
         self.terminal_permission_request_id = None;
@@ -4521,6 +4530,64 @@ mod tests {
             "closed inside its group"
         );
         assert_eq!(state.conversation[3].message_id, "completion");
+    }
+
+    #[test]
+    fn steering_follows_only_the_released_approval_group_until_the_resume_ends() {
+        let mut state = paused_group();
+        state.surface = AgentSessionSurface::AiAgent;
+        state.input_revision = 2;
+        state.focus_epoch.input_revision = 2;
+        state.capability_disclosure.focus_input_revision = 2;
+        state.capability_disclosure.updated_input_revision = 2;
+        state.bind_agent_input_targets(&[]).unwrap();
+        state.adopt_trigger(TriggerOrigin::User, "initial");
+        state.steering_phase = 196;
+        let waiting = state.steer_target().unwrap();
+        assert_eq!(waiting.anchor, "request");
+        assert!(!state.is_turn_target(&waiting));
+        state.version = 200;
+        state
+            .claim_permission_resume(
+                "request",
+                "resume",
+                None,
+                None,
+                state.policy_revision,
+                state.scope_snapshot.clone(),
+                "2026-11-11T00:00:00Z",
+            )
+            .unwrap();
+        let released = state.steer_target().unwrap();
+        assert_eq!(released.anchor, waiting.anchor);
+        assert!(state.is_turn_target(&released));
+        assert!(
+            state
+                .accept_adjustment(&waiting, "direct", "direct")
+                .is_err()
+        );
+        state.released_permission_call = None;
+        state.advance_steering_phase();
+        let mut state =
+            PersistedAgentSession::decode_boxed_json(&state.encode_json_for_storage().unwrap())
+                .unwrap();
+        let planning = state.steer_target().unwrap();
+        assert_eq!(planning.anchor, waiting.anchor);
+        assert!(planning.phase_version > released.phase_version);
+        assert!(state.is_turn_target(&planning));
+        state.finish_turn(TurnState::Idle, "done");
+        assert!(state.steer_target().is_none());
+        state
+            .begin_turn(
+                "later",
+                None,
+                None,
+                state.policy_revision,
+                state.scope_snapshot.clone(),
+                "later",
+            )
+            .unwrap();
+        assert_eq!(state.steer_target().unwrap().anchor, "later");
     }
 
     #[test]

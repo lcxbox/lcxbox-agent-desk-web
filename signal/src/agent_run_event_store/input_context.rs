@@ -163,6 +163,7 @@ pub(super) fn validate_replay(
         || event.event.input_revision > session.input_revision
         || event.event.event_seq > session.last_event_seq
     {
+        desk_agent_data_store::main_request::steering::stream::note_receipt_conflict();
         return Err(internal(
             "input receipt conflicts with the accepted message or context",
         ));
