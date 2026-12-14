@@ -67,7 +67,7 @@ REQUIRED = {
         '^desk_diagnose_core::ai_agent::data_control::memory_forget::commit_memory_forget_group$',
         '^desk_diagnose_core::ai_agent::data_control::memory_forget::read_memory_forget_group$',
         r'^desk_diagnose_core::agent_loop::agent_data::dispatch_forget::_\{\{closure\}\}$',
-        'agent_loop::phases::prepare_iteration', 'PersistedAgentSession', 'future::boxed',
+        r'^desk_diagnose_core::agent_loop::phases::prepare_iteration_inner::_\{\{closure\}\}$', 'PersistedAgentSession', 'future::boxed',
                            'ContextProtectionSet.*validate_references',
                            '^desk_diagnose_core::schedule::published_input::TaskPromptRetention::validate$',
                            '^desk_diagnose_core::schedule::published_input::is_published_input_label$',

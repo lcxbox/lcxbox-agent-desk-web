@@ -142,17 +142,11 @@ fn prepare_iteration_phase<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     })
 }
 
-#[allow(clippy::type_complexity)]
-async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
-    inputs: Box<(
-        &'a LoopDeps<'d>,
-        &'a mut PersistedAgentSession,
-        &'a str,
-        &'a mut dyn TurnSink,
-        &'a mut LoopState<M>,
-    )>,
-) -> Result<PhaseResult<PromptPhase<'a>>, AgentError> {
-    let (deps, session, turn_id, sink, state) = *inputs;
+fn exhausted_turn<M>(
+    deps: &LoopDeps<'_>,
+    session: &PersistedAgentSession,
+    state: &LoopState<M>,
+) -> Option<LoopOutcome> {
     if session.turn_step_budget_exhausted(deps.max_steps_per_turn)
         || (session.surface == AgentSessionSurface::AiAgent
             && session.focus_epoch.step_budget_exhausted())
@@ -164,38 +158,17 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             && !crate::goal_continuation::pending_approval(session)
             && session.subagent_wait.is_none()
         {
-            return Ok(PhaseResult::Complete(Some(LoopOutcome::GoalYielded)));
+            return Some(LoopOutcome::GoalYielded);
         }
-        return Ok(PhaseResult::Complete(Some(LoopOutcome::CircuitBreak(
-            CircuitBreakReason::StepBudget,
-        ))));
+        return Some(LoopOutcome::CircuitBreak(CircuitBreakReason::StepBudget));
     }
-    if let Some(current_input_revision) = input_revision_advanced(deps, session).await? {
-        return Ok(PhaseResult::Complete(Some(LoopOutcome::Superseded {
-            previous_input_revision: session.input_revision,
-            current_input_revision,
-        })));
-    }
+    None
+}
 
-    if crate::ai_agent::data_access::retained_context_eligible(session) {
-        agent_data::fresh_access(deps, session, current_unix_ms(deps.clock)?).await?;
-    }
-
-    let disclosure_enabled = session.surface == AgentSessionSurface::AiAgent
-        && deps.provider_registry.is_some()
-        && deps.capability_inventory.is_some();
-    if disclosure_enabled
-        && session.capability_disclosure.focus_input_revision != session.input_revision
-    {
-        session
-            .capability_disclosure
-            .reset_for_input(session.input_revision);
-    }
-    let authority = if disclosure_enabled {
-        deps.tools.current_grant_disclosure().await?
-    } else {
-        None
-    };
+fn step_capabilities(
+    deps: &LoopDeps<'_>,
+    session: &PersistedAgentSession,
+) -> Option<Vec<crate::capability_availability::CapabilityAvailability>> {
     let mut step_inventory = deps.capability_inventory.map(|items| items.to_vec());
     if session.agent_role.workbench_id().is_some()
         && let Some((inventory, providers)) = step_inventory.as_mut().zip(deps.provider_registry)
@@ -225,6 +198,50 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 })
         });
     }
+    step_inventory
+}
+
+#[allow(clippy::type_complexity)]
+async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
+    inputs: Box<(
+        &'a LoopDeps<'d>,
+        &'a mut PersistedAgentSession,
+        &'a str,
+        &'a mut dyn TurnSink,
+        &'a mut LoopState<M>,
+    )>,
+) -> Result<PhaseResult<PromptPhase<'a>>, AgentError> {
+    let (deps, session, turn_id, sink, state) = *inputs;
+    if let Some(outcome) = exhausted_turn(deps, session, state) {
+        return Ok(PhaseResult::Complete(Some(outcome)));
+    }
+    if let Some(current_input_revision) = input_revision_advanced(deps, session).await? {
+        return Ok(PhaseResult::Complete(Some(LoopOutcome::Superseded {
+            previous_input_revision: session.input_revision,
+            current_input_revision,
+        })));
+    }
+
+    if crate::ai_agent::data_access::retained_context_eligible(session) {
+        agent_data::fresh_access(deps, session, current_unix_ms(deps.clock)?).await?;
+    }
+
+    let disclosure_enabled = session.surface == AgentSessionSurface::AiAgent
+        && deps.provider_registry.is_some()
+        && deps.capability_inventory.is_some();
+    if disclosure_enabled
+        && session.capability_disclosure.focus_input_revision != session.input_revision
+    {
+        session
+            .capability_disclosure
+            .reset_for_input(session.input_revision);
+    }
+    let authority = if disclosure_enabled {
+        deps.tools.current_grant_disclosure().await?
+    } else {
+        None
+    };
+    let mut step_inventory = step_capabilities(deps, session);
     if let Some((snapshot, inventory)) = authority.as_ref().zip(step_inventory.as_mut()) {
         snapshot.narrow_inventory(
             deps.provider_registry.expect("disclosure registry"),
