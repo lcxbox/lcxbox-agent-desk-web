@@ -25,7 +25,7 @@ pub struct ClaimedFreshTask {
     pub session: PersistedAgentSession,
 }
 
-async fn target(
+pub(super) async fn target(
     connections: &SharedConnectionMap,
     device: &str,
 ) -> Result<String, ScheduleStoreError> {
@@ -210,6 +210,61 @@ mod tests {
                 auth_context: AuthContext::token_auth(1, 1, RemoteDeskTypeEnum::Server),
             }
         }
+    }
+
+    #[actix_web::test]
+    async fn resume_requires_an_enabled_gate_and_exactly_one_live_device() {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let (store, task) = enabled_fresh_task_on(db, None, 1, None).await;
+        store
+            .db
+            .execute(
+                &Schema::new(store.db.get_database_backend()).entity_table(agent_session::Entity),
+            )
+            .await
+            .unwrap();
+        let paused = store
+            .pause(
+                1,
+                &task.schedule_id,
+                task.revision,
+                store.database_time().await.unwrap(),
+            )
+            .await
+            .unwrap();
+        let connections = SharedConnectionMap::new();
+        let gate = AiAgentGate::default();
+        let verifier = crate::schedule_store::SignalTaskSubjectVerifier {
+            connections: &connections,
+            gate: &gate,
+        };
+        let resume = || store.resume_task(1, &task.schedule_id, paused.revision, &verifier);
+        let node = peer("node", &task.target_device_id).await;
+        connections.write().await.insert("node".into(), node);
+        assert!(matches!(resume().await, Err(ScheduleStoreError::NotFound)));
+        gate.replace(AiAgentSettings {
+            revision: 1,
+            enabled: true,
+        });
+        connections.write().await.clear();
+        assert!(matches!(resume().await, Err(ScheduleStoreError::NotFound)));
+        for id in ["node", "other"] {
+            let node = peer(id, &task.target_device_id).await;
+            connections.write().await.insert(id.into(), node);
+        }
+        assert!(matches!(resume().await, Err(ScheduleStoreError::Conflict)));
+        assert_eq!(store.read(1, &task.schedule_id).await.unwrap(), paused);
+        connections.write().await.remove("other");
+        assert_eq!(resume().await.unwrap().revision, paused.revision + 1);
+        assert!(
+            agent_session::Entity::find()
+                .all(&store.db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[actix_web::test]

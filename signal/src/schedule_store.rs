@@ -48,7 +48,7 @@ mod device_wait;
 mod edit;
 mod subject;
 pub use resume_activation::ProposalDecider;
-pub use subject::{SignalTaskSubjectVerifier, TaskSubjectVerifier};
+pub use subject::SignalTaskSubjectVerifier;
 mod queue;
 mod resume_admission;
 pub(crate) use resume_admission::{
@@ -244,7 +244,11 @@ pub(crate) mod tests {
     /// Storage-only fixtures do not represent current device readiness.
     pub(crate) struct AcceptSubject;
     #[async_trait::async_trait]
-    impl TaskSubjectVerifier for AcceptSubject {
+    impl
+        desk_agent_data_store::schedule::TaskSubjectVerifier<
+            crate::config::connection::DatabaseTransaction,
+        > for AcceptSubject
+    {
         async fn lock_subject(
             &self,
             _: &crate::config::connection::DatabaseTransaction,

@@ -18,6 +18,36 @@ use desk_diagnose_core::{
 };
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
 
+/// Host checks performed in the same transaction, before the task lock.
+#[async_trait::async_trait]
+pub trait TaskSubjectVerifier<C: ConnectionTrait>: Send + Sync {
+    async fn lock_subject(&self, txn: &C, task: &entity::Model) -> Result<(), ScheduleStoreError>;
+}
+
+/// Enable the calendar only. A continuation receipt must commit with the task.
+pub async fn resume_task_on<
+    C: ConnectionTrait + sea_orm::TransactionSession,
+    H: ScheduleHostStores<C>,
+>(
+    host: &H,
+    txn: &C,
+    owner: i32,
+    schedule_id: &str,
+    expected_revision: i64,
+    verifier: &dyn TaskSubjectVerifier<C>,
+) -> Result<entity::Model, ScheduleStoreError> {
+    let task = find_task(txn, owner, schedule_id, expected_revision).await?;
+    if task.status != "paused" {
+        return Err(ScheduleStoreError::Conflict);
+    }
+    verifier.lock_subject(txn, &task).await?;
+    let result = activate_on(host, txn, owner, &task, true).await?;
+    if result.kind == "conversation_resume" {
+        record_decision_on(host, txn, &result, None).await?;
+    }
+    Ok(result)
+}
+
 /// Who decided a pending AI proposal. Both decisions use the same path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProposalDecider {
