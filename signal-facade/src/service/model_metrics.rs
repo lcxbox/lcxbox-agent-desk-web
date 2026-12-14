@@ -1,6 +1,7 @@
 //! Shared bounded query semantics and content-free REST projections.
 
 pub mod collector;
+pub mod projection;
 pub mod unassociated;
 
 use desk_diagnose_core::model_observability::{
@@ -435,6 +436,56 @@ impl ResolvedQuery {
         }
         Ok(Some((time, id.into(), received_before)))
     }
+}
+
+pub fn retained_coverage(
+    query: &ResolvedQuery,
+    now: i64,
+    available_from: i64,
+    retained_from: i64,
+    partial: bool,
+    manager: bool,
+) -> QueryCoverage {
+    let mut result = query.coverage(now, available_from, partial, manager);
+    if retained_from > available_from
+        && query.from_ms < retained_from
+        && query.requested_to_ms > available_from
+    {
+        result.trimmed_before = Some(timestamp(retained_from));
+        result.effective_from = timestamp(query.from_ms.max(retained_from).min(query.to_ms));
+        result.sample_status = if query.requested_to_ms <= retained_from {
+            SampleStatus::Unavailable
+        } else {
+            SampleStatus::Partial
+        };
+    }
+    result
+}
+
+pub fn retained_summary(
+    totals: &Totals,
+    query: &ResolvedQuery,
+    partial: bool,
+    available_from: i64,
+    retained_from: i64,
+) -> MetricsSummary {
+    let mut result = observed_summary(totals, query, partial, available_from);
+    if retained_from > available_from
+        && query.requested_to_ms > available_from
+        && query.requested_to_ms <= retained_from
+    {
+        for rate in &mut result.rates {
+            if rate.sample_status == SampleStatus::NotApplicable {
+                continue;
+            }
+            rate.sample_status = SampleStatus::Unavailable;
+            rate.numerator = None;
+            rate.denominator = None;
+            rate.value = None;
+            rate.reason = Some(MetricRateReason::RetentionTrim);
+        }
+    }
+    result
 }
 
 pub fn latency(value: &Histogram) -> LatencySummary {
@@ -1331,5 +1382,33 @@ mod tests {
             current.coverage(now, now, false, false).sample_status,
             SampleStatus::Partial
         );
+    }
+
+    #[test]
+    fn retention_cutoff_distinguishes_trimmed_and_partial_ranges() {
+        let now = 1_800_000_000_000;
+        let query = ResolvedQuery::resolve(&MetricsQuery::default(), now).unwrap();
+        let start = query.from_ms;
+        let end = query.requested_to_ms;
+        for manager in [false, true] {
+            let full = retained_coverage(&query, now, start, start, false, manager);
+            assert_eq!(full.trimmed_before, None);
+            let partial = retained_coverage(&query, now, start, start + 1, false, manager);
+            assert_eq!(partial.sample_status, SampleStatus::Partial);
+            assert_eq!(partial.effective_from, timestamp(start + 1));
+            let trimmed = retained_coverage(&query, now, start, end, false, manager);
+            assert_eq!(trimmed.sample_status, SampleStatus::Unavailable);
+            assert_eq!(trimmed.trimmed_before, Some(timestamp(end)));
+        }
+        let result = retained_summary(&Totals::default(), &query, false, start, end);
+        assert!(!result.rates.is_empty());
+        for rate in result.rates {
+            assert_eq!(rate.sample_status, SampleStatus::Unavailable);
+            assert_eq!(rate.reason, Some(MetricRateReason::RetentionTrim));
+            assert_eq!(
+                (rate.numerator, rate.denominator, rate.value),
+                (None, None, None)
+            );
+        }
     }
 }

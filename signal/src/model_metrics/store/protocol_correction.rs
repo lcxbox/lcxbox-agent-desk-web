@@ -38,33 +38,7 @@ impl ProtocolState {
     }
 }
 
-fn eligible(call: &CallSnapshot, reason: ProtocolCorrectionReason) -> Option<bool> {
-    if matches!(
-        call.outcome,
-        RequestOutcome::Pending | RequestOutcome::ObservationIncomplete
-    ) {
-        return None;
-    }
-    if reason == ProtocolCorrectionReason::ToolChoiceFallback {
-        return Some(call.outcome != RequestOutcome::Returned);
-    }
-    if call.outcome != RequestOutcome::Returned {
-        return Some(false);
-    }
-    if call.output == OutputOutcome::NotEvaluated {
-        return None;
-    }
-    Some(match reason {
-        ProtocolCorrectionReason::EmptyResponse => call.output == OutputOutcome::EmptyResponse,
-        ProtocolCorrectionReason::TruncatedOutput => call.output == OutputOutcome::OutputTruncated,
-        ProtocolCorrectionReason::CompletionInterpretation
-        | ProtocolCorrectionReason::InvalidToolArguments => {
-            call.output == OutputOutcome::InvalidStructuredOutput
-        }
-        ProtocolCorrectionReason::GoalControlMissing => call.output == OutputOutcome::Accepted,
-        ProtocolCorrectionReason::ToolChoiceFallback => unreachable!(),
-    })
-}
+use desk_signal_facade::service::model_metrics::projection::protocol_correction_eligible;
 
 impl Store {
     pub(super) async fn resolve_protocol_correction(
@@ -115,7 +89,7 @@ impl Store {
                 {
                     return Ok(relation::Resolution::Conflict);
                 }
-                match eligible(call, *reason) {
+                match protocol_correction_eligible(call, *reason) {
                     None => return Ok(pending()),
                     Some(false) => return Ok(relation::Resolution::Ignored),
                     Some(true) => {}

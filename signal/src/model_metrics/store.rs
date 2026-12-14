@@ -11,7 +11,7 @@ mod unassociated;
 
 use crate::config::ConfigConnection;
 use desk_diagnose_core::model_observability::capacity::{
-    CLEANUP_BATCH_ROWS, StorageKind, charged_bytes, data_budget, low_water, retention_priority,
+    CLEANUP_BATCH_ROWS, StorageKind, charged_bytes, data_budget, retention_priority,
 };
 use desk_diagnose_core::model_observability::{
     aggregate::{self, Contribution, MergeResult, Totals},

@@ -2,9 +2,7 @@
 
 use super::*;
 
-fn active(previous: bool, used: i64, limit: i64) -> bool {
-    used >= limit.saturating_mul(9) / 10 || (previous && used > low_water(limit))
-}
+use desk_signal_facade::service::model_metrics::projection::{cleanup_active, cleanup_batch};
 
 async fn pressure(
     txn: &DatabaseTransaction,
@@ -12,27 +10,28 @@ async fn pressure(
     budget: i64,
 ) -> Result<settings::Model, DbErr> {
     let (mut row, _) = resources::configuration(txn).await?;
-    row.event_cleanup_active = active(
+    row.event_cleanup_active = cleanup_active(
         row.event_cleanup_active,
         row.event_rows,
         i64::from(config.event_row_budget),
     );
-    row.compact_cleanup_active = active(
+    row.compact_cleanup_active = cleanup_active(
         row.compact_cleanup_active,
         row.compact_rows,
         i64::from(config.compact_row_budget),
     );
-    row.detail_cleanup_active = active(
+    row.detail_cleanup_active = cleanup_active(
         row.detail_cleanup_active,
         row.detail_rows,
         i64::from(config.detail_row_budget),
     );
-    row.rollup_cleanup_active = active(
+    row.rollup_cleanup_active = cleanup_active(
         row.rollup_cleanup_active,
         row.rollup_rows,
         i64::from(config.rollup_row_budget),
     );
-    row.storage_cleanup_active = active(row.storage_cleanup_active, row.storage_used_bytes, budget);
+    row.storage_cleanup_active =
+        cleanup_active(row.storage_cleanup_active, row.storage_used_bytes, budget);
     settings::Entity::update_many()
         .set(settings::ActiveModel {
             event_cleanup_active: Set(row.event_cleanup_active),
@@ -46,16 +45,6 @@ async fn pressure(
         .exec(txn)
         .await?;
     Ok(row)
-}
-
-fn batch(rows: i64, limit: u32, storage: bool) -> u64 {
-    if storage {
-        CLEANUP_BATCH_ROWS
-    } else {
-        u64::try_from(rows.saturating_sub(low_water(i64::from(limit))).max(1))
-            .unwrap_or(CLEANUP_BATCH_ROWS)
-            .min(CLEANUP_BATCH_ROWS)
-    }
 }
 
 impl Store {
@@ -92,7 +81,7 @@ impl Store {
             .order_by_asc(detail::Column::StartedAtMs)
             .order_by_asc(detail::Column::ObjectId)
             .limit(if under_pressure {
-                batch(
+                cleanup_batch(
                     row.detail_rows,
                     config.detail_row_budget,
                     row.storage_cleanup_active,
@@ -142,7 +131,7 @@ impl Store {
         let applied = selection
             .order_by_asc(event::Column::Id)
             .limit(if under_pressure {
-                batch(
+                cleanup_batch(
                     row.event_rows,
                     config.event_row_budget,
                     row.storage_cleanup_active,
@@ -184,7 +173,7 @@ impl Store {
             .filter(eligible)
             .order_by_asc(event::Column::Id)
             .limit(if under_pressure {
-                batch(
+                cleanup_batch(
                     row.event_rows,
                     config.event_row_budget,
                     row.storage_cleanup_active,
@@ -231,7 +220,7 @@ impl Store {
             let oldest = compact::Entity::find()
                 .order_by_asc(compact::Column::StartedAtMs)
                 .order_by_asc(compact::Column::ObjectId)
-                .limit(batch(
+                .limit(cleanup_batch(
                     row.compact_rows,
                     config.compact_row_budget,
                     row.storage_cleanup_active,
@@ -324,7 +313,7 @@ impl Store {
             .order_by_asc(rollup::Column::BucketMs)
             .order_by_asc(rollup::Column::Id)
             .limit(if under_pressure {
-                batch(
+                cleanup_batch(
                     row.rollup_rows,
                     config.rollup_row_budget,
                     row.storage_cleanup_active,

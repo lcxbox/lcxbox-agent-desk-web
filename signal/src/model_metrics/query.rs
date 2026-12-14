@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use desk_diagnose_core::model_observability::{ObservationEvent, aggregate::Totals};
 use desk_signal_facade::{
     model::model_metrics::*,
-    service::model_metrics::{ResolvedQuery, observed_summary, record, timestamp},
+    service::model_metrics::{
+        ResolvedQuery, record, retained_coverage, retained_summary, timestamp,
+    },
 };
 use sea_orm::{
     AccessMode, ColumnTrait, Condition, DbErr, EntityTrait, IsolationLevel, PaginatorTrait,
@@ -31,56 +33,6 @@ struct ReadRows {
     partial: bool,
     available_from: i64,
     retained_from: i64,
-}
-
-fn retained_coverage(
-    query: &ResolvedQuery,
-    now: i64,
-    available_from: i64,
-    retained_from: i64,
-    partial: bool,
-    manager: bool,
-) -> QueryCoverage {
-    let mut result = query.coverage(now, available_from, partial, manager);
-    if retained_from > available_from
-        && query.from_ms < retained_from
-        && query.requested_to_ms > available_from
-    {
-        result.trimmed_before = Some(timestamp(retained_from));
-        result.effective_from = timestamp(query.from_ms.max(retained_from).min(query.to_ms));
-        result.sample_status = if query.requested_to_ms <= retained_from {
-            SampleStatus::Unavailable
-        } else {
-            SampleStatus::Partial
-        };
-    }
-    result
-}
-
-fn retained_summary(
-    totals: &Totals,
-    query: &ResolvedQuery,
-    partial: bool,
-    available_from: i64,
-    retained_from: i64,
-) -> MetricsSummary {
-    let mut result = observed_summary(totals, query, partial, available_from);
-    if retained_from > available_from
-        && query.requested_to_ms > available_from
-        && query.requested_to_ms <= retained_from
-    {
-        for rate in &mut result.rates {
-            if rate.sample_status == SampleStatus::NotApplicable {
-                continue;
-            }
-            rate.sample_status = SampleStatus::Unavailable;
-            rate.numerator = None;
-            rate.denominator = None;
-            rate.value = None;
-            rate.reason = Some(MetricRateReason::RetentionTrim);
-        }
-    }
-    result
 }
 
 impl Store {

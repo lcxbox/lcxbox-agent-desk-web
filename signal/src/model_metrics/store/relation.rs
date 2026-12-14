@@ -26,10 +26,9 @@ impl Store {
         if let Some(existing) = compact::Entity::find_by_id(&id).one(txn).await? {
             let original: ObservationEvent = decode(&existing.snapshot_json)?;
             if existing.kind != "binding"
-                || original.object_id != source.object_id
-                || original.call_id != source.call_id
-                || original.started_at_ms != source.started_at_ms
-                || original.attribution != source.attribution
+                || !desk_signal_facade::service::model_metrics::projection::same_binding(
+                    &original, &source,
+                )
             {
                 resources::partial(txn).await?;
             }

@@ -4,9 +4,7 @@ use super::*;
 use desk_signal_facade::service::model_metrics::unassociated::UnassociatedSnapshot;
 use sea_orm::QueryTrait;
 
-fn identity(object_id: &str) -> String {
-    format!("unassociated.{:x}", Sha256::digest(object_id.as_bytes()))
-}
+use desk_signal_facade::service::model_metrics::unassociated::identity;
 
 pub(super) struct PreparedUnassociated {
     id: String,
