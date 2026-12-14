@@ -1464,6 +1464,46 @@ pub(crate) fn owner_submission_conversation(
     }
 }
 
+fn validate_input_source(
+    ask: &AiAgentAsk,
+    actor_user_id: i32,
+    targetless: bool,
+    target_connection_id: &str,
+    resume_conversation_id: Option<&PermissionResume>,
+    delegated: bool,
+) -> Result<bool, AgentError> {
+    if targetless
+        && (!target_connection_id.is_empty()
+            || actor_user_id != crate::control_authorizer::SINGLE_ACCOUNT_USER_ID
+            || resume_conversation_id
+                .is_some_and(|resume| !resume.is_decided() && resume.work_event.is_none()))
+    {
+        return Err(transport_error(
+            "targetless agent input cannot carry device context",
+        ));
+    }
+    // A delegated child resumes after its permission decision by native id.
+    // It has no client conversation; the server rebuilt its ask and its task
+    // source is required below.
+    let resumed_child = targetless
+        && !delegated
+        && resume_conversation_id.is_some_and(|resume| {
+            resume.is_decided()
+                && desk_diagnose_core::agent_policy::targetless_subject(
+                    &actor_user_id.to_string(),
+                    &resume.conversation_id,
+                    None,
+                    desk_diagnose_core::agent_policy::TargetlessEntry::PermissionResume,
+                ) == Ok(desk_diagnose_core::agent_policy::TargetlessSubject::Child)
+        });
+    if !delegated && !resumed_child {
+        desk_agent_data_store::upload_store::validate_upload_count(&ask.upload_ids)?;
+        desk_diagnose_core::agent_policy::validate_agent_ask_scope(ask, !targetless)
+            .map_err(transport_error)?;
+    }
+    Ok(resumed_child)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn prepare_composed_turn(
     connections: web::Data<SharedConnectionMap>,
@@ -1482,36 +1522,14 @@ async fn prepare_composed_turn(
     entered_secret_refs: Vec<String>,
 ) -> Result<PreparationStep, AgentError> {
     let targetless = target_device_id.is_empty();
-    if targetless
-        && (!target_connection_id.is_empty()
-            || actor_user_id != crate::control_authorizer::SINGLE_ACCOUNT_USER_ID
-            || resume_conversation_id
-                .as_ref()
-                .is_some_and(|resume| !resume.is_decided() && resume.work_event.is_none()))
-    {
-        return Err(transport_error(
-            "targetless agent input cannot carry device context",
-        ));
-    }
-    // A delegated child resumes after its permission decision by native id.
-    // It has no client conversation; the server rebuilt its ask and its task
-    // source is required below.
-    let resumed_child = targetless
-        && delegated.is_none()
-        && resume_conversation_id.as_ref().is_some_and(|resume| {
-            resume.is_decided()
-                && desk_diagnose_core::agent_policy::targetless_subject(
-                    &actor_user_id.to_string(),
-                    &resume.conversation_id,
-                    None,
-                    desk_diagnose_core::agent_policy::TargetlessEntry::PermissionResume,
-                ) == Ok(desk_diagnose_core::agent_policy::TargetlessSubject::Child)
-        });
-    if delegated.is_none() && !resumed_child {
-        desk_agent_data_store::upload_store::validate_upload_count(&ask.upload_ids)?;
-        desk_diagnose_core::agent_policy::validate_agent_ask_scope(&ask, !targetless)
-            .map_err(transport_error)?;
-    }
+    let resumed_child = validate_input_source(
+        &ask,
+        actor_user_id,
+        targetless,
+        &target_connection_id,
+        resume_conversation_id.as_ref(),
+        delegated.is_some(),
+    )?;
     if let Some(runtime) = &delegated
         && (resume_conversation_id.is_some()
             || scheduled.is_some()

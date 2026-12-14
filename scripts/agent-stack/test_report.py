@@ -337,6 +337,20 @@ class Reports(unittest.TestCase):
         data = {'frames': {poll: report.HARD_FRAME_LIMIT + 1}, 'execution_names': []}
         self.assertTrue(report.check_ceiling(data, report.HARD_FRAME_LIMIT, patterns))
 
+    def test_preparation_needs_the_actual_poll(self):
+        for package, name in (
+            ('desk-diagnose-core', 'desk_diagnose_core::agent_loop::phases::prepare_iteration_inner'),
+            ('desk-signal', 'desk_signal::ai_agent_orchestrator::prepare_composed_turn'),
+            ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service::agent_loop_driver::prepare_composed_turn'),
+        ):
+            poll = name + '::_{{closure}}'
+            for profile in ('debug', 'release'):
+                patterns = [p for p in gate.required_patterns(package, profile) if p.startswith('^' + name + '::')]
+                self.assertEqual(len(patterns), 1)
+                self.assertEqual(report.check_ceiling({'frames': {poll: 128}}, report.HARD_FRAME_LIMIT, patterns), [])
+                for wrong in (name, 'core::ptr::drop_in_place::<' + poll + '>', name.rsplit('::', 1)[0] + '::prepare_iteration::_{{closure}}'):
+                    self.assertTrue(report.check_ceiling({'frames': {wrong: 128}}, report.HARD_FRAME_LIMIT, patterns))
+
     def test_lease_renewal_requires_the_real_shared_poll(self):
         constructor = 'desk_signal_facade::service::lease_heartbeat::renew_until_lost'
         poll = constructor + '::_{{closure}}::_{{closure}}'
