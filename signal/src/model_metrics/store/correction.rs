@@ -1,28 +1,10 @@
 //! Durable correction opportunities remain entirely inside observation storage.
 
 use super::*;
-use desk_diagnose_core::model_observability::correction::{
-    CorrectionFact, CorrectionFence, CorrectionResponse,
-};
+use desk_diagnose_core::model_observability::correction::{CorrectionFact, CorrectionResponse};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CorrectionState {
-    pub(super) fence: CorrectionFence,
-    pub(super) updated_at_ms: i64,
-    pub(super) projected_call_id: Option<String>,
-    pub(super) projected_fence: Option<CorrectionFence>,
-    pub(super) response: Option<CorrectionResponse>,
-}
-
-fn eligible(tool: &ToolSnapshot) -> bool {
-    tool.conclusion == InputConclusion::Rejected
-        && tool.tool_key != "unknown"
-        && tool
-            .stages
-            .get(&Stage::Dispatch)
-            .is_none_or(|stage| *stage == StageOutcome::NotReached)
-}
+pub(super) use desk_signal_facade::service::model_metrics::projection::CorrectionState;
+use desk_signal_facade::service::model_metrics::projection::correction_eligible;
 
 impl Store {
     pub(super) async fn resolve_correction(
@@ -58,7 +40,7 @@ impl Store {
                 let ObservationPayload::Tool(feedback) = &event.payload else {
                     return Ok(relation::Resolution::Conflict);
                 };
-                if !eligible(feedback) {
+                if !correction_eligible(feedback) {
                     return Ok(relation::Resolution::Ignored);
                 }
                 if event.object_id != original.object_id
@@ -78,7 +60,7 @@ impl Store {
             }
             CorrectionFact::Projected { next_call_id, .. }
             | CorrectionFact::Response { next_call_id, .. } => {
-                if !eligible(tool) {
+                if !correction_eligible(tool) {
                     let awaiting_input_validation = tool.conclusion == InputConclusion::Unknown
                         && tool.tool_key != "unknown"
                         && [Stage::Permission, Stage::Dispatch, Stage::Completion]

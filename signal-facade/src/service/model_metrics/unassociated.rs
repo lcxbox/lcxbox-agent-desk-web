@@ -263,6 +263,10 @@ impl UnassociatedSnapshot {
     }
 }
 
+pub fn identity(object_id: &str) -> String {
+    format!("unassociated.{:x}", Sha256::digest(object_id.as_bytes()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

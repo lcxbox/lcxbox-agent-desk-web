@@ -40,19 +40,7 @@ fn edge(parent: &CompactState, child: &CompactState) -> bool {
     else {
         return false;
     };
-    let Some(fence) = &fact.projected_fence else {
-        return false;
-    };
-    parent_tool.correction_status == CorrectionStatus::Linked
-        && matches!(&fact.response,Some(CorrectionResponse::Returned(Some(candidate)))
-            if candidate.object_id==child.event.object_id && candidate.tool_key==child_tool.tool_key)
-        && child_tool.correction_of.as_deref() == Some(parent.event.object_id.as_str())
-        && child_tool.tool_key == parent_tool.tool_key
-        && child_tool.ordinal == 0
-        && fact.projected_call_id.as_deref() == child.event.call_id.as_deref()
-        && fact.fence.same_input(fence)
-        && fact.fence.same_model(fence)
-        && fence.matches_attribution(&child.event.attribution)
+    fact.links(&parent.event, parent_tool, &child.event, child_tool)
 }
 
 impl Store {
