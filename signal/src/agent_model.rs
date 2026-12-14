@@ -292,6 +292,9 @@ impl ModelSeam for MeteredModel {
                 }
             })
         })?;
+        desk_agent_data_store::main_request::steering::stream::dispatched(
+            authorized.request.use_case,
+        );
         let receipt_id = dispatch.receipt_id;
         log::info!(
             "[ai-agent] authorized model egress receipt_id={} destination={:?} envelopes={:?} total_bytes={}",

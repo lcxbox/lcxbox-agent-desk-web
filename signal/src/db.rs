@@ -237,7 +237,7 @@ pub async fn init_db(
         .await
 }
 
-const SIGNAL_SCHEMA_VERSION: i32 = 73;
+const SIGNAL_SCHEMA_VERSION: i32 = 74;
 const SCHEMA_LOCK_TABLE: &str = "signal_schema_init_lock";
 const LEGACY_SCHEMA_LOCK_TABLE: &str = "signal_schema_migration_lock";
 
@@ -1043,12 +1043,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn latest_missing_acceptance_column_fails_without_silent_repair() {
-        {
-            let (table, column) = (
+    async fn latest_missing_required_column_fails_without_silent_repair() {
+        for (table, column) in [
+            (
                 "agent_capability_dispatch_outbox",
                 "computer_acceptance_json",
-            );
+            ),
+            ("agent_main_request", "steer_target_json"),
+            ("agent_main_request", "steering_head_id"),
+            ("agent_main_request", "steering_lease"),
+        ] {
             let db = crate::config::test_support::Database::connect("sqlite::memory:")
                 .await
                 .unwrap();
@@ -1063,6 +1067,23 @@ mod tests {
                 SIGNAL_SCHEMA_VERSION
             );
         }
+    }
+
+    #[tokio::test]
+    async fn schema_without_input_steering_is_rejected_before_use() {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        initialize_schema(&db).await.unwrap();
+        db.execute_unprepared("PRAGMA user_version = 73")
+            .await
+            .unwrap();
+        let error = initialize_schema(&db).await.unwrap_err().to_string();
+        assert!(
+            error.contains("unsupported signal database schema version 73"),
+            "{error}"
+        );
+        assert_eq!(query_user_version(&db).await.unwrap(), 73);
     }
 
     #[tokio::test]

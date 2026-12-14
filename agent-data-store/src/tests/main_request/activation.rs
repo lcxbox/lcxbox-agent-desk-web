@@ -57,6 +57,76 @@ fn agent_session() -> desk_diagnose_core::session::PersistedAgentSession {
 }
 
 #[tokio::test]
+async fn a_late_unknown_command_defers_the_steering_claim_without_spending_an_attempt() {
+    use desk_agent_protocol::exec::ExecRunMode;
+    use desk_diagnose_core::{
+        chat::ChatMessage,
+        session::{ActionIdentity, ExecutionState, TurnState},
+    };
+    let TestStore { db } = setup().await;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let row = enqueue_at(&db, "adjustment", now).await;
+    let mut session = agent_session();
+    session.input_revision = 1;
+    session.current_turn_id = Some("old".into());
+    session.turn_state = TurnState::Running;
+    let expected = session.steer_target().unwrap();
+    session
+        .accept_adjustment(&expected, &row.request_id, &row.client_message_id)
+        .unwrap();
+    session.input_revision += 1;
+    assert!(
+        queue::steering::activate(&db, &row, &session, now)
+            .await
+            .unwrap()
+    );
+    session.finish_turn(TurnState::Idle, "idle");
+    session
+        .conversation
+        .push(ChatMessage::background_task_running(
+            "running",
+            "call",
+            "exec_t9",
+            ExecRunMode::Foreground,
+        ));
+    session.execution_state = ExecutionState::Executing {
+        action: ActionIdentity::agent_exec(8, "exec_t9", "gen-9"),
+        run_mode: ExecRunMode::Foreground,
+    };
+    let [scanned]: [_; 1] = queue::steering::next_page(&db, 0, 4)
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(session.execution_state.unknown().is_none());
+    assert!(session.mark_execution_unknown("gen-9", "call", "unknown"));
+    session.lease_token = 2;
+    let txn = db.begin().await.unwrap();
+    assert!(
+        !queue::mark_claimed(&txn, &row.request_id, &session, &row.client_message_id, now)
+            .await
+            .unwrap()
+    );
+    txn.rollback().await.unwrap();
+    assert!(
+        !queue::steering::exhausted_on(&db, &scanned, &session, now)
+            .await
+            .unwrap()
+    );
+    assert_eq!(reload(&db, &row).await, scanned);
+
+    assert!(session.manually_dispose_unknown(8, "gen-9", "confirmed"));
+    let txn = db.begin().await.unwrap();
+    assert!(
+        queue::mark_claimed(&txn, &row.request_id, &session, &row.client_message_id, now)
+            .await
+            .unwrap()
+    );
+    txn.commit().await.unwrap();
+    assert_eq!(reload(&db, &row).await.steering_lease, Some(2));
+}
+
+#[tokio::test]
 async fn failed_activations_back_off_then_close_the_request_with_its_error_code() {
     let TestStore { db } = setup().await;
     let now = jiff::Timestamp::now().as_millisecond();

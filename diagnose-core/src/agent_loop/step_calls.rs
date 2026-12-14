@@ -113,7 +113,6 @@ pub(super) async fn run<M: FnMut() -> String>(
             }));
         }
 
-        session.enter_tool_phase();
         if let Err(error) = ensure_lease_healthy(deps).await {
             for skipped in &calls[call_index..] {
                 append_internal_tool_result(
@@ -129,6 +128,13 @@ pub(super) async fn run<M: FnMut() -> String>(
             }
             deps.session_seam.save(session).await?;
             return Err(error);
+        }
+
+        // The issuing message already persisted the first tool's phase.
+        // Each subsequent serial dispatch needs its own durable target.
+        let next_phase = continuation || call_index > 0;
+        if next_phase {
+            session.advance_steering_phase();
         }
 
         // A call whose approval was requested up front runs under its own
@@ -176,6 +182,10 @@ pub(super) async fn run<M: FnMut() -> String>(
                 halted = halt;
             }
             continue;
+        }
+
+        if next_phase && session.steer_target().is_some() {
+            deps.session_seam.save(session).await?;
         }
 
         if state.repeats.exceeded(

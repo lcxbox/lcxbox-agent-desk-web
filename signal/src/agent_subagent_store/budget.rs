@@ -247,6 +247,7 @@ pub(super) async fn reserve_budget_for_session_on(
         upper,
     };
     reservation.validate().map_err(|_| invalid())?;
+    let mut takeover = None;
     if let Some(old) = desk_diagnose_core::future::boxed(|| async {
         reservation_row::Entity::find()
             .filter(reservation_row::Column::ReservationId.eq(&reservation_id))
@@ -256,9 +257,7 @@ pub(super) async fn reserve_budget_for_session_on(
     .await?
     {
         let existing = decode_reservation(&old)?;
-        if existing.arguments_sha256 != reservation.arguments_sha256
-            || existing.kind != reservation.kind
-            || existing.upper != reservation.upper
+        if existing.kind != reservation.kind
             || existing.input_revision != reservation.input_revision
             || existing.control_revision != reservation.control_revision
             || existing.adjustment_budget_group_id != reservation.adjustment_budget_group_id
@@ -270,15 +269,41 @@ pub(super) async fn reserve_budget_for_session_on(
         {
             return Err(invalid());
         }
-        return if old.state == "settled" {
-            Ok(BudgetAdmission::Settled(
-                existing,
-                serde_json::from_str(old.actual_json.as_deref().ok_or_else(|| invalid())?)
-                    .map_err(|_| invalid())?,
-            ))
+        let actual: Option<Usage> = old
+            .actual_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| invalid())?;
+        // A reclaimed steering turn retains its logical call IDs. Only an
+        // unsent call can move to the new lease. A linked provider receipt
+        // remains the send fence, including for context compression.
+        if matches!(
+            kind,
+            DelegationCallKind::Model | DelegationCallKind::ContextSummary
+        ) && old.provider_receipt_id.is_none()
+            && actual.is_none_or(|used| used == Usage::default())
+            && existing.planning_lease_token != reservation.planning_lease_token
+            && session.steering.as_deref().is_some_and(|round| {
+                round.turn_id.is_some() && round.turn_id == session.current_turn_id
+            })
+        {
+            takeover = Some((
+                old.id,
+                old.version,
+                actual.is_none().then_some(existing.upper),
+            ));
         } else {
-            Ok(BudgetAdmission::AlreadyReserved(existing))
-        };
+            if existing.arguments_sha256 != reservation.arguments_sha256
+                || existing.upper != reservation.upper
+            {
+                return Err(invalid());
+            }
+            return Ok(match actual {
+                Some(used) => BudgetAdmission::Settled(existing, used),
+                None => BudgetAdmission::AlreadyReserved(existing),
+            });
+        }
     }
     if session.surface != AgentSessionSurface::AiAgent
         || (review_authority.is_none() && !session.turn_state.is_active())
@@ -374,6 +399,12 @@ pub(super) async fn reserve_budget_for_session_on(
             } else {
                 (row, group)
             };
+            if let Some((_, _, Some(previous))) = takeover {
+                group
+                    .budget
+                    .settle(previous, Usage::default())
+                    .map_err(|_| invalid())?;
+            }
             if let Err(error) = group.budget.reserve(group.limits, upper) {
                 return Ok(BudgetAdmission::Rejected(
                     CallRejection::from_reserve(error).ok_or_else(|| invalid())?,
@@ -386,7 +417,7 @@ pub(super) async fn reserve_budget_for_session_on(
             .await?;
         }
     }
-    reservation_row::ActiveModel {
+    let mut record = reservation_row::ActiveModel {
         reservation_id: Set(reservation.reservation_id.clone()),
         root_conversation_id: Set(root.into()),
         group_id: Set(ledger_key.into()),
@@ -409,9 +440,22 @@ pub(super) async fn reserve_budget_for_session_on(
         created_at: Set(now_ms),
         settled_at: Set(None),
         ..Default::default()
+    };
+    if let Some((id, version, _)) = takeover {
+        record.version = Set(version.checked_add(1).ok_or_else(|| invalid())?);
+        let updated = reservation_row::Entity::update_many()
+            .set(record)
+            .filter(reservation_row::Column::Id.eq(id))
+            .filter(reservation_row::Column::Version.eq(version))
+            .filter(reservation_row::Column::ProviderReceiptId.is_null())
+            .exec(txn)
+            .await?;
+        if updated.rows_affected != 1 {
+            return Err(invalid());
+        }
+    } else {
+        record.insert(txn).await?;
     }
-    .insert(txn)
-    .await?;
     Ok(BudgetAdmission::Reserved(reservation))
 }
 

@@ -198,6 +198,7 @@ pub fn commit_memory_forget_group(
     data.read_uses.clear();
     data.history_dependencies.clear();
     session.conversation.extend(results);
+    session.advance_steering_phase();
     session.version = version;
     session.updated_at = now.into();
     Ok(committed)

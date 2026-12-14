@@ -645,6 +645,7 @@ export function useAiAgentChat({
     const [steerTarget, setSteerTarget] = useState<SteerTarget | null>(null);
     const [steerWaiting, setSteerWaiting] = useState(false);
     const [recoveringInput, setRecoveringInput] = useState(false);
+    const restoredInputs = useRef(new Map<string, PendingInputIdentity>());
     const [promotions, setPromotions] = useState<Record<string, Promotion>>({});
     const promotionLocks = useRef(new Map<string, PendingInputIdentity>());
     const appliedSteers = useRef(new Map<string, number>());
@@ -659,6 +660,7 @@ export function useAiAgentChat({
         appliedSteers.current.clear();
         joinedRequests.current.clear();
         promotionLocks.current.clear();
+        restoredInputs.current.clear();
         setPromotions({});
         setSteerTarget(null);
         setSteerWaiting(false);
@@ -857,6 +859,7 @@ export function useAiAgentChat({
     }, [deskId, observeQueue]);
 
     const cancelQueuedRequest = useCallback(async (requestId: string) => {
+        if (promotionLocks.current.has(requestId) || appliedSteers.current.has(requestId)) return;
         const saved = queuedSession.current;
         if (!saved || conversationId.current !== saved.conversation) return;
         try {
@@ -1354,9 +1357,9 @@ export function useAiAgentChat({
         const conversation = conversationId.current;
         if (!conversation) return;
         const pending = pendingDelivery.current;
-        const entries = readInputIdentities(conversationStorageScope, conversation);
-        for (const identity of promotionLocks.current.values()) {
-            if (!entries.some(item => item.requestId === identity.requestId)) entries.push(identity);
+        const entries = [...promotionLocks.current.values(), ...restoredInputs.current.values()];
+        for (const identity of readInputIdentities(conversationStorageScope, conversation)) {
+            if (!entries.some(item => item.clientMessageId === identity.clientMessageId)) entries.push(identity);
         }
         if (pending && pending.payload.intent.kind !== 'start_goal'
             && !entries.some(item => item.clientMessageId === pending.id)) {
@@ -1367,23 +1370,30 @@ export function useAiAgentChat({
             const { intent, requestId, clientMessageId } = identity;
             if (only && clientMessageId !== only) return;
             if (requestId && intent.kind === 'steer') {
-                promotionLocks.current.set(requestId, identity);
-                setPromotions(current => ({ ...current, [requestId]: { expected: intent.expected, state: 'checking' } }));
-            } else if (!pending) setRecoveringInput(true);
+                if (!promotionLocks.current.has(requestId)) {
+                    promotionLocks.current.set(requestId, identity);
+                    setPromotions(current => ({ ...current, [requestId]: { expected: intent.expected, state: 'checking' } }));
+                }
+            } else if (pending?.id !== clientMessageId) {
+                restoredInputs.current.set(clientMessageId, identity);
+                setRecoveringInput(true);
+            }
             const receipt = await lookupInput(identity, conversation, deskId);
             if (conversationId.current !== conversation || (identity.session && snapshotWatermark.current
                 && identity.session !== snapshotWatermark.current.sessionId)) return;
             if (!receipt) return;
             if (requestId && intent.kind === 'steer') {
-                if (!promotionLocks.current.has(requestId)) return;
+                if (promotionLocks.current.get(requestId) !== identity) return;
                 const converted = sameSteerTarget(receipt.steerTarget, intent.expected);
                 if (receipt.state === 'queued') return;
                 settlePromotion(conversation, identity, !converted);
             } else {
                 if (intent.kind === 'steer' && !sameSteerTarget(receipt.steerTarget, intent.expected)) return;
                 if (pendingDelivery.current?.id === clientMessageId) acknowledgeDelivery();
+                else if (restoredInputs.current.get(clientMessageId) !== identity) return;
+                restoredInputs.current.delete(clientMessageId);
                 storeInputIdentity(conversationStorageScope, conversation, clientMessageId);
-                setRecoveringInput(false);
+                setRecoveringInput(restoredInputs.current.size > 0);
             }
             if (receipt.steerTarget && receipt.inputRevision != null) {
                 applySteer(conversation, receipt.requestId, clientMessageId, receipt.inputRevision, receipt.steeringHeadId);
@@ -1391,6 +1401,19 @@ export function useAiAgentChat({
             refreshTimeline(true);
         }));
     }, [acknowledgeDelivery, applySteer, conversationStorageScope, deskId, refreshTimeline, settlePromotion]);
+
+    // A missing receipt can race a late write. Only the owner can abandon the lookup.
+    const stopCheckingInputs = useCallback(() => {
+        const conversation = conversationId.current;
+        if (!conversation) return;
+        for (const id of restoredInputs.current.keys()) storeInputIdentity(conversationStorageScope, conversation, id);
+        restoredInputs.current.clear();
+        setRecoveringInput(false);
+        for (const [requestId, identity] of promotionLocks.current) {
+            if (promotions[requestId]?.state === 'checking') settlePromotion(conversation, identity, false);
+        }
+        refreshTimeline(true);
+    }, [conversationStorageScope, promotions, refreshTimeline, settlePromotion]);
 
     const steerQueuedRequest = useCallback(async (requestId: string, expected: SteerTarget) => {
         const saved = queuedSession.current;
@@ -1405,7 +1428,7 @@ export function useAiAgentChat({
         setPromotions(current => ({ ...current, [requestId]: { expected, state: 'sending' } }));
         if (!temporaryConversationRef.current) storeInputIdentity(conversationStorageScope, conversation, receipt.clientMessageId, identity);
         const current = () => conversationId.current === conversation && queuedSession.current?.sessionId === session
-            && promotionLocks.current.has(requestId);
+            && promotionLocks.current.get(requestId) === identity;
         try {
             const response = await fetch(REQUEST_QUEUE_PATH + '/steer', {
                 method: 'POST', credentials: 'include',
@@ -2928,7 +2951,9 @@ export function useAiAgentChat({
         promotions,
         steerQueuedRequest,
         recoveringInput,
+        checkingInputs: recoveringInput || Object.values(promotions).some(value => value.state === 'checking'),
         recoverInputs,
+        stopCheckingInputs,
         steerableRequests: new Set(requestQueue?.items.filter(item => item.canSteer && item.state === 'queued')
             .map(item => item.requestId)),
         tools,

@@ -215,7 +215,14 @@ async fn a_second_browser_steers_before_the_blocked_provider_returns() {
             retracted.retraction_reason,
             Some(StreamRetractionReason::Superseded)
         );
+        let start = second.receive(AgentEventKind::TurnStarted).await;
+        assert_eq!(start.seq, 0);
+        assert_eq!(start.input_revision, accepted.input_revision);
+        assert_eq!(start.main_request_id, accepted.main_request_id);
+        assert_eq!(start.turn_id, Some(format!("steer-{}", start.request_id)));
         let answer = second.receive(AgentEventKind::Answer).await;
+        assert_eq!(answer.turn_id, start.turn_id);
+        assert!(answer.seq > start.seq);
         assert_eq!(Some(&answer.request_id), accepted.main_request_id.as_ref());
         assert_eq!(answer.answer.as_deref(), Some(ANSWER));
         // The answer frame follows persistence of the text. The lease owner

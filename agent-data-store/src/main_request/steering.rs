@@ -1,4 +1,5 @@
 //! Atomic promotion of an owner input. Hosts retain the session transaction.
+pub mod stream;
 use super::*;
 use desk_agent_protocol::ai_agent::SteerTarget;
 
@@ -49,6 +50,11 @@ pub async fn check_target(
         && let Some(head) = round.members.first()
         && lock_open_round(txn, &head.main_request_id).await?
     {
+        // A resumed claim has a fresh turn target. Keep its pending members
+        // together without restoring the target invalidated by the stop.
+        if round.target.control_revision != expected.control_revision {
+            round.target.clone_from(expected);
+        }
         round.turn_id = None;
     }
     session
@@ -127,6 +133,31 @@ pub async fn driver(
         }))
 }
 
+/// The driver supplies the shared device set and model destination. Each
+/// earlier member also has its own expiring reads, issue access and skills.
+pub async fn earlier_inputs(
+    db: &impl ConnectionTrait,
+    driver: &request::Model,
+) -> Result<Vec<FrozenRequestInput>, AgentStoreError> {
+    use request::Column;
+    let Some(head) = &driver.steering_head_id else {
+        return Ok(vec![]);
+    };
+    if head == &driver.request_id {
+        return Ok(vec![]);
+    }
+    request::Entity::find()
+        .filter(Column::SteeringHeadId.eq(head))
+        .filter(Column::State.eq(ACTIVATED))
+        .filter(Column::PendingInputJson.is_not_null())
+        .filter(Column::InputRevision.lt(driver.input_revision))
+        .all(db)
+        .await?
+        .iter()
+        .map(FrozenRequestInput::decode)
+        .collect()
+}
+
 /// The same head row serializes an append and the first planning release.
 /// UPDATE acquires the write lock on both SQLite and PostgreSQL.
 async fn lock_open_round(db: &impl ConnectionTrait, head: &str) -> Result<bool, AgentStoreError> {
@@ -200,7 +231,8 @@ impl Revision {
             .one(txn)
             .await?
         else {
-            return Ok(!self.advanced(txn).await?);
+            // A different lease may have already released the same revision.
+            return Ok(!stream::preparing() && !self.advanced(txn).await?);
         };
         if !lock_open_round(txn, &head).await? || self.advanced(txn).await? {
             return Ok(false);
@@ -303,6 +335,112 @@ pub async fn wait_for_scan() {
         ()=READY.notified()=>{},
         ()=tokio::time::sleep(std::time::Duration::from_millis(350))=>{},
     }
+}
+
+/// A claimed turn ends with the owner's stop, even if the provider hasn't
+/// been released. Leave the individual receipts and the ordinary queue intact.
+pub async fn stop_preparing_on(
+    txn: &impl ConnectionTrait,
+    session: &mut PersistedAgentSession,
+    now_ms: i64,
+) -> Result<(), AgentStoreError> {
+    use request::Column;
+    let Some(round) = session
+        .steering
+        .as_ref()
+        .filter(|round| round.turn_id.is_some())
+    else {
+        return Ok(());
+    };
+    let head = round.members.first().ok_or(AgentStoreError::Inaccessible)?;
+    clear_recovery_payload(request::Entity::update_many(), now_ms)
+        .filter(Column::SteeringHeadId.eq(&head.main_request_id))
+        .filter(Column::State.eq(ACTIVATED))
+        .filter(Column::PendingInputJson.is_not_null())
+        .exec(txn)
+        .await?;
+    session.steering = None;
+    session.handled_input_seq = session.latest_input_seq;
+    Ok(())
+}
+
+/// Only the current owner's unclaimed input can acquire a new planning group.
+/// A steering round also keeps its original budget ledger bound.
+pub async fn resumed_source_on(
+    txn: &impl ConnectionTrait,
+    session: &PersistedAgentSession,
+) -> Result<Option<Box<desk_diagnose_core::subagent::creation::CreationEnvelope>>, AgentStoreError>
+{
+    use crate::entity::agent_delegation_group as group;
+    use desk_diagnose_core::subagent::{AgentRole, DelegationSource};
+    use request::Column;
+    let queued = if let Some(round) = &session.steering {
+        if round.turn_id.is_some() {
+            return Ok(None);
+        }
+        if round
+            .members
+            .last()
+            .is_none_or(|last| last.input_revision != session.input_revision)
+            || !has_unclaimed_input(session)
+        {
+            return Err(AgentStoreError::Inaccessible);
+        }
+        None
+    } else {
+        if !matches!(session.agent_role, AgentRole::Main)
+            || session.scheduled_request.is_some()
+            || session.focus_epoch.goal_segment.is_some()
+            || !has_unclaimed_input(session)
+        {
+            return Ok(None);
+        }
+        let Some(row) = request::Entity::find()
+            .filter(Column::ConversationId.eq(&session.conversation_id))
+            .filter(Column::ActorId.eq(&session.actor_id))
+            .filter(Column::InputRevision.eq(signed(session.input_revision)?))
+            .filter(Column::State.eq(ACTIVATED))
+            .filter(Column::SteeringHeadId.is_null())
+            .filter(Column::FirstWorkerRequestId.is_null())
+            .filter(Column::PendingInputJson.is_not_null())
+            .one(txn)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if FrozenRequestInput::decode(&row)?.issue_source.is_some() {
+            return Ok(None);
+        }
+        Some(row.request_id)
+    };
+    let group_id = session
+        .delegation_group_id
+        .as_ref()
+        .ok_or(AgentStoreError::Inaccessible)?;
+    let previous = group::Entity::find()
+        .filter(group::Column::GroupId.eq(group_id))
+        .filter(group::Column::RootConversationId.eq(&session.conversation_id))
+        .filter(group::Column::ActorId.eq(&session.actor_id))
+        .filter(group::Column::DeviceId.eq(&session.device_id))
+        .filter(group::Column::ParentActive.eq(false))
+        .filter(group::Column::SourceAdmission.eq("open"))
+        .one(txn)
+        .await?
+        .ok_or(AgentStoreError::Inaccessible)?;
+    let mut source = Box::new(crate::delegation_group::decode_creation(&previous)?);
+    if queued.is_some()
+        && (source.main_request_id != queued
+            || !matches!(source.source, DelegationSource::UserInput { .. }))
+    {
+        return Ok(None);
+    }
+    if !matches!(source.source, DelegationSource::UserInput { input_revision } if input_revision == session.input_revision)
+        || source.parent_control_revision >= session.control_revision
+    {
+        return Err(AgentStoreError::Inaccessible);
+    }
+    source.parent_control_revision = session.control_revision;
+    Ok(Some(source))
 }
 
 /// Called with an expired native turn locked by the host. A pending head proves

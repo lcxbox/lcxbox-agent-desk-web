@@ -981,6 +981,33 @@ async fn steering_head_serializes_release_and_invalidates_inflight_activation() 
             .await
             .unwrap()
             .unwrap();
+        if index == 1 {
+            // A stop and explicit queue resume rotate control before the
+            // pending head is claimed. Only the fresh target can join it.
+            let mut resumed = session.clone();
+            resumed.control_revision += 2;
+            let fresh = resumed.steer_target().unwrap();
+            assert_ne!(fresh, expected);
+            assert!(
+                queue::steering::check_target(
+                    &txn,
+                    &mut resumed,
+                    &expected,
+                    &row,
+                    &[],
+                    &message(id),
+                    now
+                )
+                .await
+                .is_err()
+            );
+            queue::steering::check_target(&txn, &mut resumed, &fresh, &row, &[], &message(id), now)
+                .await
+                .unwrap();
+            let round = resumed.steering.unwrap();
+            assert_eq!(round.members.len(), 2);
+            assert_eq!(round.target, fresh);
+        }
         queue::steering::check_target(&txn, &mut session, &expected, &row, &[], &message(id), now)
             .await
             .unwrap();
@@ -999,7 +1026,8 @@ async fn steering_head_serializes_release_and_invalidates_inflight_activation() 
             queue::ActivationFailureOutcome::Stale
         );
         ids.push(row.request_id.clone());
-        let turn = format!("turn-{}", index + 2);
+        let head = &ids[if index == 2 { 2 } else { 0 }];
+        let turn = format!("steer-{head}");
         session.current_turn_id = Some(turn.clone());
         session.bind_adjustments(&turn).unwrap();
         assert!(
@@ -1054,8 +1082,8 @@ async fn steering_head_serializes_release_and_invalidates_inflight_activation() 
                         .is_err()
                 );
                 session.lease_token += 1;
-                session.current_turn_id = Some("recovered-turn".into());
-                session.bind_adjustments("recovered-turn").unwrap();
+                session.current_turn_id = Some(turn.clone());
+                session.bind_adjustments(&turn).unwrap();
                 let txn = db.begin().await.unwrap();
                 assert!(
                     queue::mark_claimed(&txn, &row.request_id, &session, id, now)
@@ -1091,4 +1119,56 @@ async fn steering_head_serializes_release_and_invalidates_inflight_activation() 
         }
     }
     assert_eq!(session.steering.unwrap().members.len(), 1);
+}
+
+#[tokio::test]
+async fn steering_preparation_has_one_stream_across_retries_and_append() {
+    use desk_agent_protocol::agent_event::{AgentEvent, AgentEventKind};
+    use desk_diagnose_core::model_profile::ModelUseCase;
+    use queue::steering::stream;
+    let TestStore { db } = setup().await;
+    let mut row = queue::enqueue(&db, "owner", "root", &input("b", "b"), None, 1, 1)
+        .await
+        .unwrap();
+    let head = row.request_id.clone();
+    row.steering_head_id = Some(head.clone());
+    for revision in [2, 3, 3] {
+        let winning = row.input_revision == Some(revision);
+        row.input_revision = Some(revision);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        stream::attempt(&row, async {
+            let turn_id = stream::turn_id().unwrap();
+            assert_eq!(turn_id, format!("steer-{head}"));
+            stream::forward(&tx, AgentEvent::turn_started(&head, 2, &turn_id));
+            stream::dispatched(ModelUseCase::ContextCompression);
+            stream::forward(&tx, AgentEvent::status(&head, 3, "preparing"));
+            assert!(rx.try_recv().is_err());
+            if winning {
+                stream::dispatched(ModelUseCase::Agent);
+                stream::dispatched(ModelUseCase::Agent);
+                stream::forward(&tx, AgentEvent::partial(&head, 4, "fresh"));
+                let start = rx.recv().await.unwrap();
+                assert_eq!((start.kind, start.seq), (AgentEventKind::TurnStarted, 0));
+                let delta = rx.recv().await.unwrap();
+                assert_eq!((delta.kind, delta.seq), (AgentEventKind::Partial, 1));
+                for event in [start, delta] {
+                    assert_eq!(event.turn_id.as_ref(), Some(&turn_id));
+                    assert_eq!(event.input_revision, Some(3));
+                    assert_eq!(event.main_request_session_id.as_deref(), Some("root"));
+                    assert_eq!(event.main_request_id.as_ref(), Some(&head));
+                }
+            } else {
+                stream::forward(
+                    &tx,
+                    AgentEvent::error(&head, 4, queue::steering::interrupted()),
+                );
+            }
+            drop(tx);
+            assert!(matches!(
+                rx.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+            ));
+        })
+        .await;
+    }
 }

@@ -128,6 +128,7 @@ pub(super) async fn run<M: FnMut() -> String>(
     {
         // Saved before the call can run, so settlement and recovery never
         // close a call that may have run as one that did not.
+        session.advance_steering_phase();
         set_dispatching(session, Some(&call.id));
         deps.session_seam.save(session).await?;
         match dispatch(
@@ -227,6 +228,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         return Ok(outcome);
     }
     session.released_permission_call = None;
+    session.advance_steering_phase();
     deps.session_seam.save(session).await?;
     Ok(None)
 }

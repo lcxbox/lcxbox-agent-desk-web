@@ -215,9 +215,11 @@ impl SignalMainRequestExecutor {
             };
             progress.set_claim(claim);
         }
-        let result =
-            phase(|| self.owned_attempt(row.clone(), execution_conversation_id, progress.clone()))
-                .await;
+        let result = main_request::steering::stream::attempt(
+            &row,
+            phase(|| self.owned_attempt(row.clone(), execution_conversation_id, progress.clone())),
+        )
+        .await;
         // Settled while the token is still registered, as the hosts share it.
         let settled = phase(|| self.settle(&row, progress.as_deref(), result)).await;
         drop(call);
@@ -296,23 +298,9 @@ impl SignalMainRequestExecutor {
         }
         let failure = if main_request::coordination::exhausted(&row) {
             Some(MainRequestFailure::CoordinationExhausted)
-        } else if frozen.authorization_expired(now_ms)
-            || issue_authority == main_request::IssueQueueAuthority::Unavailable
+        } else if issue_authority == main_request::IssueQueueAuthority::Unavailable
             || !self.targets_authorized(&row, &frozen).await?
-            || !crate::issue_connections::permits_issues(
-                &self.db,
-                &row.actor_id,
-                &frozen.reads.external_issues,
-            )
-            .await
-            .map_err(|_| super::transport_error("External connection settings are unavailable"))?
-            || !crate::agent_run_event_store::explicit_skills_available(
-                &self.db,
-                &row.actor_id,
-                frozen.issue_source.is_none(),
-                &frozen.ask.explicit_skills,
-            )
-            .await?
+            || !phase(|| self.materials_authorized(&row, &frozen, now_ms)).await?
         {
             Some(MainRequestFailure::SourceUnavailable)
         } else {
@@ -395,6 +383,40 @@ impl SignalMainRequestExecutor {
         )
         .await;
         Ok(Attempt::Ran(result.err()))
+    }
+
+    async fn materials_authorized(
+        &self,
+        row: &agent_main_request::Model,
+        driver: &FrozenRequestInput,
+        now_ms: i64,
+    ) -> Result<bool, AgentError> {
+        let earlier = main_request::steering::earlier_inputs(&self.db, row)
+            .await
+            .map_err(|error| error.into_agent_error())?;
+        for input in std::iter::once(driver).chain(&earlier) {
+            if input.authorization_expired(now_ms)
+                || !crate::issue_connections::permits_issues(
+                    &self.db,
+                    &row.actor_id,
+                    &input.reads.external_issues,
+                )
+                .await
+                .map_err(|_| {
+                    super::transport_error("External connection settings are unavailable")
+                })?
+                || !crate::agent_run_event_store::explicit_skills_available(
+                    &self.db,
+                    &row.actor_id,
+                    input.issue_source.is_none(),
+                    &input.ask.explicit_skills,
+                )
+                .await?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     async fn targets_authorized(

@@ -428,6 +428,7 @@ struct MemSession {
     latest_revision: Rc<RefCell<Option<u64>>>,
     superseded_settles: Rc<RefCell<u32>>,
     saves: RefCell<usize>,
+    advance_version_on_save: bool,
     fail_save_at: Option<usize>,
     fail_save_with_message_id: Option<&'static str>,
     supersede_on_save_failure: bool,
@@ -718,8 +719,8 @@ impl SessionSeam for MemSession {
         }
         // Like both hosts, the save is conditional on the held lease token
         // and version, so a concurrent writer of the row fences this owner.
-        // The double does not advance versions itself: a test that models a
-        // concurrent writer advances the stored version past the held one.
+        // Unless a test needs real version progression, only concurrent
+        // writers advance the stored version past the held one.
         let mut slot = self.inner.borrow_mut();
         if slot.as_ref().is_some_and(|stored| {
             stored.version > session.version || stored.lease_token != session.lease_token
@@ -731,6 +732,9 @@ impl SessionSeam for MemSession {
                 safe_for_model: false,
                 error_code: None,
             });
+        }
+        if self.advance_version_on_save {
+            session.version += 1;
         }
         *slot = Some(session.clone());
         self.saved_states.borrow_mut().push(session.clone());
@@ -3877,6 +3881,90 @@ async fn context_compression_stops_after_one_format_retry_and_retains_history() 
             .iter()
             .any(|msg| msg.message_id == "old-a" && msg.text.len() == 2000)
     );
+}
+
+#[tokio::test]
+async fn steering_targets_expire_at_each_serial_dispatch_and_return_to_planning() {
+    struct ToolTargets<'a> {
+        store: &'a MemSession,
+        targets: Vec<desk_agent_protocol::ai_agent::SteerTarget>,
+    }
+    impl TurnSink for ToolTargets<'_> {
+        fn on_text_delta(&mut self, _: &str) {}
+        fn on_tool_started(&mut self, _: &str, _: &str, _: &str) {
+            let saved = self.store.inner.borrow();
+            self.targets
+                .push(saved.as_ref().unwrap().steer_target().unwrap());
+        }
+    }
+
+    let mut seeded = PersistedAgentSession::new(
+        "conv",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-06-20T00:00:00Z",
+    );
+    seeded.surface = AgentSessionSurface::AiAgent;
+    seeded.input_revision = 1;
+    seeded.latest_input_seq = 1;
+    seeded.focus_epoch.input_revision = 1;
+    let sess = MemSession {
+        inner: RefCell::new(Some(seeded)),
+        advance_version_on_save: true,
+        ..Default::default()
+    };
+    let mut batch = tool_use("c1", "sysinfo");
+    batch
+        .tool_calls
+        .extend(tool_use("c2", "sysinfo").tool_calls);
+    let model = ScriptModel {
+        turns: RefCell::new([batch, answer("done")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: "ok".into(),
+    };
+    let reg = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let clock = || "2026-06-20T00:00:01Z".to_string();
+    let mut sink = ToolTargets {
+        store: &sess,
+        targets: vec![],
+    };
+    let outcome = run_agent_turn(
+        &deps(&sess, &model, &tools, &reg, &clock),
+        claim(),
+        ChatMessage::text("u", ChatRole::User, "q"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, LoopOutcome::Answered("done".into()));
+    assert_eq!(sink.targets.len(), 2);
+    assert!(sink.targets[0].phase_version < sink.targets[1].phase_version);
+    let states = sess.saved_states.borrow();
+    let mut planning = states
+        .iter()
+        .rev()
+        .find(|s| {
+            s.conversation
+                .last()
+                .and_then(|m| m.tool_call_id.as_deref())
+                == Some("c2")
+        })
+        .unwrap()
+        .clone();
+    let fresh = planning.steer_target().unwrap();
+    assert!(sink.targets[1].phase_version < fresh.phase_version);
+    for stale in sink.targets {
+        assert_eq!(stale.anchor, fresh.anchor);
+        assert_eq!(stale.input_revision, fresh.input_revision);
+        assert!(planning.accept_adjustment(&stale, "b", "b").is_err());
+    }
+    planning.version += 1;
+    planning.accept_adjustment(&fresh, "b", "b").unwrap();
 }
 
 /// A tool turn followed by an answer: the read tool runs, its result is

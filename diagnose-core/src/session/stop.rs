@@ -81,7 +81,21 @@ fn close_unclosed_calls(
     source: crate::model_message_labels::ServerResultSource,
     id_prefix: &str,
 ) -> Result<(), &'static str> {
-    for call_id in next.unclosed_tool_call_ids() {
+    // An accepted adjustment already follows the stopped owner's open calls.
+    // Close those calls before the first unclaimed member, in tool-call order.
+    let insert_at = next
+        .steering
+        .as_ref()
+        .filter(|round| round.turn_id.is_none())
+        .and_then(|round| round.members.first())
+        .and_then(|first| {
+            next.conversation.iter().position(|message| {
+                message.role == crate::chat::ChatRole::User
+                    && message.message_id == first.client_message_id
+            })
+        })
+        .unwrap_or(next.conversation.len());
+    for (position, call_id) in (insert_at..).zip(next.unclosed_tool_call_ids()) {
         let label = next
             .conversation
             .iter()
@@ -109,7 +123,7 @@ fn close_unclosed_calls(
         )
         .map_err(|_| "invalid unavailable tool result label")?;
         message.turn_id = next.current_turn_id.clone();
-        next.conversation.push(message);
+        next.conversation.insert(position, message);
     }
     Ok(())
 }
@@ -142,6 +156,36 @@ mod tests {
                 }],
             ));
         session
+    }
+
+    #[test]
+    fn a_stop_closes_open_calls_before_the_unclaimed_adjustments() {
+        use crate::chat::{ChatMessage, ChatRole};
+        let mut main = running(PersistedAgentSession::subagent_for_test(
+            "main",
+            "owner",
+            "device",
+            "root",
+            &[],
+        ));
+        main.agent_role = crate::subagent::AgentRole::Main;
+        main.input_revision = 1;
+        main.trigger_origin = super::super::TriggerOrigin::User;
+        let target = main.steer_target().unwrap();
+        for id in ["second", "third"] {
+            main.accept_adjustment(&target, id, id).unwrap();
+            main.conversation
+                .push(ChatMessage::text(id, ChatRole::User, id));
+            main.input_revision += 1;
+        }
+        stop_main_session(&mut main, "2026-11-26T00:00:01Z").unwrap();
+        assert!(main.unclosed_tool_call_ids().is_empty());
+        let tail = &main.conversation[main.conversation.len() - 3..];
+        assert_eq!(tail[0].role, ChatRole::Tool);
+        assert_eq!(tail[0].turn_id.as_deref(), Some("turn"));
+        assert_eq!(tail[1].message_id, "second");
+        assert_eq!(tail[2].message_id, "third");
+        assert!(tail[1..].iter().all(|message| message.turn_id.is_none()));
     }
 
     #[test]
