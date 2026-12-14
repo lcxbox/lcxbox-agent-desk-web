@@ -1050,3 +1050,5 @@ async fn owner_edits_keep_tasks_unbounded_and_check_the_published_time() {
         .await
         .unwrap();
 }
+
+include!("../../../../agent-data-store/tests/fixtures/schedule_resume.rs");

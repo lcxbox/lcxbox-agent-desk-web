@@ -93,8 +93,8 @@ pub use queue::{
 };
 pub use receipt_context::TaskReceiptContext;
 pub use resume_activation::{
-    ProposalDecider, activate_on, decide_proposal_on, find_task, lock_original_requirement,
-    record_decision_on,
+    ProposalDecider, TaskSubjectVerifier, activate_on, decide_proposal_on, find_task,
+    lock_original_requirement, record_decision_on, resume_task_on,
 };
 pub use resume_admission::{
     admit_scheduled_task_call, agent_retrieval_deadline_on, fresh_action_authority_on,

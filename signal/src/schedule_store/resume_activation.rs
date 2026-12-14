@@ -2,7 +2,9 @@
 //! schedules the calendar only and never grants a tool or device permission.
 use super::{ScheduleStore, ScheduleStoreError, entity};
 pub use desk_agent_data_store::schedule::ProposalDecider;
-use desk_agent_data_store::schedule::{find_task, record_decision_on};
+#[cfg(test)]
+use desk_agent_data_store::schedule::find_task;
+use desk_agent_data_store::schedule::record_decision_on;
 
 const HOST: super::session_host::SignalScheduleHost = super::session_host::SignalScheduleHost;
 
@@ -43,20 +45,20 @@ impl ScheduleStore {
         owner: i32,
         schedule_id: &str,
         expected_revision: i64,
-        verifier: &dyn super::TaskSubjectVerifier,
+        verifier: &dyn desk_agent_data_store::schedule::TaskSubjectVerifier<
+            crate::config::connection::DatabaseTransaction,
+        >,
     ) -> Result<entity::Model, ScheduleStoreError> {
         let txn = crate::db::begin_write(&self.db, crate::entity::agent_schedule::Entity).await?;
-        let task = find_task(&txn, owner, schedule_id, expected_revision).await?;
-        if task.status != "paused" {
-            return Err(ScheduleStoreError::Conflict);
-        }
-        // Recheck the current account/device gate before acquiring the task
-        // lock. This enables the calendar only, never restores consumed grants.
-        verifier.lock_subject(&txn, &task).await?;
-        let result = Self::activate_on(&txn, owner, &task, true).await?;
-        if result.kind == "conversation_resume" {
-            record_decision_on(&HOST, &txn, &result, None).await?;
-        }
+        let result = desk_agent_data_store::schedule::resume_task_on(
+            &HOST,
+            &txn,
+            owner,
+            schedule_id,
+            expected_revision,
+            verifier,
+        )
+        .await?;
         txn.commit().await?;
         Ok(result)
     }

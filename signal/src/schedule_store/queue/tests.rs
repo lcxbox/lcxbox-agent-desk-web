@@ -9,7 +9,11 @@ use sea_orm::{ConnectionTrait, TransactionTrait};
 use super::super::tests::AcceptSubject;
 struct DenySubject;
 #[async_trait::async_trait]
-impl super::super::TaskSubjectVerifier for DenySubject {
+impl
+    desk_agent_data_store::schedule::TaskSubjectVerifier<
+        crate::config::connection::DatabaseTransaction,
+    > for DenySubject
+{
     async fn lock_subject(
         &self,
         _: &crate::config::connection::DatabaseTransaction,
