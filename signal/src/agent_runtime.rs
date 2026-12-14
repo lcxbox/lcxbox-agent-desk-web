@@ -26,27 +26,40 @@ use sha2::{Digest, Sha256};
 use crate::model_dial::SignalModelSeam;
 use crate::model_provider;
 
-const AGENT_HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub(crate) struct SignalStoreHeartbeat {
+    pub(crate) cancel: tokio_util::sync::CancellationToken,
     pub(crate) store: crate::agent_session_store::SignalAgentSessionStore,
 }
 
 impl LeaseHeartbeat for SignalStoreHeartbeat {
+    fn is_healthy(&self) -> bool {
+        !self.cancel.is_cancelled()
+    }
     fn start(&self, conversation_id: String, lease_token: u64) -> Box<dyn HeartbeatGuard> {
         let store = Box::new(self.store.clone());
+        let cancel = self.cancel.clone();
         let handle = actix_web::rt::spawn(async move {
-            loop {
-                tokio::time::sleep(AGENT_HEARTBEAT_INTERVAL).await;
-                let now = desk_utils::datetime::rfc3339(jiff::Timestamp::now());
-                if store
-                    .heartbeat(&conversation_id, lease_token, &now)
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
+            let error = desk_signal_facade::service::lease_heartbeat::renew_until_lost(
+                HEARTBEAT_INTERVAL,
+                std::time::Duration::from_secs(crate::agent_session_store::LEASE_TTL_SECS as u64),
+                || async {
+                    store
+                        .heartbeat(
+                            &conversation_id,
+                            lease_token,
+                            &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                        )
+                        .await
+                },
+            )
+            .await;
+            log::warn!(
+                "[agent-lease] renewal stopped: conversation_id={conversation_id}, kind={:?}",
+                error.kind
+            );
+            cancel.cancel();
         });
         Box::new(SignalHeartbeatGuard(handle))
     }
@@ -57,6 +70,18 @@ impl HeartbeatGuard for SignalHeartbeatGuard {}
 impl Drop for SignalHeartbeatGuard {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+impl SignalStoreHeartbeat {
+    fn completion_model(
+        &self,
+        config: &model_provider::ModelProviderConfig,
+        db: DatabaseConnection,
+    ) -> Result<SignalModelSeam, AgentError> {
+        Ok(SignalModelSeam::from_config(config)?
+            .with_context_db(db)
+            .with_cancellation(self.cancel.clone()))
     }
 }
 
@@ -513,7 +538,13 @@ async fn resume_completion_turn_inner(
     let config = model_provider::load(&db).await.map_err(|error| {
         transport_error(format!("failed to load model provider config: {error}"))
     })?;
-    let seam = SignalModelSeam::from_config(&config)?.with_context_db(db.clone());
+    let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
+        .with_client_metadata(session.client_conversation_id.clone(), session.surface);
+    let heartbeat = SignalStoreHeartbeat {
+        store: sessions.clone(),
+        cancel: tokio_util::sync::CancellationToken::new(),
+    };
+    let seam = heartbeat.completion_model(&config, db.clone())?;
     let turn_id = uuid::Uuid::new_v4().to_string();
     let model: Box<dyn ModelSeam> = if session.surface == AgentSessionSurface::AiAgent {
         // Legacy completions lacking an original export selection stay visible
@@ -555,11 +586,6 @@ async fn resume_completion_turn_inner(
         })
     } else {
         Box::new(MeteredSignalModel { inner: seam })
-    };
-    let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
-        .with_client_metadata(session.client_conversation_id.clone(), session.surface);
-    let heartbeat = SignalStoreHeartbeat {
-        store: sessions.clone(),
     };
     let clock = || desk_utils::datetime::rfc3339(jiff::Timestamp::now());
     let (secret_scope, _) = session.agent_role.secret_scope(&session.conversation_id);
