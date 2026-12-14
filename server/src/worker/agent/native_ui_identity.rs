@@ -22,19 +22,57 @@ fn error(message: &str) -> AgentError {
 pub(crate) fn run<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, AgentError> + Send + 'static,
 ) -> Result<T, AgentError> {
-    run_impl(operation, None).map_err(|failure| failure.error)
+    run_impl(operation, None, Duration::from_secs(10)).map_err(|failure| failure.error)
 }
 
 pub(crate) fn run_guarded<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, AgentError> + Send + 'static,
     guard: impl Fn() -> Result<(), AgentError> + Send + 'static,
 ) -> Result<T, NativeExecutionError> {
-    run_impl(operation, Some(Box::new(guard)))
+    run_impl(operation, Some(Box::new(guard)), Duration::from_secs(10))
+}
+
+thread_local! {
+    static SAMPLE_DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn sample_deadline() -> Option<std::time::Instant> {
+    SAMPLE_DEADLINE.get()
+}
+
+pub(super) fn run_until<T: Send + 'static>(
+    deadline: std::time::Instant,
+    operation: impl FnOnce() -> Result<T, AgentError> + Send + 'static,
+) -> Result<T, AgentError> {
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return Err(error("UI sample deadline elapsed"));
+    }
+    run_impl(
+        move || {
+            if std::time::Instant::now() >= deadline {
+                return Err(error("UI sample deadline elapsed"));
+            }
+            struct Clear;
+            impl Drop for Clear {
+                fn drop(&mut self) {
+                    SAMPLE_DEADLINE.set(None);
+                }
+            }
+            SAMPLE_DEADLINE.set(Some(deadline));
+            let _clear = Clear;
+            operation()
+        },
+        None,
+        remaining,
+    )
+    .map_err(|failure| failure.error)
 }
 
 fn run_impl<T: Send + 'static>(
     operation: impl FnOnce() -> Result<T, AgentError> + Send + 'static,
     guard: Option<executor::MutationGuard>,
+    timeout: Duration,
 ) -> Result<T, NativeExecutionError> {
     if executor::is_current() {
         executor::check_mutation().map_err(NativeExecutionError::maybe_started)?;
@@ -69,7 +107,7 @@ fn run_impl<T: Send + 'static>(
         .map_err(|_| {
             NativeExecutionError::not_started(error("native UI thread could not start"))
         })?;
-    executor.run_classified(Duration::from_secs(10), operation, guard)
+    executor.run_classified(timeout, operation, guard)
 }
 #[cfg(any(windows, target_os = "macos", test))]
 pub(super) trait NativeElement {

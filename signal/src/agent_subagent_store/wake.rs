@@ -8,7 +8,7 @@ use desk_diagnose_core::{
     seam::ClaimTurnParams,
     session::TriggerOrigin,
     subagent::{
-        mailbox::{self, MailboxDirection},
+        mailbox,
         wait::{WaitStatus, WaitTarget},
     },
 };
@@ -70,18 +70,9 @@ pub(super) async fn pending_updates_on<C: ConnectionTrait>(
     ),
     DbErr,
 > {
-    let pending = subagent_store::pending_on(
-        db,
-        MailboxDirection::ToMain,
-        &session.conversation_id,
-        desk_diagnose_core::subagent::MAX_CLAIMED_ENTRIES as u64,
-    )
-    .await
-    .map_err(store_error)?;
-    let claimed = subagent_store::claimed_entries_on(db, &pending)
+    let (pending, entries) = subagent_store::main_page_on(db, session)
         .await
         .map_err(store_error)?;
-    let entries = mailbox::page(&claimed).to_vec();
     let watched = match session.subagent_wait.as_ref().map(|wait| &wait.target) {
         Some(WaitTarget::Updates { task_ids } | WaitTarget::SkillFork { task_ids, .. }) => {
             task_ids.as_slice()
@@ -119,7 +110,7 @@ async fn deliver_on<C: ConnectionTrait>(
             .map_err(|_| invalid())?
             .with_turn_id(turn_id),
         );
-        subagent_store::consume_on(db, &pending[..entries.len()], turn_id, now_ms)
+        subagent_store::consume_on(db, &pending, turn_id, now_ms)
             .await
             .map_err(store_error)?;
     }
@@ -272,7 +263,7 @@ impl SubAgentStore {
 mod tests {
     use super::*;
     use desk_diagnose_core::subagent::{
-        mailbox::{ClaimedEntry, MailboxContent, MailboxPayload},
+        mailbox::{ClaimedEntry, MailboxContent, MailboxDirection, MailboxPayload},
         wait::SubAgentWait,
     };
 

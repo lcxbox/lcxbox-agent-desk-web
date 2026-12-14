@@ -22,7 +22,7 @@ use crate::worker::agent::eval::EvidenceSnapshot;
 /// kind tags on each entry (and on the protocol output's own `redactions` list
 /// where one exists) and returning the total number of secrets removed.
 ///
-/// Only text-heavy read outputs are scanned: log messages, container log lines,
+/// Only text-heavy read outputs are scanned: application catalogs, container log lines,
 /// and container inspect JSON. The other reads are structured, non-free-text
 /// values (core counts, port numbers, service states); process command lines are
 /// already dropped at collection time (`command_line_redacted`).
@@ -74,14 +74,6 @@ pub fn redact_snapshot(
                         entry_kinds.extend(redacted.kinds);
                     }
                 }
-                ReadContextOutput::LogRecent(out) => {
-                    for event in &mut out.events {
-                        let redacted = redactor.redact(&event.message)?;
-                        event.message = redacted.text;
-                        event.redactions.extend(redacted.kinds.iter().cloned());
-                        entry_kinds.extend(redacted.kinds);
-                    }
-                }
                 ReadContextOutput::ContainerLogs(out) => {
                     for line in &mut out.lines {
                         let redacted = redactor.redact(line)?;
@@ -110,7 +102,7 @@ mod tests {
     use super::*;
     use desk_agent_protocol::{
         AgentError, AgentErrorKind, Capability, ContainerInspectOutput, ContainerLogsOutput,
-        LogEvent, LogRecentOutput, LogSeverity, OperationOutput, ReadContextOutput,
+        OperationOutput, ReadContextOutput,
     };
 
     #[test]
@@ -154,21 +146,17 @@ mod tests {
     }
 
     fn ok_log(message: &str) -> crate::worker::agent::eval::EvidenceSnapshot {
-        let out = OperationOutput::ReadContext(ReadContextOutput::LogRecent(LogRecentOutput {
-            events: vec![LogEvent {
-                timestamp: "t".into(),
-                source: "s".into(),
-                severity: LogSeverity::Error,
-                message: message.into(),
+        let out =
+            OperationOutput::ReadContext(ReadContextOutput::ContainerLogs(ContainerLogsOutput {
+                lines: vec![message.into()],
                 redactions: Vec::new(),
-            }],
-            truncated: false,
-        }));
+                truncated: false,
+            }));
         EvidenceSnapshot::record(
             "live",
             "why?",
             "2026-06-13T00:00:00Z",
-            vec![(Capability::LogRecent, AgentOutcome::Ok(out))],
+            vec![(Capability::ContainerLogs, AgentOutcome::Ok(out))],
         )
     }
 
@@ -184,13 +172,13 @@ mod tests {
         let entry = &snap.contexts[0];
         assert!(entry.redactions.iter().any(|k| k == "token"));
 
-        let AgentOutcome::Ok(OperationOutput::ReadContext(ReadContextOutput::LogRecent(out))) =
+        let AgentOutcome::Ok(OperationOutput::ReadContext(ReadContextOutput::ContainerLogs(out))) =
             &entry.outcome
         else {
-            panic!("expected a log.recent outcome");
+            panic!("expected a container.logs outcome");
         };
-        assert!(!out.events[0].message.contains("abc123secret"));
-        assert!(out.events[0].redactions.iter().any(|k| k == "token"));
+        assert!(!out.lines[0].contains("abc123secret"));
+        assert!(out.redactions.iter().any(|k| k == "token"));
     }
 
     /// Container logs and inspect JSON are scrubbed too.

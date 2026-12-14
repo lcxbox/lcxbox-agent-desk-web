@@ -308,6 +308,14 @@ fn failure_class_matches(
     failed_step: usize,
 ) -> bool {
     use desk_agent_protocol::computer_use::ComputerActionResultClass as Class;
+    if value["phase"] == "preflight" {
+        return class == Class::DefinitelyNotStarted
+            && value["effect"] == "no_effect"
+            && value["completed_steps"].as_u64() == Some(0);
+    }
+    if value.get("phase").is_some() && value["phase"] != "execution" {
+        return false;
+    }
     let expected_count = failed_step.saturating_sub(1) as u64;
     let count_matches = value["completed_steps"].as_u64() == Some(expected_count);
     match class {

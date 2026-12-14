@@ -40,6 +40,8 @@ fn seeded(extra: Vec<ExecutionState>) -> MemSession {
 
 fn output(content: &str) -> ToolRunOutput {
     ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: content.into(),
         image_data_url: None,
@@ -268,6 +270,28 @@ async fn read_task_output_records_the_device_output_as_the_call_result() {
 #[tokio::test]
 async fn a_settled_stop_is_the_call_result_and_acked_after_the_whole_group() {
     let sess = seeded(vec![]);
+    {
+        let mut held = sess.inner.borrow_mut();
+        let session = held.as_mut().unwrap();
+        session.conversation.push(ChatMessage::agent_tool_calls(
+            "start-service",
+            "",
+            vec![ToolCallRef {
+                id: "start".into(),
+                name: "exec_command".into(),
+                arguments_json: r#"{"run_in_background":true}"#.into(),
+            }],
+        ));
+        session.conversation.push(
+            ChatMessage::background_task_running(
+                "accepted",
+                "start",
+                "exec_service",
+                ExecRunMode::Background,
+            )
+            .with_tool_status(ToolStatus::Running),
+        );
+    }
     let mut group = tool_use_args(
         "s1",
         "stop_task",
@@ -287,6 +311,9 @@ async fn a_settled_stop_is_the_call_result_and_acked_after_the_whole_group() {
         .stops
         .borrow_mut()
         .push_back(crate::seam::StopTaskOutcome::Stopped {
+            action: crate::session::ActionIdentity::agent_exec(8, "exec_service", "gen-service"),
+            original_call_id: "start".into(),
+            failed: true,
             output: output("terminated by signal 15"),
             event_id: "work:8:done".into(),
             data_envelope: None,
@@ -310,6 +337,8 @@ async fn a_settled_stop_is_the_call_result_and_acked_after_the_whole_group() {
         "keyed on the delivery id"
     );
     assert_eq!(stopped.text, "terminated by signal 15");
+    assert_eq!(stopped.tool_status, Some(ToolStatus::Completed));
+    assert_eq!(result(saved, "start").tool_status, Some(ToolStatus::Failed));
     assert_eq!(saved.execution_state, ExecutionState::None);
     assert_eq!(*scripted.acks.borrow(), vec!["work:8:done".to_string()]);
     // The delivery was acknowledged only after the later call of the same
@@ -649,6 +678,8 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
         .borrow_mut()
         .push_back(crate::seam::TaskOutputRead {
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Json,
                 content: content.clone(),
                 image_data_url: None,

@@ -1,0 +1,1 @@
+{"type":"string","description":"Dispatch authority only. This grants no permission to retry the action.","enum":["policy_auto","command_template","owner_no_review","ai_approval","owner_approval","scheduled_run","directory_scope"],"x-readme-ref-name":"ToolAuthority"}

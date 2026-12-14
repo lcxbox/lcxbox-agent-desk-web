@@ -15,7 +15,7 @@ import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
 import { AgentImages } from './agent-images';
 import { AgentReasoning } from './agent-reasoning';
 import { AgentToolGroup } from './agent-tool-group';
-import { AgentToolCall, isHistoricalPermissionSkip } from './agent-tool-call';
+import { AgentToolCall } from './agent-tool-call';
 import { AgentCommandResult } from './agent-command-result';
 import { AgentAttachments, AgentResultAttachments } from './agent-attachments';
 import { AgentContextNotices, noticeMessageId, type ContextSummarySourceNavigation } from './agent-context-notices';
@@ -137,7 +137,7 @@ export const AgentTranscript = memo(function AgentTranscript({
             </div> : message.role === 'tool_call' ? <AgentToolCall tool={message.toolCallId ? toolByCallId.get(message.toolCallId) : undefined} running={running}
                 displayName={displayNameForCall(message.toolCallId)} initialOpen={message.id === focusedId} /> : message.role === 'tool_result' ? <>
                 {message.permissionReason && <p className="mb-2 text-sm">{t('pages.aiAgent.permissionReasonLabel', { reason: message.permissionReason })}</p>}
-                {isHistoricalPermissionSkip(message.text) && <p className="mb-2 text-sm text-amber-700 dark:text-amber-300">{t('pages.aiAgent.historicalPermissionSkip')}</p>}
+                {message.toolCallId && toolByCallId.get(message.toolCallId)?.toolStatus === 'skipped' && <p className="mb-2 text-sm text-amber-700 dark:text-amber-300">{t('pages.aiAgent.historicalPermissionSkip')}</p>}
                 <AgentCommandResult text={message.text} tool={message.toolCallId ? toolByCallId.get(message.toolCallId) : undefined} onLocateCall={message.toolCallId ? () => { const target = document.getElementById(callElementId(message.toolCallId!)); target?.scrollIntoView({ block: 'center', behavior: 'smooth' }); target?.focus({ preventScroll: true }); } : undefined} onExportBackup={exportBackup} onViewChanges={viewChanges} />
                 <AgentResultAttachments sessionId={sessionId} text={message.text} />
             </> : message.role === 'assistant'

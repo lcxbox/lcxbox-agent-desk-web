@@ -156,6 +156,7 @@ async fn deliver(store: &SignalAgentSessionStore, input: CompletionInput) -> Eve
             "done",
             None,
             desk_diagnose_core::seam::ToolOutputFormat::Text,
+            Default::default(),
             Some(input),
             &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
         )
@@ -664,6 +665,7 @@ async fn a_missing_unknown_placeholder_keeps_the_result_pending() {
                 "done",
                 None,
                 desk_diagnose_core::seam::ToolOutputFormat::Text,
+                Default::default(),
                 Some(origin(control, false)),
                 "2026-12-01T00:01:00Z",
             )

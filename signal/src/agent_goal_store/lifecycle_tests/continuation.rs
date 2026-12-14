@@ -975,6 +975,15 @@ async fn provider_publication_precedes_model_reaction_and_is_replayable() {
     claimed
         .session
         .finish_turn(TurnState::Idle, now.to_rfc3339());
+    // Match the idle goal segment committed by the loop. An unhandled
+    // owner input deliberately suppresses a background continuation.
+    assert!(desk_agent_data_store::main_request::awaiting_owner_turn(
+        &claimed.session
+    ));
+    claimed.session.handled_input_seq = claimed.session.latest_input_seq;
+    assert!(!desk_agent_data_store::main_request::awaiting_owner_turn(
+        &claimed.session
+    ));
     let waiting = settle_slice(
         &db,
         &mut claimed.session,

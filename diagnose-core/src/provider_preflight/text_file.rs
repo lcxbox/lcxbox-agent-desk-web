@@ -2528,6 +2528,8 @@ mod tests {
         session.conversation = vec![owner, proposal, receipt];
         let scoped = ResultFileRead::build(&session, &source, &destination, 1000).unwrap();
         let delivered = crate::seam::ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: text.clone(),
             image_data_url: None,
@@ -2547,6 +2549,8 @@ mod tests {
         paged_output.pagination_consistency = Some("best_effort".into());
         paged_output.next_cursor = Some("opaque-next".into());
         let paged_delivery = |metadata: FileMetadataInspectOutput| crate::seam::ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             content: serde_json::to_string(&desk_agent_protocol::OperationOutput::ReadContext(
                 desk_agent_protocol::ReadContextOutput::FileMetadataInspect(metadata),
             ))
@@ -2565,6 +2569,8 @@ mod tests {
         let mut wrong = output;
         wrong.directory_entries[0].display_name = "other.txt".into();
         let wrong = crate::seam::ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             content: serde_json::to_string(&desk_agent_protocol::OperationOutput::ReadContext(
                 desk_agent_protocol::ReadContextOutput::FileMetadataInspect(wrong),
             ))
@@ -3232,6 +3238,8 @@ mod tests {
             crate::session::WorkKind::CapabilityProvider,
         );
         let output = crate::seam::ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "New device completion metadata".into(),
             image_data_url: None,

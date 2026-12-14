@@ -263,7 +263,6 @@ async fn init_telemetry_inner(
             let port: u16 = match startup_mode {
                 StartupMode::ServiceDaemon => 6670,
                 StartupMode::SessionWorker => 6671,
-                StartupMode::McpStdio => 6672,
                 _ => 6669,
             };
             let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -334,13 +333,8 @@ fn otlp_collector_configured(var: impl Fn(&str) -> Option<std::ffi::OsString>) -
 ///   the daemon's updates — so a worker that outlived a settings change would keep
 ///   enforcing a stale retention against the daemon's own logs, and an operator
 ///   who disabled cleanup would not actually have disabled it.
-/// - `McpStdio` must not either: it is a short-lived stdio helper started per
-///   client, with the same stale-snapshot problem and no reason to own retention.
 pub fn owns_log_cleanup(startup_mode: &StartupMode) -> bool {
-    !matches!(
-        startup_mode,
-        StartupMode::SessionWorker | StartupMode::McpStdio
-    )
+    !matches!(startup_mode, StartupMode::SessionWorker)
 }
 
 /// Log file name written by the Tauri shell, which has no startup mode of its
@@ -358,7 +352,6 @@ const MANAGED_LOG_BASE_NAMES: &[&str] = &[
     "desk-server.log",
     "desk-daemon.log",
     "desk-worker.log",
-    "desk-mcp.log",
     TAURI_SHELL_LOG_FILE_NAME,
 ];
 
@@ -368,7 +361,6 @@ pub fn log_file_name_for(startup_mode: &StartupMode) -> &'static str {
     match startup_mode {
         StartupMode::ServiceDaemon => "desk-daemon.log",
         StartupMode::SessionWorker => "desk-worker.log",
-        StartupMode::McpStdio => "desk-mcp.log",
         _ => "desk-server.log",
     }
 }
@@ -381,7 +373,7 @@ pub fn log_file_name_for(startup_mode: &StartupMode) -> &'static str {
 pub fn is_headless_startup_mode(startup_mode: &StartupMode) -> bool {
     matches!(
         startup_mode,
-        StartupMode::ServiceDaemon | StartupMode::SessionWorker | StartupMode::McpStdio
+        StartupMode::ServiceDaemon | StartupMode::SessionWorker
     )
 }
 
@@ -754,7 +746,6 @@ mod tests {
             StartupMode::DeskServer,
             StartupMode::ServiceDaemon,
             StartupMode::SessionWorker,
-            StartupMode::McpStdio,
         ] {
             let name = log_file_name_for(&mode);
             assert!(
@@ -879,7 +870,7 @@ mod tests {
             "desk-server.log.2026-07-27",
             "desk-daemon.log.2026-07-20",
             "desk-worker.log.2026-07-20",
-            "desk-mcp.log.2026-07-21",
+            "desk-daemon.log.2026-07-21",
             "desk-tauri.log.2026-07-20",
             "manager.log.2026-07-20",
             "notes.txt",
@@ -900,7 +891,7 @@ mod tests {
             left,
             vec![
                 // 2026-07-21 is the oldest day inside a 7-day window.
-                "desk-mcp.log.2026-07-21",
+                "desk-daemon.log.2026-07-21",
                 "desk-server.log",
                 "desk-server.log.2026-07-27",
                 "manager.log.2026-07-20",
@@ -970,12 +961,7 @@ mod tests {
         ] {
             assert!(owns_log_cleanup(&mode), "{mode:?} should own cleanup");
         }
-        for mode in [StartupMode::SessionWorker, StartupMode::McpStdio] {
-            assert!(
-                !owns_log_cleanup(&mode),
-                "{mode:?} must never sweep the shared log directory"
-            );
-        }
+        assert!(!owns_log_cleanup(&StartupMode::SessionWorker));
     }
 
     /// Disk-pressure deletion must not touch the file an appender may still hold
@@ -1021,7 +1007,6 @@ mod tests {
             log_file_name_for(&StartupMode::Signaling),
             "desk-server.log"
         );
-        assert_eq!(log_file_name_for(&StartupMode::McpStdio), "desk-mcp.log");
     }
 
     /// Regression guard for the tokio-console "empty task list" bug.
@@ -1137,8 +1122,6 @@ mod tests {
     fn headless_modes_exclude_interactive_console_modes() {
         assert!(is_headless_startup_mode(&StartupMode::ServiceDaemon));
         assert!(is_headless_startup_mode(&StartupMode::SessionWorker));
-        // stdio carries the MCP protocol, so it must be headless (no stdout log).
-        assert!(is_headless_startup_mode(&StartupMode::McpStdio));
         assert!(!is_headless_startup_mode(&StartupMode::Default));
         assert!(!is_headless_startup_mode(&StartupMode::DeskServer));
         assert!(!is_headless_startup_mode(&StartupMode::Signaling));

@@ -65,6 +65,8 @@ async fn only_a_known_secret_in_a_command_script_is_dispatched() {
     let scripted = tools(vec![ExecOutcome::Executed {
         data_envelope: None,
         output: ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "exit_code=0".into(),
             image_data_url: None,

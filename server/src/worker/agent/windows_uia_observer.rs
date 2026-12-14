@@ -106,6 +106,7 @@ struct WalkConfig<'a> {
 struct WalkState {
     found_selection: bool,
     visited: usize,
+    read_bytes: usize,
     encoded_bytes: usize,
     truncated: bool,
 }
@@ -117,8 +118,9 @@ fn find_process_root(
     depth: u16,
     deadline: Instant,
     visited: &mut usize,
+    max_visits: usize,
 ) -> Option<IUIAutomationElement> {
-    if *visited >= ACTION_MAX_NODES || Instant::now() >= deadline {
+    if *visited >= max_visits || Instant::now() >= deadline {
         return None;
     }
     *visited += 1;
@@ -138,10 +140,11 @@ fn find_process_root(
             depth + 1,
             deadline,
             visited,
+            max_visits,
         ) {
             return Some(found);
         }
-        if *visited >= ACTION_MAX_NODES || Instant::now() >= deadline {
+        if *visited >= max_visits || Instant::now() >= deadline {
             return None;
         }
         let Ok(next) = (unsafe { walker.GetNextSiblingElement(&child) }) else {
@@ -293,7 +296,8 @@ fn collect_foreground_selection_inner(
         max_depth,
         max_nodes: max_nodes as usize,
         max_bytes: max_bytes as usize,
-        deadline: Instant::now() + HARD_DEADLINE,
+        deadline: super::native_ui_identity::sample_deadline()
+            .unwrap_or_else(|| Instant::now() + HARD_DEADLINE),
     };
     let mut state = WalkState {
         truncated: enumeration_truncated,
@@ -324,15 +328,32 @@ fn collect_foreground_selection_inner(
                 ))
             }
             .map_err(|_| failure("the selected window has no UI Automation root", true))?;
-            find_process_root(
+            let before = state.visited;
+            let sampling = super::native_ui_identity::sample_deadline().is_some();
+            let limit = if sampling {
+                ACTION_MAX_NODES
+                    .min(config.max_nodes)
+                    .min(before + config.max_bytes.saturating_sub(state.read_bytes) / 4)
+            } else {
+                ACTION_MAX_NODES
+            };
+            let root = find_process_root(
                 &root,
                 &walker,
                 expected_process_id,
                 0,
                 config.deadline,
                 &mut state.visited,
-            )
-            .ok_or_else(|| failure("the selected window has no application root", false))?
+                limit,
+            );
+            if sampling {
+                state.read_bytes += 4 * (state.visited - before);
+                if root.is_none() && state.visited >= limit {
+                    state.truncated = true;
+                    break;
+                }
+            }
+            root.ok_or_else(|| failure("the selected window has no application root", false))?
         };
         let root_identity = element_identity(&root)?;
         let is_window_root = selection.is_none()
@@ -364,7 +385,10 @@ fn collect_foreground_selection_inner(
             &mut nodes,
         )?;
     }
-    if selection.is_some() && !state.found_selection {
+    if selection.is_some()
+        && !state.found_selection
+        && !(state.truncated && super::native_ui_identity::sample_deadline().is_some())
+    {
         return Err(failure(
             "selected UI root was not found within the bounded search",
             true,
@@ -372,6 +396,8 @@ fn collect_foreground_selection_inner(
     }
     Ok(CollectedUiTree {
         nodes,
+        visited: state.visited as u32,
+        read_bytes: state.read_bytes as u32,
         truncated: state.truncated,
     })
 }
@@ -596,7 +622,13 @@ fn validate_action_target(
     }
     if !unsafe { element.CurrentIsEnabled() }
         .map(|value| value.as_bool())
-        .unwrap_or(false)
+        .map_err(|_| {
+            failure_with_kind(
+                AgentErrorKind::InvalidInput,
+                "Cannot determine whether the UI Automation target is enabled. Inspect it again.",
+                false,
+            )
+        })?
     {
         return Err(failure_with_kind(
             AgentErrorKind::InvalidInput,
@@ -731,11 +763,18 @@ fn walk(
     if config.element_only && state.found_selection {
         return Ok(());
     }
-    if state.visited >= 4096 || Instant::now() >= config.deadline {
+    let sampling = super::native_ui_identity::sample_deadline().is_some();
+    if state.visited >= 4096
+        || Instant::now() >= config.deadline
+        || (sampling && (state.visited >= config.max_nodes || state.read_bytes >= config.max_bytes))
+    {
         state.truncated = true;
         return Ok(());
     }
     state.visited += 1;
+    if sampling {
+        state.read_bytes += 1;
+    }
     let inside_menu =
         inside_menu || unsafe { element.CurrentControlType() }.is_ok_and(is_menu_control);
     if config.scope == UiInspectScope::Content && inside_menu {
@@ -767,6 +806,18 @@ fn walk(
         if !node.is_protected && config.window_root == Some(identity.as_str()) {
             node.window_fingerprint = Some(identity.clone());
             node.role = format!("window/{}", node.role);
+        }
+        if sampling {
+            state.read_bytes = state
+                .read_bytes
+                .saturating_add(
+                    serde_json::to_vec(&node).map_or(config.max_bytes, |data| data.len()),
+                )
+                .min(config.max_bytes);
+            if strings_truncated || state.read_bytes >= config.max_bytes {
+                state.truncated = true;
+                return Ok(());
+            }
         }
         if !super::computer_use_broker::ui_query_matches(config.query, &node) {
             (None, node.fingerprint)
@@ -817,7 +868,13 @@ fn walk(
         if config.element_only && state.found_selection {
             return Ok(());
         }
-        if output.len() >= config.max_nodes || Instant::now() >= config.deadline {
+        if output.len() >= config.max_nodes
+            || Instant::now() >= config.deadline
+            || sampling
+                && (state.truncated
+                    || state.visited >= config.max_nodes
+                    || state.read_bytes >= config.max_bytes)
+        {
             state.truncated = true;
             return Ok(());
         }
@@ -848,10 +905,7 @@ fn read_node(
             .CurrentIsPassword()
             .map(|value| value.as_bool())
             .unwrap_or(true);
-        let enabled = element
-            .CurrentIsEnabled()
-            .map(|value| value.as_bool())
-            .unwrap_or(false);
+        let enabled = element.CurrentIsEnabled().map(|value| value.as_bool()).ok();
         let (role, role_truncated) = bounded_string(
             element
                 .CurrentLocalizedControlType()
@@ -885,9 +939,15 @@ fn read_node(
         let invoke = element
             .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
             .ok();
-        let toggle = element
-            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
-            .ok();
+        let toggle = if is_protected {
+            None
+        } else {
+            element
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                .ok()
+                .and_then(|p| p.CurrentToggleState().ok())
+                .and_then(toggle_state)
+        };
         let select = element
             .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
             .ok();
@@ -960,10 +1020,11 @@ fn read_node(
                 value,
                 is_protected,
                 enabled,
+                toggle_state: toggle,
                 supported_actions,
                 fingerprint,
             },
-            role_truncated || name_truncated || value_truncated,
+            role_truncated || name_truncated || value_truncated || automation_id.len() > 512,
         )
     }
 }

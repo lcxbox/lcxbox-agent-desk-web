@@ -198,6 +198,10 @@ async fn reconcile_inner_on(
                     &original.output.content,
                     Some(original.receipt.envelope),
                     original.output.format,
+                    original.output.delivery(
+                        original.outcome
+                            == crate::capability_grant_store::CapabilityDispatchOutcome::Failed,
+                    ),
                     timestamp(now_ms)?.to_rfc3339(),
                 );
             }

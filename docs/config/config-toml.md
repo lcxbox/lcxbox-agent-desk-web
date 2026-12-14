@@ -55,7 +55,7 @@ This host-local preference is not remotely configurable by manager. See
 
 Cleanup covers every component's rolled files in the log directory
 (`desk-server.log.<date>`, `desk-daemon.log.<date>`, `desk-worker.log.<date>`,
-`desk-mcp.log.<date>`, `desk-tauri.log.<date>`); files that belong to other
+`desk-tauri.log.<date>`); files that belong to other
 programs sharing the directory are left alone. On Windows, session workers and
 the tray shell run as each signed-in user and write one file per user,
 named with the user's SID (`desk-worker-<SID>.log.<date>`,
@@ -72,8 +72,7 @@ inactive desktop — records are dropped rather than backpressured onto the call
 so capture, input injection and signaling keep running.
 
 The sweep runs in the process that owns the log directory: the daemon, or the
-server in a portable / signaling-only run. Session workers and the MCP stdio
-helper never sweep — they are short-lived and hold a startup snapshot of the
+server in a portable / signaling-only run. Session workers never sweep — they are short-lived and hold a startup snapshot of the
 settings, so a change to the values above would not reach them.
 
 ## User `[user]`

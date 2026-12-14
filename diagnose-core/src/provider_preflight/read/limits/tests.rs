@@ -25,6 +25,8 @@ fn limit(bytes: u64, items: u32) -> CapabilityGrantLimits {
 }
 fn output(value: ReadContextOutput) -> ToolRunOutput {
     ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: serde_json::to_string(&OperationOutput::ReadContext(value)).unwrap(),
         image_data_url: None,
@@ -113,6 +115,8 @@ fn read_output_limits_count_wire_bytes_and_actual_projections() {
     assert!(validate_output(&registry, &meta_call, &metadata, &limit(4096, 1)).is_err());
     validate_output(&registry, &meta_call, &metadata, &limit(4096, 2)).unwrap();
     let screen = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: "summary".into(),
         image_data_url: Some("data:image/png;base64,YQ==".into()),
@@ -153,10 +157,13 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
         name: Some("Apply".into()),
         value: None,
         is_protected: false,
-        enabled: true,
+        toggle_state: None,
+        enabled: Some(true),
         supported_actions: vec![],
     };
     let ui_output = output(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+        application_token: None,
+        wait: None,
         snapshot_id: "snapshot".into(),
         adapter: ComputerUseAdapterRef {
             kind: ComputerUseAdapterKind::MacosAccessibility,
@@ -171,6 +178,27 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
 }
 
 #[test]
+fn ui_wait_no_match_counts_non_projected_nodes_and_rejects_ordinary_read() {
+    let registry = crate::ai_agent::ai_agent_provider_registry();
+    let mut request = call("inspect_desktop_ui");
+    request.arguments_json =
+        r#"{"element_id":"known","element_only":true,"wait":{"condition":"enabled"}}"#.into();
+    let result = output(ReadContextOutput::DesktopUiWaitUnmatched(UiWaitReport {
+        status: UiWaitStatus::TimedOut,
+        samples: 3,
+        visited_nodes: 6,
+        read_bytes: 2048,
+    }));
+    validate_output(&registry, &request, &result, &limit(2048, 6)).unwrap();
+    assert!(validate_output(&registry, &request, &result, &limit(2047, 6)).is_err());
+    assert!(validate_output(&registry, &request, &result, &limit(2048, 5)).is_err());
+    request.arguments_json = r#"{"element_id":"known","element_only":true,"wait":{"condition":"enabled","timeout_ms":500}}"#.into();
+    assert!(validate_output(&registry, &request, &result, &limit(2048, 6)).is_err());
+    request.arguments_json = r#"{"element_id":"known","element_only":true}"#.into();
+    assert!(validate_output(&registry, &request, &result, &limit(2048, 6)).is_err());
+}
+
+#[test]
 fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let search_call = ToolCall {
@@ -179,6 +207,8 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
         arguments_json: serde_json::json!({"query":"Rust language","max_results":2}).to_string(),
     };
     let search = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: serde_json::json!({
             "schema_version": 1,
@@ -231,6 +261,8 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
             &registry,
             &search_call,
             &ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: forged.to_string(),
                 image_data_url: None,
@@ -247,6 +279,8 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
         arguments_json: serde_json::json!({"url":"https://example.com/"}).to_string(),
     };
     let fetch = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: serde_json::json!({
             "schema_version": 1,
@@ -275,6 +309,8 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
     value["content_length"] = serde_json::json!(4 * 1024 * 1024);
     value["excerpt"] = serde_json::json!("界".repeat(30_000));
     let truncated = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         content: value.to_string(),
         ..fetch.clone()
     };
@@ -284,6 +320,8 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
             &registry,
             &fetch_call,
             &ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 content: value.to_string(),
                 ..fetch.clone()
             },
@@ -340,6 +378,8 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
     value["body_bytes"] = serde_json::json!(100);
     value["forged"] = serde_json::json!(true);
     let forged = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         content: value.to_string(),
         ..fetch
     };

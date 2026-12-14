@@ -55,6 +55,8 @@ async fn read_page(
             arguments_json: r#"{"url":"https://example.com/docs"}"#.into(),
         },
         &ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: desk_diagnose_core::seam::ToolOutputFormat::WebDocument,
             content: encoded.clone(),
             image_data_url: None,

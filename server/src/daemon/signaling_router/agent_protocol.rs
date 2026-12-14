@@ -84,7 +84,6 @@ pub(super) fn default_read_scope() -> AgentScope {
             Capability::ProcessList,
             Capability::NetworkPorts,
             Capability::ServiceStatus,
-            Capability::LogRecent,
             Capability::ContainerList,
             Capability::ContainerInspect,
             Capability::ContainerLogs,

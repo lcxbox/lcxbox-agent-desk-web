@@ -110,6 +110,8 @@ impl SignalAiAgentTools {
                 .await
                 .map_err(|_| invalid())?;
                 let output = ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     format: desk_diagnose_core::seam::ToolOutputFormat::Json,
                     content: projection.content,
                     image_data_url: None,
@@ -443,6 +445,17 @@ fn validate_output(
     audience: &str,
     completed: &ComputerActionCompleted,
 ) -> Result<(), AgentError> {
+    if let ComputerActionKind::File(
+        desk_agent_protocol::computer_use::FilePatchAction::CreateWorkDirectory {
+            parent_path,
+            name,
+        },
+    ) = action
+    {
+        return desk_diagnose_core::work_directory::validate_receipt(parent_path, name, completed)
+            .then_some(())
+            .ok_or_else(invalid);
+    }
     if let ComputerActionKind::File(
         desk_agent_protocol::computer_use::FilePatchAction::CreateTextArtifact {
             file_name,

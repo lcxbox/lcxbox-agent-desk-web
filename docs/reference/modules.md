@@ -12,7 +12,6 @@ The Rust workspace is split into focused crates plus the frontend and Tauri shel
 | `vite-project/` | React 19 + TanStack Query frontend — management UI and the web control client (includes the AI settings page and diagnostic panel). |
 | `tauri-app/` | Tauri shell for locally-rendered Privacy Screen / Whiteboard on the controlled machine. |
 | `agent-protocol/` | Device capability protocol (`desk-agent-protocol`): wire types + `DeviceAgent` trait + audit / diagnose / exec protocol. Pure protocol, no platform impl; the server is the sole source of truth for all trusted fields. |
-| `mcp-server/` | Read-only MCP service (`desk-mcp-server`): `rmcp` SDK + stdio, a static whitelist of read-only tools (no exec/write/control). |
 | `capture-engine/` | Screen / audio capture and encoding. |
 | `input-injection/` | Mouse / keyboard injection and clipboard control. |
 | `ipc-protocol/` | IPC message definitions for daemon ↔ worker. |

@@ -12,7 +12,9 @@ The AI Agent product switch is enabled by default in new device configurations a
 
 Fixed-device and multi-device conversations both support temporary chats. Follow-ups and retries retain the original temporary mode. Temporary chats neither read nor write long-term memory and are excluded from cross-conversation search.
 
-See [Long-term Memory](/features/agent-memory) for personalization, memory and history search. This page covers chat, device actions and diagnostics; see [MCP](/features/mcp-server) for the read-only MCP tools.
+See [Long-term Memory](/features/agent-memory) for personalization, memory and history search.
+
+Built-in diagnostics cover system information, processes, listening ports, service status and the container list. For system events, you can provide a relevant log file. If the device blocks commands and no other logs are available, the agent may be unable to check those events.
 
 ::: info Under a shared access code
 When you connect by an [access code](/guide/access-codes) rather than as the owner, the session is capability-scoped. Device-side AI, including owner free-form command admission, is available only to the device owner.

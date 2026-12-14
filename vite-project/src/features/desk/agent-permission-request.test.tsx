@@ -17,6 +17,32 @@ const request = (items = [item()]): PermissionRequestDto => ({
 });
 const submit = () => screen.getByRole('button', { name: 'pages.aiAgent.permissionSubmitSelection' });
 describe('shared permission review', () => {
+    it('displays the bounded table preview and the exact input in the disclosure', () => {
+        const inputJson = '{"table":{"columns":["code"],"rows":[["001"],["002"]]}}';
+        render(<AgentPermissionRequest request={request([item({
+            toolName: 'create_workbook', expectedEffect: 'write_artifact', suggestedMaxUses: 1,
+            tableConfirmation: { fileName: 'summary.xlsx', rows: 2, columns: 1, sample: [['code'], ['001']], inputJson },
+        })])} canDecide onDecide={vi.fn()} />);
+        expect(screen.getByText('summary.xlsx')).toBeInTheDocument();
+        expect(screen.getByRole('cell', { name: '001' })).toBeInTheDocument();
+        expect(screen.queryByRole('cell', { name: '002' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.artifact.input' }));
+        expect(screen.getByText(inputJson)).toBeInTheDocument();
+    });
+
+    it('shows the work directory and consequences and blocks a missing review', () => {
+        const value = item({ toolName: 'create_work_directory', expectedEffect: 'write_artifact', suggestedMaxUses: 1 });
+        const { rerender } = render(<AgentPermissionRequest request={request([value])} canDecide onDecide={vi.fn()} />);
+        expect(screen.getByRole('checkbox', { name: 'pages.aiAgent.permissionItemToggle' })).toBeDisabled();
+        rerender(<AgentPermissionRequest request={request([{ ...value,
+            workDirectoryConfirmation: { path: '/data/new', purpose: 'analysis' },
+        }])} canDecide onDecide={vi.fn()} />);
+        expect(screen.getByText('/data/new')).toBeInTheDocument();
+        expect(screen.getByText('analysis')).toBeInTheDocument();
+        expect(screen.getByText('pages.aiAgent.artifact.workAccess')).toBeInTheDocument();
+        expect(screen.getByText('pages.aiAgent.artifact.workCommands')).toBeInTheDocument();
+    });
+
     it('shows the host-selected device for a screen read approval', () => {
         render(<AgentPermissionRequest request={request([item({
             toolName: 'read_current_screen', expectedEffect: 'capture_screen', selectedReadDeviceRef: 'mac-a',

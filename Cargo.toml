@@ -19,7 +19,6 @@ members = [
     "agent-data-store",
     "file-recovery",
     "office-batch",
-    "mcp-server",
     "document-conversion",
 ]
 exclude = ["web", "third-deps"]
@@ -53,7 +52,6 @@ desk-diagnose-core = { path = "diagnose-core" }
 desk-agent-data-store = { path = "agent-data-store" }
 desk-file-recovery = { path = "file-recovery" }
 desk-office-batch = { path = "office-batch" }
-desk-mcp-server = { path = "mcp-server" }
 desk-document-conversion = { path = "document-conversion", default-features = false }
 
 clap = { version = "4.5", features = ["derive"] }
@@ -166,7 +164,6 @@ ringbuf = "0.5.3"
 toml = "0.9"
 config = { version = "0.15", features = ["toml"] }
 
-codepage = "0.1"
 encoding_rs = "0.8"
 htmd = "=0.5.6"
 html5ever = "=0.38.0"

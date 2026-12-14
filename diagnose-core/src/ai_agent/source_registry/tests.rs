@@ -83,6 +83,8 @@ fn provider_result(capability: &str) -> DataEnvelope {
         registry,
         &call,
         &ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: ToolOutputFormat::Text,
             content: "bounded native result".into(),
             image_data_url: None,
@@ -282,7 +284,7 @@ fn secret_unknown_or_unregistered_private_results_cannot_get_new_retention_by_re
     secret.sensitivity = Sensitivity::Secret;
     let mut provider_mismatch = provider_result(WEB_RESEARCH_FETCH_CAPABILITY_ID);
     provider_mismatch.provenance.source_provider_id = "unregistered-provider".into();
-    let log = provider_result(SYSTEM_LOG_CAPABILITY_ID);
+    let log = provider_result(TERMINAL_OUTPUT_CAPABILITY_ID);
     let mut unknown = user();
     unknown.provenance.source_provider_id = "model-prose".into();
     unknown.sensitivity = Sensitivity::Public;
@@ -730,7 +732,7 @@ fn a_native_control_cannot_launder_unknown_private_or_secret_parent_content() {
     let mut unknown = user();
     unknown.provenance.source_provider_id = "unknown-provider".into();
     // Model disclosure of a private result does not authorize retaining it.
-    let mut private = provider_result(SYSTEM_LOG_CAPABILITY_ID);
+    let mut private = provider_result(TERMINAL_OUTPUT_CAPABILITY_ID);
     private.allowed_destinations.push(destination());
     for parent in [secret, unknown, private] {
         for tool in [
@@ -1089,7 +1091,7 @@ fn review_receipts_register_only_with_every_parent_present_and_keep_their_polici
     assert!(registration.leaves[2].is_none());
     assert!(server_review_envelope(&[&owner], "receipt", "x", Source::SkillProposal).is_err());
     // A reason drawn from private evidence never becomes retainable.
-    let mut private = provider_result(SYSTEM_LOG_CAPABILITY_ID);
+    let mut private = provider_result(TERMINAL_OUTPUT_CAPABILITY_ID);
     private.allowed_destinations.push(destination());
     let receipt = server_review_envelope(
         &[&owner, &private],
@@ -1140,7 +1142,7 @@ fn composed_results_register_only_with_every_parent_and_keep_the_strictest_polic
     }
     // Content repeating private device output registers only with that output
     // present, and the answer keeps the output's restrictions.
-    let mut private = provider_result(SYSTEM_LOG_CAPABILITY_ID);
+    let mut private = provider_result(TERMINAL_OUTPUT_CAPABILITY_ID);
     private.allowed_destinations.push(destination());
     let content = ModelContent::builder()
         .text("log: ")

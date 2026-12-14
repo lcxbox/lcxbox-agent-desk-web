@@ -664,6 +664,8 @@ async fn run_desktop_history_case(
         if read_name == "inspect_desktop_ui" {
             output.outcome = AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
                 desk_agent_protocol::ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                    application_token: None,
+                    wait: None,
                     snapshot_id: "synthetic-original-marker".into(),
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::MacosAccessibility,
@@ -1345,7 +1347,8 @@ fn concrete_ui_nodes() -> Vec<UiNodeProjection> {
             name: Some("Calendar".into()),
             value: None,
             is_protected: false,
-            enabled: true,
+            toggle_state: None,
+            enabled: Some(true),
             supported_actions: vec![UiSemanticActionKind::Select],
         },
     )

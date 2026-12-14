@@ -306,7 +306,7 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
     }
     if tool.name == crate::tool_names::INSPECT_FILES
         || tool.name == crate::tool_names::SEARCH_TEXT_FILES
-        || crate::provider_preflight::ArtifactCallPreflight::supports(&tool.name)
+        || crate::provider_preflight::ArtifactCallPreflight::needs_directory(&tool.name)
         || tool.name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
     {
         if let Some(fields) = schema["properties"].as_object_mut() {
@@ -362,7 +362,7 @@ pub(crate) fn uses_handles(tool: &str) -> bool {
     tool == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
         || tool == "browser_upload_file"
         || is_read(tool)
-        || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+        || crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
         || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::selects_directory(tool)
         || crate::document_model_ids::copy_tool(tool)
@@ -575,7 +575,7 @@ pub(crate) fn expand_handles(
     let read = tool == crate::tool_names::READ_TEXT_FILE;
     let list = tool == crate::tool_names::INSPECT_FILES;
     let search = tool == crate::tool_names::SEARCH_TEXT_FILES;
-    let creates = crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+    let creates = crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
         || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE;
     let office = selection::supports(tool);
     let copy = crate::document_model_ids::copy_tool(tool);
@@ -946,7 +946,7 @@ pub(crate) fn complete_device_input(
         return Ok(());
     }
     if is_read(tool)
-        || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+        || crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
         || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::is_exact_r3_file_mutation(
             tool,
@@ -956,7 +956,7 @@ pub(crate) fn complete_device_input(
     }
     let directory_tool = tool == crate::tool_names::INSPECT_FILES
         || tool == crate::tool_names::SEARCH_TEXT_FILES
-        || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+        || crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
         || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::selects_directory(tool)
         || (tool == crate::tool_names::READ_TEXT_FILE
@@ -982,7 +982,7 @@ pub(crate) fn complete_device_input(
 
 /// Filled fields are compared after model projection; explicit choices stay exact.
 pub(crate) fn complete_comparison(tool: &str, original: &mut Value, resolved: &Value) {
-    if (crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+    if (crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
         || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE)
         && original.get("directory").is_none()
         && let Some(id) = resolved.get("directory")

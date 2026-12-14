@@ -584,6 +584,7 @@ async fn main_delegation_save_keeps_history_atomic_on_small_stacks() {
                     let result = crate::agent_subagent_store::save_main_delegation_session(
                         &db,
                         &mut session,
+                        &[],
                     )
                     .await;
                     assert_eq!(std::thread::current().name(), Some("main-history-stack"));
@@ -599,6 +600,7 @@ async fn main_delegation_save_keeps_history_atomic_on_small_stacks() {
                         crate::agent_subagent_store::save_main_delegation_session(
                             &db,
                             &mut session,
+                            &[],
                         )
                         .await
                         .unwrap();

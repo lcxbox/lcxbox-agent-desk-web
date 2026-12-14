@@ -188,14 +188,34 @@ pub(super) async fn run_stop<F: FnMut() -> String>(
     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
     match deps.tools.stop_task(session, &task_id).await {
         Ok(StopTaskOutcome::Stopped {
+            action,
+            original_call_id,
+            failed,
             output,
             event_id,
             data_envelope,
         }) => {
             let data_envelope = checked_envelope(deps, call, &output, data_envelope)?;
-            if let Some(action) = session.execution_state.task(&task_id).cloned() {
-                session.execution_state.remove(&action);
+            if action.action_request_id != task_id
+                || session
+                    .execution_state
+                    .task(&task_id)
+                    .is_some_and(|active| active != &action)
+            {
+                return Err(invalid_original_result());
             }
+            if let Some(anchor) = session.action_anchor(&action, &original_call_id) {
+                let original = &mut session.conversation[anchor];
+                original.tool_status = Some(crate::chat::device_result_status(
+                    crate::command_confirmation::COMMAND_TOOL,
+                    &output.content,
+                    failed,
+                ));
+                original.authorization = output.authorization.or(original.authorization);
+            }
+            session.execution_state.remove(&action);
+            let mut output = output;
+            output.authorization = None;
             let failure = append_reviewed_tool_result(
                 deps,
                 session,

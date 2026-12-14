@@ -1,5 +1,14 @@
 use super::*;
 
+// Dropping the caller during a handoff must not leave a live result channel.
+struct PendingRead<'a>(&'a SignalRemoteToolPendingStore, &'a str);
+
+impl Drop for PendingRead<'_> {
+    fn drop(&mut self) {
+        self.0.cancel(self.1);
+    }
+}
+
 impl SignalAiAgentTools {
     #[inline(never)]
     pub(super) fn invoke<'a>(
@@ -312,6 +321,7 @@ impl SignalAiAgentTools {
             )
             .into());
         }
+        let _registration = PendingRead(&self.pending, &request_id);
         let frame =
             SignalingModel::new_request(SignalingType::InvokeRemoteTool, None, Some(&request))
                 .map_err(|e| {
@@ -335,7 +345,6 @@ impl SignalAiAgentTools {
             .text(text)
             .await
         {
-            self.pending.cancel(&request_id);
             return Err(error(
                 AgentErrorKind::TransportError,
                 format!("failed to send remote observation request: {e}"),
@@ -351,7 +360,6 @@ impl SignalAiAgentTools {
         {
             Ok(Ok(result)) => result?,
             Ok(Err(_)) => {
-                self.pending.cancel(&request_id);
                 return Err(error(
                     AgentErrorKind::TargetOffline,
                     "remote observation result channel closed",
@@ -361,7 +369,6 @@ impl SignalAiAgentTools {
                 .into());
             }
             Err(_) => {
-                self.pending.cancel(&request_id);
                 return Err(error(
                     AgentErrorKind::Timeout,
                     desk_diagnose_core::device_privacy_prompt::remote_wait_timeout(
@@ -430,6 +437,8 @@ impl SignalAiAgentTools {
         match output.outcome {
             AgentOutcome::Ok(value) => {
                 let output = ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     format: desk_diagnose_core::seam::ToolOutputFormat::operation(&value),
                     content: serde_json::to_string(&value).unwrap_or_else(|_| "{}".into()),
                     image_data_url: output.image.map(|image| image.data_url),
@@ -449,6 +458,8 @@ impl SignalAiAgentTools {
                     )
                 })?;
                 Ok(ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     format: desk_diagnose_core::seam::ToolOutputFormat::operation(&value),
                     content: desk_diagnose_core::ui_model_output::serialize(&value).map_err(
                         |_| {
@@ -473,5 +484,22 @@ impl SignalAiAgentTools {
                 result_digest_sha256,
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dropping_wait_registration_detaches_the_old_response() {
+        let store = SignalRemoteToolPendingStore::default();
+        let (tx, mut rx) = oneshot::channel();
+        assert!(store.register("old".into(), "device".into(), tx));
+        drop(PendingRead(&store, "old"));
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+        assert_eq!(store.drain_for_connection("device"), 0);
     }
 }

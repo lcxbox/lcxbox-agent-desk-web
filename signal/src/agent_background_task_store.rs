@@ -771,6 +771,13 @@ impl SignalBackgroundTaskStore {
                     &result_text,
                     result_envelope,
                     desk_diagnose_core::seam::ToolOutputFormat::Json,
+                    desk_diagnose_core::seam::ToolDelivery {
+                        failed: matches!(
+                            record.state,
+                            BackgroundTaskState::Failed | BackgroundTaskState::Cancelled
+                        ),
+                        ..Default::default()
+                    },
                     Some(crate::agent_session_store::CompletionInput::Provider {
                         input_revision: record.task.input_revision,
                     }),
@@ -1720,6 +1727,7 @@ mod tests {
                     &output.text,
                     Some(output.envelope.clone()),
                     desk_diagnose_core::seam::ToolOutputFormat::Json,
+                    Default::default(),
                     None,
                     "2026-08-26T00:00:03Z",
                 )

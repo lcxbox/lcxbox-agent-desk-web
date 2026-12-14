@@ -124,6 +124,8 @@ fn browser_read_outcome(outcome: ExecOutcome) -> Result<ReadOutcome, AgentError>
         }),
         ExecOutcome::Dispatched(action) => Ok(ReadOutcome::Completed {
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: desk_diagnose_core::seam::ToolOutputFormat::Text,
                 content: desk_diagnose_core::chat::background_task_running_result(
                     &action.action_request_id,
@@ -1381,7 +1383,8 @@ impl ToolSeam for SignalAiAgentTools {
         }
         if !matches!(
             call.name.as_str(),
-            desk_diagnose_core::tool_names::CREATE_TEXT_FILE
+            desk_diagnose_core::work_directory::TOOL
+                | desk_diagnose_core::tool_names::CREATE_TEXT_FILE
                 | "create_workbook"
                 | "create_formula_workbook"
                 | "create_word_report"
@@ -1474,13 +1477,8 @@ impl ToolSeam for SignalAiAgentTools {
             })
             .await?
             .ok_or_else(completion::invalid)?;
-            WaitOutcome::CompletedWithReceipt {
-                action: receipt.action,
-                original_call_id: task.tool_call_id,
-                output,
-                event_id: task.event_id,
-                data_envelope: receipt.envelope,
-            }
+            let failed = crate::agent_exec_store::command_failed(&task);
+            WaitOutcome::command_receipt(task.tool_call_id, task.event_id, output, receipt, failed)
         } else {
             outcome
         };
@@ -1495,7 +1493,8 @@ impl ToolSeam for SignalAiAgentTools {
         let store = SignalCapabilityGrantStore::new(self.db.clone());
         match &outcome {
             WaitOutcome::Completed { output, .. }
-            | WaitOutcome::CompletedWithReceipt { output, .. } => {
+            | WaitOutcome::CompletedWithReceipt { output, .. }
+            | WaitOutcome::FailedWithReceipt { output, .. } => {
                 let (_, result_digest_sha256) = tool_output_fingerprint(output)?;
                 desk_diagnose_core::future::boxed(|| async {
                     store
@@ -1543,11 +1542,7 @@ impl ToolSeam for SignalAiAgentTools {
                     )
                 })?;
             }
-            // A receipt-bearing Provider completion already has its own durable
-            // lineage. It must not be recorded as a legacy command completion.
-            WaitOutcome::Adjusted
-            | WaitOutcome::StillRunning
-            | WaitOutcome::FailedWithReceipt { .. } => {}
+            WaitOutcome::Adjusted | WaitOutcome::StillRunning => {}
         }
         Ok(outcome)
     }

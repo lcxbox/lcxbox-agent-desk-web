@@ -397,6 +397,11 @@ pub fn build_permission_grants(
         else {
             continue;
         };
+        if requested.operation_scope == [crate::permission_tools::UI_WAIT_OPERATION]
+            && (operation_scope != &requested.operation_scope || *max_uses != 1)
+        {
+            return Err(internal("UI wait requires the single approved observation"));
+        }
         if device_id.is_empty()
             && !original_reads.is_some_and(|selection| {
                 selection.is_selectable_input()
@@ -912,6 +917,8 @@ pub fn build_permission_grants(
             (CapabilityGrantUsePolicy::Reusable, None)
         } else if risk_tier == desk_agent_protocol::capability_grant::CapabilityRiskTier::R3
             || exact_raw_input
+            || requested.operation_scope == [crate::permission_tools::UI_WAIT_OPERATION]
+            || requested.tool_name == crate::work_directory::TOOL
             || requested.tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         {
             if *max_uses != 1 || requested.canonical_input_json.is_none() {
@@ -1058,7 +1065,63 @@ fn internal(message: impl Into<String>) -> AgentError {
 #[cfg(test)]
 mod tests;
 
-/// Stable identity shared by grant issuance and renewal checks.
+/// Display only. A mixed batch has no single approver. Match exactly the
+/// grant's input, request and item before looking at an individual decision.
+pub fn tool_authorization(
+    session: &crate::session::PersistedAgentSession,
+    grant: &desk_agent_protocol::capability_grant::CapabilityGrant,
+    concrete_call_reviewed: bool,
+) -> Option<desk_agent_protocol::agent_event::ToolAuthorization> {
+    use crate::dynamic_run::PermissionDecisionActor as Actor;
+    use desk_agent_protocol::agent_event::{ToolAuthority as Source, ToolAuthorization};
+    use desk_agent_protocol::capability_grant::CapabilityGrantIssuer as Issuer;
+    let authority = match &grant.issued_by {
+        Issuer::PolicyAuto => Source::PolicyAuto,
+        Issuer::ScheduledRun(_) => Source::ScheduledRun,
+        Issuer::ApprovalExemption(_) => Source::CommandTemplate,
+        Issuer::DirectoryScope(_) => Source::DirectoryScope,
+        Issuer::AiApproval(_) => Source::AiApproval,
+        Issuer::OwnerNoReview(_) => Source::OwnerNoReview,
+        Issuer::UserDecision => {
+            let decision = session
+                .permission_requests
+                .iter()
+                .filter(|request| request.input_revision == grant.input_revision)
+                .find_map(|request| {
+                    let item = request.items.iter().find(|item| {
+                        item.tool_name == grant.tool_name
+                            && permission_item_grant_id(&grant.run_id, request, &item.item_id)
+                                == grant.grant_id
+                    })?;
+                    session
+                        .permission_decisions
+                        .iter()
+                        .find(|d| {
+                            d.request_id == request.request_id
+                                && d.input_revision == grant.input_revision
+                        })?
+                        .items
+                        .iter()
+                        .find(|d| d.item_id == item.item_id)
+                });
+            match decision {
+                None => Source::OwnerApproval,
+                Some(item) if !item.approved => return None,
+                Some(item) => match item.actor {
+                    Actor::Owner => Source::OwnerApproval,
+                    Actor::AiApproval => Source::AiApproval,
+                    Actor::OwnerNoReview => Source::OwnerNoReview,
+                    Actor::System | Actor::Mixed => return None,
+                },
+            }
+        }
+    };
+    Some(ToolAuthorization {
+        authority,
+        concrete_call_reviewed,
+    })
+}
+
 /// Presentation-only lookup through the immutable grant issued for an exact request item.
 pub fn permission_reason_for_grant<'a>(
     run_id: &str,

@@ -137,6 +137,11 @@ pub fn resolve(
         session.conversation.push(event);
     } else {
         session.conversation[index].replace_content(text, Some(resolved));
+        session.conversation[index].tool_status = Some(match status {
+            WaitStatus::Ready => desk_agent_protocol::agent_event::ToolStatus::Completed,
+            WaitStatus::Unavailable => desk_agent_protocol::agent_event::ToolStatus::Unavailable,
+            WaitStatus::Waiting => unreachable!("a pending wait cannot be resolved as waiting"),
+        });
     }
     Ok(wait)
 }
@@ -150,6 +155,7 @@ pub fn pending_receipt(
     let text = wait.receipt_text(WaitStatus::Waiting);
     let mut message = ChatMessage::tool_result(&wait.result_message_id, &wait.tool_call_id, &text);
     message.tool_ok = Some(true);
+    message.tool_status = Some(desk_agent_protocol::agent_event::ToolStatus::Waiting);
     message.set_label(Some(super::projection::envelope(
         &wait.result_message_id,
         &text,

@@ -1,0 +1,1 @@
+{"type":"string","description":"Host-authored facts about a call. Device output cannot set this field.","enum":["waiting","not_loaded","unavailable","invalid_input","skipped","superseded","denied","not_executed","running","preflight_rejected","unverified","created_without_access","partial","unknown","completed","failed"],"x-readme-ref-name":"ToolStatus"}

@@ -79,7 +79,6 @@ pub fn classify_provider_descriptor_floor(
                 | CapabilityDataCategory::FileContent
                 | CapabilityDataCategory::TerminalOutput
                 | CapabilityDataCategory::ScreenPixels
-                | CapabilityDataCategory::LogContent
                 | CapabilityDataCategory::CommandOutput
                 | CapabilityDataCategory::ExternalContent
                 | CapabilityDataCategory::CommunicationContent

@@ -14,6 +14,14 @@ Sign in as owner to the controlled device's own web console and open **Local AI 
 
 Only an owner session on the device's own web console can change them; Manager and access-code sessions cannot. Disabling them blocks later undispatched operations; it does not undo actions already submitted to the browser or an app. To automate web apps such as Gmail Web or Slack Web, use the built-in `gmail-web` and `slack-web` platform skills alongside generic browser tools (`browser_open_page`, `browser_navigate_page`, `browser_take_snapshot`, `browser_wait_for`, `browser_fill_form`, `browser_upload_file`, and `browser_activate_element`).
 
+## Wait for a control and check the result
+
+Try “Wait until Save is enabled in this window. Do not click it.” The agent can wait for a control to appear in a window, for a known control to become enabled or for a switch to reach a specific state. Check the scope of repeated observation and the time limit before approving. The default wait is two seconds and the maximum is three. Waiting sends no clicks or keystrokes.
+
+A timeout means the requested state was not observed within the time limit. Multiple matches, protected controls and unreadable states can make the result indeterminate. Select the window again or ask for a fresh inspection. A match tells you the state at the time of observation.
+
+If preflight rejects a batch, none of its steps ran. If execution stopped partway through, check which steps completed. A switch already in the desired state needs no change. If a change was submitted but remains unverified, check the current screen before deciding what to do next.
+
 ## Select a window or web page
 
 To read a live document, open **Context**, choose the device if the conversation has more than one, and select the available Excel, Numbers, Pages, or Keynote context. The device must have the corresponding adapter ready. Selecting context does not approve a read. Numbers, Pages and Keynote read the document in front when you approve; Excel reads the paired workbook. The request then keeps using that document, and changing it requires reading it first.

@@ -32,6 +32,8 @@ impl ToolSeam for GrantTools {
         Ok(ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: "launch accepted by test seam".into(),
                 image_data_url: None,
@@ -44,6 +46,8 @@ impl ToolSeam for GrantTools {
         self.reads.set(self.reads.get() + 1);
         self.snapshot.borrow_mut().grants[0].remaining_uses = 0;
         Ok(ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "immutable observation".into(),
             image_data_url: None,
@@ -567,6 +571,8 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
             self.0.borrow_mut().push(target);
             Ok(crate::seam::ReadOutcome::Completed {
                 output: ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
                     content: "macOS 15".into(),
                     image_data_url: None,
@@ -1188,7 +1194,12 @@ impl ToolSeam for StopThenGrant {
         assert_eq!(task_id, "exec_service");
         self.stops.set(self.stops.get() + 1);
         Ok(crate::seam::StopTaskOutcome::Stopped {
+            action: crate::session::ActionIdentity::agent_exec(8, "exec_service", "gen-service"),
+            original_call_id: "start".into(),
+            failed: true,
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: "service terminated by signal 15".into(),
                 image_data_url: None,
@@ -1922,6 +1933,13 @@ async fn two_determinable_calls_get_one_group_and_both_run() {
             waiting.group_id.as_deref(),
             Some(first_group.group_id.as_str())
         );
+        // A pending decision must not look like an answered or failed tool.
+        assert!(
+            !stored
+                .conversation
+                .iter()
+                .any(|m| matches!(m.tool_call_id.as_deref(), Some("a" | "b" | "c")))
+        );
         // The gate: no request of the group resumes before all are decided.
         decide(stored, &held, "a", true);
         let mut early = stored.clone();
@@ -1946,6 +1964,20 @@ async fn two_determinable_calls_get_one_group_and_both_run() {
     tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     resume(&deps, &resume_scope).await;
     assert_eq!(tools.reads.get(), 2, "both approved calls ran once");
+    for id in ["a", "b"] {
+        let state = session.inner.borrow();
+        let mut results = state
+            .as_ref()
+            .unwrap()
+            .conversation
+            .iter()
+            .filter(|m| m.tool_call_id.as_deref() == Some(id));
+        assert_eq!(
+            results.next().unwrap().tool_status,
+            Some(desk_agent_protocol::agent_event::ToolStatus::Completed)
+        );
+        assert!(results.next().is_none());
+    }
     let stored = session.inner.borrow();
     let stored = stored.as_ref().unwrap();
     assert!(tool_result(stored, "a").contains("immutable observation"));
@@ -2052,6 +2084,15 @@ async fn approve_one_deny_other() {
         tool_result(stored, "b"),
         "not executed: the owner refused this call"
     );
+    let status = |id: &str| {
+        stored
+            .conversation
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some(id))
+            .and_then(|m| m.tool_status)
+    };
+    assert_eq!(status("a"), Some(ToolStatus::Completed));
+    assert_eq!(status("b"), Some(ToolStatus::Denied));
     // A refusal skips only its call: the later call still ran.
     assert!(!tool_result(stored, "c").starts_with("not executed"));
     assert_eq!(requests.borrow().len(), 3, "the model is called once after");

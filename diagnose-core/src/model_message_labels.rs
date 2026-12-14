@@ -1126,6 +1126,8 @@ mod tests {
     #[test]
     fn read_label_is_bounded_and_never_grants_export() {
         let output = ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "desktop metadata".into(),
             image_data_url: None,
@@ -1156,6 +1158,8 @@ mod tests {
                 &registry,
                 &call("invented-tool"),
                 &ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
                     content: "data".into(),
                     image_data_url: None,

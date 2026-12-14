@@ -165,6 +165,9 @@ impl ReadCallPreflight {
             capability.wire.effect,
         )
         .ok_or_else(unavailable)?;
+        if crate::permission_tools::desktop_wait(&call.name, &call.arguments_json) {
+            scope.operations = vec![crate::permission_tools::UI_WAIT_OPERATION.into()];
+        }
         let mut deadline = binding
             .now_unix_ms
             .checked_add(120_000)

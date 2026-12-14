@@ -128,6 +128,7 @@ impl Drop for OwnedCf {
 struct WalkState {
     found_menu_window: bool,
     visited: usize,
+    read_bytes: usize,
     encoded_bytes: usize,
     truncated: bool,
 }
@@ -333,14 +334,18 @@ fn collect_application_selection_inner(
         max_depth,
         max_nodes: max_nodes as usize,
         max_bytes: max_bytes as usize,
-        deadline: Instant::now() + HARD_DEADLINE,
+        deadline: super::native_ui_identity::sample_deadline()
+            .unwrap_or_else(|| Instant::now() + HARD_DEADLINE),
     };
     let mut state = WalkState::default();
     let mut nodes = Vec::new();
     walk(
         root.0, None, 0, 0, false, false, &config, &mut state, &mut nodes,
     )?;
-    if menu_window.is_some() && !state.found_menu_window {
+    if menu_window.is_some()
+        && !state.found_menu_window
+        && !(state.truncated && super::native_ui_identity::sample_deadline().is_some())
+    {
         return Err(failure(
             AgentErrorKind::SessionUnavailable,
             "the selected UI root was not found within the bounded search",
@@ -356,6 +361,8 @@ fn collect_application_selection_inner(
     }
     Ok(CollectedUiTree {
         nodes,
+        visited: state.visited as u32,
+        read_bytes: state.read_bytes as u32,
         truncated: state.truncated,
     })
 }
@@ -966,19 +973,39 @@ fn locate_action_target(
     Ok(element)
 }
 
+fn control_roles(element: AxUiElementRef) -> (String, String, bool) {
+    let role = attribute_string(element, "AXRole").unwrap_or_else(|| "AXUnknown".into());
+    let subrole = match protection_attribute(element, "AXSubrole", false) {
+        Ok(None) => Some(String::new()),
+        Ok(Some(value)) => cf_string(value.0),
+        Err(_) => None,
+    };
+    let protected = role == "AXSecureTextField"
+        || subrole
+            .as_deref()
+            .is_none_or(|value| value == "AXSecureTextField");
+    (role, subrole.unwrap_or_default(), protected)
+}
+
 fn validate_action_target(
     element: AxUiElementRef,
     action: &UiSemanticAction,
 ) -> Result<(), AgentError> {
-    let subrole = attribute_string(element, "AXSubrole").unwrap_or_default();
-    if subrole == "AXSecureTextField" {
+    let (_, _, protected) = control_roles(element);
+    if protected {
         return Err(failure(
             AgentErrorKind::PermissionDenied,
             "secure Accessibility fields cannot receive semantic actions",
             false,
         ));
     }
-    if !attribute_bool(element, "AXEnabled").unwrap_or(false) {
+    if !attribute_bool(element, "AXEnabled").ok_or_else(|| {
+        failure(
+            AgentErrorKind::InvalidInput,
+            "Cannot determine whether this Accessibility target is enabled. Inspect it again.",
+            false,
+        )
+    })? {
         return Err(failure(
             AgentErrorKind::InvalidInput,
             "the Accessibility target is disabled",
@@ -1048,11 +1075,18 @@ fn walk(
     if config.element_only && state.found_menu_window {
         return Ok(());
     }
-    if state.visited >= 4096 || Instant::now() >= config.deadline {
+    let sampling = super::native_ui_identity::sample_deadline().is_some();
+    if state.visited >= 4096
+        || Instant::now() >= config.deadline
+        || (sampling && (state.visited >= config.max_nodes || state.read_bytes >= config.max_bytes))
+    {
         state.truncated = true;
         return Ok(());
     }
     state.visited += 1;
+    if sampling {
+        state.read_bytes += 1;
+    }
     if unsafe { AXUIElementSetMessagingTimeout(element, AX_MESSAGE_TIMEOUT_SECONDS) } != AX_SUCCESS
     {
         state.truncated = true;
@@ -1083,6 +1117,18 @@ fn walk(
             identity.clone(),
             parent.as_ref().and_then(|(index, _)| *index),
         );
+        if sampling {
+            state.read_bytes = state
+                .read_bytes
+                .saturating_add(
+                    serde_json::to_vec(&node).map_or(config.max_bytes, |data| data.len()),
+                )
+                .min(config.max_bytes);
+            if strings_truncated || state.read_bytes >= config.max_bytes {
+                state.truncated = true;
+                return Ok(());
+            }
+        }
         let matches = super::computer_use_broker::ui_query_matches(config.query.as_ref(), &node);
         if !matches {
             (None, node.fingerprint)
@@ -1109,9 +1155,22 @@ fn walk(
     if selected && config.element_only {
         return Ok(());
     }
-    let Some(children) = copy_attribute(element, "AXChildren") else {
+    let children = if sampling {
+        let Ok(children) = protection_attribute(element, "AXChildren", false) else {
+            state.truncated = true;
+            return Ok(());
+        };
+        children
+    } else {
+        copy_attribute(element, "AXChildren")
+    };
+    let Some(children) = children else {
         return Ok(());
     };
+    if unsafe { CFGetTypeID(children.0) != CFArrayGetTypeID() } {
+        state.truncated = true;
+        return Ok(());
+    }
     let count = unsafe { CFArrayGetCount(children.0) }.max(0) as usize;
     if depth >= config.max_depth {
         state.truncated |= count > 0;
@@ -1121,12 +1180,19 @@ fn walk(
         if config.element_only && state.found_menu_window {
             return Ok(());
         }
-        if output.len() >= config.max_nodes || Instant::now() >= config.deadline {
+        if output.len() >= config.max_nodes
+            || Instant::now() >= config.deadline
+            || sampling
+                && (state.truncated
+                    || state.visited >= config.max_nodes
+                    || state.read_bytes >= config.max_bytes)
+        {
             state.truncated = true;
             return Ok(());
         }
         let child = unsafe { CFArrayGetValueAtIndex(children.0, ordinal as isize) };
         if child.is_null() {
+            state.truncated |= sampling;
             continue;
         }
         walk(
@@ -1269,11 +1335,9 @@ fn read_node(
     fingerprint: String,
     parent_index: Option<u32>,
 ) -> (CollectedUiNode, bool) {
-    let role = attribute_string(element, "AXRole").unwrap_or_else(|| "AXUnknown".into());
-    let subrole = attribute_string(element, "AXSubrole").unwrap_or_default();
+    let (role, subrole, is_protected) = control_roles(element);
     let identifier = attribute_string(element, "AXIdentifier").unwrap_or_default();
-    let is_protected = subrole == "AXSecureTextField";
-    let enabled = attribute_bool(element, "AXEnabled").unwrap_or(false);
+    let enabled = attribute_bool(element, "AXEnabled");
     let (role, role_truncated) = bounded_string(if subrole.is_empty() {
         role
     } else {
@@ -1310,6 +1374,7 @@ fn read_node(
         ((!value.is_empty()).then_some(value), truncated)
     };
     let mut supported_actions = Vec::new();
+    let mut toggle_state = None;
     if !is_protected {
         let actions = action_names(element);
         if actions
@@ -1318,8 +1383,10 @@ fn read_node(
         {
             supported_actions.push(UiSemanticActionKind::Invoke);
         }
-        if actions.iter().any(|name| name == "AXPress") && attribute_toggle_state(element).is_some()
+        if actions.iter().any(|name| name == "AXPress")
+            && let Some(state) = attribute_toggle_state(element)
         {
+            toggle_state = Some(state);
             supported_actions.push(UiSemanticActionKind::Toggle);
         }
         if attribute_settable(element, "AXSelected") {
@@ -1349,10 +1416,11 @@ fn read_node(
             value,
             is_protected,
             enabled,
+            toggle_state,
             supported_actions,
             fingerprint,
         },
-        role_truncated || name_truncated || value_truncated,
+        role_truncated || name_truncated || value_truncated || identifier.len() > 512,
     )
 }
 

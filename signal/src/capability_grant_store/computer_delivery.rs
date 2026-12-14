@@ -249,6 +249,10 @@ impl SignalCapabilityGrantStore {
                 &original.output.content,
                 Some(original.receipt.envelope.clone()),
                 original.output.format,
+                original.output.delivery(
+                    original.outcome
+                        == crate::capability_grant_store::CapabilityDispatchOutcome::Failed,
+                ),
                 now.to_rfc3339(),
             );
             if !appended {

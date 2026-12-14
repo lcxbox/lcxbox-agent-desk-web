@@ -861,6 +861,19 @@ async fn a_refused_recovery_request_is_answered_only_to_its_upstream() {
 
 fn remote_read_frame(request_id: &str) -> String {
     use desk_agent_protocol::*;
+    remote_read_for(
+        request_id,
+        ContextKind::SystemInfo(SystemInfoParams::default()),
+        Capability::SystemInfo,
+    )
+}
+
+fn remote_read_for(
+    request_id: &str,
+    kind: desk_agent_protocol::ContextKind,
+    granted: desk_agent_protocol::Capability,
+) -> String {
+    use desk_agent_protocol::*;
     let envelope = AgentEnvelope {
         protocol_version: ProtocolVersion::default(),
         request_id: RequestId(request_id.into()),
@@ -877,15 +890,13 @@ fn remote_read_frame(request_id: &str) -> String {
             adapter: None,
         },
         scope: AgentScope {
-            granted: vec![Capability::SystemInfo],
+            granted: vec![granted],
             expires_at: None,
             policy_name: None,
         },
         operation: AgentOperation {
             risk_hint: None,
-            input: OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::SystemInfo(SystemInfoParams::default()),
-            }),
+            input: OperationInput::ReadContext(ReadContextInput { kind }),
         },
         audit: AuditMeta {
             approval_id: None,
@@ -1499,4 +1510,68 @@ async fn a_request_from_a_terminated_connection_is_refused_only_to_its_upstream(
     ));
     assert!(upstreams[0].written().is_empty());
     assert!(upstreams[2].written().is_empty());
+}
+
+#[tokio::test]
+async fn central_worker_reads_recheck_collection_permissions_on_every_upstream() {
+    use desk_agent_protocol::{AgentErrorKind, Capability, ContextKind};
+    let (mut base, mut worker_rx, _, _) = host().await;
+    base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
+    base.settings.write().await.ai_agent.enabled = true;
+    let mut upstreams = upstreams(&base).await;
+    for upstream in &mut upstreams {
+        for allow in [false, true, false] {
+            {
+                let mut settings = base.settings.write().await;
+                settings.collection_policy.allow_logs = allow;
+                settings.collection_policy.allow_screen = !allow;
+            }
+            for (kind, granted, enabled) in [
+                (
+                    ContextKind::ContainerLogs(Default::default()),
+                    Capability::ContainerLogs,
+                    allow,
+                ),
+                (
+                    ContextKind::ContainerInspect(Default::default()),
+                    Capability::ContainerInspect,
+                    allow,
+                ),
+                (
+                    ContextKind::ContainerList(Default::default()),
+                    Capability::ContainerList,
+                    true,
+                ),
+                (
+                    ContextKind::ScreenCaptureCurrent(Default::default()),
+                    Capability::ScreenCaptureCurrent,
+                    !allow,
+                ),
+                (
+                    ContextKind::ContainerLogs(Default::default()),
+                    Capability::ContainerList,
+                    false,
+                ),
+            ] {
+                let id = uuid::Uuid::new_v4().to_string();
+                handle_inbound_signaling_text(
+                    remote_read_for(&id, kind, granted),
+                    &upstream.ctx,
+                    false,
+                )
+                .await;
+                if enabled {
+                    let dispatch = dispatched_read(&mut worker_rx);
+                    assert!(base.worker_mgr.reply_routes().take(&dispatch).is_some());
+                } else {
+                    let responses = read_responses(&upstream.written());
+                    assert!(matches!(
+                        responses.as_slice(),
+                        [RemoteToolResponse::Error(error)] if error.request_id == id && error.error.kind == AgentErrorKind::PermissionDenied
+                    ));
+                    assert!(worker_rx.try_recv().is_err());
+                }
+            }
+        }
+    }
 }

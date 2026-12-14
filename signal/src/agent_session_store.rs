@@ -528,6 +528,7 @@ async fn recover_command_on(
                     &output.content,
                     Some(receipt.envelope),
                     output.format,
+                    output.delivery(crate::agent_exec_store::command_failed(&task)),
                     now,
                 );
             }
@@ -1189,6 +1190,14 @@ impl SessionSeam for SignalAgentSessionStore {
     }
 
     async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {
+        self.save_response(session, &[]).await
+    }
+
+    async fn save_response(
+        &self,
+        session: &mut PersistedAgentSession,
+        seen: &[desk_diagnose_core::subagent::seen::SeenTask],
+    ) -> Result<(), AgentError> {
         let started = std::time::Instant::now();
         let result = desk_diagnose_core::future::boxed(|| async {
             if !session.agent_role.is_main() {
@@ -1198,7 +1207,9 @@ impl SessionSeam for SignalAgentSessionStore {
             }
             if session.delegation_group_id.is_some() {
                 return desk_diagnose_core::future::send_phase(|| {
-                    crate::agent_subagent_store::save_main_delegation_session(&self.db, session)
+                    crate::agent_subagent_store::save_main_delegation_session(
+                        &self.db, session, seen,
+                    )
                 })
                 .await
                 .map_err(|error| internal(format!("save delegation source session: {error}")));

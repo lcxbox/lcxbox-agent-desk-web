@@ -34,6 +34,8 @@ impl ComputerUseBroker {
         let snapshot_id = self.next_snapshot_id();
         let incarnation = format!("{}:{}", session_id, self.current_incarnation_nonce());
         let mut output = UiInspectOutput {
+            application_token: None,
+            wait: None,
             snapshot_id: snapshot_id.clone(),
             adapter: ComputerUseAdapterRef {
                 kind: ui_platform::adapter().0,
@@ -102,7 +104,8 @@ impl ComputerUseBroker {
                 name,
                 value: None,
                 is_protected: false,
-                enabled: true,
+                toggle_state: None,
+                enabled: Some(true),
                 supported_actions: Vec::new(),
             });
             if serde_json::to_vec(&output)
@@ -155,6 +158,7 @@ mod tests {
 
     fn params() -> UiInspectParams {
         UiInspectParams {
+            wait: None,
             root: None,
             scope: Default::default(),
             allow_unfiltered: true,

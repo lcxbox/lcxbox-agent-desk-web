@@ -359,6 +359,8 @@ fn project_results(
         "results": results,
     });
     Ok(ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Json,
         content: serde_json::to_string(&result)
             .map_err(|_| internal("failed to encode Web Search result"))?,

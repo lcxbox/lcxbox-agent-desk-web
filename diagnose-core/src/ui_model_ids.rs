@@ -31,7 +31,7 @@ pub fn needs_resolution(tool: &str) -> bool {
     tool == crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME
         || !fields(tool).is_empty()
         || tool == crate::tool_names::INSPECT_FILES
-        || crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+        || crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
         || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         || crate::browser_model_ids::supports(tool)
         || crate::result_model_ids::supports(tool)
@@ -262,10 +262,32 @@ pub fn resolve_session_call_with_context(
             .map_or(device, |d| d.device_id.as_str());
         if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
             for item in items {
-                let Some(tool) = item["tool_name"]
-                    .as_str()
-                    .filter(|name| crate::file_model_input::uses_handles(name))
-                else {
+                if item["tool_name"] == "execute_ui_actions"
+                    || item["tool_name"] == "send_background_input"
+                {
+                    if let Some(scope) = item
+                        .get_mut("application_scope")
+                        .and_then(Value::as_object_mut)
+                        && let Some(id) = scope.remove("application_id")
+                    {
+                        if scope.contains_key("application") {
+                            return Err(crate::application_ui::invalid());
+                        }
+                        let binding = ToolCall {
+                            id: call.id.clone(),
+                            name: "inspect_desktop_ui".into(),
+                            arguments_json: json!({"root_id":id}).to_string(),
+                        };
+                        let app = resolve_device_input(&binding, session, device, now_ms)?;
+                        scope.insert("application".into(), app["root"].clone());
+                    }
+                    continue;
+                }
+                let Some(tool) = item["tool_name"].as_str().filter(|name| {
+                    crate::file_model_input::uses_handles(name)
+                        || (*name == crate::tool_names::INSPECT_DESKTOP_UI
+                            && item["exact_input"].is_object())
+                }) else {
                     continue;
                 };
                 let nested = ToolCall {
@@ -319,6 +341,14 @@ fn resolve_device_input(
     }
     let resolved = resolve_call_with_references(&expanded, &session.conversation, now, &expected)?;
     crate::ui_references::UiReferenceState::validate_resolved(&expected, &resolved)?;
+    session.ui_references.preflight_ui(
+        &resolved,
+        if session.uses_request_device_tools() {
+            device
+        } else {
+            ""
+        },
+    )?;
     let mut value = serde_json::from_str(&resolved.arguments_json)
         .map_err(|_| invalid("Tool arguments must be a JSON object."))?;
     crate::document_model_ids::resolve_device_directories(
@@ -757,8 +787,8 @@ pub(crate) fn project_tool_message(
                     fields.remove("object_ref");
                 }
                 fields.retain(|key, value| {
-                    // Nulls and default-valued flags carry no information for the model.
-                    let redundant = value.is_null()
+                    // A null enabled state must survive expansion of the true default.
+                    let redundant = (key != "enabled" && value.is_null())
                         || (key == "enabled" && value == &Value::Bool(true))
                         || (key == "is_protected" && value == &Value::Bool(false))
                         || (key == "supported_actions"
@@ -768,9 +798,65 @@ pub(crate) fn project_tool_message(
             }
         }
         if let Some(body) = value.pointer_mut("/ReadContext/DesktopUiInspect") {
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("application_token");
+            }
             body["node_defaults"] = json!({"enabled":true,"is_protected":false});
         }
         message.replace_identifiers(value.to_string());
+    }
+}
+
+/// Append only fixed host facts after egress filtering and redaction. Do not
+/// interpret status-like words in opaque device content or tool errors.
+pub(crate) fn project_call_facts(message: &mut ChatMessage) {
+    use desk_agent_protocol::agent_event::ToolStatus;
+    if !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
+        || message.data_envelope.is_none()
+    {
+        return;
+    }
+    let Some(status) = message.tool_status else {
+        return;
+    };
+    let guidance = match status {
+        ToolStatus::Waiting => "Await the outstanding decision or result. Do not submit again.",
+        ToolStatus::NotLoaded => "Load this definition only if currently offered.",
+        ToolStatus::Unavailable => "Check current prerequisites before proceeding.",
+        ToolStatus::InvalidInput => "Correct the arguments before another call.",
+        ToolStatus::Skipped => {
+            "This call did not execute. Recheck the decision and current need before a new call."
+        }
+        ToolStatus::Superseded => "Follow the latest input. Do not resume this call.",
+        ToolStatus::Denied => "Do not retry the denied operation.",
+        ToolStatus::NotExecuted => {
+            "Recheck authority and prerequisites. Do not retry automatically."
+        }
+        ToolStatus::Running => "Wait for completion. Do not dispatch again.",
+        ToolStatus::PreflightRejected => "Recheck the target and input before a new call.",
+        ToolStatus::Unverified => "Verify the outcome independently before claiming success.",
+        ToolStatus::CreatedWithoutAccess => {
+            "The directory was created without access. Request access if needed. Do not recreate it."
+        }
+        ToolStatus::Partial => "Inspect completed steps. Never repeat the entire operation.",
+        ToolStatus::Unknown => "Reconcile the original operation. Do not retry.",
+        ToolStatus::Completed | ToolStatus::Failed => "",
+    };
+    let mut facts = json!({"status":status});
+    if let Some(authorization) = message.authorization {
+        facts["authorization"] = json!(authorization);
+    }
+    if !guidance.is_empty() {
+        facts["guidance"] = guidance.into();
+    }
+    if let Ok(Value::Object(mut object)) = serde_json::from_str(&message.text) {
+        object.insert("host_call".into(), facts);
+        message.replace_identifiers(Value::Object(object).to_string());
+    } else {
+        let prefix = format!("[host_call={facts}]\n");
+        if !message.text.starts_with(&prefix) {
+            message.replace_identifiers(format!("{prefix}{}", message.text));
+        }
     }
 }
 
@@ -851,6 +937,12 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
     let known = request.known_secrets.clone();
     for message in &mut request.messages {
         redact_message(message, request.use_case, &custom, &known);
+        if request.use_case == crate::model_profile::ModelUseCase::Agent {
+            project_call_facts(message);
+            if let Some(references) = &request.ui_references {
+                references.label_evidence(message);
+            }
+        }
     }
     project_outbound_tools(&mut request.tools, &custom);
     request
@@ -998,6 +1090,10 @@ pub(crate) fn project_result_view(
         references.project_message(message);
         references.project_file_message(message, mode);
         references.project_change_message(message);
+    } else if crate::subagent::model_ids::is_runtime(message)
+        || crate::subagent::model_ids::is_receipt(message)
+    {
+        crate::ui_references::UiReferenceState::default().project_message(message);
     } else if message.data_envelope.as_ref().is_some_and(|envelope| {
         crate::file_handles::file_tool(&envelope.provenance.source_tool_name)
     }) {
@@ -1221,7 +1317,7 @@ pub fn project_tool(tool: &mut crate::chat::ToolSpec) {
         schema["properties"]["action"]["required"] = json!(["step"]);
     }
     match tool.name.as_str() {
-        crate::tool_names::INSPECT_DESKTOP_UI => tool.description = "Read UI using optional root_id (desktop session, application, window or control). For macOS app tasks, first search running apps using the session root and localized/English queries, then use the returned application ID as root_id to read controls or discover windows with queries=[窗口, window]. The application catalog does not inspect windows; missing window entries do not mean capture is unavailable. Use owner_selectable_windows[].object_ref.id as the screenshot window_id. If a complete app search has no match, launch through an authorized tool and search again; increasing UI depth cannot find a non-running app. Application entries expose application_state=foreground/background/hidden when known and omit matched_queries. Without root_id, observe the foreground application. Supply queries or element_id. Queries are substring OR matches. First locate the target window and, when available, its dialog/popover/editor; search inside that observed root using task-specific localized/English labels or native_id (e.g. 标题, title-field, 完成, Done). Group needed controls together. If no separate container exists, use the window root. Only after targeted misses add control types such as AXTextField/input. Broad text/date/time queries are fallbacks: text can match every AXStaticText date and weekday. Use element_only=true only for a known result control itself, without queries; it never searches descendants. To find descendants use root_id for the smallest relevant observed region with targeted queries. When truncated=true, narrow the root first when possible; increase depth/node/byte bounds only as needed to complete that search. Only explicitly use allow_unfiltered=true when targeted searches are insufficient. Use scope=menus for menus only; scope=all reads content and menus. overview=true (default) folds collection descendants: collapsed_children marks omitted descendants, not missing UI; expand a returned collection with overview=false, or use queries/element_only, which override overview. Keep max_depth at least 12 for display text. Missing name/value/parent means null; missing supported_actions means empty. Returned object_ref contains only id and kind. Control location.status is available, hidden, outside_visible_area or unavailable. Available location.bounds gives visible x/y/width/height in original window screenshot pixels relative to the top-left (0,0) of location.window.id (the same pixel space as background input, not percentages or normalized coordinates). Non-available locations omit bounds and do not imply that semantic ID-based actions are unsupported. Match the name, role and position to the intended region; AXScrollArea alone does not identify the main content. If ambiguous, inspect a current window screenshot and target coordinates in the intended region. Re-read after input; if unchanged, reconsider the target instead of repeating larger scrolls or claiming success. The server validates IDs and reports invalidated objects; element_id can locate a known control. Reads require permission and never grant actions.".into(),
+        crate::tool_names::INSPECT_DESKTOP_UI => tool.description = "Read UI using optional root_id (desktop session, application, window or control). For macOS app tasks, first search running apps using the session root and localized/English queries, then use the returned application ID as root_id to read controls or discover windows with queries=[窗口, window]. The application catalog does not inspect windows; missing window entries do not mean capture is unavailable. Use owner_selectable_windows[].object_ref.id as the screenshot window_id. If a complete app search has no match, launch through an authorized tool and search again; increasing UI depth cannot find a non-running app. Application entries expose application_state=foreground/background/hidden when known and omit matched_queries. Without root_id, observe the foreground application. Supply queries or element_id. Queries are substring OR matches. First locate the target window and, when available, its dialog/popover/editor; search inside that observed root using task-specific localized/English labels or native_id (e.g. 标题, title-field, 完成, Done). Group needed controls together. If no separate container exists, use the window root. Only after targeted misses add control types such as AXTextField/input. Broad text/date/time queries are fallbacks: text can match every AXStaticText date and weekday. Use element_only=true only for a known result control itself, without queries; it never searches descendants. To find descendants use root_id for the smallest relevant observed region with targeted queries. When truncated=true, narrow the root first when possible; increase depth/node/byte bounds only as needed to complete that search. Only explicitly use allow_unfiltered=true when targeted searches are insufficient. Use scope=menus for menus only; scope=all reads content and menus. overview=true (default) folds collection descendants: collapsed_children marks omitted descendants, not missing UI; expand a returned collection with overview=false, or use queries/element_only, which override overview. Keep max_depth at least 12 for display text. Missing name/value/parent means null; missing supported_actions means empty. enabled=null means unknown, so inspect again before acting. Only typed toggle_state reports switch state. Returned object_ref contains only id and kind. Control location.status is available, hidden, outside_visible_area or unavailable. Available location.bounds gives visible x/y/width/height in original window screenshot pixels relative to the top-left (0,0) of location.window.id (the same pixel space as background input, not percentages or normalized coordinates). Non-available locations omit bounds and do not imply that semantic ID-based actions are unsupported. Match the name, role and position to the intended region; AXScrollArea alone does not identify the main content. If ambiguous, inspect a current window screenshot and target coordinates in the intended region. Re-read after input; if unchanged, reconsider the target instead of repeating larger scrolls or claiming success. The server validates IDs and reports invalidated objects; element_id can locate a known control. Reads require permission and never grant actions.".into(),
         "send_raw_input" => tool.description = "Last-resort Windows-only beta: execute one bounded click/key/type/scroll step using the observed foreground application_id, only after semantic providers cannot express the step. Use the exact display/width/height/DPI from the latest current-screen observation under an R3 one-shot exact-input InputFallback grant, then inspect again: SendInput success is never semantic verification. Modifier chords, arbitrary key codes, scripts and action batches are not accepted, and any human/browser input or cancel preempts it. The server resolves the reference and checks native object lifetime and authorization. Do not provide reference metadata.".into(),
         crate::tool_names::READ_CURRENT_SCREEN => tool.description = "Capture one whole display, or use window_id for an independent Windows/macOS window. For full-display capture display is optional: the server automatically selects the only currently attached display. If multiple displays are attached, inspect_desktop_session and choose the one matching the task before the actual call. When choosing explicitly, copy its opaque displays[].display ID into this call; never construct a native display name or escape the ID yourself. If no display was specified, execution only auto-selects when exactly one display is currently attached; multiple displays return a selection-required error. Do not use saved remote-desktop settings as the choice. Window capture needs no display discovery; never combine window_id and display. To obtain window_id: inspect_desktop_session -> inspect_desktop_ui(root_id=session ID, queries=[localized app name, English app name]) -> inspect_desktop_ui(root_id=returned application ID, queries=[窗口, window]) -> read_current_screen(window_id=owner_selectable_windows[].object_ref.id). The application catalog does not query windows; never infer capture is unsupported from missing window entries there. Do not pass an application ID as window_id. Requires screen capture authorization. The server resolves the window reference and checks native object lifetime. Minimized windows require restoration before capture. Returned width/height are original image pixel dimensions. For window screenshots, background position and UI bounds use these pixel coordinates with top-left origin (0,0); do not convert to percentages.".into(),
         "execute_wayland_output_input" => tool.description = "Perform one explicitly approved input step on the entire observed Wayland output. Use output_id from a read_current_screen observation and action.step. The server supplies the original frame and geometry; latest_observed is accepted only as best-effort evidence, with an unexpired original device receipt at submission. Never claim the frame is new or unchanged. Expired evidence requires a new observation and exact grant. Coordinates use the returned original image width/height, not a resized preview. Whole-screen authority is separate from application permission. Never replay an unknown outcome.".into(),

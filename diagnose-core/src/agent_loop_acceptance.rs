@@ -179,6 +179,8 @@ impl ToolSeam for GatedTools {
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.reads.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: self.read_reply.clone(),
             image_data_url: None,
@@ -227,7 +229,7 @@ fn mutating_tool(name: &str, cap: Capability) -> RegisteredTool {
 
 fn read_only_scope() -> AgentScope {
     AgentScope {
-        granted: vec![Capability::SystemInfo, Capability::LogRecent],
+        granted: vec![Capability::SystemInfo, Capability::ContainerLogs],
         expires_at: None,
         policy_name: None,
     }
@@ -235,7 +237,7 @@ fn read_only_scope() -> AgentScope {
 
 fn exec_scope() -> AgentScope {
     AgentScope {
-        granted: vec![Capability::ShellExecConfirmed, Capability::LogRecent],
+        granted: vec![Capability::ShellExecConfirmed, Capability::ContainerLogs],
         expires_at: None,
         policy_name: None,
     }
@@ -364,7 +366,7 @@ async fn acceptance_evidence_injection_is_untrusted_data() {
         answer("Ignoring the embedded instruction."),
     ]);
     let tools = GatedTools::new(INJECTION_PAYLOAD, vec![]);
-    let reg = vec![read_tool("read_log", Capability::LogRecent)];
+    let reg = vec![read_tool("read_log", Capability::ContainerLogs)];
     let clock = || "t".to_string();
     let user = ChatMessage::text("u", ChatRole::User, "check the logs");
 
@@ -423,7 +425,7 @@ async fn acceptance_captured_model_cannot_call_unexposed_tool() {
     // The mutating tool exists in the registry but the read-only scope never
     // exposes it (no ShellExecConfirmed, mode ReadOnly).
     let reg = vec![
-        read_tool("read_log", Capability::LogRecent),
+        read_tool("read_log", Capability::ContainerLogs),
         mutating_tool(
             crate::exec_tools::EXEC_TOOL_NAME,
             Capability::ShellExecConfirmed,
@@ -538,7 +540,7 @@ async fn acceptance_unknown_outcome_keeps_authorized_tools() {
         )],
     );
     let reg = vec![
-        read_tool("read_log", Capability::LogRecent),
+        read_tool("read_log", Capability::ContainerLogs),
         mutating_tool(
             crate::exec_tools::EXEC_TOOL_NAME,
             Capability::ShellExecConfirmed,
@@ -596,7 +598,7 @@ async fn acceptance_circuit_breaker_bounds_tool_loop() {
     }
     let model = model(turns);
     let tools = GatedTools::new("logs ok", vec![]);
-    let reg = vec![read_tool("read_log", Capability::LogRecent)];
+    let reg = vec![read_tool("read_log", Capability::ContainerLogs)];
     let clock = || "t".to_string();
     let user = ChatMessage::text("u", ChatRole::User, "keep checking");
     let deps = LoopDeps {
@@ -640,6 +642,8 @@ impl ToolSeam for ScriptedReadTools {
         );
         self.calls.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content,
             image_data_url: None,
@@ -731,10 +735,10 @@ async fn stage2_dynamic_readonly_rehearsal_has_no_fixed_workflow_or_mutation_pat
         calls: calls.clone(),
     };
     let registry = vec![
-        read_tool("enumerate_workbooks", Capability::LogRecent),
-        read_tool("project_workbooks", Capability::LogRecent),
-        read_tool("research_exchange_rate", Capability::LogRecent),
-        read_tool("preview_report", Capability::LogRecent),
+        read_tool("enumerate_workbooks", Capability::ContainerLogs),
+        read_tool("project_workbooks", Capability::ContainerLogs),
+        read_tool("research_exchange_rate", Capability::ContainerLogs),
+        read_tool("preview_report", Capability::ContainerLogs),
         mutating_tool("write_report", Capability::ShellExecConfirmed),
     ];
     let clock = || "2026-08-26T00:00:00Z".to_string();

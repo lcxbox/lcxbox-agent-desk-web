@@ -40,6 +40,8 @@ fn waiter() -> ScriptModel {
 
 fn failed_receipt() -> WaitOutcome {
     let output = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: "original native failure".into(),
         image_data_url: None,
@@ -103,6 +105,11 @@ async fn failed_background_receipt_stops_open_group_then_delivers_original_failu
         .find(|m| m.message_id == "work:8:done")
         .unwrap();
     assert_eq!(original.text, "original native failure");
+    assert_eq!(
+        original.tool_status,
+        Some(desk_agent_protocol::agent_event::ToolStatus::Failed)
+    );
+    assert!(!original.is_tool_evidence());
     assert_eq!(original.tool_call_id.as_deref(), Some("c1"));
     let WaitOutcome::FailedWithReceipt { data_envelope, .. } = failed_receipt() else {
         unreachable!()
@@ -190,6 +197,10 @@ async fn unknown_then_late_failure_reconciles_original_anchor_without_new_execut
     assert_eq!(original.len(), 1);
     assert_eq!(original[0].message_id, "work:8:done");
     assert_eq!(original[0].text, "original native failure");
+    assert_eq!(
+        original[0].tool_status,
+        Some(desk_agent_protocol::agent_event::ToolStatus::Failed)
+    );
     let WaitOutcome::FailedWithReceipt { data_envelope, .. } = failed_receipt() else {
         unreachable!()
     };
@@ -272,6 +283,8 @@ async fn background_receipt_wait_in_a_batch_does_not_split_or_ack_an_open_tool_g
         requests: Rc::new(RefCell::new(vec![])),
     };
     let output = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: "original native result".into(),
         image_data_url: None,
@@ -325,6 +338,8 @@ async fn background_receipt_keeps_original_call_and_label_separate_from_wait_sta
     let sess = original_task_session();
     let model = waiter();
     let output = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: "original native result".into(),
         image_data_url: None,
@@ -363,6 +378,11 @@ async fn background_receipt_keeps_original_call_and_label_separate_from_wait_sta
     assert_eq!(result.tool_call_id.as_deref(), Some("c1"));
     assert_eq!(result.background_task_id.as_deref(), Some("exec_task9"));
     assert_eq!(result.text, "original native result");
+    assert_eq!(
+        result.tool_status,
+        Some(desk_agent_protocol::agent_event::ToolStatus::Completed)
+    );
+    assert!(result.is_tool_evidence());
     assert_eq!(result.data_envelope.as_ref(), Some(&envelope));
     let status = session
         .conversation
@@ -392,6 +412,7 @@ async fn background_receipt_keeps_original_call_and_label_separate_from_wait_sta
         "original native result",
         Some(envelope),
         crate::seam::ToolOutputFormat::Text,
+        Default::default(),
         "2026-06-20T00:02:00Z"
     ));
 }
@@ -402,6 +423,8 @@ async fn background_receipt_rejects_mismatched_identity_or_bytes_without_ack() {
         let sess = original_task_session();
         let model = waiter();
         let mut output = ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "original native result".into(),
             image_data_url: None,
@@ -473,6 +496,8 @@ async fn background_unknown_wait_retains_original_anchor_for_late_completion() {
     };
     let action = crate::session::ActionIdentity::agent_exec(8, "exec_task9", "e9");
     let output = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: "late original result".into(),
         image_data_url: None,
@@ -562,6 +587,8 @@ async fn background_wait_rejects_missing_duplicate_or_wrong_original_anchor() {
             let model = waiter();
             let action = crate::session::ActionIdentity::agent_exec(8, "exec_task9", "e9");
             let output = ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: "late original result".into(),
                 image_data_url: None,
@@ -630,6 +657,8 @@ fn background_status_inherits_proposal_boundary_without_requesting_a_native_rece
     );
     let parent = original_results::original(
         &ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "proposal".into(),
             image_data_url: None,
@@ -707,6 +736,8 @@ fn background_status_inherits_proposal_boundary_without_requesting_a_native_rece
 
 fn completed_receipt() -> WaitOutcome {
     let output = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: "original native result".into(),
         image_data_url: None,

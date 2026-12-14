@@ -33,7 +33,11 @@ fn bounded<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
         .build()
         .map_err(error)?;
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(6), future)
+        let limit = native_ui_identity::sample_deadline()
+            .map_or(Duration::from_secs(6), |deadline| {
+                deadline.saturating_duration_since(std::time::Instant::now())
+            });
+        tokio::time::timeout(limit, future)
             .await
             .map_err(|_| error("AT-SPI observation deadline exceeded"))?
     })
@@ -215,6 +219,21 @@ fn state(states: &[u32], index: usize) -> bool {
         .is_some_and(|bits| bits & (1 << (index % 32)) != 0)
 }
 
+// AT-SPI stores CHECKED (4) in word zero and INDETERMINATE (32) in word
+// one. Never interpret a missing word, STALE (27) or a mixed value as off.
+fn checked(states: &[u32]) -> Option<bool> {
+    (states.len() >= 2 && !state(states, 27) && !state(states, 32)).then(|| state(states, 4))
+}
+
+#[test]
+fn toggle_state_rejects_mixed_stale_and_missing_native_bits() {
+    assert_eq!(checked(&[0, 0]), Some(false));
+    assert_eq!(checked(&[1 << 4, 0]), Some(true));
+    assert_eq!(checked(&[1 << 4, 1]), None);
+    assert_eq!(checked(&[1 << 27, 0]), None);
+    assert_eq!(checked(&[0]), None);
+}
+
 pub(in crate::worker::agent) fn collect(
     pid: u32,
     executable: String,
@@ -239,15 +258,25 @@ pub(in crate::worker::agent) fn collect(
                 .as_ref()
                 .and_then(|query| query.element_id.clone())
                 .or(selection);
-            let mut stack = vec![(app.object.clone(), 0u16, None, selection.is_none(), false)];
+            let mut found_selection = selection.is_none();
+            let mut stack = vec![(app.object.clone(), 0u16, None, found_selection, false)];
             let mut seen = HashSet::new();
             let mut nodes = Vec::new();
             let mut bytes = 0usize;
+            let mut read_bytes = 0usize;
             let mut visited = 0usize;
             let mut truncated = false;
             while let Some((object, depth, parent_index, in_selection, in_menu)) = stack.pop() {
                 if object.0 != app.object.0 || !seen.insert(object.clone()) {
                     continue;
+                }
+                if params.wait.is_some()
+                    && (visited >= params.max_nodes as usize
+                        || native_ui_identity::sample_deadline()
+                            .is_some_and(|deadline| std::time::Instant::now() >= deadline))
+                {
+                    truncated = true;
+                    break;
                 }
                 visited += 1;
                 if visited > 4096 || nodes.len() >= params.max_nodes.min(512) as usize {
@@ -256,7 +285,13 @@ pub(in crate::worker::agent) fn collect(
                 }
                 let accessible = bus.proxy(&object).await?;
                 let states: Vec<u32> = accessible.call("GetState", &()).await.map_err(error)?;
+                read_bytes += states.len() * 4;
+                if params.wait.is_some() && read_bytes >= params.max_bytes as usize {
+                    truncated = true;
+                    break;
+                }
                 if state(&states, 6) {
+                    truncated |= params.wait.is_some();
                     continue;
                 }
                 let role: String = accessible.call("GetRoleName", &()).await.map_err(error)?;
@@ -264,16 +299,20 @@ pub(in crate::worker::agent) fn collect(
                 let name = if protected {
                     None
                 } else {
-                    Some(
-                        accessible
-                            .get_property::<String>("Name")
-                            .await
-                            .map_err(error)?
-                            .chars()
-                            .take(1024)
-                            .collect::<String>(),
-                    )
+                    let raw = accessible
+                        .get_property::<String>("Name")
+                        .await
+                        .map_err(error)?;
+                    if params.wait.is_some() && raw.chars().count() > 1024 {
+                        truncated = true;
+                    }
+                    Some(raw.chars().take(1024).collect::<String>())
                 };
+                read_bytes += role.len() + name.as_ref().map_or(0, String::len);
+                if params.wait.is_some() && read_bytes >= params.max_bytes as usize {
+                    truncated = true;
+                    break;
+                }
                 let fingerprint = serde_json::to_string(&(
                     bus.desktop.binding(),
                     &bus.id,
@@ -287,6 +326,7 @@ pub(in crate::worker::agent) fn collect(
                 let selected_root = selection
                     .as_ref()
                     .is_some_and(|selected| selected == &fingerprint);
+                found_selection |= selected_root;
                 let selected = in_selection || selected_root;
                 let depth = if selected_root { 0 } else { depth };
                 let in_menu = in_menu
@@ -301,18 +341,24 @@ pub(in crate::worker::agent) fn collect(
                 };
                 let matches = params.query.as_ref().is_none_or(|query| {
                     query.queries.is_empty()
-                        || query.queries.iter().any(|term| {
-                            name.as_deref()
-                                .unwrap_or("")
-                                .to_lowercase()
-                                .contains(&term.to_lowercase())
-                                || role.to_lowercase().contains(&term.to_lowercase())
-                        })
+                        || !crate::worker::agent::computer_use_broker::ui_matching_terms(
+                            &query.queries,
+                            name.as_deref(),
+                            None,
+                            &role,
+                        )
+                        .is_empty()
                 });
                 let mut next_parent = parent_index;
                 if selected && matches && scope_match && (depth == 0 || state(&states, 25)) {
                     let supported_actions =
                         actions::supported(&bus, &object, &role, &states).await?;
+                    let toggle_state = match role.as_str() {
+                        "check box" | "toggle button" | "check menu item" if !protected => {
+                            checked(&states)
+                        }
+                        _ => None,
+                    };
                     let node = CollectedUiNode {
                         location: UiNodeLocation::default(),
                         window_fingerprint: None,
@@ -323,7 +369,9 @@ pub(in crate::worker::agent) fn collect(
                         name,
                         value: None,
                         is_protected: protected,
-                        enabled: state(&states, 8),
+                        enabled: (!states.is_empty() && !state(&states, 27))
+                            .then(|| state(&states, 8)),
+                        toggle_state,
                         supported_actions,
                         fingerprint,
                     };
@@ -350,7 +398,16 @@ pub(in crate::worker::agent) fn collect(
                     for child in children.into_iter().rev() {
                         stack.push((child, depth + 1, next_parent, selected, in_menu));
                     }
+                } else if params.wait.is_some() && !protected {
+                    let count: i32 = accessible.get_property("ChildCount").await.map_err(error)?;
+                    truncated |= count != 0;
                 }
+            }
+            if !truncated
+                && ((!found_selection && params.wait.is_some())
+                    || (selection.is_some() && nodes.is_empty() && params.element_only))
+            {
+                return Err(error("AT-SPI target changed during observation"));
             }
             if process(pid)? != (app.executable, app.started) {
                 return Err(error("AT-SPI application restarted during inspection"));
@@ -359,7 +416,12 @@ pub(in crate::worker::agent) fn collect(
             if lifetime::epoch(&bus.id)? != epoch {
                 return Err(error("AT-SPI tree changed during inspection"));
             }
-            Ok(CollectedUiTree { nodes, truncated })
+            Ok(CollectedUiTree {
+                nodes,
+                visited: visited as u32,
+                read_bytes: (read_bytes as u32).min(params.max_bytes),
+                truncated,
+            })
         })
     })
 }

@@ -41,7 +41,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 59;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 60;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -755,6 +755,8 @@ pub struct PersistedAgentSession {
     /// Owner directory consent is durable security state, never model context.
     #[serde(default)]
     pub file_scope: crate::file_scope::SessionFileScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_directory: Option<Box<crate::work_directory::Intent>>,
     /// Bounded metadata for screen pixels shown to the model/owner. Live preview
     /// bytes are stripped from every storage projection.
     #[serde(default)]
@@ -1111,6 +1113,8 @@ impl PersistedAgentSession {
         let files = self
             .ui_references
             .observe_file_history(&self.conversation, &self.file_scope)?;
+        let evidence = self.agent_role.subagent().is_some()
+            && self.ui_references.observe_evidence(&self.conversation)?;
         let history = self.ui_references.observe(&self.conversation)?;
         let checkpoints = self
             .ui_references
@@ -1128,7 +1132,7 @@ impl PersistedAgentSession {
                         .map(|trigger| trigger.event_id.as_str()),
                 ),
         )?;
-        Ok(files || history || checkpoints || boundaries || pending_events)
+        Ok(files || evidence || history || checkpoints || boundaries || pending_events)
     }
 
     pub fn admit_owner_uploads(
@@ -1219,6 +1223,12 @@ impl PersistedAgentSession {
     /// database/SQLite JSON at an intermediate save or crash boundary.
     pub fn encode_json_for_storage(&self) -> Result<String, serde_json::Error> {
         let mut projection = self.clone();
+        if projection.agent_role.subagent().is_some() {
+            projection
+                .ui_references
+                .observe_evidence(&projection.conversation)
+                .map_err(|error| <serde_json::Error as serde::ser::Error>::custom(error.message))?;
+        }
         projection
             .ui_references
             .observe_file_history(&projection.conversation, &projection.file_scope)
@@ -1791,6 +1801,7 @@ impl PersistedAgentSession {
             context_attachments: Vec::new(),
             skills: Default::default(),
             file_scope: crate::file_scope::SessionFileScope::default(),
+            work_directory: None,
             visual_evidence: Vec::new(),
             pending_visual_verification: None,
             actor_id,
@@ -2495,6 +2506,7 @@ impl PersistedAgentSession {
         {
             return Err(crate::dynamic_run::DynamicRunContractError::PermissionEventMismatch);
         }
+        crate::work_directory::decide(&mut self.work_directory, request, event);
         self.permission_decisions.push(projection);
         Ok(())
     }
@@ -3401,6 +3413,7 @@ impl PersistedAgentSession {
                 RECOVER_OUTCOME_UNKNOWN,
             );
             event.set_label(label);
+            event.tool_status = Some(desk_agent_protocol::agent_event::ToolStatus::Unknown);
             self.conversation.push(event);
             event_id
         } else {
@@ -3416,6 +3429,8 @@ impl PersistedAgentSession {
                 let msg = &mut self.conversation[index];
                 msg.replace_content(RECOVER_OUTCOME_UNKNOWN.to_string(), None);
             }
+            self.conversation[index].tool_status =
+                Some(desk_agent_protocol::agent_event::ToolStatus::Unknown);
             anchor_id
         };
         self.ui_references.unknown_file_outcome(tool_call_id);
@@ -3496,6 +3511,7 @@ impl PersistedAgentSession {
             result_text,
             None,
             crate::seam::ToolOutputFormat::Text,
+            Default::default(),
             now,
         )
     }
@@ -3513,6 +3529,7 @@ impl PersistedAgentSession {
         result_text: impl Into<String>,
         result_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
         result_format: crate::seam::ToolOutputFormat,
+        metadata: crate::seam::ToolDelivery,
         now: impl Into<String>,
     ) -> bool {
         if self.execution_state.tasks().into_iter().any(|action| {
@@ -3533,6 +3550,7 @@ impl PersistedAgentSession {
                 result_text,
                 result_envelope,
                 result_format,
+                metadata,
                 now,
             )
         })
@@ -3548,6 +3566,7 @@ impl PersistedAgentSession {
         result_text: impl Into<String>,
         result_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
         result_format: crate::seam::ToolOutputFormat,
+        metadata: crate::seam::ToolDelivery,
         now: impl Into<String>,
     ) -> bool {
         // Idempotent: a message keyed by this event is already in the conversation.
@@ -3560,6 +3579,15 @@ impl PersistedAgentSession {
         // A recovered unknown outcome must retain its exact anchor until the
         // original receipt has a valid destination. Missing or ambiguous anchors
         // cannot turn an unknown execution into an idle one.
+        let tool = result_envelope
+            .as_ref()
+            .map_or("", |label| label.provenance.source_tool_name.as_str());
+        let mut status = crate::chat::device_result_status(tool, &result_text, metadata.failed);
+        let created = tool == crate::work_directory::TOOL
+            && status == desk_agent_protocol::agent_event::ToolStatus::Completed;
+        if created {
+            status = desk_agent_protocol::agent_event::ToolStatus::CreatedWithoutAccess;
+        }
         if let ExecutionState::OutcomeUnknown {
             action,
             placeholder_message_id,
@@ -3604,6 +3632,8 @@ impl PersistedAgentSession {
                 );
                 message.set_label(result_envelope);
                 message.pending_delivery_format = Some(result_format);
+                message.authorization = metadata.authorization;
+                message.tool_status = Some(status);
                 self.conversation.push(message);
             } else {
                 let msg = &mut self.conversation[anchor_index];
@@ -3611,6 +3641,9 @@ impl PersistedAgentSession {
                 msg.message_id = event_id.to_string();
                 msg.background_task_id = Some(background_task_id.to_string());
                 msg.pending_delivery_format = Some(result_format);
+                msg.authorization = metadata.authorization;
+                msg.tool_status = Some(status);
+                msg.tool_ok = None;
                 msg.set_image(None);
             }
             self.execution_state = ExecutionState::None;
@@ -3624,12 +3657,28 @@ impl PersistedAgentSession {
         let open = unclosed_tool_call_ids(&self.conversation)
             .iter()
             .any(|id| id == tool_call_id);
+        if created
+            && metadata.directory_registration
+            && matches!(&self.execution_state,ExecutionState::Executing{action,..} if action.execution_id==execution_id && action.action_request_id==background_task_id)
+            && let Ok(receipt) = serde_json::from_str(&result_text)
+            && let Ok(timestamp) = desk_utils::datetime::parse_rfc3339(&now)
+            && crate::work_directory::register(
+                self,
+                tool_call_id,
+                &receipt,
+                timestamp.as_millisecond() as u64,
+            )
+        {
+            status = desk_agent_protocol::agent_event::ToolStatus::Completed;
+        }
         if open {
             let mut message =
                 crate::chat::ChatMessage::tool_result(event_id, tool_call_id, result_text);
             message.background_task_id = Some(background_task_id.to_string());
             message.set_label(result_envelope);
             message.pending_delivery_format = Some(result_format);
+            message.authorization = metadata.authorization;
+            message.tool_status = Some(status);
             self.insert_call_result(message);
         } else {
             let mut message = crate::chat::ChatMessage::untrusted_output(
@@ -3640,6 +3689,8 @@ impl PersistedAgentSession {
             );
             message.set_label(result_envelope);
             message.pending_delivery_format = Some(result_format);
+            message.authorization = metadata.authorization;
+            message.tool_status = Some(status);
             self.conversation.push(message);
         }
         if matches!(
@@ -4114,11 +4165,16 @@ impl PersistedAgentSession {
         match verdict {
             RecoveryVerdict::NotExecuted => {
                 for call_id in &unclosed {
-                    self.insert_call_result(crate::chat::ChatMessage::tool_result(
-                        recovery_message_id(call_id),
-                        call_id,
-                        RECOVER_NOT_EXECUTED,
-                    ));
+                    self.insert_call_result(
+                        crate::chat::ChatMessage::tool_result(
+                            recovery_message_id(call_id),
+                            call_id,
+                            RECOVER_NOT_EXECUTED,
+                        )
+                        .with_tool_status(
+                            desk_agent_protocol::agent_event::ToolStatus::NotExecuted,
+                        ),
+                    );
                 }
                 // Previously dispatched tasks remain independently recoverable.
             }
@@ -4131,11 +4187,14 @@ impl PersistedAgentSession {
                 // durable work row; other dangling calls were never started.
                 if unclosed.iter().any(|call_id| call_id == &tool_call_id) {
                     let placeholder_id = recovery_message_id(&tool_call_id);
-                    self.insert_call_result(crate::chat::ChatMessage::tool_result(
-                        placeholder_id.clone(),
-                        &tool_call_id,
-                        RECOVER_OUTCOME_UNKNOWN,
-                    ));
+                    self.insert_call_result(
+                        crate::chat::ChatMessage::tool_result(
+                            placeholder_id.clone(),
+                            &tool_call_id,
+                            RECOVER_OUTCOME_UNKNOWN,
+                        )
+                        .with_tool_status(desk_agent_protocol::agent_event::ToolStatus::Unknown),
+                    );
                     self.execution_state.insert(ExecutionState::OutcomeUnknown {
                         action,
                         placeholder_message_id: placeholder_id,
@@ -4149,11 +4208,16 @@ impl PersistedAgentSession {
                         .insert(ExecutionState::Interrupted { since: now.clone() });
                 }
                 for call_id in unclosed.iter().filter(|call_id| *call_id != &tool_call_id) {
-                    self.insert_call_result(crate::chat::ChatMessage::tool_result(
-                        recovery_message_id(call_id),
-                        call_id,
-                        RECOVER_NOT_EXECUTED,
-                    ));
+                    self.insert_call_result(
+                        crate::chat::ChatMessage::tool_result(
+                            recovery_message_id(call_id),
+                            call_id,
+                            RECOVER_NOT_EXECUTED,
+                        )
+                        .with_tool_status(
+                            desk_agent_protocol::agent_event::ToolStatus::NotExecuted,
+                        ),
+                    );
                 }
             }
             RecoveryVerdict::BackgroundRunning {
@@ -4175,20 +4239,30 @@ impl PersistedAgentSession {
                         .insert(ExecutionState::Interrupted { since: now.clone() });
                 }
                 for call_id in unclosed.iter().filter(|call_id| *call_id != &tool_call_id) {
-                    self.insert_call_result(crate::chat::ChatMessage::tool_result(
-                        recovery_message_id(call_id),
-                        call_id,
-                        RECOVER_NOT_EXECUTED,
-                    ));
+                    self.insert_call_result(
+                        crate::chat::ChatMessage::tool_result(
+                            recovery_message_id(call_id),
+                            call_id,
+                            RECOVER_NOT_EXECUTED,
+                        )
+                        .with_tool_status(
+                            desk_agent_protocol::agent_event::ToolStatus::NotExecuted,
+                        ),
+                    );
                 }
             }
             RecoveryVerdict::InterruptedUnknown => {
                 for call_id in &unclosed {
-                    self.insert_call_result(crate::chat::ChatMessage::tool_result(
-                        recovery_message_id(call_id),
-                        call_id,
-                        RECOVER_INTERRUPTED,
-                    ));
+                    self.insert_call_result(
+                        crate::chat::ChatMessage::tool_result(
+                            recovery_message_id(call_id),
+                            call_id,
+                            RECOVER_INTERRUPTED,
+                        )
+                        .with_tool_status(
+                            desk_agent_protocol::agent_event::ToolStatus::NotExecuted,
+                        ),
+                    );
                 }
                 self.execution_state
                     .insert(ExecutionState::Interrupted { since: now.clone() });

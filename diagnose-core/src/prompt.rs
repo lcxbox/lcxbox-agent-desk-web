@@ -267,8 +267,8 @@ mod tests {
     use super::*;
     use desk_agent_protocol::evidence::EvidenceEntry;
     use desk_agent_protocol::{
-        Capability, CpuInfo, LogEvent, LogRecentOutput, LogSeverity, MemoryInfo, OperationOutput,
-        ReadContextOutput, SystemInfoOutput,
+        Capability, ContainerLogsOutput, CpuInfo, MemoryInfo, OperationOutput, ReadContextOutput,
+        SystemInfoOutput,
     };
 
     fn read(output: ReadContextOutput) -> AgentOutcome {
@@ -397,29 +397,24 @@ mod tests {
     /// `omitted_evidence`.
     #[test]
     fn over_budget_evidence_is_omitted() {
-        let big_logs = read(ReadContextOutput::LogRecent(LogRecentOutput {
-            events: (0..50)
-                .map(|i| LogEvent {
-                    timestamp: "t".into(),
-                    source: "s".into(),
-                    severity: LogSeverity::Error,
-                    message: format!("event number {i} with some descriptive text"),
-                    redactions: vec![],
-                })
+        let big_logs = read(ReadContextOutput::ContainerLogs(ContainerLogsOutput {
+            lines: (0..50)
+                .map(|i| format!("event number {i} with some descriptive text"))
                 .collect(),
+            redactions: Vec::new(),
             truncated: false,
         }));
         let snap = snapshot(vec![
             (Capability::SystemInfo, read(system_info())),
-            (Capability::LogRecent, big_logs),
+            (Capability::ContainerLogs, big_logs),
         ]);
         // Budget admits system.info but not the large logs.
         let msgs = build_messages("why?", &snap, 400, None, &[]);
         let user: Value = serde_json::from_str(&msgs[1].text).unwrap();
         assert!(user["evidence"]["system.info"].is_object());
-        assert!(user["evidence"]["log.recent"].is_null());
+        assert!(user["evidence"]["container.logs"].is_null());
         let omitted = user["omitted_evidence"].as_array().unwrap();
-        assert!(omitted.iter().any(|v| v == "log.recent"));
+        assert!(omitted.iter().any(|v| v == "container.logs"));
     }
 
     /// A screenshot entry carrying an edge-produced data URL is attached as a

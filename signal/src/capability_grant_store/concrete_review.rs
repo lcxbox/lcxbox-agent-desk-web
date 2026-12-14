@@ -15,11 +15,11 @@ pub(super) async fn require_approved_on(
     call_id: &str,
     canonical_input_json: &str,
     now_unix_ms: u64,
-) -> Result<(), DbErr> {
+) -> Result<bool, DbErr> {
     let identity = concrete_call_review_identity(grant, call_id, canonical_input_json)
         .map_err(|_| invalid())?;
     let Some(identity) = identity else {
-        return Ok(());
+        return Ok(false);
     };
     let CapabilityGrantIssuer::AiApproval(parent) = &grant.issued_by else {
         return Err(invalid());
@@ -50,7 +50,7 @@ pub(super) async fn require_approved_on(
     {
         return Err(invalid());
     }
-    Ok(())
+    Ok(true)
 }
 
 fn invalid() -> DbErr {

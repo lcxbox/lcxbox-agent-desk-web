@@ -324,8 +324,7 @@ impl Settings {
     #[cfg(test)]
     /// Load settings from the config file **without** the token-generation /
     /// save side effects of [`Settings::new`]. Used where a fresh read of the
-    /// persisted policy is needed (e.g. the MCP server re-checking live
-    /// permission on each tool call) and writing back is undesirable.
+    /// persisted policy is needed without writing any changes.
     pub fn load_readonly(args: &Args) -> Result<Self, DeskError> {
         let store = SettingsStore::resolve(args)?;
         Self::load_readonly_from_store(args, store)

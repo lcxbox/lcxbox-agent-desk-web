@@ -541,6 +541,19 @@ pub fn canonical_tool_permission_input_json(
     canonical_permission_input_json(value)
 }
 
+/// This internal id only narrows authority. An external call using the prefix
+/// cannot acquire a grant or a retry by imitating the readback.
+pub fn is_toggle_readback(call: &crate::chat::ToolCall) -> bool {
+    call.name == crate::tool_names::INSPECT_DESKTOP_UI && call.id.starts_with("toggle-readback-")
+}
+
+pub const UI_WAIT_OPERATION: &str = "observe_ui_condition";
+
+pub fn desktop_wait(tool_name: &str, input: &str) -> bool {
+    tool_name == crate::tool_names::INSPECT_DESKTOP_UI
+        && serde_json::from_str::<serde_json::Value>(input).is_ok_and(|v| v["wait"].is_object())
+}
+
 pub fn build_permission_request(
     call: &ToolCall,
     registry: &ProviderRegistry,
@@ -618,6 +631,15 @@ pub fn build_permission_request(
             Some(mut input) => {
                 if application_scope.is_none() {
                     crate::model_input::fill_versions(&item.tool_name, &mut input);
+                    if item.tool_name == crate::tool_names::INSPECT_DESKTOP_UI
+                        && input.get("wait").is_some()
+                    {
+                        crate::read_tools::build_read_operation(&ToolCall {
+                            id: call.id.clone(),
+                            name: item.tool_name.clone(),
+                            arguments_json: input.to_string(),
+                        })?;
+                    }
                     if !crate::ui_model_ids::needs_resolution(&item.tool_name) {
                         crate::model_input::validate_format_with_schema(
                             &item.tool_name,
@@ -640,6 +662,17 @@ pub fn build_permission_request(
                 (Some(canonical), Some(digest))
             }
             None => (None, None),
+        };
+        let wait = if item.tool_name == crate::tool_names::INSPECT_DESKTOP_UI
+            && let Some(canonical) = canonical_input_json.as_deref()
+            && desktop_wait(&item.tool_name, canonical)
+        {
+            let input: serde_json::Value = serde_json::from_str(canonical).map_err(invalid)?;
+            let wait: desk_agent_protocol::computer_use::UiWait =
+                serde_json::from_value(input["wait"].clone()).map_err(invalid)?;
+            Some(wait)
+        } else {
+            None
         };
         let inherently_r3 = matches!(
             capability.wire.effect,
@@ -891,9 +924,9 @@ pub fn build_permission_request(
             tool_name: item.tool_name.clone(),
             expected_effect: capability.wire.effect,
             resource_scope,
-            operation_scope: if capability.required_capability
-                == Capability::DesktopOutputInputConfirmed
-            {
+            operation_scope: if wait.is_some() {
+                vec![UI_WAIT_OPERATION.into()]
+            } else if capability.required_capability == Capability::DesktopOutputInputConfirmed {
                 vec!["wayland_output_input:exact_step".into()]
             } else if let Some(scope) = &application_scope {
                 scope
@@ -935,7 +968,9 @@ pub fn build_permission_request(
                 .suggested_ttl_seconds
                 .unwrap_or(300)
                 .clamp(1, MAX_REQUEST_TTL_SECONDS),
-            suggested_max_uses: if external_web_host
+            suggested_max_uses: if wait.is_some()
+                || item.tool_name == crate::work_directory::TOOL
+                || external_web_host
                 || inherently_r3
                 || exact_command
                 || exact_outlook_handoff
@@ -957,7 +992,15 @@ pub fn build_permission_request(
                     .unwrap_or(default_uses)
                     .clamp(1, MAX_REQUEST_USES)
             },
-            reason: item.reason.trim().to_string(),
+            reason: if let Some(wait) = wait {
+                format!(
+                    "Repeated UI observation for up to {} ms (at most 9 samples). {}",
+                    wait.timeout_ms,
+                    item.reason.trim().chars().take(230).collect::<String>()
+                )
+            } else {
+                item.reason.trim().to_string()
+            },
         });
     }
     let request = PermissionRequest {
@@ -1038,7 +1081,11 @@ pub fn include_desktop_action_reads(
         crate::tool_names::INSPECT_DESKTOP_SESSION,
         crate::tool_names::INSPECT_DESKTOP_UI,
     ] {
-        if request.items.iter().any(|item| item.tool_name == name) {
+        if request
+            .items
+            .iter()
+            .any(|item| item.tool_name == name && item.operation_scope != [UI_WAIT_OPERATION])
+        {
             continue;
         }
         let capability = registry
@@ -1264,7 +1311,9 @@ pub(crate) fn synthesize_request_call(
                 json!(application_scope_uses.clamp(1, MAX_REQUEST_USES)),
             );
         }
-        "optional_exact_input" if !capability.wire.effect.is_side_effecting() => {}
+        "optional_exact_input"
+            if !capability.wire.effect.is_side_effecting()
+                && !desktop_wait(&call.name, &call.arguments_json) => {}
         _ => {
             item.insert("exact_input".into(), input);
         }
@@ -1327,6 +1376,12 @@ pub fn synthesized_request_matches(request: &PermissionRequest, call: &ToolCall)
     if let Some(input) = input.as_object_mut() {
         input.remove("target_ref");
     }
+    let waiting = desktop_wait(&call.name, &call.arguments_json);
+    if waiting != (first.operation_scope == [UI_WAIT_OPERATION])
+        || (waiting && (first.suggested_max_uses != 1 || first.canonical_input_json.is_none()))
+    {
+        return false;
+    }
     let first_matches = if let Some(scope) = crate::application_ui::from_canonical(
         &first.tool_name,
         first.canonical_input_json.as_deref(),
@@ -1366,9 +1421,13 @@ pub fn synthesized_request_matches(request: &PermissionRequest, call: &ToolCall)
                 reviewed == input
             })
     } else if let Some(canonical) = first.canonical_input_json.as_deref() {
-        canonical_tool_permission_input_json(&call.name, input)
-            .ok()
-            .as_deref()
+        (if waiting && first.selected_device_target.is_some() {
+            crate::request_devices::canonical_selected_read_input(&call.name, input)
+        } else {
+            canonical_tool_permission_input_json(&call.name, input)
+        })
+        .ok()
+        .as_deref()
             == Some(canonical)
     } else {
         crate::ai_agent::ai_agent_provider_registry_ref()
@@ -1441,6 +1500,7 @@ mod tests {
             ("browser_open_page", "exact_input"),
             ("create_formula_workbook", "exact_input"),
             ("create_text_file", "exact_input"),
+            (crate::work_directory::TOOL, "exact_input"),
             ("patch_numbers_copy", "exact_input"),
             ("update_text_file", "exact_input"),
             ("inspect_files", "contextual_exact_input"),
@@ -1819,6 +1879,46 @@ mod tests {
             unchanged_ai_denied_item(&requests, &repeated(&decision), &retry),
             None
         );
+    }
+
+    #[test]
+    fn ui_wait_binds_a_single_exact_observation_with_default_timeout() {
+        let registry = crate::ai_agent::ai_agent_provider_registry();
+        let build = |input: serde_json::Value| {
+            let call = ToolCall {
+                id: "observation".into(),
+                name: "inspect_desktop_ui".into(),
+                arguments_json: input.to_string(),
+            };
+            let request = synthesize_request_call(&call, &registry, &[], 8).unwrap();
+            build_permission_request(
+                &request,
+                &registry,
+                "request".into(),
+                1,
+                "2026-12-14T00:00:00Z".into(),
+            )
+            .unwrap()
+            .items
+            .remove(0)
+        };
+        let mut input = json!({"element_id":"toggle","element_only":true,"wait":{"condition":"toggle_is","desired":true}});
+        let item = build(input.clone());
+        assert_eq!(item.operation_scope, [UI_WAIT_OPERATION]);
+        assert_eq!(item.suggested_max_uses, 1);
+        assert!(item.reason.contains("2000"));
+        input["wait"]["timeout_ms"] = json!(2000);
+        assert_eq!(
+            build(input.clone()).canonical_input_json,
+            item.canonical_input_json
+        );
+        input["wait"]["desired"] = json!(false);
+        assert_ne!(
+            build(input.clone()).canonical_input_json,
+            item.canonical_input_json
+        );
+        input.as_object_mut().unwrap().remove("wait");
+        assert_ne!(build(input).operation_scope, item.operation_scope);
     }
 
     #[test]

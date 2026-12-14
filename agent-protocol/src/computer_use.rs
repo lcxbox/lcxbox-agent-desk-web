@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 use wincode::{SchemaRead, SchemaWrite};
 
 pub mod office_batch;
+pub mod table;
 pub mod wayland_output;
 pub use wayland_output::{OutputFrameBinding, WaylandOutputInputAction};
 
@@ -21,7 +22,7 @@ use crate::{
     data_lineage::ContentRef,
 };
 
-pub const COMPUTER_USE_SCHEMA_VERSION: u16 = 2;
+pub const COMPUTER_USE_SCHEMA_VERSION: u16 = 3;
 pub const MAX_COMPUTER_ACTIONS: usize = 32;
 pub const MAX_COMPUTER_ACTION_PLAN_BYTES: usize = 256 * 1024;
 pub const MAX_COMPUTER_ACTION_TIMEOUT_MS: u32 = 120_000;
@@ -239,7 +240,55 @@ pub struct UiInspectQuery {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
+#[serde(rename_all = "snake_case")]
+pub enum UiWaitCondition {
+    Appeared,
+    Enabled,
+    ToggleIs,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct UiWait {
+    pub condition: UiWaitCondition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired: Option<bool>,
+    #[serde(default = "default_wait_ms")]
+    pub timeout_ms: u32,
+}
+
+const fn default_wait_ms() -> u32 {
+    2000
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UiWaitStatus {
+    Matched,
+    TimedOut,
+    Indeterminate,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct UiWaitReport {
+    pub status: UiWaitStatus,
+    pub samples: u32,
+    pub visited_nodes: u32,
+    pub read_bytes: u32,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
 pub struct UiInspectParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<UiWait>,
     /// Explicit opt-in to bounded enumeration when no selection is supplied.
     #[serde(default)]
     pub allow_unfiltered: bool,
@@ -352,7 +401,10 @@ pub struct UiNodeProjection {
     /// and set `is_protected` instead.
     pub value: Option<String>,
     pub is_protected: bool,
-    pub enabled: bool,
+    /// Null means the native API did not provide a reliable enabled state.
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle_state: Option<bool>,
     pub supported_actions: Vec<UiSemanticActionKind>,
 }
 
@@ -371,6 +423,11 @@ pub struct UiWindowProjection {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct UiInspectOutput {
+    /// Opaque native owner for all controls in this observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<UiWaitReport>,
     pub snapshot_id: String,
     pub adapter: ComputerUseAdapterRef,
     pub nodes: Vec<UiNodeProjection>,
@@ -576,6 +633,11 @@ pub struct BatchDocumentSourceProjection {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum FileDirectoryResolveParams {
+    /// Resolve only the parent identity for one exclusive create.
+    CreationParent {
+        path: String,
+        name: String,
+    },
     Path {
         path: String,
     },
@@ -1393,6 +1455,10 @@ pub struct WordReportWebSource {
 )]
 #[serde(tag = "kind", content = "params", rename_all = "snake_case")]
 pub enum FilePatchAction {
+    CreateWorkDirectory {
+        parent_path: String,
+        name: String,
+    },
     /// Create one new UTF-8 artifact relative to an exact edge-issued directory
     /// reference. The worker must use create-new semantics and read the bytes
     /// back through a no-follow handle before reporting success.
@@ -1400,29 +1466,25 @@ pub enum FilePatchAction {
         file_name: String,
         content_utf8: String,
     },
-    /// Materialize an immutable, worker-retained spreadsheet merge preview as
-    /// one new formula-free XLSX artifact. The model cannot supply workbook
-    /// rows or bytes; it can only name an unexpired preview and a safe leaf.
+    /// Create one new formula-free XLSX from an approved data source.
     CreateSpreadsheetArtifact {
-        preview_id: String,
+        source: table::TableSource,
         file_name: String,
     },
-    /// Create a new XLSX copy from a retained merge preview and insert exactly
+    /// Create a new XLSX copy from approved data and insert exactly
     /// one formula cell. The caller carries the policy digest produced by the
     /// shared AST validator; the worker recomputes it before writing.
     CreateSpreadsheetFormulaArtifact {
-        preview_id: String,
+        source: table::TableSource,
         file_name: String,
         target_cell: String,
         formula: String,
         locale: String,
         formula_policy_digest_sha256: String,
     },
-    /// Materialize an immutable, worker-retained spreadsheet merge preview as
-    /// one new deterministic, macro-free DOCX report. The model can choose only
-    /// a bounded title and safe leaf; it cannot supply document XML or bytes.
+    /// Create a macro-free DOCX from structured data, never user-supplied XML.
     CreateWordReportArtifact {
-        preview_id: String,
+        source: table::TableSource,
         file_name: String,
         title: String,
         /// Optional public sources already matched by the orchestrator against
@@ -1800,6 +1862,9 @@ impl ComputerActionKind {
             Self::DocumentLiveBatch(_) => Capability::DocumentLivePatchConfirmed,
             Self::PresentationLiveBatch(_) => Capability::PresentationLivePatchConfirmed,
             Self::File(FilePatchAction::Copy { .. }) => Capability::FileCopyConfirmed,
+            Self::File(FilePatchAction::CreateWorkDirectory { .. }) => {
+                Capability::WorkDirectoryCreateConfirmed
+            }
             Self::File(FilePatchAction::CreateTextArtifact { .. }) => {
                 Capability::FileArtifactCreateConfirmed
             }
@@ -2231,7 +2296,8 @@ fn validate_actions(
                 )
                 | (
                     ComputerActionKind::File(
-                        FilePatchAction::CreateTextArtifact { .. }
+                        FilePatchAction::CreateWorkDirectory { .. }
+                            | FilePatchAction::CreateTextArtifact { .. }
                             | FilePatchAction::CreateSpreadsheetArtifact { .. }
                             | FilePatchAction::CreateSpreadsheetFormulaArtifact { .. }
                             | FilePatchAction::CreateWordReportArtifact { .. }
@@ -2682,6 +2748,7 @@ pub enum ComputerActionOutput {
     CommunicationHandoff(CommunicationDraftHandoff),
     BatchDocumentArtifact(BatchDocumentArtifact),
     FileArtifact(CreatedFileArtifactOutput),
+    WorkDirectory(FileDirectoryResolveOutput),
     TextFileMutation(TextFileMutationOutput),
     RestoreChanges(crate::exec::RestoreChangesOutput),
     TextCreate(TextCreateOutput),
@@ -3243,6 +3310,9 @@ impl ComputerUseReadiness {
                 ));
             }
             let live_target_matches = match reference.capability {
+                Capability::DesktopUiInspect => {
+                    reference.object_ref.object_kind == ObjectKind::DesktopSession
+                }
                 Capability::SpreadsheetLiveInspect | Capability::SpreadsheetLivePatchConfirmed => {
                     reference.object_ref.object_kind == ObjectKind::Range
                 }
@@ -3959,6 +4029,12 @@ mod tests {
             context_references: Vec::new(),
         };
         assert!(readiness.validate().is_err());
+        let mut previous = readiness;
+        previous.schema_version = 2;
+        assert!(matches!(
+            previous.validate(),
+            Err(ComputerUseValidationError::UnsupportedSchemaVersion { actual: 2 })
+        ));
     }
 
     #[test]
@@ -4089,6 +4165,41 @@ impl UiInspectParams {
                 "queries accepts at most 16 nonempty strings of at most 128 bytes; element_id must be nonblank and at most 512 bytes",
             );
         }
+        if let Some(wait) = &self.wait {
+            let valid_target = match wait.condition {
+                UiWaitCondition::Appeared => {
+                    !self.element_only
+                        && self.root.as_ref().is_some_and(|root| {
+                            matches!(
+                                root.object_kind,
+                                ObjectKind::Application | ObjectKind::Window
+                            )
+                        })
+                        && self
+                            .query
+                            .as_ref()
+                            .is_some_and(|q| q.element_id.is_none() && q.queries.len() == 1)
+                }
+                UiWaitCondition::Enabled | UiWaitCondition::ToggleIs => {
+                    self.element_only
+                        && self.root.is_none()
+                        && self
+                            .query
+                            .as_ref()
+                            .is_some_and(|q| q.element_id.is_some() && q.queries.is_empty())
+                }
+            };
+            if !valid_target
+                || self.allow_unfiltered
+                || self.scope != UiInspectScope::Content
+                || !(500..=3000).contains(&wait.timeout_ms)
+                || wait.desired.is_some() != (wait.condition == UiWaitCondition::ToggleIs)
+            {
+                return Err(
+                    "wait requires content scope, timeout_ms 500–3000 and a precise target. appeared needs application/window root_id and exactly one query. enabled and toggle_is need element_id and element_only=true, without queries or root_id. Only toggle_is takes a required boolean desired.",
+                );
+            }
+        }
         let query = self
             .query
             .as_ref()
@@ -4111,8 +4222,41 @@ impl UiInspectParams {
 mod required_ui_search_tests {
     use super::*;
     #[test]
+    fn wait_needs_one_complete_target_and_an_explicit_boolean_for_toggle() {
+        let mut input = serde_json::json!({"query":{"element_id":"target"},"element_only":true,"max_nodes":24,"max_bytes":4096,"max_depth":4,"wait":{"condition":"toggle_is","desired":false}});
+        let parse = |input: &serde_json::Value| {
+            serde_json::from_value::<UiInspectParams>(input.clone()).unwrap()
+        };
+        let valid = |input: &serde_json::Value| parse(input).validate_selection().is_ok();
+        assert!(valid(&input));
+        assert_eq!(parse(&input).wait.unwrap().timeout_ms, 2000);
+        input["wait"]["condition"] = serde_json::json!("enabled");
+        assert!(!valid(&input));
+        input["wait"].as_object_mut().unwrap().remove("desired");
+        for timeout in [499, 500, 3000, 3001] {
+            input["wait"]["timeout_ms"] = serde_json::json!(timeout);
+            assert_eq!(valid(&input), (500..=3000).contains(&timeout));
+        }
+        input["wait"] = serde_json::json!({"condition":"appeared"});
+        assert!(!valid(&input));
+        input["element_only"] = serde_json::json!(false);
+        input["query"] = serde_json::json!({"queries":["Apply"]});
+        assert!(!valid(&input));
+        input["root"] = serde_json::json!({"object_kind":"window","token":"window","snapshot_id":"identity","expires_at":""});
+        assert!(valid(&input));
+        input["query"]["queries"] = serde_json::json!(["Apply", "Cancel"]);
+        assert!(!valid(&input));
+        input["query"]["queries"] = serde_json::json!(["Apply"]);
+        input["scope"] = serde_json::json!("menus");
+        assert!(!valid(&input));
+        input["wait"]["script"] = serde_json::json!("ignored");
+        assert!(serde_json::from_value::<UiInspectParams>(input).is_err());
+    }
+
+    #[test]
     fn only_a_real_filter_or_single_element_read_avoids_enumeration_opt_in() {
         let mut params = UiInspectParams {
+            wait: None,
             allow_unfiltered: false,
             overview: true,
             query: None,

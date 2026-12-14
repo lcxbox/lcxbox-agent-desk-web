@@ -420,9 +420,13 @@ mod tests {
 
     fn registry() -> Vec<RegisteredTool> {
         vec![
-            tool("file_read", Capability::LogRecent, ToolEffect::ReadOnly),
+            tool("file_read", Capability::ContainerLogs, ToolEffect::ReadOnly),
             tool("sysinfo", Capability::SystemInfo, ToolEffect::ReadOnly),
-            tool("file_write", Capability::LogRecent, ToolEffect::Mutating),
+            tool(
+                "file_write",
+                Capability::ContainerLogs,
+                ToolEffect::Mutating,
+            ),
         ]
     }
 
@@ -458,7 +462,7 @@ mod tests {
 
         assert_eq!(names(&[Capability::SystemInfo]), vec!["sysinfo"]);
         assert_eq!(
-            names(&[Capability::SystemInfo, Capability::LogRecent]),
+            names(&[Capability::SystemInfo, Capability::ContainerLogs]),
             vec!["file_read", "sysinfo", "file_write"]
         );
     }
@@ -467,7 +471,7 @@ mod tests {
     #[test]
     fn outcome_unknown_keeps_authorized_mutations_and_reads() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo, Capability::LogRecent]);
+        let s = scope(&[Capability::SystemInfo, Capability::ContainerLogs]);
         let unknown = ExecutionState::OutcomeUnknown {
             action: crate::session::ActionIdentity::agent_exec(1, "x", "e"),
             placeholder_message_id: "p".into(),
@@ -584,7 +588,7 @@ mod tests {
             )
             .is_some()
         );
-        // file_read needs LogRecent, which is not granted here.
+        // file_read needs ContainerLogs, which is not granted here.
         assert!(
             lookup_exposed(
                 &reg,
@@ -606,7 +610,7 @@ mod tests {
     #[test]
     fn work_continuation_keeps_mutating_tools() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo, Capability::LogRecent]);
+        let s = scope(&[Capability::SystemInfo, Capability::ContainerLogs]);
         assert!(
             lookup_exposed(
                 &reg,
@@ -626,7 +630,7 @@ mod tests {
     #[test]
     fn automation_origin_hides_mutating_keeps_read() {
         let reg = registry();
-        let s = scope(&[Capability::SystemInfo, Capability::LogRecent]);
+        let s = scope(&[Capability::SystemInfo, Capability::ContainerLogs]);
 
         // A user turn under the same scope/state does expose the mutating tool.
         assert!(

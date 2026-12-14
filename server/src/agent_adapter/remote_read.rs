@@ -218,9 +218,17 @@ pub fn gate_remote_read(
     if !envelope.scope.granted.contains(&cap) {
         return Err(denied("operation is outside the granted scope"));
     }
+    check_collection_policy(cap, policy)?;
+    Ok(cap)
+}
+
+pub(crate) fn check_collection_policy(
+    cap: Capability,
+    policy: &CollectionPolicySettings,
+) -> Result<(), AgentError> {
     let is_log_read = matches!(
         cap,
-        Capability::LogRecent | Capability::ContainerLogs | Capability::ContainerInspect
+        Capability::ContainerLogs | Capability::ContainerInspect
     );
     if is_log_read && !policy.allow_logs {
         return Err(denied("this read is disabled by the device's local policy"));
@@ -230,7 +238,7 @@ pub fn gate_remote_read(
             "screen capture is disabled by the device's local policy",
         ));
     }
-    Ok(cap)
+    Ok(())
 }
 
 fn read_capability(envelope: &AgentEnvelope) -> Result<Capability, AgentError> {
@@ -280,6 +288,32 @@ pub async fn read_redacted(
     cap: Capability,
 ) -> Result<RemoteToolOutput, AgentError> {
     let output = agent.invoke(envelope).await?;
+    sanitize_remote_output(cap, redact_read(redactor, output, cap)?)
+}
+
+/// Controller reads retain the original response shape, including image bytes.
+/// As with remote tool reads, the daemon already applied its current policy.
+pub(crate) async fn read_for_controller(
+    agent: &LocalDeviceAgent,
+    envelope: AgentEnvelope,
+) -> AgentOutcome {
+    let cap = envelope
+        .operation
+        .input
+        .capability()
+        .expect("typed controller read");
+    agent
+        .invoke(envelope)
+        .await
+        .and_then(|output| redact_read(&RegexRedactor::new(), output, cap))
+        .unwrap_or_else(AgentOutcome::Err)
+}
+
+fn redact_read(
+    redactor: &dyn Redactor,
+    output: desk_agent_protocol::OperationOutput,
+    cap: Capability,
+) -> Result<AgentOutcome, AgentError> {
     let mut snapshot = EvidenceSnapshot::record(
         "live",
         String::new(),
@@ -298,7 +332,7 @@ pub async fn read_redacted(
         .into_iter()
         .next()
         .expect("the one entry we recorded is present");
-    sanitize_remote_output(cap, entry.outcome)
+    Ok(entry.outcome)
 }
 
 /// Serialize a read result for chunking to the central, refusing one over the
@@ -397,8 +431,8 @@ mod tests {
     use crate::model::settings::Settings;
     use desk_agent_protocol::{
         ActorRef, ActorType, AgentOperation, AgentScope, AuditMeta, CallerRef, CallerType,
-        ContextKind, LogRecentParams, OperationInput, ProtocolVersion, ReadContextInput, RequestId,
-        SystemInfoParams, TargetRef,
+        ContainerLogsParams, ContextKind, OperationInput, ProtocolVersion, ReadContextInput,
+        RequestId, SystemInfoParams, TargetRef,
     };
     use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
     use std::io::Cursor;
@@ -493,8 +527,8 @@ mod tests {
             settings(false, false),
         );
         let envelope = read_envelope(
-            ContextKind::LogRecent(LogRecentParams::default()),
-            Capability::LogRecent,
+            ContextKind::ContainerLogs(ContainerLogsParams::default()),
+            Capability::ContainerLogs,
         );
         let err = invoker
             .invoke_redacted(envelope)
@@ -540,20 +574,36 @@ mod tests {
         );
         let outside = read_envelope(
             ContextKind::SystemInfo(SystemInfoParams::default()),
-            Capability::LogRecent,
+            Capability::ContainerLogs,
         );
         assert_eq!(
             gate_remote_read(&outside, &open).unwrap_err().kind,
             AgentErrorKind::PermissionDenied
         );
         let logs = read_envelope(
-            ContextKind::LogRecent(LogRecentParams::default()),
-            Capability::LogRecent,
+            ContextKind::ContainerLogs(ContainerLogsParams::default()),
+            Capability::ContainerLogs,
         );
         let no_logs = CollectionPolicySettings {
             allow_logs: false,
             ..open
         };
+        let inspect = read_envelope(
+            ContextKind::ContainerInspect(desk_agent_protocol::ContainerInspectParams {
+                container_id: "test".into(),
+            }),
+            Capability::ContainerInspect,
+        );
+        let list = read_envelope(
+            ContextKind::ContainerList(Default::default()),
+            Capability::ContainerList,
+        );
+        assert!(gate_remote_read(&list, &no_logs).is_ok());
+        assert!(gate_remote_read(&inspect, &open).is_ok());
+        assert_eq!(
+            gate_remote_read(&inspect, &no_logs).unwrap_err().kind,
+            AgentErrorKind::PermissionDenied
+        );
         assert!(gate_remote_read(&logs, &open).is_ok());
         assert_eq!(
             gate_remote_read(&logs, &no_logs).unwrap_err().kind,
@@ -571,6 +621,41 @@ mod tests {
             gate_remote_read(&screen, &no_screen).unwrap_err().kind,
             AgentErrorKind::PermissionDenied
         );
+    }
+
+    #[test]
+    fn the_shared_read_path_never_returns_raw_container_data_on_redaction_failure() {
+        use crate::agent_adapter::redaction::{Redacted, RedactionError};
+        use desk_agent_protocol::{ContainerLogsOutput, OperationOutput, ReadContextOutput};
+
+        struct Failing;
+        impl Redactor for Failing {
+            fn redact(&self, _input: &str) -> Result<Redacted, RedactionError> {
+                Err(RedactionError {
+                    reason: "failed".into(),
+                })
+            }
+        }
+        let output =
+            OperationOutput::ReadContext(ReadContextOutput::ContainerLogs(ContainerLogsOutput {
+                lines: vec!["token=abc123secret".into()],
+                redactions: vec![],
+                truncated: false,
+            }));
+        let safe = redact_read(
+            &RegexRedactor::new(),
+            output.clone(),
+            Capability::ContainerLogs,
+        )
+        .unwrap();
+        assert!(
+            !serde_json::to_string(&safe)
+                .unwrap()
+                .contains("abc123secret")
+        );
+        let error = redact_read(&Failing, output, Capability::ContainerLogs).unwrap_err();
+        assert_eq!(error.kind, AgentErrorKind::RedactionFailed);
+        assert!(!error.message.contains("abc123secret"));
     }
 
     /// The worker's half returns the same redacted output the in-process

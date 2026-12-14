@@ -226,6 +226,7 @@ async fn finished_command_continues_with_history_and_tools_then_drains_its_trigg
             "command-finished-marker",
             envelope,
             desk_diagnose_core::seam::ToolOutputFormat::Text,
+            Default::default(),
             None,
             &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
         )
@@ -445,6 +446,7 @@ async fn deliver_late_result(db: &DatabaseConnection) -> PersistedAgentSession {
             "late-result-marker",
             envelope,
             desk_diagnose_core::seam::ToolOutputFormat::Text,
+            Default::default(),
             Some(crate::agent_session_store::CompletionInput::Command {
                 input_revision: 1,
                 control_revision: session.control_revision,

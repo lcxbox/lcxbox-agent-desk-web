@@ -937,6 +937,7 @@ mod tests {
             export_destinations: vec![],
         };
         let payload = CapabilityDispatchPayload {
+            authorization: None,
             observed_authority: authority,
             command_origin: None,
             command_receipt: None,

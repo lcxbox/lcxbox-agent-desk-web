@@ -25,6 +25,8 @@ impl ToolSeam for IssueTools {
         self.reads.borrow_mut().push(method);
         Ok(ReadOutcome::Completed {
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: ToolOutputFormat::Text,
                 content: "Issue reproduction steps".into(),
                 image_data_url: None,

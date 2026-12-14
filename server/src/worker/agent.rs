@@ -413,12 +413,6 @@ async fn dispatch_read_context(
                 ReadContextOutput::ServiceStatus(output),
             ))
         }
-        ContextKind::LogRecent(params) => {
-            let output = run_blocking(move || collectors::log_recent::collect(&params)).await??;
-            Ok(OperationOutput::ReadContext(ReadContextOutput::LogRecent(
-                output,
-            )))
-        }
         ContextKind::ContainerList(params) => {
             let output = collectors::container::list(&params).await?;
             Ok(OperationOutput::ReadContext(
@@ -555,10 +549,16 @@ async fn dispatch_read_context(
                 ));
             };
             let settings = settings.clone();
+            if params.wait.is_some() {
+                return computer_use_broker
+                    .wait_for_ui(params, settings, read_expiry)
+                    .await
+                    .map(OperationOutput::ReadContext);
+            }
             let output = run_blocking(move || {
                 ensure_read_unexpired(read_expiry)?;
-                let settings = settings.blocking_read();
-                computer_use_broker.inspect_desktop_ui(&params, &settings.computer_use)
+                let ceiling = settings.blocking_read().computer_use.clone();
+                computer_use_broker.inspect_desktop_ui(&params, &ceiling)
             })
             .await??;
             Ok(OperationOutput::ReadContext(

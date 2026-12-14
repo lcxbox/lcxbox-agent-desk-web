@@ -45,7 +45,7 @@
 - `tokio_console_enabled`——启用 tokio-console 订阅器（需 `tokio_unstable` 构建标志，默认 `false`）。
 
 清理覆盖日志目录下**所有组件**的滚动文件（`desk-server.log.<日期>`、
-`desk-daemon.log.<日期>`、`desk-worker.log.<日期>`、`desk-mcp.log.<日期>`、
+`desk-daemon.log.<日期>`、`desk-worker.log.<日期>`、
 `desk-tauri.log.<日期>`）；同目录下属于其他程序的文件不会被碰。Windows 上会话 worker
 和托盘程序以各个登录用户身份运行，每个用户写自己的文件，文件名带该用户的 SID
 （`desk-worker-<SID>.log.<日期>`、`desk-tauri-<SID>.log.<日期>`）；服务和登录界面 worker
@@ -58,7 +58,7 @@
 调用方，采集、输入注入与信令照常运行。
 
 清理只在拥有日志目录的进程里执行：守护进程，或便携 / 纯信令模式下的服务端。会话
-工作进程与 MCP stdio 进程从不清理——它们生命周期短，且持有的是启动时的设置快照，
+工作进程从不清理——它们生命周期短，且持有的是启动时的设置快照，
 上面这些参数的改动不会传达给它们。
 
 ## 用户 `[user]`

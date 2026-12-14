@@ -203,10 +203,9 @@ video_fps = 30               # Reduce FPS during development to save resources
 
 ### Project Structure
 
-- `server/`: Main server application (supports `default` / `signaling` / `desk-server` / `service-daemon` / `session-worker` / `mcp-stdio` startup modes; `daemon/` and `worker/` hold the system daemon and session worker)
+- `server/`: Main server application (supports `default` / `signaling` / `desk-server` / `service-daemon` / `session-worker` startup modes; `daemon/` and `worker/` hold the system daemon and session worker)
 - `signal/` / `signal-facade/`: WebRTC signaling, central AI orchestrator, and shared signaling protocol models
 - `agent-protocol/` / `diagnose-core/` / `agent-data-store/`: Typed device capability/exec wire protocol, shared model-neutral AI agent core, and SeaORM personal agent storage rules
-- `mcp-server/`: Read-only MCP stdio server (`desk-mcp-server`)
 - `file-recovery/` / `office-batch/` / `document-conversion/`: Content-addressed file backup/restore, in-memory Office inspection/edits, and sandboxed document conversion
 - `turn/`: TURN/STUN service
 - `capture-engine/` / `input-injection/` / `ipc-protocol/` / `wayland-portal/`: Screen/audio capture & encoding, input injection & clipboard, daemon ↔ worker IPC, and Linux Wayland portal persistence
@@ -246,7 +245,6 @@ Available flags and startup modes:
   - `desk-server`: Desk server mode only
   - `service-daemon`: System service daemon (SYSTEM / root) that manages session workers
   - `session-worker --pipe <NAME>`: Worker process launched by the daemon inside the user's desktop session
-  - `mcp-stdio`: Read-only MCP stdio JSON-RPC server (never logs to stdout)
 - `--prod-frontend` / `--dev-frontend` / `--hidden`: Frontend serving selection and hidden startup (for auto-start)
 - Service management flags (Windows / Linux): `--install-service`, `--uninstall-service`, `--update-service` (Windows), `--install-path <DIR>`, `--install-idd-driver`
 - One-shot subcommands: `dump-openapi [--out <PATH>]`, `access`, `reset-password`, `browser-host {register|status|uninstall}`, `ai-input-control` (Linux), and Chrome-invoked `browser-native-host`

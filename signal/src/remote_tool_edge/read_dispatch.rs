@@ -139,7 +139,12 @@ impl SignalAiAgentTools {
             resource_scope = preflight.resource_scope().to_vec();
         }
         let operation_scope =
-            compiled_scope.map_or_else(|| vec!["observe".to_string()], |scope| scope.operations);
+            if desk_diagnose_core::permission_tools::desktop_wait(&call.name, &call.arguments_json)
+            {
+                vec![desk_diagnose_core::permission_tools::UI_WAIT_OPERATION.into()]
+            } else {
+                compiled_scope.map_or_else(|| vec!["observe".to_string()], |scope| scope.operations)
+            };
         let risk_tier = Self::capability_risk(capability, call)?;
         let now_unix_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| {
             error(
@@ -195,7 +200,7 @@ impl SignalAiAgentTools {
             now_unix_ms,
         };
         let store = SignalCapabilityGrantStore::new(self.db.clone());
-        let available_grants = desk_diagnose_core::future::boxed(|| async {
+        let mut available_grants = desk_diagnose_core::future::boxed(|| async {
             store
                 .list_for_subject(&self.run_id, &self.actor_id, &self.target_device_id)
                 .await
@@ -209,6 +214,20 @@ impl SignalAiAgentTools {
                 false,
             )
         })?;
+        let readback = desk_diagnose_core::permission_tools::is_toggle_readback(call);
+        if readback {
+            available_grants.retain(|grant| {
+                grant.canonical_input_digest_sha256.as_ref() == Some(&canonical_input_digest_sha256)
+            });
+            if available_grants.is_empty()
+                || session.trigger_origin
+                    == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
+            {
+                return Ok(ReadOutcome::GrantRequired {
+                    input_mismatch: false,
+                });
+            }
+        }
         let directory_scope = if capability.wire.effect
             == desk_agent_protocol::capability_provider::CapabilityEffect::ReadFile
         {
@@ -261,6 +280,8 @@ impl SignalAiAgentTools {
                 )
             })? {
                 grant.grant_id.clone()
+            } else if readback {
+                return Ok(ReadOutcome::GrantRequired { input_mismatch:false });
             } else if directory_scope.is_some() {
                 crate::capability_grant_store::directory_scope_grant::identity(
                     &self.run_id,
@@ -386,6 +407,9 @@ impl SignalAiAgentTools {
                 return Ok(ReadOutcome::PermissionRequired { request });
             }
             crate::capability_grant_store::CapabilityPreparation::Ready(work) => {
+                if work.idempotent_replay && (readback || operation_scope == [desk_diagnose_core::permission_tools::UI_WAIT_OPERATION]) {
+                    return Err(error(AgentErrorKind::PermissionDenied,"UI observation already claimed",false,true));
+                }
                 self.observe_ready(call, &session, work.work_id)
             }
         }
@@ -477,6 +501,8 @@ impl SignalAiAgentTools {
             if call.name == PREVIEW_COMPUTER_ACTION_TOOL {
                 validate_preview_call(call)
                     .map(|content| ToolRunOutput {
+                        directory_registration: false,
+                        authorization: None,
                         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
                         content,
                         image_data_url: None,
@@ -598,6 +624,8 @@ impl SignalAiAgentTools {
                             failed: false,
                         },
                     );
+                let mut output = output;
+                output.authorization = desk_diagnose_core::permission_grant::tool_authorization(&session, &grant, false);
                 Ok(ReadOutcome::Completed {
                     output,
                     ok: true,

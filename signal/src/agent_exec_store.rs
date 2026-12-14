@@ -125,6 +125,20 @@ struct CommandResult {
     input: CompletionInput,
 }
 
+pub(crate) fn command_failed(task: &agent_exec_task::Model) -> bool {
+    task.disposition_json
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<EdgeExecDisposition>(json).ok())
+        .is_some_and(|result| {
+            !matches!(
+                result,
+                EdgeExecDisposition::Executed {
+                    outcome: AgentOutcome::Ok(_)
+                }
+            )
+        })
+}
+
 pub(crate) fn output_format(
     task: &agent_exec_task::Model,
 ) -> desk_diagnose_core::seam::ToolOutputFormat {
@@ -267,6 +281,8 @@ impl SignalAgentExecStore {
                 return Err(internal("command result does not match original dispatch"));
             }
             let output = desk_diagnose_core::seam::ToolRunOutput {
+                directory_registration: false,
+                authorization: payload.authorization,
                 format: output_format(task),
                 content: task
                     .result_text
@@ -787,7 +803,11 @@ impl SignalAgentExecStore {
                     )
                     .await?
             } else {
-                let (envelope, input) = if let Some(CommandResult { receipt, input, .. }) =
+                let (envelope, input, metadata) = if let Some(CommandResult {
+                    receipt,
+                    input,
+                    output,
+                }) =
                     Self::command_result_with_input_on(&self.db, &task).await?
                 {
                     use crate::capability_grant_store::{
@@ -812,9 +832,20 @@ impl SignalAgentExecStore {
                         .map_err(|_| {
                             internal("command completion authority could not be settled")
                         })?;
-                    (Some(receipt.envelope), Some(input))
+                    (
+                        Some(receipt.envelope),
+                        Some(input),
+                        output.delivery(command_failed(&task)),
+                    )
                 } else {
-                    (None, None)
+                    (
+                        None,
+                        None,
+                        desk_diagnose_core::seam::ToolDelivery {
+                            failed: command_failed(&task),
+                            ..Default::default()
+                        },
+                    )
                 };
                 sessions
                     .deliver_work_completion_with_envelope(
@@ -828,6 +859,7 @@ impl SignalAgentExecStore {
                         task.result_text.as_deref().unwrap_or("execution completed"),
                         envelope,
                         output_format(&task),
+                        metadata,
                         input,
                         &now,
                     )
@@ -1563,6 +1595,7 @@ mod tests {
                     task.result_text.as_deref().unwrap(),
                     None,
                     desk_diagnose_core::seam::ToolOutputFormat::Text,
+                    Default::default(),
                     None,
                     &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
                 )

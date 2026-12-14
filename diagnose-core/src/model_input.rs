@@ -960,6 +960,8 @@ pub fn error_output(
     error: &desk_agent_protocol::AgentError,
 ) -> crate::seam::ToolRunOutput {
     crate::seam::ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: if error.safe_for_model {
             describe_error(name, &error.message)

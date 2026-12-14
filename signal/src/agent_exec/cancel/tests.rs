@@ -101,6 +101,7 @@ async fn fixture() -> (DatabaseConnection, i64) {
     .await
     .unwrap();
     let payload = CapabilityDispatchPayload {
+        authorization: None,
         observed_authority: authority,
         command_origin: Some(origin),
         command_receipt: None,

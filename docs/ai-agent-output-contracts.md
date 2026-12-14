@@ -47,7 +47,6 @@ Model results retain business text, outcomes, times, coverage and usable referen
 | `read_process_list` | `ReadContext.ProcessList` | 1 | inline | externalized_attachment |
 | `read_network_ports` | `ReadContext.NetworkPorts` | 1 | inline | externalized_attachment |
 | `read_service_status` | `ReadContext.ServiceStatus` | 1 | inline | externalized_attachment |
-| `read_recent_logs` | `ReadContext.LogRecent` | 1 | inline | externalized_attachment |
 | `read_container_list` | `ReadContext.ContainerList` | 1 | inline | externalized_attachment |
 | `exec_command` | `ExecOutput / CommandReceipt` | 1 | inline | background_completion | externalized_attachment |
 | `read_terminal_output` | `ReadContext.TerminalOutputInspect` | 1 | inline | externalized_attachment |
@@ -71,6 +70,7 @@ Model results retain business text, outcomes, times, coverage and usable referen
 | `inspect_files` | `ReadContext.FileMetadataInspect` | 1 | inline | externalized_attachment |
 | `search_text_files` | `ReadContext.FileContentSearch` | 1 | inline | externalized_attachment |
 | `read_text_file` | `ReadContext.FileContentRead` | 1 | inline | externalized_attachment |
+| `create_work_directory` | `ComputerActionCompleted<FileDirectoryResolveOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `create_text_file` | `ComputerActionCompleted<TextCreateOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `update_text_file` | `ComputerActionCompleted<TextFileMutationOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `delete_text_file` | `ComputerActionCompleted<TextFileMutationOutput>` | 1 | inline | background_completion | externalized_attachment |

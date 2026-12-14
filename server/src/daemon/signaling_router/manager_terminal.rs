@@ -568,7 +568,6 @@ pub(super) const SUPPORTED_READ_KINDS: &[&str] = &[
     "process_list",
     "network_ports",
     "service_status",
-    "log_recent",
     "container_list",
     "container_inspect",
     "container_logs",

@@ -19,6 +19,48 @@ pub fn descriptor_limits(capability: &CapabilityDescriptor) -> CapabilityGrantLi
     }
 }
 
+fn valid_wait_report(
+    params: &desk_agent_protocol::computer_use::UiInspectParams,
+    report: &desk_agent_protocol::computer_use::UiWaitReport,
+    limits: &CapabilityGrantLimits,
+) -> bool {
+    params.wait.as_ref().is_some_and(|wait| {
+        // The first sample starts immediately and each further start is
+        // strictly before the deadline, after a 250 ms quiet interval.
+        report.samples <= wait.timeout_ms.div_ceil(250).min(9)
+    }) && report.visited_nodes <= params.max_nodes.min(limits.max_items_per_call)
+        && report.read_bytes <= params.max_bytes
+        && u64::from(report.read_bytes) <= limits.max_bytes_per_call
+}
+
+fn matches_wait_target(
+    params: &desk_agent_protocol::computer_use::UiInspectParams,
+    node: &desk_agent_protocol::computer_use::UiNodeProjection,
+) -> bool {
+    use desk_agent_protocol::computer_use::UiWaitCondition;
+    let Some(wait) = &params.wait else {
+        return false;
+    };
+    match wait.condition {
+        UiWaitCondition::Appeared => node.matched_queries == [0],
+        UiWaitCondition::Enabled | UiWaitCondition::ToggleIs => {
+            let Some(selected) = params
+                .query
+                .as_ref()
+                .and_then(|query| query.element_id.as_ref())
+            else {
+                return false;
+            };
+            selected == &node.object_ref.token
+                && (if wait.condition == UiWaitCondition::Enabled {
+                    node.enabled == Some(true)
+                } else {
+                    node.toggle_state == wait.desired
+                })
+        }
+    }
+}
+
 fn effective(
     registry: &ProviderRegistry,
     call: &ToolCall,
@@ -157,7 +199,32 @@ pub fn validate_output(
     };
     let items = match (expected.kind, typed) {
         (ContextKind::ApplicationList(_), ReadContextOutput::ApplicationList(p)) => p.entries.len(),
-        (ContextKind::DesktopUiInspect(_), ReadContextOutput::DesktopUiInspect(p)) => p.nodes.len(),
+        (ContextKind::DesktopUiInspect(params), ReadContextOutput::DesktopUiInspect(p)) => {
+            if p.wait.is_some() != params.wait.is_some()
+                || p.wait.as_ref().is_some_and(|report| {
+                    report.status != desk_agent_protocol::computer_use::UiWaitStatus::Matched
+                        || !valid_wait_report(&params, report, &limits)
+                        || report.samples == 0
+                        || report.visited_nodes == 0
+                        || p.truncated
+                        || p.nodes.len() != 1
+                        || p.nodes[0].is_protected
+                        || !matches_wait_target(&params, &p.nodes[0])
+                })
+            {
+                return Err(unavailable());
+            }
+            p.nodes.len()
+        }
+        (
+            ContextKind::DesktopUiInspect(params),
+            ReadContextOutput::DesktopUiWaitUnmatched(report),
+        ) if params.wait.is_some()
+            && valid_wait_report(&params, &report, &limits)
+            && report.status != desk_agent_protocol::computer_use::UiWaitStatus::Matched =>
+        {
+            0
+        }
         (ContextKind::OfficeDocumentInspect(_), ReadContextOutput::OfficeDocumentInspect(p)) => {
             match p.selection {
                 OfficeSelectionProjection::Excel { cells, .. } => cells.len(),

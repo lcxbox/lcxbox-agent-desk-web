@@ -161,6 +161,8 @@ impl SignalAiAgentTools {
         )?;
         Ok(ReadOutcome::Completed {
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: desk_diagnose_core::seam::ToolOutputFormat::Text,
                 content: result.content,
                 image_data_url: None,

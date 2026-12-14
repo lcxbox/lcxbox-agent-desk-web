@@ -194,7 +194,10 @@ impl Fixture {
         if personal {
             session.conversation.push(proposal);
         } else {
-            session.conversation.extend([user, proposal]);
+            // The queued owner input was claimed before this turn proposed the action.
+            session
+                .conversation
+                .extend([user.with_turn_id("turn-1"), proposal]);
         }
         row.state_json = session.encode_json_for_storage().unwrap();
         row.lease_token = i64::try_from(session.lease_token).unwrap();

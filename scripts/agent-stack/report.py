@@ -55,7 +55,7 @@ def protected(symbol):
     )) or ('desk_diagnose_core' in symbol and (
         any(word in symbol for word in (
             'future', 'ai_agent', 'tool_result', 'ui_model_ids', 'ui_references',
-            'change_handles', 'file_handles', 'file_model_input', 'request_devices', 'result_model_ids', 'document_model_ids', 'agent_data_model', 'model_controls', 'model_constraints', 'model_input',
+            'work_directory', 'change_handles', 'file_handles', 'file_model_input', 'request_devices', 'result_model_ids', 'document_model_ids', 'agent_data_model', 'model_controls', 'model_constraints', 'model_input',
             'device_display', 'result_candidates', 'approval_egress', 'approval_review::model_view', 'command_confirmation', 'proposal_review::provenance', 'proposal_review::projection',
             'conversation_attachment::model_read', 'conversation_attachment::upload', 'conversation_attachment::read', 'provider_preflight', 'work_state', 'conversation_history',
         ))

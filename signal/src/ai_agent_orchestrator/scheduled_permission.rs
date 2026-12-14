@@ -137,7 +137,8 @@ pub async fn claim_scheduled_permission(
                     && tool.effect == desk_diagnose_core::registry::ToolEffect::ReadOnly
             }) || matches!(
                 grant.tool_name.as_str(),
-                desk_diagnose_core::tool_names::CREATE_TEXT_FILE
+                desk_diagnose_core::work_directory::TOOL
+                    | desk_diagnose_core::tool_names::CREATE_TEXT_FILE
                     | "create_workbook"
                     | "create_word_report"
                     | "create_local_message_draft"

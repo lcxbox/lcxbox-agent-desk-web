@@ -559,6 +559,11 @@ fn match_capability_grant_inner(
     if !is_subset(call.resource_scope, &grant.resource_scope) {
         return Err(GrantMismatch::ResourceScope);
     }
+    if call.operation_scope == [crate::permission_tools::UI_WAIT_OPERATION]
+        && grant.use_policy != CapabilityGrantUsePolicy::OneShotExact
+    {
+        return Err(GrantMismatch::OperationScope);
+    }
     if !is_subset(call.operation_scope, &grant.operation_scope) {
         return Err(GrantMismatch::OperationScope);
     }

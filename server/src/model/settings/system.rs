@@ -15,7 +15,7 @@ pub use desk_signal_facade::model::startup_mode::StartupMode;
 
 /// Command line arguments
 #[derive(Parser, Debug, Clone, Default, Serialize, Deserialize)]
-#[command(ignore_errors = true, version, about, long_about = None, group(
+#[command(version, about, long_about = None, group(
     clap::ArgGroup::new("frontend_mode")
         .args(["prod_frontend", "dev_frontend"])
         .multiple(false) // only one of them can be set

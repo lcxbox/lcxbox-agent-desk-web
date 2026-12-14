@@ -306,7 +306,7 @@ fn invalid(error: CapabilityDisclosureError) -> AgentError {
             format!("advertised Provider tools are too large ({actual} > {maximum} bytes)")
         }
         CapabilityDisclosureError::InvalidLoad(reason) => format!(
-            "Invalid describe_tools input: {reason}. Required: tool_names, a non-empty array of exact tool names from the capability index. Complete example: {{\"tool_names\":[\"inspect_desktop_ui\"]}}. No permission or focus was changed."
+            "Invalid describe_tools input: {reason}. Required: tool_names, a non-empty array of exact tool names from the capability index. No permission or focus was changed."
         ),
         CapabilityDisclosureError::UnknownOrOutOfSurface(name) => {
             if name == crate::command_confirmation::COMMAND_TOOL {
@@ -390,6 +390,7 @@ pub fn capability_name_index_prompt(
     let mut known_but_not_requestable_now = Vec::new();
     let mut unavailable_now = Vec::new();
     let mut advertised_state = BTreeMap::new();
+    let mut blocked = BTreeMap::<&str, Vec<&str>>::new();
 
     for provider in registry.providers() {
         for capability in &provider.capabilities {
@@ -397,11 +398,18 @@ pub fn capability_name_index_prompt(
             let Some(availability) = inventory.iter().find(|item| item.tool_name == name) else {
                 continue;
             };
+            use desk_agent_protocol::capability_provider::CapabilityBlockedReason as Reason;
+            let prerequisite = match availability.reason {
+                Some(Reason::Disabled | Reason::LocalCeiling) => Some("policy_disabled"),
+                Some(Reason::AdapterUnavailable) => Some("adapter_unavailable"),
+                Some(Reason::EdgeDisconnected) => Some("no_current_report"),
+                _ => None,
+            };
             if advertised_tool_names.contains(name) {
                 advertised_state.insert(
                     name,
                     if !availability.callable() {
-                        "capability_not_ready"
+                        prerequisite.unwrap_or("capability_not_ready")
                     } else if callable.contains(name) {
                         "eligible_subject_to_input_authorization"
                     } else if requestable.contains(name) {
@@ -413,6 +421,9 @@ pub fn capability_name_index_prompt(
                 continue;
             }
             if !availability.callable() {
+                if let Some(reason) = prerequisite {
+                    blocked.entry(reason).or_default().push(name);
+                }
                 unavailable_now.push(name);
             } else if callable.contains(name) {
                 callable_when_loaded_now.push(name);
@@ -434,6 +445,11 @@ pub fn capability_name_index_prompt(
         .collect::<Vec<_>>();
     session_tools_when_loaded_now.sort_unstable();
     session_tools_when_loaded_now.dedup();
+    let example = callable_when_loaded_now
+        .first()
+        .or_else(|| permission_requestable_when_loaded_now.first())
+        .or_else(|| session_tools_when_loaded_now.first())
+        .copied();
     let mut index = json!({
         "advertised_state": advertised_state,
         "callable_when_loaded_now": callable_when_loaded_now,
@@ -441,11 +457,26 @@ pub fn capability_name_index_prompt(
         "known_but_not_requestable_now": known_but_not_requestable_now,
         "unavailable_now": unavailable_now,
     });
+    if !blocked.is_empty() {
+        if blocked.len() == 1 && blocked.values().next().unwrap().len() == unavailable_now.len() {
+            index["unavailable_reason"] = json!(blocked.keys().next().unwrap());
+        } else {
+            for names in blocked.values_mut() {
+                names.sort_unstable();
+            }
+            index["prerequisites"] = json!(blocked);
+        }
+    }
     if !session_tools_when_loaded_now.is_empty() {
         index["session_tools_when_loaded_now"] = json!(session_tools_when_loaded_now);
     }
+    if advertised_tool_names.contains(LOAD_CAPABILITY_DETAILS_TOOL_NAME)
+        && let Some(name) = example
+    {
+        index["describe_tools_example"] = json!({"tool_names": [name]});
+    }
     let prompt = format!(
-        "This server-authored capability index contains names only. Advertised definitions are not execution authority; advertised_state describes current eligibility. unavailable_now and capability_not_ready describe temporary availability, not a device without those tools. Core read-only, authorized, and recently used callable tools are provided automatically while the definition byte budget lasts. Use {LOAD_CAPABILITY_DETAILS_TOOL_NAME} with exact names only when you need missing parameter details or a callable tool whose definition was not provided. Calling a tool without a matching grant waits for the owner's approval and then runs. Loading grants no authority and cannot change readiness.\n<capability_index>{}</capability_index>",
+        "The server lists currently eligible tools in advertised_state and missing prerequisites when known. An advertised definition grants no authority. Core read-only, authorized, and recently used callable tools are provided automatically while the definition byte budget lasts. Use {LOAD_CAPABILITY_DETAILS_TOOL_NAME} with exact names only when you need missing parameter details or a callable tool whose definition was not provided. A call may pause for approval. Wait for a decision and follow the host receipt before considering another call. Loading grants no authority and cannot change readiness.\n<capability_index>{}</capability_index>",
         serde_json::to_string(&index).expect("name index is serializable")
     );
     if prompt.len() > MAX_CAPABILITY_INDEX_BYTES {
@@ -780,12 +811,31 @@ pub fn apply_load_call(
             call.name.clone(),
         )));
     }
+    let invalid_input = |reason: String| {
+        let mut error = invalid(CapabilityDisclosureError::InvalidLoad(reason));
+        let example = context
+            .callable_tools
+            .iter()
+            .chain(context.permission_candidates)
+            .find(|tool| {
+                context
+                    .inventory
+                    .iter()
+                    .any(|item| item.callable() && item.tool_name == tool.name())
+            })
+            .or_else(|| context.deferred_builtin_tools.first());
+        if let Some(tool) = example {
+            error.message.push_str(&format!(
+                " Complete example: {}",
+                json!({"tool_names":[tool.name()]})
+            ));
+        }
+        error
+    };
     let input: LoadCapabilityDetailsInput = serde_json::from_str(&call.arguments_json)
-        .map_err(|error| invalid(CapabilityDisclosureError::InvalidLoad(error.to_string())))?;
+        .map_err(|error| invalid_input(error.to_string()))?;
     if input.tool_names.is_empty() {
-        return Err(invalid(CapabilityDisclosureError::InvalidLoad(
-            "tool_names cannot be empty".into(),
-        )));
+        return Err(invalid_input("tool_names cannot be empty".into()));
     }
     let requested = input.tool_names;
     let mut names = if !input.replace && state.focus_input_revision == input_revision {
@@ -1076,7 +1126,8 @@ mod tests {
         )
         .unwrap();
         assert!(!index.contains("permission_input_mode"));
-        assert!(index.contains("waits for the owner's approval and then runs"));
+        assert!(index.contains("A call may pause for approval"));
+        assert!(index.contains("follow the host receipt"));
         let details = detail_entries(
             &registry,
             &inventory,
@@ -1355,6 +1406,59 @@ mod tests {
         assert_eq!(state, saved);
         apply_load_call(&call("replace", names[1], true), &mut state, 1, &context).unwrap();
         assert_eq!(state.loaded_tool_names, [names[1]]);
+    }
+
+    #[test]
+    fn loading_examples_respect_both_visibility_and_current_readiness() {
+        let (registry, inventory, callable) = all_ready();
+        let mut offered = BTreeSet::new();
+        let index = |offered: &BTreeSet<_>| {
+            capability_name_index_prompt(&registry, &inventory, &callable, &[], &[], offered)
+                .unwrap()
+        };
+        assert!(!index(&offered).contains("describe_tools_example"));
+        offered.insert(LOAD_CAPABILITY_DETAILS_TOOL_NAME);
+        let prompt = index(&offered);
+        let body: serde_json::Value = serde_json::from_str(
+            prompt
+                .split_once("<capability_index>")
+                .unwrap()
+                .1
+                .split_once("</capability_index>")
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        let mut input = body["describe_tools_example"].clone();
+        let mut state = CapabilityDisclosureState::default();
+        let context = CapabilityLoadContext {
+            registry: &registry,
+            inventory: &inventory,
+            max_context_bytes: 262_144,
+            callable_tools: &callable,
+            permission_candidates: &[],
+            deferred_builtin_tools: &[],
+        };
+        let load = |input: &serde_json::Value, state: &mut CapabilityDisclosureState| {
+            apply_load_call(
+                &ToolCall {
+                    id: "load".into(),
+                    name: LOAD_CAPABILITY_DETAILS_TOOL_NAME.into(),
+                    arguments_json: input.to_string(),
+                },
+                state,
+                1,
+                &context,
+            )
+        };
+        load(&input, &mut state).unwrap();
+        let old = state.clone();
+        input["tool_names"]
+            .as_array_mut()
+            .unwrap()
+            .push("not_available".into());
+        assert!(load(&input, &mut state).is_err());
+        assert_eq!(old, state);
     }
 
     #[test]
@@ -1739,7 +1843,7 @@ mod tests {
         let mut state = CapabilityDisclosureState {
             focus_input_revision: 2,
             definition_revision: 5,
-            advertised_tool_names: vec!["browser_open_page".into(), "read_recent_logs".into()],
+            advertised_tool_names: vec!["browser_open_page".into(), "read_terminal_output".into()],
             loaded_tool_names: vec!["exec_command".into()],
             event_sequence: 10,
             recent_events: (1..=10u64).map(|i| (format!("tool_{i}"), i)).collect(),

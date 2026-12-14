@@ -118,6 +118,8 @@ pub struct PreparedCapabilityCall {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityDispatchPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
     pub observed_authority: desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_origin: Option<desk_diagnose_core::action_result::ActionResultOrigin>,
@@ -523,6 +525,27 @@ impl SignalCapabilityGrantStore {
             return Err(DbErr::Custom(
                 "capability grant revocation conflicted".into(),
             ));
+        }
+        if grant.tool_name == desk_diagnose_core::work_directory::TOOL
+            && let Some(row) = agent_session::Entity::find()
+                .filter(agent_session::Column::ConversationId.eq(&grant.run_id))
+                .one(&txn)
+                .await?
+        {
+            let mut state = PersistedAgentSession::decode_json(&row.state_json)
+                .map_err(|_| DbErr::Custom("invalid directory session".into()))?;
+            if desk_diagnose_core::work_directory::revoke(&mut state, grant_id) {
+                state.version = row.version + 1;
+                let json = state
+                    .encode_json_for_storage()
+                    .map_err(|_| DbErr::Custom("encode directory revocation".into()))?;
+                agent_session::Entity::update_many()
+                    .col_expr(agent_session::Column::StateJson, Expr::value(json))
+                    .col_expr(agent_session::Column::Version, Expr::value(state.version))
+                    .filter(agent_session::Column::ConversationId.eq(&grant.run_id))
+                    .exec(&txn)
+                    .await?;
+            }
         }
         txn.commit().await?;
         Ok(grant)
@@ -959,7 +982,7 @@ impl SignalCapabilityGrantStore {
                 "reserved capability grant no longer matches call: {reason:?}"
             ))
         })?;
-        desk_diagnose_core::future::boxed(|| async {
+        let concrete_call_reviewed = desk_diagnose_core::future::boxed(|| async {
             concrete_review::require_approved_on(
                 &txn,
                 &grant,
@@ -984,6 +1007,11 @@ impl SignalCapabilityGrantStore {
             &format!("{}:{}", request.call_id, request.generation),
         );
         let dispatch_payload = CapabilityDispatchPayload {
+            authorization: desk_diagnose_core::permission_grant::tool_authorization(
+                &session,
+                &grant,
+                concrete_call_reviewed,
+            ),
             observed_authority: prepared_payload.observed_authority,
             command_origin: None,
             command_receipt: None,
@@ -1216,6 +1244,14 @@ impl SignalCapabilityGrantStore {
                 })
                 || session.conversation_id != grant.run_id
                 || grant.tool_name != payload.tool_name
+                || (payload.tool_name == desk_diagnose_core::work_directory::TOOL
+                    && !desk_diagnose_core::work_directory::approved_background(
+                        &session,
+                        &work.turn_id,
+                        &payload.call_id,
+                        &grant.target_device_id,
+                        now_unix_ms,
+                    ))
             {
                 return Err(DbErr::Custom("file dispatch authority changed".into()));
             }

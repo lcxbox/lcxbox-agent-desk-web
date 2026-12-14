@@ -35,7 +35,7 @@ Long conversations remain fully persisted and visible. After the configured high
 
 Each device additionally keeps two **local** controls in its own settings: an **Allow AI to run commands** switch (while it is off, no AI command runs on that device whatever the central grant) and an **evidence collection policy** (`allow_logs` / `allow_screen`, the device's final say over what evidence may leave it).
 
-The evidence collection policy allows screenshots by default (`allow_screen = true`) and disables logs by default (`allow_logs = false`). Explicitly saved opt-outs are preserved. Allowing screenshots does not grant a conversation permission; actual collection still requires the applicable authorization.
+The device allows screenshots by default (`allow_screen = true`). Container logs and raw inspection details are disabled by default (`allow_logs = false`). This switch does not affect the container list or commands. Saved choices are preserved. Each request still needs authorization.
 
 On Linux and macOS, the same local AI policy page also controls **one-shot PTY execution** for approved commands that need standard input. It is a machine-wide setting and is enabled by default; turning it off blocks new PTY dispatches but does not terminate a command that is already running. **Interactive elevation** is a separate, default-off subordinate setting available on Linux only.
 

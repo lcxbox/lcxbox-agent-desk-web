@@ -296,6 +296,7 @@ mod tests {
         let canonical_input_json =
             serde_json::json!({ "command": command, "shell": "bash" }).to_string();
         let payload = crate::capability_grant_store::CapabilityDispatchPayload {
+            authorization: None,
             observed_authority:
                 desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority {
                     target_session_id: None,

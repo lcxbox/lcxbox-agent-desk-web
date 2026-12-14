@@ -331,7 +331,6 @@ mod tests {
             (StartupMode::DeskServer, "desk-server"),
             (StartupMode::ServiceDaemon, "service-daemon"),
             (StartupMode::SessionWorker, "session-worker"),
-            (StartupMode::McpStdio, "mcp-stdio"),
         ] {
             let info = ServerInfo {
                 platform: "test".into(),

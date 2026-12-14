@@ -104,7 +104,7 @@ impl ToolSeam for ReadDevice {
         assert_eq!(arguments, json!({"fields":["os"]}));
         self.observation.get(call).stage(Stage::Preflight, StageOutcome::Passed);
         self.reads.set(self.reads.get() + 1);
-        Ok(ToolRunOutput { format: ToolOutputFormat::Text,
+        Ok(ToolRunOutput { directory_registration: false, authorization: None, format: ToolOutputFormat::Text,
             content: "private-device-read-reply".into(), ..Default::default() })
     }
 }

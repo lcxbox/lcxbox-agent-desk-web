@@ -579,7 +579,7 @@ async fn repeat_limit_closes_the_tail_without_dispatch_or_input_rejection() {
     };
     let registry = vec![
         read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::LogRecent),
+        read_tool("logs", Capability::ContainerLogs),
     ];
     let clock = || "2026-06-20T00:00:01Z".into();
     let mut deps = deps(&store, &model, &tools, &registry, &clock);

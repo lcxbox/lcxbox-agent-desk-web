@@ -28,6 +28,7 @@ mod compression;
 mod phases;
 mod repeat;
 mod title;
+mod toggle_readback;
 
 use crate::model_message_labels::ServerResultSource;
 use desk_agent_protocol::browser_control::{
@@ -1322,6 +1323,8 @@ async fn append_reviewed_tool_result_inner(
     data_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
 ) -> Result<Option<ToolOutputSafetyFailure>, AgentError> {
     let crate::seam::ToolRunOutput {
+        directory_registration: _,
+        authorization,
         format,
         content,
         image_data_url,
@@ -1332,6 +1335,7 @@ async fn append_reviewed_tool_result_inner(
         // session image already satisfies the one-image invariant.
         let mut message = ChatMessage::tool_result(message_id, call_id, content);
         message.set_label(data_envelope);
+        message.authorization = authorization;
         if session.surface == AgentSessionSurface::AiAgent {
             let policy = deps.model.model_egress_policy()?;
             message = match crate::future::boxed(|| {
@@ -1366,6 +1370,7 @@ async fn append_reviewed_tool_result_inner(
             let mut message = ChatMessage::tool_result(message_id, call_id, content);
             message.set_image(Some(image_data_url));
             message.set_label(data_envelope);
+            message.authorization = authorization;
             session.conversation.push(message);
             retain_latest_session_image(session)?;
             if session.surface == AgentSessionSurface::AiAgent {
@@ -3244,6 +3249,27 @@ fn recovers_failed_turn(session: &PersistedAgentSession) -> bool {
     )
 }
 
+use desk_agent_protocol::agent_event::ToolStatus;
+
+fn finish_tool_as(
+    session: &mut crate::session::PersistedAgentSession,
+    call_id: &str,
+    ok: bool,
+    sink: &mut dyn TurnSink,
+    status: ToolStatus,
+) {
+    if let Some(message) = session
+        .conversation
+        .iter_mut()
+        .rev()
+        .find(|m| m.tool_call_id.as_deref() == Some(call_id))
+    {
+        message.tool_status = Some(status);
+        message.tool_ok = Some(ok);
+    }
+    notify_tool_completion(session, call_id, ok, sink);
+}
+
 fn finish_tool(
     session: &mut crate::session::PersistedAgentSession,
     call_id: &str,
@@ -3277,7 +3303,14 @@ fn notify_tool_completion(
     {
         sink.on_visual_evidence(evidence);
     }
-    sink.on_tool_finished(call_id, ok, output, background_task_id);
+    sink.on_tool_outcome(
+        call_id,
+        ok,
+        output,
+        background_task_id,
+        result.and_then(|m| m.tool_status),
+        result.and_then(|m| m.authorization),
+    );
 }
 
 fn record_tool_completion(
@@ -3292,6 +3325,11 @@ fn record_tool_completion(
         .find(|message| message.tool_call_id.as_deref() == Some(call_id))
     {
         message.tool_ok = Some(ok);
+        message.tool_status.get_or_insert(if ok {
+            ToolStatus::Completed
+        } else {
+            ToolStatus::Failed
+        });
     }
 }
 
@@ -3463,6 +3501,8 @@ fn push_mutating_result(
         )?,
         None => {
             let output = crate::seam::ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: content.text().into(),
                 image_data_url: message.image_data_url.clone(),
@@ -4109,6 +4149,17 @@ async fn run_mutating<F: FnMut() -> String>(
                 bind_tool_input_envelopes(session, call, &mut generated)?;
                 generated
             };
+            let mut outcome =
+                crate::chat::device_result_status(&call.name, &output.content, failed);
+            let eligible = output.directory_registration;
+            let created = (call.name == crate::work_directory::TOOL && !failed)
+                .then(|| serde_json::from_str(&output.content).ok())
+                .flatten();
+            if !failed && call.name == "execute_ui_actions" && remaining_calls.is_empty() {
+                session
+                    .ui_references
+                    .note_action_receipt(message_id.clone());
+            }
             let failure = append_reviewed_tool_result(
                 deps,
                 session,
@@ -4132,7 +4183,18 @@ async fn run_mutating<F: FnMut() -> String>(
                     .await?,
                 );
             } else {
-                finish_tool(session, &call.id, !failed, sink);
+                if let Some(receipt) = created
+                    && (!eligible
+                        || !crate::work_directory::register(
+                            session,
+                            &call.id,
+                            &receipt,
+                            current_unix_ms(deps.clock)?,
+                        ))
+                {
+                    outcome = ToolStatus::CreatedWithoutAccess;
+                }
+                finish_tool_as(session, &call.id, !failed, sink, outcome);
                 if failed {
                     *halted = Some(crate::model_content::ModelContent::server_text(format!(
                         // A dispatched call names a registry tool.
@@ -4180,7 +4242,7 @@ async fn run_mutating<F: FnMut() -> String>(
                 &content,
                 ServerResultSource::ExecutionStatus,
             )?;
-            finish_tool(session, &call.id, false, sink);
+            finish_tool_as(session, &call.id, false, sink, ToolStatus::Denied);
             *halted = Some(crate::model_content::ModelContent::constant(
                 crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
             ));
@@ -4205,7 +4267,7 @@ async fn run_mutating<F: FnMut() -> String>(
                 &content,
                 ServerResultSource::ExecutionStatus,
             )?;
-            finish_tool(session, &call.id, false, sink);
+            finish_tool_as(session, &call.id, false, sink, ToolStatus::Denied);
             *halted = Some(crate::model_content::ModelContent::constant(
                 crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
             ));
@@ -4219,7 +4281,7 @@ async fn run_mutating<F: FnMut() -> String>(
                 &reason.content("not executed: "),
                 ServerResultSource::ExecutionStatus,
             )?;
-            finish_tool(session, &call.id, false, sink);
+            finish_tool_as(session, &call.id, false, sink, ToolStatus::NotExecuted);
             *halted = Some(crate::model_content::ModelContent::constant(
                 "not executed: a prior action did not pass dispatch validation",
             ));
@@ -4239,7 +4301,7 @@ async fn run_mutating<F: FnMut() -> String>(
                 &content,
                 ServerResultSource::ExecutionStatus,
             )?;
-            finish_tool(session, &call.id, false, sink);
+            finish_tool_as(session, &call.id, false, sink, ToolStatus::NotExecuted);
             *halted = Some(crate::model_content::ModelContent::constant(
                 "not executed: a prior command in this turn was cancelled",
             ));
@@ -4255,7 +4317,7 @@ async fn run_mutating<F: FnMut() -> String>(
                 ),
                 ServerResultSource::ExecutionPlaceholder,
             )?;
-            finish_tool(session, &call.id, false, sink);
+            finish_tool_as(session, &call.id, false, sink, ToolStatus::NotExecuted);
             *halted = Some(crate::model_content::ModelContent::constant(
                 crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
             ));
@@ -4281,7 +4343,7 @@ async fn run_mutating<F: FnMut() -> String>(
                     placeholder_message_id: placeholder_id,
                     since: (deps.clock)(),
                 });
-            finish_tool(session, &call.id, false, sink);
+            finish_tool_as(session, &call.id, false, sink, ToolStatus::Unknown);
         }
         Ok(ExecOutcome::Dispatched(id)) => {
             // Background task model: close the tool call now with a task-id result (a
@@ -4304,7 +4366,7 @@ async fn run_mutating<F: FnMut() -> String>(
                 action: id,
                 run_mode,
             });
-            finish_tool(session, &call.id, true, sink);
+            finish_tool_as(session, &call.id, true, sink, ToolStatus::Running);
         }
         // A model-safe execution error becomes an error tool-result; a backend
         // transport error fails the turn. A seam may mark a pre-dispatch error
@@ -4539,6 +4601,7 @@ async fn run_wait<F: FnMut() -> String>(
                 &output.content,
                 Some(data_envelope.clone()),
                 output.format,
+                output.delivery(failed),
                 (deps.clock)(),
             ) {
                 return Err(invalid_original_result());
@@ -4563,6 +4626,9 @@ async fn run_wait<F: FnMut() -> String>(
             // before the first save of the completion, so a restart after it
             // never finds the wait call open behind that completion.
             session.conversation.insert(completion_position, message);
+            if !failed && data_envelope.provenance.source_tool_name == "execute_ui_actions" {
+                session.ui_references.note_action_receipt(event_id.clone());
+            }
             deliver_pending_results(deps, session).await?;
             ack_event_id = Some(event_id);
             finish_tool(session, &call.id, !failed, sink);

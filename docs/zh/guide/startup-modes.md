@@ -16,7 +16,6 @@ cargo run -- --help
 | `desk-server` | 仅被控端（Desk Server）。 |
 | `service-daemon` | 系统服务守护进程（SYSTEM / root），管理各会话的 worker。 |
 | `session-worker` | 由守护进程在用户桌面会话中启动的内部工作进程。 |
-| `mcp-stdio` | 面向本地 AI 智能体的只读 MCP 服务（stdio）。 |
 
 ## 默认模式
 
@@ -57,7 +56,3 @@ Windows 通过原生服务控制管理器运行服务；Linux 提供 systemd 服
 **卸载服务**会停止并禁用服务、移除 systemd unit，保留已安装的程序文件和配置。安装和卸载均需管理员授权。命令行方式可在管理员权限下运行 server 的 `--install-service --config-file-path /当前用户配置的绝对路径/config.toml`（首次安装需要迁移当前用户配置）；卸载使用 `--uninstall-service`。
 
 安装服务不会授予桌面采集或输入权限。Linux AI 桌面能力面向已登录的 GNOME Wayland 会话；安装成功不代表支持登录界面或已经具备完整的无人值守桌面能力。桌面授权与真实主机上的安装、卸载仍需分别验证。
-
-## MCP stdio 模式
-
-`--startup-mode mcp-stdio` 把设备变成一个[只读 MCP 服务](/zh/features/mcp-server)。该模式下 stdin/stdout 承载 MCP JSON-RPC，因此服务端**绝不能向 stdout 打日志**。

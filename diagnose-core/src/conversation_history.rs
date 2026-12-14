@@ -503,6 +503,12 @@ fn apply_projection_and_redaction(
     // Redact every role (including Assistant text and tool call arguments) BEFORE
     // any truncation so split secrets cannot slip past the redactor.
     redact_message_full(message, custom_redaction, known_secrets);
+    if !data_read {
+        crate::ui_model_ids::project_call_facts(message);
+        if let Some(references) = ctx.ui_references {
+            references.label_evidence(message);
+        }
+    }
     if message.role == ChatRole::Tool {
         let truncated = truncate_utf8_text(&message.text, MAX_HISTORY_TOOL_RESULT_BYTES);
         message.replace_identifiers(truncated);
@@ -1268,6 +1274,8 @@ mod tests {
                     arguments_json: r#"{"command":"uptime"}"#.into(),
                 },
                 &crate::seam::ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
                     content: t1.text.clone(),
                     image_data_url: None,
@@ -1317,6 +1325,8 @@ mod tests {
                     arguments_json: r#"{"command":"whoami"}"#.into(),
                 },
                 &crate::seam::ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
                     content: t2.text.clone(),
                     image_data_url: None,
@@ -1468,6 +1478,8 @@ mod tests {
                     arguments_json: "{}".into(),
                 },
                 &crate::seam::ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
                     content: screen.text.clone(),
                     image_data_url: screen.image_data_url.clone(),

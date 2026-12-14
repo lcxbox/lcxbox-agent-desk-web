@@ -106,6 +106,10 @@ Active time and goal lifetime are unlimited by default and can be configured sep
 
 ## Subagents
 
+Try “Have two subagents check one device each, then summarize their findings when both finish.” Subagents can cite tool results from their own conversations. The main agent receives a result summary and the evidence count. Open the corresponding subagent tab to inspect the original records. Each subagent needs its own directory and action permissions.
+
+For work you request directly, the main agent need not wake again for the same progress or result after reading it in full. Opening the task list yourself does not acknowledge messages for the main agent. Questions, blockers, new updates and your actions still reach it. History and unread markers are preserved.
+
 The main agent can keep persistent subagents for a conversation and assign them tasks. Each subagent has its own conversation and a task list; it decides how to complete its tasks and records each task as to do, in progress, blocked, done, could not finish or cancelled. The main agent and a subagent can also send each other ordinary messages, for example to clarify a task. A subagent keeps its conversation across tasks, so follow-ups to earlier work go to the subagent that did it.
 
 Subagents appear as tabs at the bottom of the conversation, next to the main conversation. A tab shows the subagent's name, its number of unfinished tasks, a dot for ended tasks you have not seen, and a highlighted title while it waits for your approval or answer. Opening a tab shows:
@@ -117,11 +121,11 @@ Subagents appear as tabs at the bottom of the conversation, next to the main con
 
 The **+** menu of a tab opens the subagent's attachments, context, working directories, permission history and background tasks. When subagents wait for you, a notice above the main input links to each of them. Viewing ended tasks in the tab marks them read on all your clients.
 
-When a task changes state or a subagent sends a message, the update reaches the main agent. An idle main conversation starts a turn to handle it; the main agent reads the results and decides whether the work is done. While a goal or scheduled run is working, updates arrive with its next step instead. The main agent can also wait for updates of selected tasks. Updates and their results are information from the subagent: they never grant permissions.
+When a task changes state or a subagent sends a message, the update reaches the main agent. An idle main conversation starts a turn when an update still needs attention. the main agent reads the results and decides whether the work is done. While a goal or scheduled run is working, updates arrive with its next step instead. The main agent can also wait for updates of selected tasks. Updates and their results are information from the subagent: they never grant permissions.
 
 If a subagent stops while tasks are still unfinished, or uses up its allowance, the main agent is told and can send it a message to continue.
 
-A subagent works like the main agent, except that it cannot create subagents, propose goals or schedule a conversation to continue. When the main conversation may use them, it uses your personal instructions, memories and conversation history, and can request web search or page reads under the conversation's approval mode. It can read the attachments sent with its tasks while they remain in the main conversation, and use folders you approved there on the same device.
+A subagent works like the main agent, except that it cannot create subagents, propose goals or schedule a conversation to continue. When the main conversation may use them, it uses your personal instructions, memories and conversation history, and can request web search or page reads under the conversation's approval mode. It can read the attachments sent with its tasks while they remain in the main conversation. To access a folder approved in the main conversation, the subagent needs separate permission.
 
 Permissions granted in the main conversation do not carry over: subagent actions follow the conversation mode and device policy. Work from external sources, such as an issue subscription, does not use your memories or conversation history.
 

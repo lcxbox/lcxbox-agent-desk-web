@@ -6,7 +6,6 @@ import { Disclosure } from '@/components/ui/disclosure';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AgentFileResult, parseFileReceipt, parseTextFileChange } from './agent-file-result';
-import { hasUnknownOutcome } from './action-result-status';
 import { AgentLaunchResult, parseLaunchReceipt } from './agent-launch-result';
 import { CommandFileChangesView, CommandRestoreReceiptView, parseCommandRestoreReceipt, parseFileChanges, type FileChanges } from './agent-command-changes';
 import { CommandSandboxDiagnostic, sandboxDiagnostic, type SandboxDiagnostic } from './agent-command-sandbox';
@@ -114,7 +113,7 @@ export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup, o
     const fileReceipt = useMemo(() => parseFileReceipt(text), [text]);
     const fileChange = useMemo(() => tool?.name === 'update_text_file' ? parseTextFileChange(tool.argumentsJson) : null, [tool]);
     const launchReceipt = useMemo(() => parseLaunchReceipt(text), [text]);
-    const outcomeUnknown = useMemo(() => hasUnknownOutcome(text), [text]);
+    const outcomeUnknown = tool?.toolStatus === 'unknown';
     const readWindow = useMemo(() => parseReadWindow(text), [text]);
     const fileSearch = useMemo(() => parseFileSearchSummary(text), [text]);
     const restoreReceipt = useMemo(() => parseCommandRestoreReceipt(text), [text]);

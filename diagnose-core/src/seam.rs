@@ -272,6 +272,18 @@ pub trait TurnSink {
     ) {
         let _ = (call_id, ok, output, background_task_id);
     }
+    fn on_tool_outcome(
+        &mut self,
+        call_id: &str,
+        ok: bool,
+        output: &str,
+        background_task_id: Option<&str>,
+        status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
+        let _ = (status, authorization);
+        self.on_tool_finished(call_id, ok, output, background_task_id);
+    }
 
     /// A pixel observation that was accepted for this exact tool result. The
     /// preview is live-owner-only; durable snapshots carry metadata without it.
@@ -599,12 +611,32 @@ pub trait ModelSeam {
 /// on the edge). The loop never sees un-redacted tool output.
 #[derive(Debug, Clone, Default)]
 pub struct ToolRunOutput {
+    pub directory_registration: bool,
+    pub authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
     pub format: ToolOutputFormat,
     pub content: String,
     pub image_data_url: Option<String>,
     /// Live owner-UI document preview. The loop removes it before constructing
     /// durable/model-visible history.
     pub document_preview: Option<desk_agent_protocol::document_conversion::DocumentPreviewFrame>,
+}
+
+/// Content-free facts that accompany a terminal host receipt.
+#[derive(Default, Debug, Copy, Clone)]
+pub struct ToolDelivery {
+    pub authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    pub failed: bool,
+    pub directory_registration: bool,
+}
+
+impl ToolRunOutput {
+    pub fn delivery(&self, failed: bool) -> ToolDelivery {
+        ToolDelivery {
+            authorization: self.authorization,
+            directory_registration: self.directory_registration,
+            failed,
+        }
+    }
 }
 
 /// The producer declares the format; JSON-looking text is still text.
@@ -833,6 +865,36 @@ pub struct ReadCompletion {
     pub version_advance: Option<crate::action_version::ActionVersionAdvance>,
 }
 
+impl WaitOutcome {
+    /// Keep terminal command errors tied to the same immutable receipt as a
+    /// successful completion. A non-zero process exit remains a normal result.
+    pub fn command_receipt(
+        original_call_id: String,
+        event_id: String,
+        output: ToolRunOutput,
+        receipt: crate::action_result::ActionResultReceipt,
+        failed: bool,
+    ) -> Self {
+        if failed {
+            Self::FailedWithReceipt {
+                action: receipt.action,
+                original_call_id,
+                output,
+                event_id,
+                data_envelope: receipt.envelope,
+            }
+        } else {
+            Self::CompletedWithReceipt {
+                action: receipt.action,
+                original_call_id,
+                output,
+                event_id,
+                data_envelope: receipt.envelope,
+            }
+        }
+    }
+}
+
 /// The result of a model actively waiting on a background task via
 /// [`wait_for_task`](ToolSeam::wait_for_task). Unlike the passive completion
 /// notification the publisher injects, waiting returns an explicit status to
@@ -913,6 +975,9 @@ pub enum StopTaskOutcome {
     /// acknowledges the delivery only after the whole tool-call group is
     /// saved, so the settled task starts no further automatic continuation.
     Stopped {
+        action: crate::session::ActionIdentity,
+        original_call_id: String,
+        failed: bool,
         output: ToolRunOutput,
         event_id: String,
         data_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
@@ -1600,6 +1665,15 @@ pub trait SessionSeam {
     /// (the lease was taken over by another owner) or a version conflict fails the
     /// save — the loop ends the turn rather than overwriting the new owner's work.
     async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError>;
+
+    /// Only for the first commit of an accepted main-model response.
+    async fn save_response(
+        &self,
+        session: &mut PersistedAgentSession,
+        _seen: &[crate::subagent::seen::SeenTask],
+    ) -> Result<(), AgentError> {
+        self.save(session).await
+    }
 
     /// Current platform policy, sampled once per goal question.
     async fn owner_question_timeout_ms(&self) -> Result<u64, AgentError> {

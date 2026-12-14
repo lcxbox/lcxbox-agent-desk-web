@@ -132,7 +132,7 @@ impl Dispatch<'_> {
             expires_at: desk_utils::datetime::parse_rfc3339(&plan.expires_at)
                 .unwrap_or_else(|_| jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
         };
-        let action_preflight = monitor_admission.and_then(|()| super::input_window_admission::admit_unexpired(&plan, jiff::Timestamp::now())).and_then(|()| if crate::worker::agent::application_batch::supports(&plan.actions) { computer_use_broker.preflight_application_batch(&plan.actions,&ceiling).map_err(|e|e.message) } else { match &plan.actions[0].action {
+        let action_preflight = monitor_admission.and_then(|()| super::input_window_admission::admit_unexpired(&plan, jiff::Timestamp::now())).and_then(|()| if crate::worker::agent::application_batch::supports(&plan.actions) { computer_use_broker.preflight_application_batch(&plan.actions,&ceiling) } else { match &plan.actions[0].action {
     ComputerActionKind::UiInApplication { application, action } => computer_use_broker
         .require_ui_application(&plan.actions[0].target, application)
         .and_then(|_| computer_use_broker.preflight_ui_action(&plan.actions[0].target, action, &ceiling))
@@ -333,17 +333,22 @@ impl Dispatch<'_> {
                 let ceiling = &current_ceiling;
                 broker.require_writer_lease(&generation_for_call).map_err(|e|(e,false))?;
                 broker.preflight_application_step(step,ceiling).map_err(|e|(e,false))?;
-                let mut last_scroll = None;
+                let mut step_receipt = None;
                 match &step.action {
                     ComputerActionKind::UiInApplication {application,action} => {
                         broker.require_ui_application(&step.target,application).map_err(|e|(e,false))?;
-                        broker.execute_ui_action(&step.target,action,ceiling).map_err(|e|(e,true))?;
+                        let result = broker.execute_ui_action(&step.target,action,ceiling).map_err(|e|(e,true))?;
+                        if matches!(action, desk_agent_protocol::computer_use::UiSemanticAction::Toggle { .. }) {
+                            step_receipt = Some(crate::worker::agent::application_batch::toggle_receipt(
+                                result.changed, cfg!(target_os = "linux").then_some(result.verified),
+                            ));
+                        }
                     }
-                    ComputerActionKind::BackgroundInput {application,input,geometry} => { last_scroll = broker.execute_background_input(&step.target,application,input,geometry.as_ref(),ceiling,&generation_for_call).map_err(|e|(e,true))?; }
+                    ComputerActionKind::BackgroundInput {application,input,geometry} => { step_receipt = broker.execute_background_input(&step.target,application,input,geometry.as_ref(),ceiling,&generation_for_call).map_err(|e|(e,true))?; }
                     _ => unreachable!(),
                 }
                 broker.require_writer_lease(&generation_for_call).map_err(|e|(e,true))?;
-                Ok(last_scroll)
+                Ok(step_receipt)
             }))
             };
             if background { run().map_err(crate::worker::agent::native_ui_identity::NativeExecutionError::maybe_started) } else { crate::worker::agent::native_ui_identity::run_guarded(run, move || {
@@ -933,6 +938,55 @@ impl Dispatch<'_> {
                 ));
                 return;
             }
+            if let ComputerActionKind::File(FilePatchAction::CreateWorkDirectory {
+                parent_path,
+                name,
+            }) = &step.action
+            {
+                let parent = parent_path.clone();
+                let name = name.clone();
+                let target = step.target.clone();
+                let broker = action_broker.clone();
+                let current = generation.clone();
+                let created = crate::worker::agent::computer_use_writer::spawn_writer_task(
+                    broker.clone(),
+                    generation.clone(),
+                    move || {
+                        crate::worker::agent::file_reference_store::work_directory::create(
+                            &target,
+                            &parent,
+                            &name,
+                            action_data_root,
+                            || broker.require_writer_lease(&current).map(|_| ()),
+                        )
+                    },
+                )
+                .await;
+                let (result, facts, message, output) = created.unwrap_or_else(|_| {
+                    (
+                        ComputerActionResultClass::OutcomeUnknown,
+                        vec![],
+                        Some("Directory worker ended without a verified receipt".into()),
+                        None,
+                    )
+                });
+                let _ = action_writer.send(WorkerToService::ComputerActionCompleted(
+                    ComputerActionCompletedPayload {
+                        request_id: payload.request_id,
+                        connection_id: payload.connection_id,
+                        completed: ComputerActionCompleted {
+                            work_id: plan.work_id,
+                            action_request_id: plan.action_request_id,
+                            execution_generation: generation,
+                            result,
+                            facts,
+                            message,
+                            output,
+                        },
+                    },
+                ));
+                return;
+            }
             if let ComputerActionKind::File(FilePatchAction::CreateTextArtifact {
                 file_name,
                 content_utf8,
@@ -1085,7 +1139,7 @@ impl Dispatch<'_> {
             let result = match step.action {
         ComputerActionKind::File(
             FilePatchAction::CreateSpreadsheetArtifact {
-                preview_id,
+                source,
                 file_name,
             },
         ) => {
@@ -1103,7 +1157,7 @@ impl Dispatch<'_> {
                         error_code: None,
                     }.into());
                 }
-                let bytes = crate::worker::agent::spreadsheet_file::materialize_preview_xlsx(&preview_id)?;
+                let bytes = crate::worker::agent::spreadsheet_file::materialize_xlsx(&source)?;
                 broker.require_writer_lease(&generation_for_call)?;
                 crate::worker::agent::file_reference_store::publication::create_binary_artifact(
                     &target,
@@ -1118,7 +1172,7 @@ impl Dispatch<'_> {
         }
         ComputerActionKind::File(
             FilePatchAction::CreateSpreadsheetFormulaArtifact {
-                preview_id,
+                source,
                 file_name,
                 target_cell,
                 formula,
@@ -1140,8 +1194,8 @@ impl Dispatch<'_> {
                         error_code: None,
                     }.into());
                 }
-                let bytes = crate::worker::agent::spreadsheet_file::materialize_preview_formula_xlsx(
-                    &preview_id,
+                let bytes = crate::worker::agent::spreadsheet_file::materialize_formula_xlsx(
+                    &source,
                     &target_cell,
                     &formula,
                     &locale,
@@ -1161,7 +1215,7 @@ impl Dispatch<'_> {
         }
         ComputerActionKind::File(
             FilePatchAction::CreateWordReportArtifact {
-                preview_id,
+                source,
                 file_name,
                 title,
                 web_sources,
@@ -1181,8 +1235,8 @@ impl Dispatch<'_> {
                         error_code: None,
                     }.into());
                 }
-                let bytes = crate::worker::agent::spreadsheet_file::materialize_preview_docx(
-                    &preview_id,
+                let bytes = crate::worker::agent::spreadsheet_file::materialize_docx(
+                    &source,
                     &title,
                     &web_sources,
                 )?;

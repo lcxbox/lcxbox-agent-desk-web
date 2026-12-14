@@ -269,6 +269,24 @@ impl TurnSink for DisplaySink<'_> {
         self.inner
             .on_tool_finished(call_id, ok, output, background_task_id);
     }
+    fn on_tool_outcome(
+        &mut self,
+        call_id: &str,
+        ok: bool,
+        output: &str,
+        background_task_id: Option<&str>,
+        status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
+        self.inner.on_tool_outcome(
+            call_id,
+            ok,
+            output,
+            background_task_id,
+            status,
+            authorization,
+        );
+    }
 
     fn on_visual_evidence(
         &mut self,

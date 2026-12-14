@@ -497,6 +497,7 @@ async fn stop_task_returns_the_settled_result_under_its_delivery_id() {
         output,
         event_id,
         data_envelope,
+        ..
     }) = stopped
     else {
         panic!("expected a settled stop, got {stopped:?}");

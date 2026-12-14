@@ -27,8 +27,6 @@ desk-agent-protocol = { workspace = true }
 desk-diagnose-core = { workspace = true }
 desk-document-conversion = { workspace = true, features = ["typst"] }
 desk-file-recovery = { workspace = true }
-desk-office-batch = { workspace = true }
-desk-mcp-server = { workspace = true }
 desk-virtual-display = { workspace = true }
 desk-virtual-display-driver-ops = { workspace = true }
 
@@ -103,7 +101,6 @@ openh264 = { workspace = true }
 
 opusic-c = { workspace = true }
 
-codepage = { workspace = true }
 encoding_rs = { workspace = true }
 regex = { workspace = true }
 ipnet = { workspace = true }
@@ -126,7 +123,6 @@ tracing-opentelemetry = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true }
 trash = { workspace = true }
-auto-launch = { workspace = true }
 once_cell = { workspace = true }
 image = { workspace = true }
 quick-xml = { workspace = true }
@@ -137,7 +133,11 @@ rand = { workspace = true }
 [target."cfg(tokio_unstable)".dependencies]
 console-subscriber = { workspace = true }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+auto-launch = { workspace = true }
+
 [target.'cfg(target_os = "windows")'.dependencies]
+desk-office-batch = { workspace = true }
 windows = { workspace = true, features = ["Win32_System_Registry", "Win32_Storage_Packaging_Appx", "Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Memory", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Console", "Win32_System_WindowsProgramming"] }
 windows-result = { workspace = true }
 windows-core = { workspace = true }

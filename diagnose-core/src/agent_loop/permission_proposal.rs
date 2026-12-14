@@ -676,7 +676,7 @@ pub(super) async fn build_request(
                                         error_code: None,
                                     });
                                 }
-                                crate::application_ui::bind_request(&mut request, &session.conversation)?;
+                                crate::application_ui::bind_observed_request(&mut request, &session.conversation, &session.ui_references, "")?;
                                 crate::permission_tools::include_desktop_action_reads(&mut request, providers)?;
                                 validate_permission_request_availability(
                                     &session.agent_role,

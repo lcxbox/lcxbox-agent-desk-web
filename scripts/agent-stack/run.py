@@ -298,10 +298,10 @@ for _package, _store in [
         ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service::agent_session_store::AgentSessionStore')]:
     # Signal boxes an inner async block; only its poll calls the storage encoder.
     # Manager awaits the storage write in its original async-trait poll.
-    _save_depth = 3 if _package == 'desk-signal' else 1
-    REQUIRED[_package].append(
-        '^_<' + _store + ' as desk_diagnose_core::seam::SessionSeam>::save' +
-        r'::_\{\{closure\}\}' * _save_depth + '$')
+    for _method, _depth in [('save', 1), ('save_response', 3 if _package == 'desk-signal' else 1)]:
+        REQUIRED[_package].append(
+            '^_<' + _store + ' as desk_diagnose_core::seam::SessionSeam>::' + _method +
+            r'::_\{\{closure\}\}' * _depth + '$')
     REQUIRED[_package].append(
         '^_<' + _store + r' as desk_diagnose_core::seam::SessionSeam>::agent_data_request_manifest::_\{\{closure\}\}$')
 

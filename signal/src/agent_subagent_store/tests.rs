@@ -1597,3 +1597,81 @@ async fn fork_skill_commits_a_private_child_and_wakes_after_its_report() {
     assert!(root.subagent_wait.is_none());
     assert!(root.conversation.last().unwrap().text.contains("ready"));
 }
+
+async fn input_fixture() -> (DatabaseConnection, PersistedAgentSession) {
+    use sea_orm::ActiveModelTrait;
+    let db = database().await;
+    let now = desk_agent_data_store::datetime::utc_now();
+    let mut parent = PersistedAgentSession::new("root", "1", "1", 1, scope(), now.to_rfc3339());
+    parent.surface = desk_diagnose_core::session::AgentSessionSurface::AiAgent;
+    parent.begin_focus_epoch(1, Vec::new()).unwrap();
+    parent.input_revision = 1;
+    parent
+        .bind_agent_request_targets(vec![parent.device_id.clone()])
+        .unwrap();
+    let owner = desk_diagnose_core::model_message_labels::model_bound_user_message(
+        "source-message".into(),
+        "Investigate these independent symptoms".into(),
+        destination(),
+    )
+    .unwrap();
+    parent.conversation.push(owner.clone());
+    parent
+        .begin_turn(
+            "parent-turn",
+            Some("parent-request".into()),
+            Some("browser".into()),
+            1,
+            scope(),
+            now.to_rfc3339(),
+        )
+        .unwrap();
+    let txn = crate::db::begin_write(&db, session_row::Entity)
+        .await
+        .unwrap();
+    initialize_input_group_on(
+        &txn,
+        &mut parent,
+        owner,
+        None,
+        None,
+        now.timestamp_millis(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    session_row::ActiveModel {
+        conversation_id: Set(parent.conversation_id.clone()),
+        actor_id: Set(parent.actor_id.clone()),
+        device_id: Set(parent.device_id.clone()),
+        conversation_schema_version: Set(Some(i32::from(
+            desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
+        ))),
+        state_json: Set(parent.encode_json_for_storage().unwrap()),
+        version: Set(parent.version),
+        lease_token: Set(parent.lease_token as i64),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&txn)
+    .await
+    .unwrap();
+    txn.commit().await.unwrap();
+    (db, parent)
+}
+
+async fn main_input_session() -> (
+    DatabaseConnection,
+    PersistedAgentSession,
+    impl desk_diagnose_core::seam::SessionSeam,
+) {
+    let (db, root) = input_fixture().await;
+    let store = crate::agent_session_store::SignalAgentSessionStore::new(db.clone());
+    (db, root, store)
+}
+
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../signal-facade/tests/fixtures/subagent_acknowledgement.rs"
+));

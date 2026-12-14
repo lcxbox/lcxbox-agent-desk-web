@@ -317,7 +317,11 @@ pub fn prepare(
     let changed = match &update.mutation {
         FileScopeMutation::Propose { proposal } | FileScopeMutation::Select { proposal } => {
             if proposal.source == DirectoryConsentSource::ModelProposal
-                && next.file_scope.records.iter().any(|record| {
+                && (crate::work_directory::refused(
+                    session,
+                    &update.subject.device_id,
+                    &proposal.canonical_path,
+                ) || next.file_scope.records.iter().any(|record| {
                     record.state == DirectoryConsentState::Rejected
                         && record.device_id == update.subject.device_id
                         && record.proposal.canonical_path == proposal.canonical_path
@@ -325,7 +329,7 @@ pub fn prepare(
                             .review_context
                             .as_ref()
                             .is_some_and(|context| context.input_revision == session.input_revision)
-                })
+                }))
             {
                 return Err(FileScopeError::InvalidTransition);
             }

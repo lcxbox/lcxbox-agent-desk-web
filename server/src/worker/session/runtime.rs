@@ -2011,10 +2011,9 @@ impl WorkerSession {
                                         .with_audit(std::sync::Arc::new(
                                             crate::worker::agent::audit_sink::LogAuditSink,
                                         ));
-                                        let outcome = match agent.invoke(payload.envelope.into()).await {
-                                            Ok(output) => AgentOutcome::Ok(output),
-                                            Err(error) => AgentOutcome::Err(error),
-                                        };
+                                        let outcome = crate::agent_adapter::remote_read::read_for_controller(
+                                            &agent, payload.envelope.into(),
+                                        ).await;
                                         if writer_tx
                                             .send(WorkerToService::AgentCapabilityCompleted(
                                                 AgentResponsePayload {

@@ -7,6 +7,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import type { BrowserActionConfirmationDto, PermissionDecisionBody, PermissionRequestDto } from '@/services/types';
 import { OutputConfirmationCard, validOutputReview, isOutputInput, outputApprovalBlocked } from './ai-agent-output-confirmation';
+import { Disclosure } from '@/components/ui/disclosure';
 import { AgentPermissionDisclosure } from './agent-permission-disclosure';
 import { BindingFingerprintNote, splitBindingFingerprints } from './agent-permission-fingerprints';
 import { CommandConfirmationCard, validCommandReview } from './ai-agent-command';
@@ -225,6 +226,25 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                 {validCommandReview(commandConfirmation) && <CommandConfirmationCard value={commandConfirmation} />}
                                 {validLaunchReview(item.launchConfirmation) && <LaunchConfirmationCard value={item.launchConfirmation} />}
                                 {validSkillMaterializeReview(item.skillMaterializeConfirmation) && <SkillMaterializeConfirmationCard value={item.skillMaterializeConfirmation} />}
+                                {item.workDirectoryConfirmation && <div className="mt-2 space-y-2 text-sm">
+                                    <code className="whitespace-pre-wrap break-all">{item.workDirectoryConfirmation.path}</code>
+                                    <p className="whitespace-pre-wrap break-words">{item.workDirectoryConfirmation.purpose}</p>
+                                    <p>{t('pages.aiAgent.artifact.workAccess')}</p>
+                                    <p>{t('pages.aiAgent.artifact.workCommands')}</p>
+                                </div>}
+                                {item.tableConfirmation && <div className="mt-2 space-y-2 text-sm">
+                                    <p className="break-all font-medium">{item.tableConfirmation.fileName}</p>
+                                    <p>{t('pages.aiAgent.artifact.rows')} {item.tableConfirmation.rows} · {t('pages.aiAgent.artifact.columns')} {item.tableConfirmation.columns}</p>
+                                    <table className="w-full table-fixed text-left text-xs">
+                                        <caption>{t('pages.aiAgent.artifact.sample')}</caption>
+                                        <tbody>{item.tableConfirmation.sample.map((row, i) => <tr key={i}>
+                                            {row.map((cell, j) => <td key={j} className="whitespace-pre-wrap break-all border p-1">{cell}</td>)}
+                                        </tr>)}</tbody>
+                                    </table>
+                                    <Disclosure title={t('pages.aiAgent.artifact.input')}>
+                                        <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all text-xs">{item.tableConfirmation.inputJson}</pre>
+                                    </Disclosure>
+                                </div>}
                                 {validTextFileReview(item.textFileConfirmation) && <TextFileConfirmationCard value={item.textFileConfirmation} />}
                                 {validCommandRestoreReview(item.restoreChangesConfirmation) && <CommandRestoreConfirmationCard value={item.restoreChangesConfirmation} />}
                                 {item.browserActionConfirmation && <BrowserActionConfirmationCard value={item.browserActionConfirmation} />}

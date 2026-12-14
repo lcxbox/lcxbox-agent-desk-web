@@ -2809,6 +2809,7 @@ async fn a_command_result_waits_for_a_newer_turn_and_then_joins_the_conversation
                 "done",
                 None,
                 desk_diagnose_core::seam::ToolOutputFormat::Text,
+                Default::default(),
                 Some(CompletionInput::Command {
                     input_revision: original.0,
                     control_revision: original.1,

@@ -283,7 +283,6 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
         let args = match name {
             "read_system_info"
             | "read_network_ports"
-            | "read_recent_logs"
             | "read_container_list"
             | "inspect_desktop_session"
             | "inspect_office_selection"
@@ -303,10 +302,56 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
             "{name}: selector conflicts with native schema"
         );
         let mut session = session();
-        let devices = [
+        let mut devices = [
             device("a", vec![descriptor.wire.capability_id.clone()]),
             device("b", vec![]),
         ];
+        if name == "inspect_desktop_ui" {
+            use desk_agent_protocol::computer_use::*;
+            let legacy = read_tools(&devices, &session, registry, true, None);
+            assert!(
+                legacy[0].0.spec.parameters_schema["properties"]
+                    .get("wait")
+                    .is_none()
+            );
+            devices[0].native_readiness = Some(ComputerUseReadiness {
+                schema_version: COMPUTER_USE_SCHEMA_VERSION,
+                revision: 1,
+                observed_at: NOW.into(),
+                expires_at: "2026-11-06T00:01:00Z".into(),
+                server_api_version: 1,
+                os: "macos".into(),
+                interactive_user_home: None,
+                interactive_session_incarnation: "worker".into(),
+                local_ceiling_revision: 1,
+                unattended_command_execution: false,
+                exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
+                exec_identity: desk_agent_protocol::exec::ExecIdentity {
+                    elevated: false,
+                    system: false,
+                    root: false,
+                },
+                capabilities: vec![ComputerUseCapabilityReadiness {
+                    capability: Capability::DesktopUiInspect,
+                    adapter: ComputerUseAdapterRef {
+                        kind: ComputerUseAdapterKind::MacosAccessibility,
+                        version: "1".into(),
+                    },
+                    supported: true,
+                    ready: true,
+                    reason: None,
+                }],
+                context_references: vec![ComputerUseContextReference {
+                    capability: Capability::DesktopUiInspect,
+                    object_ref: ObjectRef {
+                        object_kind: ObjectKind::DesktopSession,
+                        token: "desktop".into(),
+                        snapshot_id: "identity".into(),
+                        expires_at: String::new(),
+                    },
+                }],
+            });
+        }
         let original = crate::input_read_context::live_read::target_kind(name).map(|(_, kind)| {
             use crate::input_read_context::{ReadContextSelection, live_read::LiveReadTarget};
             let expires_at = "2026-11-06T00:02:00Z";
@@ -538,6 +583,8 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
         }}})
         .to_string();
         let output = ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: ToolOutputFormat::Json,
             content: content.clone(),
             image_data_url: None,
@@ -756,6 +803,8 @@ async fn explicit_display_must_have_been_observed_on_the_selected_device() {
     ]}}})
     .to_string();
     let output = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: ToolOutputFormat::Json,
         content: content.clone(),
         image_data_url: None,
@@ -1009,6 +1058,8 @@ async fn selected_ui_scope_bundles_observation_and_keeps_each_grant_on_the_same_
     }}}).to_string();
     let call = tool("inspect_desktop_session", json!({}));
     let output = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: ToolOutputFormat::Json,
         content: text.clone(),
         image_data_url: None,
@@ -1373,6 +1424,8 @@ fn a_copied_device_selector_on_a_native_ui_action_must_match_the_observed_applic
             registry,
             &observe,
             &ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: ToolOutputFormat::Json,
                 content: text,
                 image_data_url: None,
@@ -1982,4 +2035,130 @@ fn c2_projected_exec_command_and_platform_specific_sandbox_notes() {
     let unsup_cat = catalogue(&s, &[unsupported_linux], &[], None, true, &empty);
     assert!(!unsup_cat.text().contains("/dev/shm"));
     assert!(!unsup_cat.text().contains("npm_config_cache"));
+}
+
+#[test]
+fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_tool() {
+    use crate::input_read_context::{ReadContextSelection, live_read::LiveReadTarget};
+    use std::collections::BTreeSet;
+    let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+    let name = crate::tool_names::READ_TEXT_FILE;
+    let id = &registry
+        .capability_for_tool(name)
+        .unwrap()
+        .wire
+        .capability_id;
+    let mut devices = [device("a", vec![id.clone()]), device("b", vec![id.clone()])];
+    devices[0]
+        .ready_capabilities
+        .push(Capability::FileMetadataRead);
+    let mut child = PersistedAgentSession::subagent_for_test(
+        "child",
+        "owner",
+        "",
+        "parent",
+        &[
+            crate::dynamic_run::AgentInputTarget::fixed("a".into()),
+            crate::dynamic_run::AgentInputTarget::fixed("b".into()),
+        ],
+    );
+    child.adopt_trigger(TriggerOrigin::SubAgentMailbox, "turn");
+    child
+        .ui_references
+        .observe_request_devices(&devices, None)
+        .unwrap();
+    let original = ReadContextSelection {
+        tool_names: vec![name.into()],
+        live_targets: vec![LiveReadTarget {
+            device_id: "b".into(),
+            tool_name: name.into(),
+            object_ref: ObjectRef {
+                token: "secret".into(),
+                snapshot_id: "source".into(),
+                object_kind: desk_agent_protocol::computer_use::ObjectKind::File,
+                expires_at: "2026-11-06T00:02:00Z".into(),
+            },
+            interactive_session_incarnation: "worker".into(),
+            readiness_expires_at_unix_ms: 1,
+        }],
+        ..Default::default()
+    };
+    let hints = |devices: &[RequestDevice], allow, bytes| {
+        let offered = if allow {
+            BTreeSet::from([crate::directory_tools::REQUEST_DIRECTORY])
+        } else {
+            BTreeSet::new()
+        };
+        prerequisite_hints(
+            devices,
+            &child,
+            registry,
+            true,
+            Some(&original),
+            &offered,
+            bytes,
+        )
+    };
+    let text = hints(&devices, true, 2048);
+    assert!(
+        text.contains("dev1") && text.contains("needs_directory") && text.contains(name),
+        "{text}"
+    );
+    assert!(
+        text.contains("request_directory") && !text.contains("secret") && !text.contains("dev2"),
+        "{text}"
+    );
+    assert!(!hints(&devices, false, 2048).contains("request_directory"));
+    assert!(hints(&devices, true, 4).is_empty());
+    assert!(read_tools(&devices, &child, registry, true, None).is_empty());
+    assert_eq!(
+        read_tools(&devices, &child, registry, true, Some(&original)).len(),
+        1
+    );
+    use desk_agent_protocol::computer_use::{
+        COMPUTER_USE_SCHEMA_VERSION, ComputerUseAdapterKind, ComputerUseAdapterRef,
+        ComputerUseCapabilityReadiness, ComputerUseReadiness, ComputerUseReadinessReason as Reason,
+    };
+    devices[0].ready_provider_ids.clear();
+    devices[0].native_readiness = Some(ComputerUseReadiness {
+        schema_version: COMPUTER_USE_SCHEMA_VERSION,
+        revision: 1,
+        observed_at: "2026-08-31T00:00:00Z".into(),
+        expires_at: "2026-08-31T00:01:00Z".into(),
+        server_api_version: 1,
+        os: "linux".into(),
+        interactive_user_home: None,
+        interactive_session_incarnation: "worker-1".into(),
+        local_ceiling_revision: 1,
+        unattended_command_execution: false,
+        exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
+        exec_identity: desk_agent_protocol::exec::ExecIdentity {
+            elevated: false,
+            system: false,
+            root: false,
+        },
+        capabilities: vec![ComputerUseCapabilityReadiness {
+            capability: registry
+                .capability_for_tool(name)
+                .unwrap()
+                .required_capability,
+            adapter: ComputerUseAdapterRef {
+                kind: ComputerUseAdapterKind::FileSystem,
+                version: "1".into(),
+            },
+            supported: true,
+            ready: false,
+            reason: Some(Reason::DisabledByLocalCeiling),
+        }],
+        context_references: vec![],
+    });
+    let disabled = hints(&devices, true, 2048);
+    assert!(disabled.contains("policy_disabled") && !disabled.contains("request_directory"));
+    devices[0].native_readiness.as_mut().unwrap().capabilities[0].reason =
+        Some(Reason::AdapterUnavailable);
+    assert!(hints(&devices, true, 2048).contains("adapter_unavailable"));
+    devices[0].read_target = None;
+    assert!(hints(&devices, true, 2048).contains("no_current_report"));
+    devices[0].online = false;
+    assert!(hints(&devices, true, 2048).contains("offline"));
 }

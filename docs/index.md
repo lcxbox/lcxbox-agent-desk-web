@@ -22,11 +22,6 @@ features:
     details: A built-in AI agent reads device state and runs commands. Vetted read-only template commands run directly, and other commands run only after approval; the server remains the sole authority on permissions and risk.
     link: /features/ai-diagnostics
     linkText: AI Diagnostics
-  - icon: 🔌
-    title: Read-Only MCP Server
-    details: Expose the device's read capabilities to local AI agents over the Model Context Protocol — a static whitelist with no execute, write, or control tools.
-    link: /features/mcp-server
-    linkText: MCP Server
   - icon: ⚡
     title: High-Performance Streaming
     details: WebRTC transport with AV1 / H.264 / VP8 / VP9 software & hardware encoding, plus Opus audio for ultra-low latency.

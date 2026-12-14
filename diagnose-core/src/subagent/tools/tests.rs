@@ -183,3 +183,127 @@ fn defaults_match_without_accepting_changed_or_unknown_arguments() {
     assert!(same_arguments(&Default::default(), LIST, "{}", "{}"));
     assert!(!same_arguments(&Default::default(), "unknown", "{}", "{}"));
 }
+
+#[test]
+fn evidence_aliases_are_durable_local_and_name_terminal_results_only() {
+    use crate::{
+        chat::{ChatMessage, ChatRole},
+        model_observability::tool::ToolObservation,
+        seam::ModelRequest,
+    };
+    use desk_agent_protocol::agent_event::ToolStatus;
+    let mut child =
+        PersistedAgentSession::subagent_for_test("child", "owner", "device", "parent", &[]);
+    child.begin_subagent_activation().unwrap();
+    child
+        .begin_turn(
+            "turn",
+            None,
+            None,
+            1,
+            child.turn_start_scope.clone(),
+            "2026-11-26T00:00:00Z",
+        )
+        .unwrap();
+    child.adopt_trigger(TriggerOrigin::SubAgentMailbox, "turn");
+    let issuing = crate::model_message_labels::model_bound_user_message(
+        "owner".into(),
+        "Check".into(),
+        desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+            connection_id: "gateway".into(),
+            connection_revision: 1,
+            model_id: "model".into(),
+            profile_revision: 1,
+        },
+    )
+    .unwrap()
+    .data_envelope
+    .unwrap();
+    for (id, status, role, text) in [
+        ("pending", ToolStatus::Running, ChatRole::Tool, "accepted"),
+        (
+            "unconfirmed",
+            ToolStatus::Unknown,
+            ChatRole::Tool,
+            "unknown",
+        ),
+        (
+            "first",
+            ToolStatus::Completed,
+            ChatRole::Tool,
+            "first result",
+        ),
+        (
+            "second",
+            ToolStatus::Completed,
+            ChatRole::UntrustedOutput,
+            "later result",
+        ),
+        (
+            "third",
+            ToolStatus::Completed,
+            ChatRole::Tool,
+            r#"{"temperature":27}"#,
+        ),
+    ] {
+        let mut result = ChatMessage::tool_result(id, id, text);
+        result.role = role;
+        result.tool_status = Some(status);
+        result.tool_ok = Some(true);
+        result.set_label(Some(
+            super::super::projection::envelope(id, text, "test", std::slice::from_ref(&issuing))
+                .unwrap(),
+        ));
+        child.conversation.push(result);
+    }
+    let stored = child.encode_json_for_storage().unwrap();
+    let mut child = PersistedAgentSession::decode_json(&stored).unwrap();
+    let mut request = ModelRequest::text_only(
+        child.conversation.clone(),
+        crate::prompt::ResponseFormatSpec::None,
+    );
+    request.use_case = crate::model_profile::ModelUseCase::Agent;
+    request.ui_references = Some(child.ui_references.clone());
+    let wire = crate::ui_model_ids::project_request(&request);
+    for (message, status) in wire.messages[..2].iter().zip(["running", "unknown"]) {
+        assert!(!message.text.contains("evidence_ref"));
+        assert!(message.text.starts_with("[host_call="));
+        assert!(message.text.contains(status));
+    }
+    for (i, message) in wire.messages[2..4].iter().enumerate() {
+        let (label, body) = message.text.split_once('\n').unwrap();
+        assert_eq!(label, format!("[evidence_ref=msg{}]", i + 1));
+        assert!(body.contains("completed"));
+        assert!(body.ends_with(&child.conversation[i + 2].text));
+    }
+    let fields: serde_json::Value = serde_json::from_str(&wire.messages[4].text).unwrap();
+    assert_eq!(fields["evidence_ref"], "msg3");
+    assert_eq!(fields["temperature"], 27);
+    assert_eq!(fields["host_call"]["status"], "completed");
+    let update = |session: &PersistedAgentSession, reference: &str| {
+        parse_observed(
+            session,
+            &call(
+                UPDATE_TASK,
+                json!({
+                    "task_id":"t","state":"done","expected_revision":1,"summary":"done",
+                    "evidence_refs":["msg2",reference]
+                }),
+            ),
+            &ToolObservation::default(),
+        )
+    };
+    for reference in ["pending", "third", "res1", "msg4", "d1"] {
+        let error = update(&child, reference).unwrap_err();
+        assert!(error.message.contains("evidence_refs[1]"), "{error:?}");
+    }
+    let Operation::UpdateTask(parsed) = update(&child, "msg1").unwrap() else {
+        panic!()
+    };
+    assert_eq!(parsed.evidence_refs, ["second", "first"]);
+    child
+        .conversation
+        .retain(|message| message.message_id != "first");
+    assert!(update(&child, "msg1").is_err());
+    assert_eq!(child.ui_references.message_alias("third"), Some("msg3"));
+}

@@ -3598,3 +3598,95 @@ fn computer_turn_probe_ipc_is_user_only_and_preserves_all_correlations() {
     };
     assert_eq!(decoded, status);
 }
+
+#[tokio::test]
+async fn both_transports_require_the_current_layout_before_decoding_agent_data() {
+    use crate::dual_transport::framed;
+    use crate::transport::{IPC_CONFIG, IpcConfigType, read_message, write_message};
+    use desk_agent_protocol::{
+        AgentOutcome, Capability, ContainerListOutput, ContextKind, OperationOutput,
+        ReadContextOutput,
+    };
+
+    async fn check<M>(current: M, old: Vec<u8>) -> M
+    where
+        M: wincode::SchemaWrite<IpcConfigType, Src = M>
+            + for<'de> wincode::SchemaRead<'de, IpcConfigType, Dst = M>
+            + std::fmt::Debug
+            + Send
+            + 'static,
+    {
+        let mut unmarked = (old.len() as u32).to_le_bytes().to_vec();
+        unmarked.extend_from_slice(&old);
+        let error = read_message::<_, M>(&mut unmarked.as_slice())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "incompatible IPC format");
+
+        // LengthDelimitedCodec uses a big-endian length field.
+        unmarked[..4].copy_from_slice(&(old.len() as u32).to_be_bytes());
+        let mut rejected = framed::make_event_receiver::<_, M>(std::io::Cursor::new(unmarked));
+        assert!(rejected.recv().await.is_none());
+
+        let mut wire = Vec::new();
+        write_message(&mut wire, &current).await.unwrap();
+        let decoded: M = read_message(&mut wire.as_slice()).await.unwrap();
+        let (tx, rx) = tokio::io::duplex(8192);
+        let mut reader = framed::make_event_receiver(rx);
+        framed::spawn_event_sender(tx).send(decoded).await.unwrap();
+        reader.recv().await.unwrap()
+    }
+
+    // The old capability and context discriminants 4 (logs) and 5 (list)
+    // now collide with container list and inspect, respectively.
+    let mut envelope = sample_readonly_agent_envelope();
+    envelope.scope.granted = vec![Capability::ContainerList];
+    envelope.operation.input.kind = ContextKind::ContainerList(Default::default());
+    let request = ServiceToWorker::InvokeAgentCapability(AgentRequestPayload {
+        request_id: "read".into(),
+        connection_id: None,
+        envelope: envelope.clone(),
+    });
+    let mut old = wincode::config::serialize(&request, IPC_CONFIG).unwrap();
+    let audit_size = wincode::config::serialize(&envelope.audit, IPC_CONFIG)
+        .unwrap()
+        .len();
+    let params_at = old.len() - audit_size;
+    old.splice(params_at..params_at, [0; 11]); // Three absent options and an empty severity list.
+    let ServiceToWorker::InvokeAgentCapability(p) = check(request, old).await else {
+        panic!()
+    };
+    assert_eq!(p.envelope, envelope);
+
+    let outcome = AgentOutcome::Ok(OperationOutput::ReadContext(
+        ReadContextOutput::ContainerList(ContainerListOutput {
+            containers: vec![],
+            truncated: false,
+        }),
+    ));
+    let response = WorkerToService::AgentCapabilityCompleted(AgentResponsePayload {
+        request_id: "read".into(),
+        connection_id: None,
+        outcome: outcome.clone(),
+    });
+    // The empty event list and empty container list have identical layouts.
+    let old = wincode::config::serialize(&response, IPC_CONFIG).unwrap();
+    let WorkerToService::AgentCapabilityCompleted(p) = check(response, old).await else {
+        panic!()
+    };
+    assert_eq!(p.request_id, "read");
+    assert_eq!(p.outcome, outcome);
+
+    for cap in [Capability::ContainerList, Capability::ContainerInspect] {
+        let mut readiness = sample_computer_use_readiness();
+        readiness.capabilities[0].capability = cap;
+        let report = WorkerToService::ComputerUseReadinessUpdated(ComputerUseReadinessPayload {
+            readiness: readiness.clone(),
+        });
+        let old = wincode::config::serialize(&report, IPC_CONFIG).unwrap();
+        let WorkerToService::ComputerUseReadinessUpdated(p) = check(report, old).await else {
+            panic!()
+        };
+        assert_eq!(p.readiness, readiness);
+    }
+}

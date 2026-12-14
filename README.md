@@ -32,10 +32,9 @@ LCXBOX Agent Desk Web is an **AI-native**, open-source high-performance remote d
 - **AI Diagnostics, Memory & File Recovery**: Ask troubleshooting questions in plain language or use the personal agent workbench, schedules, long-term memory, and session search. The signaling service drives a bounded tool-calling loop, while the controlled device collects only requested evidence, tracks file edits/deletes in a content-addressed recovery store (`file-recovery/`), and replaces recognizable credentials before any request reaches the model. OpenAI-compatible and Anthropic APIs are supported.
 - **Model Call Metrics**: Device owners can open a separate page from Usage to view call results, tool parameter checks, durations and Token usage. Statistics may be incomplete in exceptional situations and are for reference; a statistics outage does not affect model calls. Collection and retention are managed on the settings page, and records start when enabled. See [Model Call Metrics](docs/features/model-metrics.md).
 - **AI commands** run only when device policy permits them. Eligible built-in read-only templates run directly. Other commands follow the conversation mode. AI review is the default. Owners can choose manual approval or, after confirming the risks, enable no review for eligible commands in work they assign directly.
-- **Read-Only MCP Server (experimental)**: `--startup-mode mcp-stdio` exposes a static four-tool whitelist for system information, processes, listening ports, and policy-gated recent logs. It contains no model call, screenshot, execution, control, or write tool.
 - **Multi-language Support**: UI and documentation are available in English and Chinese.
 
-> For per-feature detail and step-by-step usage, see [Remote Control & Streaming](docs/features/streaming.md), [Terminal, Files & Clipboard](docs/features/terminal-files-clipboard.md), [Privacy Screen & Whiteboard](docs/features/privacy-whiteboard.md), [Virtual Display](docs/features/virtual-display.md), [Access Codes](docs/guide/access-codes.md), [AI Diagnostics](docs/features/ai-diagnostics.md), and [MCP Server](docs/features/mcp-server.md).
+> For per-feature detail and step-by-step usage, see [Remote Control & Streaming](docs/features/streaming.md), [Terminal, Files & Clipboard](docs/features/terminal-files-clipboard.md), [Privacy Screen & Whiteboard](docs/features/privacy-whiteboard.md), [Virtual Display](docs/features/virtual-display.md), [Access Codes](docs/guide/access-codes.md), [AI Diagnostics](docs/features/ai-diagnostics.md).
 
 ---
 
@@ -115,7 +114,7 @@ Use this when the controlled device has no public IP and you want to own the who
 
 ## Configuration
 
-Controlled-device settings live at **platform-standard paths** — one profile shared by the portable, desk-server, service-daemon, MCP, and local-access commands:
+Controlled-device settings live at **platform-standard paths** — one profile shared by the portable, desk-server, service-daemon, and local-access commands:
 
 | Platform | Config file | Log directory |
 |---|---|---|
@@ -135,7 +134,7 @@ The local console persists host settings such as:
 
 Model provider settings are different: the central signaling service stores the provider, base URL, model, and write-only API key configured through its console. The browser and controlled edge never receive provider credentials.
 
-`--startup-mode` supports `default`, `signaling`, `desk-server`, `service-daemon`, `session-worker`, and `mcp-stdio`. `session-worker` is an internal child-process mode launched by the daemon.
+`--startup-mode` supports `default`, `signaling`, `desk-server`, `service-daemon`, and `session-worker`. `session-worker` is an internal child-process mode launched by the daemon.
 
 > For the field-by-field reference see [config.toml Reference](docs/config/config-toml.md), for every command-line flag see [CLI Arguments](docs/config/cli.md), and for the process layout behind each mode see [Startup Modes](docs/guide/startup-modes.md). Build dependencies are in the [Development Guide](DEVELOPMENT.md).
 
@@ -179,20 +178,17 @@ AI inference is centrally orchestrated, while the controlled device is a thin ev
 - **Command restrictions** apply even to matching templates. Interactive elevation, a terminal, an explicit working directory or writable roots outside a sandbox require the normal approval process. Interactive terminals require owner approval. The host checks the authorization, command, blocklist and current risk limits. See [Commands, terminals and sandboxing](docs/features/agent-commands.md).
 - **Privacy-Preserving Audit**: Model calls, approvals, denials, redaction failures, and execution outcomes emit audit metadata and summaries; raw prompts, model responses, stdout, and screenshots are not stored in audit events.
 
-**MCP Server.** `mcp-stdio` is intentionally separate from the AI agent. It exposes exactly `lcxbox_system_info`, `lcxbox_process_list`, `lcxbox_network_ports`, and `lcxbox_recent_logs`; the last tool is evaluated against `allow_logs` on every call. The MCP server never calls a model and never exposes screenshots, execution, remote control, or writes.
-
-> For provider configuration and day-to-day usage see [AI Diagnostics](docs/features/ai-diagnostics.md), for the complete trust boundary, redaction, and audit constraints see [AI Security Model](docs/security/ai-security-model.md), and for wiring up an external agent see [MCP Server](docs/features/mcp-server.md).
+> For provider configuration and day-to-day usage see [AI Diagnostics](docs/features/ai-diagnostics.md), for the complete trust boundary, redaction, and audit constraints see [AI Security Model](docs/security/ai-security-model.md).
 
 ---
 
 ## Project Structure
 
-- **`server`**: The multi-mode Rust binary. It can run the portable all-in-one application, signaling/control plane, controlled-device edge, system service daemon (Windows SCM / Linux systemd), internal worker, or read-only MCP stdio server.
+- **`server`**: The multi-mode Rust binary. It can run the portable all-in-one application, signaling/control plane, controlled-device edge, system service daemon (Windows SCM / Linux systemd), or internal worker.
 - **`signal` / `signal-facade`**: Signaling, access grants, the central AI orchestrator/model gateway, authorization, audit persistence, and shared signaling contracts.
 - **`diagnose-core` / `agent-protocol` / `agent-data-store`**: Shared model-neutral agent logic, typed evidence/exec wire contracts, and personal agent SeaORM storage/retrieval rules.
 - **`capture-engine` / `input-injection` / `ipc-protocol` / `wayland-portal`**: Capture and encoding, input injection, daemon-worker IPC, and Linux Wayland portal persistence.
 - **`file-recovery` / `office-batch` / `document-conversion`**: Content-addressed backup/restore for AI file mutations, bounded in-memory Office transforms, and sandboxed document conversion.
-- **`mcp-server`**: Standalone read-only MCP stdio server (`desk-mcp-server`).
 - **`tauri-app`**: Desktop GUI shell and local integrations such as Privacy Screen and Whiteboard.
 - **`vite-project` / `browser-extension` / `office-addin`**: React web console & remote-control client, Chrome Manifest V3 browser provider, and standalone Office add-in bridge.
 
@@ -209,7 +205,6 @@ AI inference is centrally orchestrated, while the controlled device is a thin ev
 - [x] Privacy screen and whiteboard
 - [x] Windows virtual display in service-daemon mode
 - [x] Central AI diagnostics (OpenAI-compatible / Anthropic)
-- [x] Read-only MCP server integration
 - [x] AI command execution with session approval modes, frozen argv plans, and edge re-validation
 - [ ] Mobile interface optimizations
 - [ ] Session recording support

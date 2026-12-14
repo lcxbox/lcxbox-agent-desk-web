@@ -321,8 +321,8 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
     ),
     AgentError,
 > {
-    if let Some(refusal) = refusal(session, request_id, &call.id) {
-        close_content(session, call, context, mint, sink, &refusal)?;
+    if let Some((refusal, status)) = refusal(session, request_id, &call.id) {
+        close_content(session, call, context, mint, sink, &refusal, status)?;
         return Ok((None, None));
     }
     // The secrets of this turn's snapshot decide; one deleted while the
@@ -479,7 +479,7 @@ fn refusal(
     session: &crate::session::PersistedAgentSession,
     request_id: &str,
     call_id: &str,
-) -> Option<crate::model_content::ModelContent> {
+) -> Option<(crate::model_content::ModelContent, ToolStatus)> {
     // A call waiting on an equivalent request of an earlier call reads that
     // request's own item: a direct call's request lists it first.
     let item_id = session
@@ -494,40 +494,44 @@ fn refusal(
         .iter()
         .find(|decision| decision.request_id == request_id)
         .and_then(|decision| decision.items.iter().find(|item| item.item_id == item_id));
-    match item {
-        Some(item) if item.approved => None,
-        Some(item) if item.actor == crate::dynamic_run::PermissionDecisionActor::Owner => {
-            Some(crate::model_content::ModelContent::constant(
-                "not executed: the owner refused this call",
-            ))
-        }
-        Some(item) if item.actor == crate::dynamic_run::PermissionDecisionActor::AiApproval => {
-            // Closed reason code + fixed guidance only; never persist raw reviewer text.
-            Some(crate::approval_review::action_denial_content(
-                item.reason_code,
-            ))
-        }
-        Some(_) => Some(crate::model_content::ModelContent::constant(
-            "not executed: this call was not approved",
-        )),
-        None if session.permission_requests.iter().any(|request| {
-            request.request_id == request_id
-                && matches!(
-                    request.state,
-                    crate::dynamic_run::PermissionRequestState::Withdrawn
-                        | crate::dynamic_run::PermissionRequestState::NeedsRevalidation
-                        | crate::dynamic_run::PermissionRequestState::Replaced
-                )
+    use crate::dynamic_run::{PermissionDecisionActor as Actor, PermissionRequestState as State};
+    use crate::model_content::ModelContent;
+    let state = session
+        .permission_requests
+        .iter()
+        .find(|r| r.request_id == request_id)
+        .map(|r| r.state);
+    Some(match item {
+        Some(item) if item.approved => return None,
+        Some(item) if item.actor == Actor::Owner => (
+            ModelContent::constant("not executed: the owner refused this call"),
+            ToolStatus::Denied,
+        ),
+        Some(item) if item.actor == Actor::AiApproval => (
+            crate::approval_review::action_denial_content(item.reason_code),
+            ToolStatus::Denied,
+        ),
+        None if state.is_some_and(|s| {
+            matches!(
+                s,
+                State::Withdrawn | State::NeedsRevalidation | State::Replaced
+            )
         }) =>
         {
-            Some(crate::model_content::ModelContent::constant(
-                EXPIRED_OR_WITHDRAWN,
-            ))
+            (
+                ModelContent::constant(EXPIRED_OR_WITHDRAWN),
+                if state == Some(State::Replaced) {
+                    ToolStatus::Superseded
+                } else {
+                    ToolStatus::NotExecuted
+                },
+            )
         }
-        None => Some(crate::model_content::ModelContent::constant(
-            "not executed: this call was not approved",
-        )),
-    }
+        _ => (
+            ModelContent::constant("not executed: this call was not approved"),
+            ToolStatus::NotExecuted,
+        ),
+    })
 }
 
 /// A released call that cannot run under its approval is closed, not proposed.
@@ -556,6 +560,7 @@ fn close<F: FnMut() -> String>(
         mint,
         sink,
         &crate::model_content::ModelContent::constant(text),
+        ToolStatus::NotExecuted,
     )
 }
 
@@ -566,6 +571,7 @@ fn close_content<F: FnMut() -> String>(
     mint: &mut F,
     sink: &mut dyn TurnSink,
     content: &crate::model_content::ModelContent,
+    status: ToolStatus,
 ) -> Result<(), AgentError> {
     append_internal_tool_result(
         session,
@@ -575,7 +581,7 @@ fn close_content<F: FnMut() -> String>(
         content,
         ServerResultSource::PermissionResumeNotExecuted,
     )?;
-    finish_tool(session, &call.id, false, sink);
+    finish_tool_as(session, &call.id, false, sink, status);
     Ok(())
 }
 
@@ -872,7 +878,8 @@ mod tests {
         // Save and reload session JSON to verify reason_code persists cleanly.
         let encoded = session.encode_json_for_storage().unwrap();
         let reloaded = crate::session::PersistedAgentSession::decode_json(&encoded).unwrap();
-        let content = refusal(&reloaded, "req-1", "call").expect("refusal content");
+        let (content, status) = refusal(&reloaded, "req-1", "call").expect("refusal content");
+        assert_eq!(status, ToolStatus::Denied);
         let text = content.text();
         assert!(text.contains("reason_code=exceeds_task"));
         assert!(text.contains(ApprovalReasonCode::ExceedsTask.guidance()));

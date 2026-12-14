@@ -624,6 +624,7 @@ impl SignalModelSeam {
                 .max_context_bytes()
                 .map_err(|error| config_error(error.to_string()))?,
         )?;
+        let seen_tasks = sent_subagent_tasks(request, &body);
         desk_diagnose_core::schedule::model_admission::check_agent_data_deadline(
             agent_data_deadline,
             jiff::Timestamp::now().as_millisecond(),
@@ -774,6 +775,7 @@ impl SignalModelSeam {
         }
         let completion_reason = state.completion_reason();
         let mut turn = state.into_turn();
+        turn.provider_meta.seen_tasks = seen_tasks;
         if let Some(observation) = observation {
             observation.snapshot.usage.normalized = turn.usage;
             observation.snapshot.usage.cache_write_applicable =
@@ -1569,6 +1571,7 @@ impl OpenAiStreamState {
             text: self.text,
             tool_calls,
             provider_meta: ProviderResponseMeta {
+                seen_tasks: Vec::new(),
                 normalized_inputs: Default::default(),
                 context_observation: None,
                 thinking_prefix: None,
@@ -1984,6 +1987,7 @@ impl AnthropicStreamState {
             text: self.text,
             tool_calls,
             provider_meta: ProviderResponseMeta {
+                seen_tasks: Vec::new(),
                 normalized_inputs: Default::default(),
                 context_observation: Some(self.context_observation),
                 thinking_prefix: None,
@@ -2014,8 +2018,71 @@ fn append_block_string(
     }
 }
 
+fn sent_subagent_tasks(
+    request: &ModelRequest,
+    body: &Value,
+) -> Vec<desk_diagnose_core::subagent::seen::SeenTask> {
+    desk_diagnose_core::subagent::seen::sent_tasks(
+        request,
+        body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|message| {
+                if message["role"] == "tool" {
+                    return Some((
+                        message["tool_call_id"].as_str()?,
+                        message["content"].as_str()?,
+                    ));
+                }
+                let block = message.pointer("/content/0")?;
+                if message["role"] == "user" && block["type"] == "tool_result" {
+                    return Some((block["tool_use_id"].as_str()?, block["content"].as_str()?));
+                }
+                None
+            }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    mod subagent_projection {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../signal-facade/tests/fixtures/subagent_projection.rs"
+        ));
+    }
+
+    #[actix_web::test]
+    async fn subagent_projection_reaches_both_http_protocols() {
+        for anthropic in [false, true] {
+            for child in [false, true] {
+                let (url, captured) = subagent_projection::capture(anthropic).await;
+                let request = subagent_projection::request(child);
+                let config = ModelProviderConfig {
+                    base_url: Some(url),
+                    model: Some("test".into()),
+                    api_key: Some("test-only".into()),
+                    wire_protocol: Some(if anthropic {
+                        WireProtocol::AnthropicMessages
+                    } else {
+                        WireProtocol::OpenAiChatCompletions
+                    }),
+                    max_context_bytes: Some(131072),
+                    ..Default::default()
+                };
+                let seam = SignalModelSeam::from_config(&config).unwrap();
+                let turn = seam
+                    .call(request, &mut desk_diagnose_core::seam::NullTurnSink)
+                    .await
+                    .unwrap();
+                assert_eq!(turn.provider_meta.seen_tasks.len(), usize::from(!child));
+                assert_eq!(turn.text, "ok");
+                subagent_projection::check(&captured.await.unwrap(), child);
+            }
+        }
+    }
+
     mod tool_output_fixture {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),

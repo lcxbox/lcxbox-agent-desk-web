@@ -258,7 +258,7 @@ async fn citations_are_bound_to_the_actual_consumed_roots_in_the_original_answer
         }
         let host = crate::agent_session_store::SignalAgentSessionStore::new(store.db.clone());
         if delegation {
-            crate::agent_subagent_store::save_main_delegation_session(&store.db, &mut session)
+            crate::agent_subagent_store::save_main_delegation_session(&store.db, &mut session, &[])
                 .await
                 .unwrap();
         } else {

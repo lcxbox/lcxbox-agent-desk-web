@@ -4,7 +4,7 @@ Remote desktop with AI that reads system state is powerful — and demands a str
 
 ## The Server Is the Sole Source of Truth
 
-All authorization logic is verified **server-side** by the central signaling brain. Fields like `request_id`, `target`, `actor`, `scope`, `caller`, the final `risk`, and `approval_id` are injected and validated by the server — a control plane (browser, mobile, or MCP) can **never self-report** them. The browser-side request body does not even contain these fields structurally. The trust anchor is the host's own configuration: a host accepts authorization only from the signaling servers it is configured to connect to — its manager, the signaling server set in `signaling_url`, or its embedded signaling server — so configuring a server makes it a central for that host. Unstamped remote-access, terminal, and AI control frames are dropped. When a host is connected to more than one central, each central can see the AI results of commands the others dispatched.
+All authorization logic is verified **server-side** by the central signaling brain. Fields like `request_id`, `target`, `actor`, `scope`, `caller`, the final `risk`, and `approval_id` are injected and validated by the server — a control plane (browser or mobile) can **never self-report** them. The browser-side request body does not even contain these fields structurally. The trust anchor is the host's own configuration: a host accepts authorization only from the signaling servers it is configured to connect to — its manager, the signaling server set in `signaling_url`, or its embedded signaling server — so configuring a server makes it a central for that host. Unstamped remote-access, terminal, and AI control frames are dropped. When a host is connected to more than one central, each central can see the AI results of commands the others dispatched.
 
 ## Capability Protocol Is Device-Facing
 
@@ -24,7 +24,7 @@ Before a read, the signaling service checks the current request, device state an
 
 ## Owner-Interactive Free-Form Commands
 
-Only the device owner can use device-side AI. Access-code sessions cannot use it. The external MCP service exposes a fixed list of read-only tools and cannot execute commands.
+Only the device owner can use device-side AI. Access-code sessions cannot use it.
 
 Commands outside templates are treated as critical. The blocklist catches known patterns only. Check the shell, full command, working directory and timeout. AI review is the default for eligible requests. Owners can select manual approval or explicitly accept the risks of no review for eligible non-interactive commands in work they assign directly. Interactive terminals always require the owner’s approval. See [Permissions and approval](/features/agent-approval).
 
@@ -222,10 +222,6 @@ AI model API keys live on the **central signaling server**, never on a thin edge
 ## Audit Records Metadata Only
 
 Audit trails log content-free summaries — counts, sizes, token usage, provider, adapter. Raw prompts, outputs, and screenshots are **never stored in audit records**. This is distinct from access-controlled conversation and execution-result storage used for recovery and governed by retention.
-
-## MCP Is Read-Only
-
-The MCP tool set is a **static whitelist** with no execute / write / control tools by construction ("undefined means unreachable"). There is no diagnosis tool either: MCP exposes only read-only context, never model inference or screen capture. See the [MCP Server](/features/mcp-server) page.
 
 ## Model Agnostic
 

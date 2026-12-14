@@ -3,10 +3,13 @@ use desk_utils::host_data_paths::HostDataPaths;
 use lcxbox_agent_desk_server::model::settings::{Args, StartupMode};
 use std::path::PathBuf;
 
-/// Extra flags for install/uninstall — parsed before the main startup-mode dispatch.
+/// Parse startup and service management arguments together before dispatch.
 #[derive(clap::Parser, Debug, Default)]
-#[command(ignore_errors = true)]
+#[command(version, about, long_about = None)]
 struct ServerArgs {
+    #[command(flatten)]
+    startup: Args,
+
     /// Install the OS system service (requires elevation)
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     #[arg(long)]
@@ -29,11 +32,6 @@ struct ServerArgs {
     #[arg(long)]
     install_path: Option<String>,
 
-    /// Explicit host config override inherited by the installed service.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    #[arg(long)]
-    config_file_path: Option<PathBuf>,
-
     /// Also stage the LcxboxVirtualDisplay IDD driver during
     /// `--install-service`. Ignored unless `--install-service` is set.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -42,9 +40,7 @@ struct ServerArgs {
 }
 
 /// Offline OpenAPI dump command. Parsed only when `argv[1]` is exactly
-/// `dump-openapi`, *before* the legacy `ServerArgs` / `Args` parsers, so it
-/// connects no infrastructure (no config / DB / Redis / runtime). Strict
-/// (no `ignore_errors`): an unknown flag fails via clap as usual.
+/// `dump-openapi`, before server startup or any infrastructure setup.
 #[derive(clap::Parser, Debug)]
 struct DumpOpenapiCli {
     /// Output path for the generated `openapi.json`.
@@ -289,8 +285,7 @@ fn main() {
         return;
     }
 
-    // Local access control is deliberately handled before the permissive
-    // legacy parser and before any server infrastructure is initialized.
+    // Handle local access control before startup parsing or server initialization.
     if std::env::args().nth(1).as_deref() == Some("access") {
         let cli = AccessCli::parse_from(std::env::args().skip(1));
         if let Err(error) = run_access_cli(cli) {
@@ -324,11 +319,11 @@ fn main() {
         return;
     }
 
+    let server_args = ServerArgs::parse();
     // Handle one-shot service management flags before entering any startup mode.
     // Use plain println!/eprintln! — no logging framework is initialised yet.
     #[cfg(target_os = "windows")]
     {
-        let server_args = ServerArgs::parse();
         if server_args.install_service {
             use lcxbox_agent_desk_server::daemon::windows_service::{
                 default_install_dir, install_service,
@@ -338,7 +333,7 @@ fn main() {
             if let Err(e) = install_service(
                 dir,
                 server_args.install_idd_driver,
-                server_args.config_file_path.as_deref(),
+                server_args.startup.config_file_path.as_deref(),
             ) {
                 eprintln!("Failed to install service: {e}");
                 std::process::exit(1);
@@ -351,7 +346,7 @@ fn main() {
             if let Err(e) = update_service(
                 server_args.install_path.as_deref(),
                 server_args.install_idd_driver,
-                server_args.config_file_path.as_deref(),
+                server_args.startup.config_file_path.as_deref(),
             ) {
                 eprintln!("Failed to update service: {e}");
                 std::process::exit(1);
@@ -379,7 +374,6 @@ fn main() {
 
     #[cfg(target_os = "linux")]
     {
-        let server_args = ServerArgs::parse();
         if server_args.install_service {
             use lcxbox_agent_desk_server::daemon::linux_service::install_service;
             let default_dir =
@@ -389,7 +383,9 @@ fn main() {
                 eprintln!("--install-idd-driver is unsupported on Linux");
                 std::process::exit(2);
             }
-            if let Err(error) = install_service(dir, server_args.config_file_path.as_deref()) {
+            if let Err(error) =
+                install_service(dir, server_args.startup.config_file_path.as_deref())
+            {
                 eprintln!("Failed to install service: {error}");
                 std::process::exit(linux_service_exit_code(error.as_ref()));
             }
@@ -407,7 +403,7 @@ fn main() {
         }
     }
 
-    let args = Args::parse();
+    let args = server_args.startup;
 
     match args.startup_mode {
         StartupMode::Default | StartupMode::Signaling | StartupMode::DeskServer => {
@@ -456,13 +452,6 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        StartupMode::McpStdio => {
-            // stdout carries the MCP protocol — never print to it here.
-            if let Err(e) = lcxbox_agent_desk_server::mcp::run_mcp_stdio(args) {
-                eprintln!("McpStdio failed: {e}");
-                std::process::exit(1);
-            }
-        }
     }
 }
 
@@ -477,7 +466,6 @@ fn linux_service_exit_code(error: &(dyn std::error::Error + 'static)) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "linux")]
     use super::ServerArgs;
     use super::{AccessCli, AccessCommand, DumpOpenapiCli};
     use clap::Parser as _;
@@ -500,6 +488,34 @@ mod tests {
     fn dump_cli_accepts_explicit_out() {
         let cli = DumpOpenapiCli::parse_from(["dump-openapi", "--out", "foo.json"]);
         assert_eq!(cli.out, "foo.json");
+    }
+
+    #[test]
+    fn startup_rejects_removed_mode_and_lists_only_supported_modes() {
+        use clap::CommandFactory;
+        for args in [["--startup-mode", "mcp-stdio"], ["-s", "unknown"]] {
+            let error = ServerArgs::try_parse_from(["server", args[0], args[1]]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidValue);
+        }
+        let help = ServerArgs::command().render_long_help().to_string();
+        assert!(!help.contains("mcp-stdio"));
+        for name in [
+            "default",
+            "signaling",
+            "desk-server",
+            "service-daemon",
+            "session-worker",
+        ] {
+            assert!(help.contains(name));
+            assert_eq!(
+                ServerArgs::try_parse_from(["server", "--startup-mode", name])
+                    .unwrap()
+                    .startup
+                    .startup_mode
+                    .as_ref(),
+                name
+            );
+        }
     }
 
     #[test]

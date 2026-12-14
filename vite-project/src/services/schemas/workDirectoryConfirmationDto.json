@@ -1,0 +1,1 @@
+{"type":"object","required":["path","purpose"],"properties":{"path":{"type":"string"},"purpose":{"type":"string"}},"x-readme-ref-name":"WorkDirectoryConfirmationDto"}
