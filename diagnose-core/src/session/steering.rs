@@ -1,5 +1,5 @@
 //! Owner input revisions that share a single planning turn.
-use super::{AgentSessionSurface, PersistedAgentSession};
+use super::{AgentSessionSurface, PersistedAgentSession, TriggerOrigin};
 use crate::chat::ChatRole;
 use desk_agent_protocol::ai_agent::{SteerMember, SteerTarget};
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,11 @@ impl PersistedAgentSession {
     }
 
     pub fn steer_target(&self) -> Option<SteerTarget> {
+        // Reviewing a proposal resumes the original task even when the decision
+        // was automatic. Keep this separate from permission to ask new questions.
+        let owner_proposal_resume = self.trigger_origin == TriggerOrigin::ProposalDecision
+            && self.owner_request
+            && self.agent_role.is_main();
         if self.surface != AgentSessionSurface::AiAgent
             || self.input_revision == 0
             || self.main_stopped
@@ -33,7 +38,7 @@ impl PersistedAgentSession {
             || self.focus_epoch.goal_segment.is_some()
             || self.agent_role.workbench_id().is_some()
             || self.agent_role.issue_source().is_some()
-            || !self.owner_request_turn()
+            || !(owner_proposal_resume || self.owner_request_turn())
             || self.execution_state.unknown().is_some()
         {
             return None;
@@ -172,6 +177,35 @@ mod tests {
         s.current_turn_id = Some("a".into());
         s.input_revision = 1;
         s
+    }
+
+    #[test]
+    fn proposal_resume_keeps_only_the_original_owner_task_steerable() {
+        let mut s = running();
+        s.adopt_trigger(TriggerOrigin::User, "a");
+        let before_review = s.steer_target().unwrap();
+        s.current_turn_id = Some("resume".into());
+        s.adopt_trigger(TriggerOrigin::ProposalDecision, "resume");
+        assert!(!s.owner_request_turn());
+        let target = s.steer_target().unwrap();
+        assert_eq!(target.anchor, "resume");
+        assert!(s.accept_adjustment(&before_review, "b", "b").is_err());
+        s.accept_adjustment(&target, "b", "b").unwrap();
+        s.input_revision += 1;
+        s.accept_adjustment(&target, "c", "c").unwrap();
+        assert_eq!(s.steering.as_ref().unwrap().members.len(), 2);
+        s.main_stopped = true;
+        assert!(s.steer_target().is_none());
+
+        for origin in [
+            TriggerOrigin::ScheduledTask,
+            TriggerOrigin::IssueSubscription,
+        ] {
+            let mut other = running();
+            other.adopt_trigger(origin, "a");
+            other.adopt_trigger(TriggerOrigin::ProposalDecision, "resume");
+            assert!(other.steer_target().is_none());
+        }
     }
 
     #[test]

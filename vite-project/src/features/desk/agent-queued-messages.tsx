@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { SecretText } from '@/components/secret-placeholder';
@@ -35,19 +35,24 @@ function QueuedMessage({ item, onCancel, onSteer, onCheck, target, promotion }: 
     const { t } = useTranslation();
     const [expanded, setExpanded] = useState(false);
     const [cancelling, setCancelling] = useState(false);
-    const locked = useRef(false);
+    const locked = useRef<Promise<void> | null>(null);
     const pending = promotion?.state === 'sending' || promotion?.state === 'checking';
+    // Once the chat tracks this operation it also owns dismissal during recovery.
+    useLayoutEffect(() => {
+        if (pending) locked.current = null;
+    }, [pending]);
     const long = item.text.length > FOLDED_CHARACTERS || item.text.split('\n').length > FOLDED_LINES;
     const perform = (steer: boolean) => {
         if (locked.current || pending || !item.requestId) return;
-        if (steer) {
-            // The chat owns the promotion lock, including explicit dismissal during a lookup.
-            if (target) void onSteer?.(item.requestId, target);
-            return;
-        }
-        locked.current = true;
-        setCancelling(true);
-        void onCancel(item.requestId).finally(() => { locked.current = false; setCancelling(false); });
+        const action = steer ? target && onSteer?.(item.requestId, target) : onCancel(item.requestId);
+        if (!action) return;
+        locked.current = action;
+        if (!steer) setCancelling(true);
+        void action.finally(() => {
+            if (locked.current !== action) return;
+            locked.current = null;
+            if (!steer) setCancelling(false);
+        });
     };
     return <li data-agent-queued-message={item.id} className="ml-auto flex max-w-[90%] flex-col items-end gap-1">
         <div className="w-full rounded-lg bg-muted px-3 py-2 text-sm">

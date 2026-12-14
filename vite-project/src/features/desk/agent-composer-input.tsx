@@ -91,16 +91,16 @@ export const AgentComposerInput = forwardRef<HTMLTextAreaElement, AgentComposerI
                     if (onSend) onSend();
                     else event.currentTarget.form?.requestSubmit();
                 }} />
-            <div className="flex min-w-0 justify-end">
+            <div className="agent-send-shortcut flex min-w-0 justify-end">
                 <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                         <Button type="button" variant="ghost" size="sm"
                             className="h-auto min-h-8 max-w-full gap-1.5 whitespace-normal py-1 text-left text-xs text-muted-foreground"
                             aria-label={t('pages.aiAgent.sendShortcut.label')}>
                             <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            <span aria-hidden="true">{hint}</span>
+                            <span className="agent-shortcut-hint" aria-hidden="true">{hint}</span>
                             <span id={hintId} className="sr-only">{accessibleHint}</span>
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            <ChevronDown className="agent-shortcut-hint h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end" className="max-w-[calc(100vw-2rem)]">

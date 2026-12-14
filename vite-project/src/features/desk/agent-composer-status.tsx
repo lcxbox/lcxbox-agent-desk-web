@@ -17,7 +17,7 @@ export function AgentComposerStatus({ automaticApproval, noReview = false, onApp
     const contextLabel = t('pages.aiAgent.workspace.contextCount', { count: contextCount });
     const goalLabel = t('pages.aiAgent.goalStart');
     const approval = <><Bot className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="agent-action-label truncate">{label}</span></>;
-    return <div data-testid="agent-composer-status" className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+    return <div data-testid="agent-composer-status" className="flex max-w-full flex-wrap items-center gap-1">
         {contextCount > 0 && onContext && <Button type="button" size="sm" variant="secondary" className="agent-status-action min-w-0 max-w-full gap-1"
             title={contextLabel} aria-label={contextLabel} aria-haspopup="dialog" onClick={onContext}>
             <Layers className="h-4 w-4 shrink-0" aria-hidden="true" /><span className="agent-action-label truncate">{contextLabel}</span>
