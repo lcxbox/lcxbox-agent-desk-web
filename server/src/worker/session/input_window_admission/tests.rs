@@ -321,3 +321,49 @@ pub(crate) async fn lock_parked_plan(
     control.shutdown().await;
     answer
 }
+
+#[tokio::test]
+async fn invalid_action_replies_in_order_without_starting_or_requeueing() {
+    use super::super::{QuotaClient, Settings, SharedSettings, computer_action::Dispatch};
+    use desk_ipc_protocol::message::{ComputerActionPlanPayload, WorkerToService};
+    let mut plan = plan(jiff::SignedDuration::from_secs(30));
+    plan.actions.clear();
+    let (writer_tx, mut writer_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (action_requeue_tx, mut requeue_rx) = tokio::sync::mpsc::unbounded_channel();
+    Dispatch {
+        computer_use_broker: &Arc::new(ComputerUseBroker::new()),
+        shared_settings: &Arc::new(SharedSettings::from(Settings::default())),
+        worker_data_dir: None,
+        file_recovery_quota: &QuotaClient::new(writer_tx.clone()),
+        writer_tx: &writer_tx,
+        action_requeue_tx: &action_requeue_tx,
+        cold_start_waits: &mut ColdStartWaits::default(),
+    }
+    .start(ComputerActionPlanPayload {
+        request_id: "invalid".into(),
+        connection_id: None,
+        plan,
+        file_recovery: None,
+        turn_authority: None,
+    })
+    .await;
+    let WorkerToService::ComputerActionStarted(start) = writer_rx.try_recv().unwrap() else {
+        panic!("expected the admission result first");
+    };
+    assert_eq!(start.request_id, "invalid");
+    assert!(!start.started.executor_accepted);
+    assert_eq!(
+        start.started.disposition,
+        ComputerActionStartDisposition::DefinitelyNotStarted
+    );
+    let WorkerToService::ComputerActionCompleted(end) = writer_rx.try_recv().unwrap() else {
+        panic!("expected the completion second");
+    };
+    assert_eq!(end.request_id, start.request_id);
+    assert_eq!(
+        end.completed.result,
+        ComputerActionResultClass::DefinitelyNotStarted
+    );
+    assert!(writer_rx.try_recv().is_err());
+    assert!(requeue_rx.try_recv().is_err());
+}

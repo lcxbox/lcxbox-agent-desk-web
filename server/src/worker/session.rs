@@ -132,6 +132,7 @@ use tokio::{
     sync::mpsc,
 };
 
+mod computer_action;
 mod connection;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod file_recovery;
@@ -157,6 +158,7 @@ mod unix_user_paths;
 #[cfg(windows)]
 mod windows_user_paths;
 pub(crate) use file_recovery_quota::QuotaClient;
+mod initialization;
 mod outbound;
 mod runtime;
 mod tasks;
