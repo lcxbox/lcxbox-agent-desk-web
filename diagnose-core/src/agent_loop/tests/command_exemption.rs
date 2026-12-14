@@ -69,6 +69,8 @@ impl<'a> CommandTools<'a> {
 
 fn output(text: &str) -> ToolRunOutput {
     ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: text.into(),
         image_data_url: None,

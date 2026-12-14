@@ -495,11 +495,19 @@ impl SignalAiAgentTools {
                         false,
                     )
                 })?;
-                Ok(ExecOutcome::Executed {
-                    output,
-                    event_id,
-                    data_envelope,
-                })
+                if crate::agent_exec_store::command_failed(&task) {
+                    Ok(ExecOutcome::Failed {
+                        output: durable_output,
+                        event_id,
+                        data_envelope,
+                    })
+                } else {
+                    Ok(ExecOutcome::Executed {
+                        output: durable_output,
+                        event_id,
+                        data_envelope,
+                    })
+                }
             }
             Ok(ExecOutcome::Rejected { reason }) => {
                 desk_diagnose_core::future::boxed(|| async {

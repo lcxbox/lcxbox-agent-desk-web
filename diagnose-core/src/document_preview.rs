@@ -67,6 +67,8 @@ mod tests {
             },
         ));
         let output = ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: ToolOutputFormat::Text,
             content: serde_json::to_string(&result).unwrap(),
             image_data_url: None,

@@ -32,10 +32,9 @@ LCXBOX Agent Desk Web 是一款 **AI 原生（AI-Native）**的开源高性能�
 - **AI 诊断、记忆与文件恢复**：支持自然语言排障、个人智能体工作台、定时任务、长期记忆与历史检索。中心信令驱动有明确边界的工具调用循环，被控端按需收集证据，对文件变更提供基于内容寻址的备份与一键恢复（`file-recovery/`），并在发往模型前将可识别凭据替换为占位符；支持 OpenAI 兼容接口和 Anthropic API。
 - **模型调用指标**：设备所有者从用量统计进入独立页面，查看调用结果、工具参数校验、耗时和 Token 用量。统计在一些极端场景下可能并不完整，数据仅供参考；统计故障不会影响模型调用。采集和保留设置在设置页面中管理，数据自启用后开始记录。详见[模型调用指标](docs/zh/features/model-metrics.md)。
 - **AI 命令执行**：允许执行命令时，符合条件的内置只读模板命令直接执行。其他命令按会话审批模式处理，默认由 AI 审批，也可以选择人工审批。本人直接交办的工作在确认风险后可对合格命令开启免审批。
-- **只读 MCP 服务（实验性）**：`--startup-mode mcp-stdio` 仅提供系统信息、进程、监听端口和受策略控制的近期日志四个静态白名单工具，不调用模型，也没有截图、执行、控制或写入能力。
 - **多语言支持**：界面与文档提供中英双语。
 
-> 各项能力的详细说明与操作步骤请参考文档站：[远程控制与串流](docs/zh/features/streaming.md)、[终端、文件与剪贴板](docs/zh/features/terminal-files-clipboard.md)、[防窥屏与白板](docs/zh/features/privacy-whiteboard.md)、[虚拟显示器](docs/zh/features/virtual-display.md)、[访问码](docs/zh/guide/access-codes.md)、[AI 诊断](docs/zh/features/ai-diagnostics.md)、[MCP 服务](docs/zh/features/mcp-server.md)。
+> 各项能力的详细说明与操作步骤请参考文档站：[远程控制与串流](docs/zh/features/streaming.md)、[终端、文件与剪贴板](docs/zh/features/terminal-files-clipboard.md)、[防窥屏与白板](docs/zh/features/privacy-whiteboard.md)、[虚拟显示器](docs/zh/features/virtual-display.md)、[访问码](docs/zh/guide/access-codes.md)、[AI 诊断](docs/zh/features/ai-diagnostics.md)。
 
 ---
 
@@ -115,7 +114,7 @@ LCXBOX Agent Desk Web 是一款 **AI 原生（AI-Native）**的开源高性能�
 
 ## 核心配置说明
 
-被控端配置保存在与启动模式无关的**平台标准路径**——portable、desk-server、service-daemon、MCP 与本地访问命令共用同一份 profile：
+被控端配置保存在与启动模式无关的**平台标准路径**——portable、desk-server、service-daemon 与本地访问命令共用同一份 profile：
 
 | 平台 | 配置文件 | 日志目录 |
 |---|---|---|
@@ -135,7 +134,7 @@ LCXBOX Agent Desk Web 是一款 **AI 原生（AI-Native）**的开源高性能�
 
 模型配置与主机配置分离：服务商、接口地址、模型名称和只写 API 密钥由中心信令服务的控制台管理。浏览器和被控端都不会拿到模型凭据。
 
-`--startup-mode` 支持 `default`、`signaling`、`desk-server`、`service-daemon`、`session-worker` 和 `mcp-stdio`。其中 `session-worker` 是由守护进程启动的内部工作进程。
+`--startup-mode` 支持 `default`、`signaling`、`desk-server`、`service-daemon` 和 `session-worker`。其中 `session-worker` 是由守护进程启动的内部工作进程。
 
 > 逐字段的配置说明请参考 [config.toml 参考](docs/zh/config/config-toml.md)，全部命令行参数请参考 [CLI 参数](docs/zh/config/cli.md)，各启动模式的进程布局请参考[启动模式](docs/zh/guide/startup-modes.md)；构建依赖见[开发指南](DEVELOPMENT_CN.md)。
 
@@ -179,20 +178,17 @@ AI 推理由中心服务统一编排，被控设备只负责证据采集和最�
 - **命令限制**：交互提权、交互终端、指定工作目录或带有写入目录但未在沙箱中运行时，匹配模板的命令仍按审批模式处理。交互终端须由本人批准。被控端会复核授权、命令内容、黑名单和当前风险上限。详见[命令、终端与沙箱](docs/zh/features/agent-commands.md)。
 - **保护隐私的审计**：模型调用、批准/拒绝、脱敏失败和执行结果会产生审计元数据与摘要；审计事件不保存原始提问、模型回复、stdout 或截图。
 
-**面向外部的 MCP 服务。** `mcp-stdio` 与内置 AI 智能体完全分离，只提供 `lcxbox_system_info`、`lcxbox_process_list`、`lcxbox_network_ports` 和 `lcxbox_recent_logs`。其中日志工具每次调用都会实时检查 `allow_logs`；MCP 不调用模型，也不提供截图、命令执行、远程控制或其他写入工具。
-
-> 模型服务商配置与实际使用步骤请参考 [AI 诊断](docs/zh/features/ai-diagnostics.md)，信任边界、脱敏与审计的完整约束请参考 [AI 安全模型](docs/zh/security/ai-security-model.md)，外部智能体接入方式请参考 [MCP 服务](docs/zh/features/mcp-server.md)。
+> 模型服务商配置与实际使用步骤请参考 [AI 诊断](docs/zh/features/ai-diagnostics.md)，信任边界、脱敏与审计的完整约束请参考 [AI 安全模型](docs/zh/security/ai-security-model.md)。
 
 ---
 
 ## 项目结构
 
-- **`server`**：多模式 Rust 可执行程序，可作为便携一体版、信令与控制服务、被控端、系统服务（Windows SCM / Linux systemd）、内部工作进程或只读 MCP stdio 服务运行。
+- **`server`**：多模式 Rust 可执行程序，可作为便携一体版、信令与控制服务、被控端、系统服务（Windows SCM / Linux systemd）或内部工作进程运行。
 - **`signal` / `signal-facade`**：信令、访问授权、中心 AI 编排/模型网关、执行裁决、审计持久化与共享信令契约。
 - **`diagnose-core` / `agent-protocol` / `agent-data-store`**：与具体模型无关的共享智能体逻辑、强类型证据/执行协议，以及个人智能体 SeaORM 存储与检索规则。
 - **`capture-engine` / `input-injection` / `ipc-protocol` / `wayland-portal`**：采集编码、输入注入、守护进程与工作进程 IPC，以及 Linux Wayland Portal 授权持久化。
 - **`file-recovery` / `office-batch` / `document-conversion`**：AI 文件变更的按内容寻址备份恢复、有界内存内 Office 转换，以及文档沙箱转换原语。
-- **`mcp-server`**：独立的只读 MCP stdio 服务（`desk-mcp-server`）。
 - **`tauri-app`**：桌面 GUI 外壳，以及隐私屏、白板等本地集成。
 - **`vite-project` / `browser-extension` / `office-addin`**：React Web 控制台与浏览器控制端、Chrome Manifest V3 浏览器代理扩展，以及独立 Office 加载项桥接。
 
@@ -209,7 +205,6 @@ AI 推理由中心服务统一编排，被控设备只负责证据采集和最�
 - [x] 隐私屏与白板
 - [x] Windows service-daemon 虚拟屏
 - [x] 中心化 AI 故障诊断（OpenAI 兼容 / Anthropic）
-- [x] 面向外部 AI 智能体的只读 MCP 服务
 - [x] 按会话审批模式裁决、服务端固化 argv 计划、被控端再次核验的 AI 命令执行
 - [ ] 移动端浏览体验优化
 - [ ] 远程会话录制

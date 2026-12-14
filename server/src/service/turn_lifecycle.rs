@@ -93,10 +93,7 @@ pub fn turn_posture(mode: &StartupMode, settings: &TurnSettings) -> TurnPosture 
 pub fn mode_hosts_turn(mode: &StartupMode) -> bool {
     match mode {
         StartupMode::Default | StartupMode::Signaling => true,
-        StartupMode::DeskServer
-        | StartupMode::ServiceDaemon
-        | StartupMode::SessionWorker
-        | StartupMode::McpStdio => false,
+        StartupMode::DeskServer | StartupMode::ServiceDaemon | StartupMode::SessionWorker => false,
     }
 }
 
@@ -138,7 +135,6 @@ mod tests {
             StartupMode::DeskServer,
             StartupMode::ServiceDaemon,
             StartupMode::SessionWorker,
-            StartupMode::McpStdio,
         ] {
             let hosts = matches!(mode, StartupMode::Default | StartupMode::Signaling);
             let expected_on = if hosts {

@@ -142,6 +142,7 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         process_started_at: Some(native.process_started_at),
     };
     let params = UiInspectParams {
+        wait: None,
         root: None,
         scope: UiInspectScope::All,
         allow_unfiltered: true,
@@ -235,6 +236,7 @@ fn broker_capture(password: bool) {
         )
         .unwrap();
     let mut params = UiInspectParams {
+        wait: None,
         root: Some(session.session),
         scope: Default::default(),
         allow_unfiltered: true,
@@ -320,6 +322,7 @@ fn exercise_owned_windows(capture: bool) {
         process_started_at: Some(native.process_started_at),
     };
     let params = desk_agent_protocol::computer_use::UiInspectParams {
+        wait: None,
         root: None,
         scope: Default::default(),
         allow_unfiltered: true,

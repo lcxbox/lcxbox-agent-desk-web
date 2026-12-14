@@ -219,6 +219,8 @@ pub async fn live_on<C: ConnectionTrait>(
         .await?)
 }
 
+mod seen;
+pub use seen::consume_seen_on;
 pub mod skill_fork;
 pub mod wake;
 
@@ -950,6 +952,16 @@ pub async fn pending_on<C: ConnectionTrait>(
     owner: &str,
     limit: u64,
 ) -> Result<Vec<mailbox_row::Model>, AgentStoreError> {
+    pending_matching_on(db, direction, owner, limit, &[]).await
+}
+
+async fn pending_matching_on<C: ConnectionTrait>(
+    db: &C,
+    direction: MailboxDirection,
+    owner: &str,
+    limit: u64,
+    tasks: &[String],
+) -> Result<Vec<mailbox_row::Model>, AgentStoreError> {
     let select = mailbox_row::Entity::find()
         .filter(mailbox_row::Column::Direction.eq(direction.as_str()))
         .filter(mailbox_row::Column::ConsumedAtMs.is_null())
@@ -960,11 +972,77 @@ pub async fn pending_on<C: ConnectionTrait>(
             select.filter(mailbox_row::Column::RootConversationId.eq(owner))
         }
     };
+    // Apply the same predicate as SubAgentWait::matches_update before
+    // pagination. An untargeted message ends any ordinary update wait.
+    let select = if tasks.is_empty() {
+        select
+    } else {
+        select.filter(
+            Condition::any()
+                .add(mailbox_row::Column::TaskId.is_null())
+                .add(mailbox_row::Column::TaskId.is_in(tasks.iter().map(String::as_str))),
+        )
+    };
     Ok(select
         .order_by_asc(mailbox_row::Column::Id)
         .limit(limit)
         .all(db)
         .await?)
+}
+
+/// Select the actual delivery page while the host holds the root lock.
+pub async fn main_page_on<C: ConnectionTrait>(
+    db: &C,
+    session: &desk_diagnose_core::session::PersistedAgentSession,
+) -> Result<(Vec<mailbox_row::Model>, Vec<ClaimedEntry>), AgentStoreError> {
+    use desk_diagnose_core::subagent::{AgentRole, wait::WaitTarget};
+    let tasks = match session.subagent_wait.as_ref().map(|w| &w.target) {
+        Some(WaitTarget::Updates { task_ids })
+            if session.agent_role == AgentRole::Main && session.owner_request_turn() =>
+        {
+            task_ids.as_slice()
+        }
+        _ => &[],
+    };
+    let mut rows = pending_matching_on(
+        db,
+        MailboxDirection::ToMain,
+        &session.conversation_id,
+        desk_diagnose_core::subagent::MAX_CLAIMED_ENTRIES as u64,
+        tasks,
+    )
+    .await?;
+    let mut entries = claimed_entries_on(db, &rows).await?;
+    entries.truncate(desk_diagnose_core::subagent::mailbox::page(&entries).len());
+    rows.truncate(entries.len());
+    Ok((rows, entries))
+}
+
+/// A named wait with no future producer and no matching queued update must
+/// resolve immediately, even when the mailbox scanner sees no entries.
+pub async fn updates_unavailable_on<C: ConnectionTrait>(
+    db: &C,
+    session: &desk_diagnose_core::session::PersistedAgentSession,
+    tasks: &[String],
+) -> Result<bool, AgentStoreError> {
+    if tasks.is_empty()
+        || session.agent_role != desk_diagnose_core::subagent::AgentRole::Main
+        || !session.owner_request_turn()
+        || !unfinished_of_on(db, &session.conversation_id, tasks)
+            .await?
+            .is_empty()
+    {
+        return Ok(false);
+    }
+    Ok(pending_matching_on(
+        db,
+        MailboxDirection::ToMain,
+        &session.conversation_id,
+        1,
+        tasks,
+    )
+    .await?
+    .is_empty())
 }
 
 /// The read selection a subagent's turn may use: the newest one its main

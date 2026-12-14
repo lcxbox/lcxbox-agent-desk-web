@@ -57,8 +57,8 @@ fn measure(
 /// to an `unsupported` row otherwise.
 pub async fn measure_full_collection() -> Vec<Measurement> {
     use desk_agent_protocol::{
-        ContainerListParams, LogRecentParams, NetworkPortsParams, ProcessListParams,
-        ServiceStatusParams, SystemInfoParams,
+        ContainerListParams, NetworkPortsParams, ProcessListParams, ServiceStatusParams,
+        SystemInfoParams,
     };
 
     let mut rows = Vec::new();
@@ -81,11 +81,6 @@ pub async fn measure_full_collection() -> Vec<Measurement> {
     rows.push(measure("service.status", || {
         collectors::service_status::collect(&ServiceStatusParams::default())
             .map(ReadContextOutput::ServiceStatus)
-            .map_err(|e| format!("{:?}", e.kind))
-    }));
-    rows.push(measure("log.recent", || {
-        collectors::log_recent::collect(&LogRecentParams::default())
-            .map(ReadContextOutput::LogRecent)
             .map_err(|e| format!("{:?}", e.kind))
     }));
 

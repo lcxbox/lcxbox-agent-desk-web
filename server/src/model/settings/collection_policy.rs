@@ -8,7 +8,7 @@
 //! a thin edge needs the data-egress gate independently of the execution policy,
 //! and holds no model credentials at all (those live on the central brain).
 //!
-//! Screenshot collection is enabled by default; log collection is disabled.
+//! Screenshot collection is enabled by default; container logs and raw details are disabled.
 //! Explicit saved values are preserved. Collection still requires the applicable
 //! request scope and authorization.
 
@@ -20,8 +20,7 @@ use utoipa::ToSchema;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default)]
 pub struct CollectionPolicySettings {
-    /// Whether logs (`log.recent`, `container.logs`, raw `container.inspect`) may
-    /// be collected and sent to a model. Default `false`.
+    /// Allow collection of container logs and raw container inspection data. Off by default.
     pub allow_logs: bool,
     /// Whether a screenshot may be collected and sent to a model. Default
     /// `true`. A screenshot additionally requires the per-request

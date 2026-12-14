@@ -263,10 +263,10 @@ describe('agent activity folding', () => {
         const tools: AiAgentToolActivity[] = [
             { ...failed, callId: 'error' },
             { ...failed, callId: 'success', status: 'ok' },
-            { ...failed, callId: 'unknown', output: JSON.stringify({ work_id: 'work', action_request_id: 'unknown',
+            { ...failed, callId: 'unknown', toolStatus: 'unknown', output: JSON.stringify({ work_id: 'work', action_request_id: 'unknown',
                 execution_generation: 'generation', result: 'outcome_unknown', facts: [] }) },
             { ...failed, callId: 'decision', decision: { kind: 'skill', requestId: 'p1', state: 'pending' } },
-            { ...failed, callId: 'skip', output: 'not executed: waiting for user permission decision' },
+            { ...failed, callId: 'skip', toolStatus: 'skipped', output: 'not executed: waiting for user permission decision' },
             { ...failed, callId: 'review', permissionReview: { state: 'denied' } },
         ];
         const calls = tools.map(({ callId }): AiAgentMessage => ({ id: callId, role: 'tool_call', toolCallId: callId, text: callId }));

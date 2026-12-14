@@ -260,6 +260,17 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
         output: &str,
         background_task_id: Option<&str>,
     ) {
+        self.on_tool_outcome(call_id, ok, output, background_task_id, None, None);
+    }
+    fn on_tool_outcome(
+        &mut self,
+        call_id: &str,
+        ok: bool,
+        output: &str,
+        background_task_id: Option<&str>,
+        status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
         if self.terminated {
             return;
         }
@@ -268,6 +279,8 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
         if let Some(background_task_id) = background_task_id {
             event = event.with_background_task_id(background_task_id);
         }
+        event.tool_status = status;
+        event.authorization = authorization;
         self.sink.emit(event);
     }
 

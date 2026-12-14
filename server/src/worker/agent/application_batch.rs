@@ -28,15 +28,46 @@ fn recovery_progress(completed: usize, failed_step_may_have_effect: bool) -> &'s
     }
 }
 
+pub(crate) fn rejected(step: usize, error: &AgentError) -> String {
+    json!({
+        "status":"stopped_on_error", "phase":"preflight", "failed_step_number":step,
+        "completed_steps":0,"effect":"no_effect",
+        "error":{"kind":error.kind,"code":error.error_code,"message":error.message},
+        "recovery":"No steps were executed. Inspect the rejected control and correct the batch before replanning."
+    }).to_string()
+}
+
+pub(crate) fn toggle_receipt(submitted: bool, native_readback: Option<bool>) -> serde_json::Value {
+    json!({
+        "already_satisfied":!submitted,
+        "submitted":submitted,
+        "native_readback":native_readback.is_some(),
+        "state_confirmed":!submitted || native_readback == Some(true)
+    })
+}
+
 pub(crate) fn execute(
     steps: &[ComputerActionStep],
     mut action: impl FnMut(&ComputerActionStep) -> Result<Option<serde_json::Value>, (AgentError, bool)>,
 ) -> (ComputerActionResultClass, String) {
     let mut last_scroll = None;
+    let mut toggle = None;
     for (index, step) in steps.iter().enumerate() {
         let result = action(step);
         if let Ok(Some(receipt)) = &result {
-            last_scroll = Some(receipt.clone());
+            if matches!(
+                step.action,
+                ComputerActionKind::UiInApplication {
+                    action: desk_agent_protocol::computer_use::UiSemanticAction::Toggle { .. },
+                    ..
+                }
+            ) {
+                if steps.len() == 1 {
+                    toggle = Some(receipt.clone());
+                }
+            } else {
+                last_scroll = Some(receipt.clone());
+            }
         }
         if let Err((error, may_have_effect)) = result {
             tracing::warn!(step_number=index+1,total_steps=steps.len(),error_kind=?error.kind,may_have_effect,"application batch stopped at step");
@@ -48,7 +79,7 @@ pub(crate) fn execute(
                 ComputerActionResultClass::PartiallyApplied
             };
             return (class, json!({
-                "status":"stopped_on_error", "failed_step_number":index+1,
+                "status":"stopped_on_error", "phase":"execution", "failed_step_number":index+1,
                 "completed_steps":index,
                 "effect":if may_have_effect {"may_have_effect"} else {"no_effect"},
                 "error":{"kind":error.kind,"code":error.error_code,"message":error.message},
@@ -57,6 +88,20 @@ pub(crate) fn execute(
         }
     }
     let mut receipt = json!({"status":"completed","execution_status":"dispatch_completed","verification_status":"unverified","completed_steps":steps.len(),"next":"Read the target UI/window screenshot and compare identifiable content before claiming success. If unchanged, reconsider the target position before increasing scroll distance."});
+    if let Some(toggle) = toggle {
+        receipt["next"] = json!(if toggle["already_satisfied"] == true {
+            "The toggle already had the requested state. No toggle operation was submitted."
+        } else if toggle["state_confirmed"] == true {
+            "Native read-back confirmed the toggle state only. This does not verify the entire task."
+        } else {
+            "Toggle submitted. Its final state is unverified. Check the same control before claiming success. Do not replay the write."
+        });
+        receipt["toggle"] = toggle;
+    } else if last_scroll.is_none() {
+        receipt["next"] = json!(
+            "Native dispatch completed. Inspect the target UI before claiming application success."
+        );
+    }
     if let Some(scroll) = last_scroll {
         receipt["last_scroll"] = scroll;
     }
@@ -94,6 +139,80 @@ mod tests {
             })
             .collect()
     }
+    #[test]
+    fn preflight_and_execution_stop_at_different_boundaries() {
+        let error = || AgentError {
+            kind: AgentErrorKind::InvalidInput,
+            message: "not supported".into(),
+            retryable: false,
+            safe_for_model: true,
+            error_code: None,
+        };
+        let mut ordinal = 0;
+        let (class, execution) = execute(&steps(), |_| {
+            ordinal += 1;
+            if ordinal == 3 {
+                Err((error(), false))
+            } else {
+                Ok(None)
+            }
+        });
+        for (message, result, expected) in [
+            (
+                rejected(3, &error()),
+                ComputerActionResultClass::DefinitelyNotStarted,
+                0,
+            ),
+            (execution, class, 2),
+        ] {
+            let completed = ComputerActionCompleted {
+                work_id: "work".into(),
+                action_request_id: "call".into(),
+                execution_generation: "attempt".into(),
+                result,
+                facts: vec![],
+                output: None,
+                message: Some(message),
+            };
+            let seen = desk_diagnose_core::application_batch::completion_receipt_reported(
+                &completed,
+                Some(3),
+            )
+            .unwrap()
+            .observation
+            .unwrap();
+            assert_eq!(seen.failed_step, Some(3));
+            assert_eq!(seen.completed_steps, Some(expected));
+        }
+    }
+    #[test]
+    fn toggle_reports_submission_and_real_readback_separately() {
+        let mut steps = steps();
+        let ComputerActionKind::UiInApplication { action, .. } = &mut steps[0].action else {
+            unreachable!()
+        };
+        *action = UiSemanticAction::Toggle { desired: true };
+        for (submitted, readback) in [
+            (false, None),
+            (true, None),
+            (true, Some(true)),
+            (true, Some(false)),
+        ] {
+            let (class, message) = execute(&steps[..1], |_| {
+                Ok(Some(toggle_receipt(submitted, readback)))
+            });
+            let value: serde_json::Value = serde_json::from_str(&message).unwrap();
+            assert_eq!(class, ComputerActionResultClass::ChangedButUnverified);
+            assert_eq!(value["toggle"]["submitted"], submitted);
+            assert_eq!(value["toggle"]["native_readback"], readback.is_some());
+            assert_eq!(
+                value["toggle"]["state_confirmed"],
+                !submitted || readback == Some(true)
+            );
+            assert!(value.get("last_scroll").is_none());
+        }
+    }
+
     #[test]
     fn only_last_dispatched_scroll_is_returned_without_step_history() {
         let mut index = 0;

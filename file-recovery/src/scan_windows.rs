@@ -221,6 +221,17 @@ pub(crate) fn open(directory: &File, name: &str, want_directory: bool) -> io::Re
     Ok(file)
 }
 
+/// Create exactly one direct child, failing on any name collision.
+pub fn create_new_directory(parent: &File, name: &str) -> io::Result<File> {
+    open_relative(
+        parent,
+        name,
+        FILE_GENERIC_READ,
+        FILE_CREATE,
+        FILE_DIRECTORY_FILE,
+    )
+}
+
 /// Open the directory `path` (relative, `/`-separated) beneath `root`,
 /// creating each missing component as a new directory that inherits its
 /// parent's security. Existing components are opened without following

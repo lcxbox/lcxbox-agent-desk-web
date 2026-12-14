@@ -22,11 +22,6 @@ features:
     details: 内置AI 智能体可以读取设备状态并执行命令：经审定的只读模板命令直接执行，其他命令获批后才会执行；权限与风险等级始终由服务端判断。
     link: /zh/features/ai-diagnostics
     linkText: AI 诊断
-  - icon: 🔌
-    title: 只读 MCP 服务
-    details: 通过 Model Context Protocol 把设备的只读能力开放给本地 AI 智能体——静态白名单，无执行 / 写入 / 控制类工具。
-    link: /zh/features/mcp-server
-    linkText: MCP 服务
   - icon: ⚡
     title: 高性能串流
     details: 基于 WebRTC 传输，支持 AV1 / H.264 / VP8 / VP9 软硬件编码，配合 Opus 音频实现超低延迟。

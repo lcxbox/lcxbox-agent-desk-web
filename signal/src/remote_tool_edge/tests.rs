@@ -65,6 +65,8 @@ fn file_restores_target_the_directory_they_restore_into() {
 fn browser_read_failure_preserves_result_and_delivery_identity() {
     let outcome = browser_read_outcome(ExecOutcome::Failed {
         output: ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: desk_diagnose_core::seam::ToolOutputFormat::Text,
             content: "browser_reference_stale: read browser_take_snapshot".into(),
             image_data_url: None,
@@ -269,6 +271,8 @@ fn background_batch_preflight_targets_pass_signal_semantic_gate() {
 #[test]
 fn verified_read_label_rejects_changed_or_expired_result() {
     let output = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
         content: "bounded result".into(),
         image_data_url: None,
@@ -285,6 +289,8 @@ fn verified_read_label_rejects_changed_or_expired_result() {
     assert!(
         verify_read_label(
             &ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: desk_diagnose_core::seam::ToolOutputFormat::Text,
                 content: "changed result".into(),
                 image_data_url: None,
@@ -426,8 +432,8 @@ fn provider_risk_classifies_bounded_diagnostics_and_sensitive_reads() {
     let process = registry
         .capability(desk_diagnose_core::ai_agent::SYSTEM_PROCESS_CAPABILITY_ID)
         .unwrap();
-    let logs = registry
-        .capability(desk_diagnose_core::ai_agent::SYSTEM_LOG_CAPABILITY_ID)
+    let terminal = registry
+        .capability(desk_diagnose_core::ai_agent::TERMINAL_OUTPUT_CAPABILITY_ID)
         .unwrap();
     let browser_snapshot = registry
         .capability(desk_diagnose_core::ai_agent::BROWSER_SNAPSHOT_CAPABILITY_ID)
@@ -476,7 +482,7 @@ fn provider_risk_classifies_bounded_diagnostics_and_sensitive_reads() {
         CapabilityRiskTier::R1
     );
     assert_eq!(
-        SignalAiAgentTools::capability_risk(logs, &call("read_recent_logs", "{}")).unwrap(),
+        SignalAiAgentTools::capability_risk(terminal, &call("read_terminal_output", "{}")).unwrap(),
         CapabilityRiskTier::R1
     );
     assert_eq!(
@@ -634,12 +640,16 @@ fn source_binding_rejects_a_different_host() {
 #[test]
 fn screen_envelope_fingerprint_binds_the_image_bytes() {
     let text_only = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
         content: "screen metadata".into(),
         image_data_url: None,
         document_preview: None,
     };
     let with_image = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
         content: text_only.content.clone(),
         image_data_url: Some("data:image/jpeg;base64,AQID".into()),

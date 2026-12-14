@@ -42,13 +42,18 @@ pub(crate) fn omit_internal_selectors(value: &mut Value) {
         {
             object.remove("child_session_id");
             object.remove("group_id");
+            if let Some(result) = object.get_mut("result").and_then(Value::as_object_mut)
+                && let Some(Value::Array(refs)) = result.remove("evidence_refs")
+            {
+                result.insert("evidence_count".into(), refs.len().into());
+            }
         }
     }
     task(value);
     if let Some(summary) = value.get_mut("task") {
         task(summary);
     }
-    for field in ["items", "tasks"] {
+    for field in ["items", "tasks", "subagent_updates"] {
         if let Some(items) = value.get_mut(field).and_then(Value::as_array_mut) {
             for item in items {
                 task(item);

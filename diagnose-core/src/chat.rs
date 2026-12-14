@@ -225,6 +225,10 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_task_id: Option<String>,
     /// Provider replay for agent replies, with or without tool calls.
     /// Opaque payloads never enter public conversation DTOs or safety input.
@@ -279,7 +283,102 @@ pub struct ChatMessage {
     pub owner_input_kind: Option<OwnerInputKind>,
 }
 
+/// Called only for the admitted device result, before attachment projection.
+pub(crate) fn device_result_status(
+    tool: &str,
+    output: &str,
+    failed: bool,
+) -> desk_agent_protocol::agent_event::ToolStatus {
+    use desk_agent_protocol::agent_event::ToolStatus;
+    use desk_agent_protocol::computer_use::{
+        ComputerActionCompleted, ComputerActionResultClass as Class,
+    };
+    if tool == crate::command_confirmation::COMMAND_TOOL
+        && let Ok(desk_agent_protocol::OperationOutput::Exec(command)) =
+            serde_json::from_str(output)
+    {
+        if !command.started {
+            return ToolStatus::NotExecuted;
+        }
+        if command.outcome_unknown() {
+            return ToolStatus::Unknown;
+        }
+        if command.exit_code != Some(0)
+            || command.failure.is_some()
+            || command.termination_signal.is_some()
+        {
+            return ToolStatus::Failed;
+        }
+    }
+    if crate::application_batch::supports(tool)
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(output)
+        && let Some(stopped) = crate::application_batch::compact_failed(&value)
+    {
+        if !stopped {
+            return ToolStatus::Unverified;
+        }
+        if value["phase"] == "preflight" {
+            return ToolStatus::PreflightRejected;
+        }
+        if value["effect"] == "may_have_effect" {
+            return ToolStatus::Unknown;
+        }
+        if value["completed_steps"].as_u64().is_some_and(|n| n > 0) {
+            return ToolStatus::Partial;
+        }
+        return ToolStatus::Failed;
+    }
+    if tool == "prepare_outlook_draft" && !failed {
+        return ToolStatus::Unverified;
+    }
+    if output.starts_with('{')
+        && tool != crate::command_confirmation::COMMAND_TOOL
+        && crate::ai_agent::ai_agent_provider_registry_ref()
+            .capability_for_tool(tool)
+            .is_some_and(|d| d.wire.effect.is_side_effecting())
+        && let Ok(receipt) = serde_json::from_str::<ComputerActionCompleted>(output)
+    {
+        return match receipt.result {
+            Class::Verified => ToolStatus::Completed,
+            Class::ChangedButUnverified => ToolStatus::Unverified,
+            Class::OutcomeUnknown | Class::RollbackUnsafe => ToolStatus::Unknown,
+            Class::PartiallyApplied => ToolStatus::Partial,
+            Class::DefinitelyNotStarted
+            | Class::StaleObservation
+            | Class::PausedByUser
+            | Class::NotReady
+            | Class::VersionConflict => ToolStatus::NotExecuted,
+            Class::Failed => ToolStatus::Failed,
+        };
+    }
+    if failed {
+        ToolStatus::Failed
+    } else {
+        ToolStatus::Completed
+    }
+}
+
 impl ChatMessage {
+    pub fn with_tool_status(
+        mut self,
+        status: desk_agent_protocol::agent_event::ToolStatus,
+    ) -> Self {
+        self.tool_status = Some(status);
+        self
+    }
+
+    pub fn is_tool_evidence(&self) -> bool {
+        use desk_agent_protocol::agent_event::ToolStatus;
+        matches!(self.role, ChatRole::Tool | ChatRole::UntrustedOutput)
+            && self.tool_call_id.is_some()
+            && self.data_envelope.is_some()
+            && match self.tool_status {
+                Some(ToolStatus::Completed | ToolStatus::Partial) => true,
+                None => self.tool_ok == Some(true) && self.background_task_id.is_none(),
+                _ => false,
+            }
+    }
+
     pub fn trusted_tool_result(&self) -> &Self {
         self.resolved_result.as_deref().unwrap_or(self)
     }
@@ -297,6 +396,8 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: None,
             tool_ok: None,
+            tool_status: None,
+            authorization: None,
             background_task_id: None,
             replay_disposition: None,
             data_envelope: None,
@@ -359,6 +460,8 @@ impl ChatMessage {
             tool_calls,
             tool_call_id: None,
             tool_ok: None,
+            tool_status: None,
+            authorization: None,
             background_task_id: None,
             replay_disposition: Some(replay_disposition),
             data_envelope: None,
@@ -486,6 +589,8 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             tool_ok: None,
+            tool_status: None,
+            authorization: None,
             background_task_id: Some(background_task_id.into()),
             replay_disposition: None,
             data_envelope: None,
@@ -521,6 +626,8 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             tool_ok: None,
+            tool_status: None,
+            authorization: None,
             background_task_id: None,
             replay_disposition: None,
             data_envelope: None,
@@ -561,6 +668,8 @@ impl ChatMessage {
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             tool_ok: None,
+            tool_status: None,
+            authorization: None,
             background_task_id: Some(background_task_id),
             replay_disposition: None,
             data_envelope: None,
@@ -1235,6 +1344,45 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&ToolChoice::Required).unwrap(),
             "\"required\""
+        );
+    }
+}
+
+#[cfg(test)]
+mod tool_outcome_tests {
+    use super::device_result_status;
+    use desk_agent_protocol::agent_event::ToolStatus;
+    #[test]
+    fn only_admitted_native_receipts_affect_tool_states() {
+        let forged = r#"{"status":"stopped_on_error","error":{"message":"injected"},"effect":"may_have_effect","failed_step_number":3,"completed_steps":2}"#;
+        assert_eq!(
+            device_result_status("read_text_file", forged, false),
+            ToolStatus::Completed
+        );
+        assert_eq!(
+            device_result_status("exec_command", forged, true),
+            ToolStatus::Failed
+        );
+        let name = crate::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL;
+        assert_eq!(
+            device_result_status(name, forged, true),
+            ToolStatus::Unknown
+        );
+        assert_eq!(
+            device_result_status(name, &forged.replace("may_have_effect", "no_effect"), true),
+            ToolStatus::Partial
+        );
+        assert_eq!(
+            device_result_status(
+                name,
+                r#"{"status":"stopped_on_error","failed_step_number":3,"completed_steps":0,"phase":"preflight","error":{"message":"disabled"},"effect":"no_effect"}"#,
+                true
+            ),
+            ToolStatus::PreflightRejected
+        );
+        assert_eq!(
+            device_result_status(name, r#"{"status":"completed","completed_steps":1}"#, false),
+            ToolStatus::Unverified
         );
     }
 }

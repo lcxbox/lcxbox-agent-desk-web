@@ -364,6 +364,9 @@ pub mod inprocess {
 /// `max_frame_length = 16 MB`, payload is wincode (FixInt + LittleEndian,
 /// preallocation limit disabled — see [`IPC_CONFIG`]).
 ///
+/// Event and file payloads start with the same format marker as the initial
+/// handshake. Media frames carry no device operations or capability reports.
+///
 /// Each direction needs its own internal mpsc + writer task: the writer
 /// task drains the mpsc and pushes onto the framed sink so the public
 /// `send_*` methods don't have to hold a lock on the underlying stream
@@ -492,7 +495,7 @@ pub mod framed {
         tokio::spawn(async move {
             let mut sink = Framed::new(writer_io, make_codec());
             while let Some(msg) = rx.recv().await {
-                let bytes = match wincode::config::serialize(&msg, IPC_CONFIG) {
+                let bytes = match crate::transport::encode_message(&msg) {
                     Ok(v) => v,
                     Err(e) => {
                         // The event lane is never-drop: continuing would create
@@ -576,7 +579,7 @@ pub mod framed {
                 }
                 None => return None,
             };
-            match wincode::config::deserialize::<M, _>(&bytes, IPC_CONFIG) {
+            match crate::transport::decode_message(&bytes) {
                 Ok(msg) => Some(msg),
                 Err(e) => {
                     log::error!("event receiver decode failed: {e}");

@@ -1,5 +1,4 @@
 import { matchesAgentMessage, mergeAgentMessages } from './agent-message-history';
-import { toolLimitReason } from './agent-result-summary';
 import { projectGoalReviewReceipt } from './agent-goal-review-receipt';
 import { decisionPauseResuming, decisionRequestOf, decisionResolver, type AgentDecisionReceipt } from './agent-decision-receipt';
 import type { AgentContextUsage } from './agent-context-meter';
@@ -34,6 +33,8 @@ import type {
     PermissionDecisionBody,
     PermissionRequestDto,
     AiAgentMainRequestsDto,
+    ToolAuthorization,
+    ToolStatus,
 } from '@/services/types';
 import type { SkillProposalView } from '@/services/types';
 import { deskErrorCodeEnum } from '@/services/types';
@@ -131,6 +132,10 @@ export type AiAgentToolActivity = {
     callId: string;
     name: string;
     status: 'running' | 'ok' | 'failed' | 'returned';
+    resultMessageId?: string;
+    toolStatus?: ToolStatus | null;
+    authorization?: ToolAuthorization | null;
+    backgroundTaskId?: string | null;
     argumentsJson: string;
     output: string | null;
 };
@@ -217,6 +222,50 @@ function parseDraft(raw: string | null | undefined): ComputerActionDraftPreview 
     }
 }
 
+function resultStatus(status?: ToolStatus | null, ok?: boolean | null): AiAgentToolActivity['status'] {
+    switch (status) {
+        case 'running': case 'waiting': return 'running';
+        case 'completed': return 'ok';
+        case 'failed': case 'partial': return 'failed';
+        case null: case undefined: return ok == null ? 'returned' : ok ? 'ok' : 'failed';
+        default: return 'returned';
+    }
+}
+
+type ToolOutcome = Pick<AiAgentToolActivity, 'status' | 'toolStatus' | 'backgroundTaskId'>;
+
+function progress(tool: ToolOutcome) {
+    if (tool.toolStatus === 'unknown') return 3;
+    if (tool.toolStatus === 'running') return 2;
+    if (tool.toolStatus === 'waiting') return 1;
+    if (tool.toolStatus || tool.status === 'ok' || tool.status === 'failed') return 4;
+    return tool.status === 'returned' ? 1 : 0;
+}
+
+function acceptsResult(existing: ToolOutcome, next: ToolOutcome) {
+    if (existing.backgroundTaskId && next.backgroundTaskId && existing.backgroundTaskId !== next.backgroundTaskId) return false;
+    if (existing.toolStatus === 'unknown' && ((existing.backgroundTaskId ?? null) !== (next.backgroundTaskId ?? null)
+        || !next.toolStatus || ['denied', 'skipped', 'superseded', 'not_loaded', 'unavailable', 'invalid_input'].includes(next.toolStatus))) return false;
+    if (progress(existing) === 4 && existing.toolStatus && existing.toolStatus !== next.toolStatus) return false;
+    return progress(existing) <= progress(next);
+}
+
+function mergeTool(existing: AiAgentToolActivity, next: AiAgentToolActivity): AiAgentToolActivity {
+    const result = acceptsResult(existing, next) ? next : existing;
+    const call = next.name === 'unknown' ? existing : next;
+    return { ...result, name: call.name, argumentsJson: call.argumentsJson,
+        authorization: result.authorization ?? existing.authorization,
+        backgroundTaskId: result.backgroundTaskId ?? existing.backgroundTaskId };
+}
+
+function mergeHistory(earlier: AiAgentMessage[], latest: AiAgentMessage[], tools: AiAgentToolActivity[]) {
+    const byCall = new Map(tools.map(tool => [tool.callId, tool]));
+    return mergeAgentMessages(earlier, latest).filter(message => {
+        if (message.role !== 'tool_result' || !message.toolCallId) return true;
+        return byCall.get(message.toolCallId)?.resultMessageId === message.id;
+    });
+}
+
 function upsertTool(
     tools: AiAgentToolActivity[],
     next: AiAgentToolActivity,
@@ -224,8 +273,7 @@ function upsertTool(
     const index = tools.findIndex((tool) => tool.callId === next.callId);
     if (index === -1) return [...tools, next];
     const existing = tools[index];
-    const merged = next.name === 'unknown' && existing.name !== 'unknown'
-        ? { ...next, name: existing.name, argumentsJson: existing.argumentsJson } : next;
+    const merged = mergeTool(existing, next);
     return tools.map((tool, current) => current === index ? merged : tool);
 }
 
@@ -270,6 +318,8 @@ type PersistedSnapshotMessage = {
     text: string;
     toolCallId?: string | null;
     toolOk?: boolean | null;
+    toolStatus?: ToolStatus | null;
+    authorization?: ToolAuthorization | null;
     backgroundTaskId?: string | null;
     toolCalls?: PersistedToolCall[];
     uploads?: MessageUploadDto[];
@@ -394,6 +444,23 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
     const waitingCalls = new Map(snapshot.permissionRequests
         ?.filter(request => request.state === 'pending' || request.state === 'needs_revalidation')
         .flatMap(request => request.items.map(item => [item.itemId, request] as const)));
+    // A background receipt can arrive on a later page or after an unknown placeholder.
+    const results = new Map<string, PersistedSnapshotMessage>();
+    const authorities = new Map<string, ToolAuthorization>();
+    for (const message of snapshot.messages) {
+        if (!message.toolCallId || (message.role !== 'tool' && message.role !== 'untrusted_output')) continue;
+        const previous = results.get(message.toolCallId);
+        if (previous) {
+            const outcome = (item: PersistedSnapshotMessage): ToolOutcome => ({
+                toolStatus: item.toolStatus, status: resultStatus(item.toolStatus, item.toolOk),
+                backgroundTaskId: item.backgroundTaskId,
+            });
+            if (!acceptsResult(outcome(previous), outcome(message))) continue;
+        }
+        if (message.authorization) authorities.set(message.toolCallId, message.authorization);
+        results.set(message.toolCallId, message);
+    }
+    const announced = new Set<string>();
     for (const message of snapshot.messages) {
         const goalReceipt = projectGoalReviewReceipt(message);
         if (goalReceipt) messages.push(goalReceipt);
@@ -410,7 +477,8 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
             });
         }
         for (const call of message.toolCalls ?? []) {
-            messages.push({ id: `tool-call-${call.id}`, role: 'tool_call', toolCallId: call.id, turnId: message.turnId, text: '', contextBoundaryIds: [message.id] });
+            if (!announced.has(call.id)) messages.push({ id: `tool-call-${call.id}`, role: 'tool_call', toolCallId: call.id, turnId: message.turnId, text: '', contextBoundaryIds: [message.id] });
+            announced.add(call.id);
             const waiting = waitingCalls.get(call.id);
             tools = upsertTool(tools, {
                 callId: call.id,
@@ -425,13 +493,14 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
             }
         }
         if ((message.role === 'tool' || message.role === 'untrusted_output') && message.toolCallId) {
+            if (results.get(message.toolCallId) !== message) continue;
+            announced.add(message.toolCallId);
             const existing = tools.find((tool) => tool.callId === message.toolCallId);
             if (!existing) {
                 messages.push({ id: `tool-call-${message.toolCallId}`, role: 'tool_call', toolCallId: message.toolCallId, turnId: message.turnId, text: '', contextBoundaryIds: [message.id] });
             }
             let permissionReason: string | undefined;
-            let nativeFailed = false;
-            let nativeVerified = false;
+            const status = resultStatus(message.toolStatus, message.toolOk);
             let nativeFileResult = false;
             let decision: AgentDecisionReceipt | undefined;
             try {
@@ -439,32 +508,24 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 permissionReason = snapshot.actionPermissionReasons?.[String(native.work_id)];
                 // A decision receipt is not the tool result: the agent
                 // receives the decision when the server resumes the turn.
-                const submitted = native && typeof native === 'object' ? decisionRequestOf(native) : null;
+                const submitted = native && typeof native === 'object' ? decisionRequestOf(existing?.name, native) : null;
                 if (submitted) decision = resolveDecision(submitted.kind, submitted.requestId);
-                nativeFailed = ['definitely_not_started', 'failed'].includes(native.result)
-                    || ['failed', 'error'].includes(native.status)
-                    || native.ok === false || native.success === false
-                    || Boolean(native.error);
-                nativeVerified = native.result === 'verified';
                 nativeFileResult = ['file_artifact', 'batch_document_artifact', 'text_file_mutation', 'text_create', 'restore_changes'].includes(native.output?.kind);
             } catch { /* Non-native results have no work binding. */ }
-            const legacyLimit = message.role === 'tool' && existing && message.toolOk == null
-                && toolLimitReason(existing.name, message.text);
-            const backgroundRunning = /"status"\s*:\s*"background_running"/.test(message.text);
             tools = upsertTool(tools, {
                 callId: message.toolCallId,
                 permissionReason,
                 ...(decision && { decision }),
                 name: existing?.name ?? 'unknown',
-                status: backgroundRunning ? 'running'
-                    : typeof message.toolOk === 'boolean' ? (message.toolOk ? 'ok' : 'failed')
-                    : legacyLimit || nativeFailed || /^(tool error:|not executed:|execution failed:|execution did not complete:|wait error:)/i.test(message.text.trimStart())
-                        || (existing?.name === 'exec_command' && /^exit_code=(?!0(?:\n|$))\d+/i.test(message.text)) ? 'failed'
-                        : nativeVerified || (existing?.name === 'exec_command' && /^exit_code=0(?:\n|$)/.test(message.text)) ? 'ok' : 'returned',
+                status,
+                toolStatus: message.toolStatus,
+                authorization: authorities.get(message.toolCallId),
+                resultMessageId: message.id,
+                backgroundTaskId: message.backgroundTaskId,
                 argumentsJson: existing?.argumentsJson ?? '{}',
                 output: message.text,
             });
-            if (!backgroundRunning && message.text && (existing?.name === 'exec_command' || nativeFileResult || message.backgroundTaskId || (nativeFailed && permissionReason))) {
+            if (status !== 'running' && message.text && (existing?.name === 'exec_command' || nativeFileResult || message.backgroundTaskId || (status === 'failed' && permissionReason))) {
                 messages.push({ id: message.id, role: 'tool_result', toolCallId: message.toolCallId, turnId: message.turnId, text: message.text, permissionReason });
             }
         }
@@ -1141,12 +1202,12 @@ export function useAiAgentChat({
             const previous = historyWindow.current;
             const expanded = previous?.conversationId === expectedConversationId
                 && previous.sessionId === snapshot.sessionId && previous.expanded;
-            const windowMessages = expanded
-                ? (reusedProjection ? previous.messages : mergeAgentMessages(previous.messages, projected.messages))
-                : projected.messages;
             const windowTools = expanded
                 ? (reusedProjection ? previous.tools : projected.tools.reduce((items, tool) => upsertTool(items, tool), previous.tools))
                 : projected.tools;
+            const windowMessages = expanded
+                ? (reusedProjection ? previous.messages : mergeHistory(previous.messages, projected.messages, windowTools))
+                : projected.messages;
             const page = expanded ? previous.page : {
                 hasMore: Boolean(snapshot.messagePage?.hasMore),
                 nextBeforeMessageId: snapshot.messagePage?.nextBeforeMessageId ?? null,
@@ -1192,7 +1253,14 @@ export function useAiAgentChat({
             setMessages(windowMessages);
             removeSentInputs(item => item.conversation === expectedConversationId
                 && windowMessages.some(message => message.id === item.id));
-            setTools(windowTools);
+            setTools(current => {
+                if (previous?.sessionId !== snapshot.sessionId || previous.conversationId !== expectedConversationId) return windowTools;
+                const live = new Map(current.map(tool => [tool.callId, tool]));
+                return windowTools.map(tool => {
+                    const earlier = live.get(tool.callId);
+                    return earlier ? mergeTool(earlier, tool) : tool;
+                });
+            });
             setDraft(waitingForClaim ? null : projected.draft);
             if (activeRequest.current) {
                 const snapshotAdvanced = !watermark
@@ -1499,12 +1567,13 @@ export function useAiAgentChat({
                 hasMore: Boolean(snapshot.messagePage?.hasMore),
                 nextBeforeMessageId: snapshot.messagePage?.nextBeforeMessageId ?? null,
             };
+            const merged = current.tools.reduce((items, tool) => upsertTool(items, tool), projected.tools);
             historyWindow.current = {
                 ...current, expanded: true, page,
-                messages: mergeAgentMessages(projected.messages, current.messages),
-                tools: current.tools.reduce((items, tool) => upsertTool(items, tool), projected.tools),
+                messages: mergeHistory(projected.messages, current.messages, merged),
+                tools: merged,
             };
-            setMessages((messages) => mergeAgentMessages(projected.messages, messages));
+            setMessages((messages) => mergeHistory(projected.messages, messages, merged));
             setTools((tools) => tools.reduce((items, tool) => upsertTool(items, tool), projected.tools));
             setMessagePage(page);
             return true;
@@ -2010,14 +2079,27 @@ export function useAiAgentChat({
                 if (resumesQueuedStream) setStatus('modeling');
                 break;
             case 'tool_started':
+            case 'tool_finished': {
                 holdPartialForSnapshot();
-                setStatus(event.awaiting_approval ? 'permission_required' : 'using_tool');
+                const started = event.kind === 'tool_started';
+                if (started) setStatus(event.awaiting_approval ? 'permission_required' : 'using_tool');
+                const callId = event.tool_call_id;
+                if (callId) setTools(current => {
+                    const prior = current.find(tool => tool.callId === callId);
+                    return upsertTool(current, {
+                        callId,
+                        name: prior?.name ?? event.tool_name ?? 'unknown',
+                        argumentsJson: prior?.argumentsJson ?? event.tool_arguments_json ?? '{}',
+                        output: event.tool_output ?? null,
+                        toolStatus: event.tool_status ?? (event.awaiting_approval ? 'waiting' : null),
+                        backgroundTaskId: event.background_task_id,
+                        authorization: event.authorization,
+                        status: started ? 'running' : resultStatus(event.tool_status, event.tool_ok),
+                    });
+                });
                 refreshTimeline(true);
                 break;
-            case 'tool_finished':
-                holdPartialForSnapshot();
-                refreshTimeline(true);
-                break;
+            }
             case 'visual_evidence':
                 if (event.visual_evidence) {
                     setVisualEvidence((current) => upsertVisualEvidence(current, event.visual_evidence!));

@@ -22,6 +22,10 @@ If a reconnect changes the execution environment or policy bound to a pending co
 
 ## Review a card and check the outcome
 
+Expand a tool activity to see its authorization source, any individual review and the execution outcome. A background task may still be running after acceptance. Its result updates the original call. Waiting for approval, skipped calls during a pause, unverified changes and unknown outcomes do not count as execution failures. Check the device before repeating an action with an unknown outcome.
+
+If a tool is not loaded, ask the agent to load the available tool. If a directory is required, confirm the device and path. For stale device information, a disabled policy or an unavailable app connection, reconnect the device and check the relevant settings. Loading a tool grants no permission to use it.
+
 When a card appears, check the device, application or account, target, expiry and number of uses. Narrow the scope to the task where possible. Check the device receipt after approval to see whether the action succeeded.
 
 Ordinary read access does not authorize file changes, keyboard or mouse input, command execution, external sends or disclosure of protected content to a model. Eligible template commands run without an approval card.

@@ -35,11 +35,11 @@ export function decisionCardId(kind: AgentDecisionKind, requestId: string): stri
 }
 
 /** The request a tool receipt submitted, while its turn waits for the decision. */
-export function decisionRequestOf(receipt: Record<string, unknown>): { kind: AgentDecisionKind; requestId: string } | null {
+export function decisionRequestOf(tool: string | undefined, receipt: Record<string, unknown>): { kind: AgentDecisionKind; requestId: string } | null {
     if (receipt.awaiting_decision !== true) return null;
-    if (typeof receipt.proposal_id === 'string') return { kind: 'skill', requestId: receipt.proposal_id };
-    if (receipt.kind === 'fresh_task' && typeof receipt.schedule_id === 'string') return { kind: 'schedule', requestId: receipt.schedule_id };
-    if (typeof receipt.directory_request_id === 'string') return { kind: 'directory', requestId: receipt.directory_request_id };
+    if ((tool === 'propose_skill' || tool === 'propose_skill_removal') && typeof receipt.proposal_id === 'string') return { kind: 'skill', requestId: receipt.proposal_id };
+    if (tool === 'request_scheduled_task' && receipt.kind === 'fresh_task' && typeof receipt.schedule_id === 'string') return { kind: 'schedule', requestId: receipt.schedule_id };
+    if (tool === 'request_directory' && typeof receipt.directory_request_id === 'string') return { kind: 'directory', requestId: receipt.directory_request_id };
     return null;
 }
 

@@ -451,6 +451,7 @@ impl ActionResultOrigin {
         };
         envelope.validate().map_err(|_| invalid())?;
         Ok(ActionResultReceipt {
+            directory_registration: output.directory_registration,
             schema_version: 2,
             origin_digest_sha256: hash(&serde_json::to_vec(self).map_err(|_| invalid())?),
             action,
@@ -465,6 +466,8 @@ impl ActionResultOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionResultReceipt {
+    /// Frozen by the original host transaction, never derived from a replay.
+    pub directory_registration: bool,
     pub schema_version: u16,
     pub origin_digest_sha256: String,
     pub action: ActionIdentity,
@@ -1004,6 +1007,8 @@ mod tests {
             old_envelope
         );
         let output = ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "du completed".into(),
             image_data_url: None,
@@ -1083,6 +1088,8 @@ mod tests {
         )
         .unwrap();
         let output = ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "DEVICE RESULT".into(),
             image_data_url: None,
@@ -1105,6 +1112,8 @@ mod tests {
                 1,
                 1000,
                 &ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     content: "CHANGED RESULT".into(),
                     ..output.clone()
                 },
@@ -1122,6 +1131,8 @@ mod tests {
                     action(),
                     1,
                     &ToolRunOutput {
+                        directory_registration: false,
+                        authorization: None,
                         format: crate::seam::ToolOutputFormat::Text,
                         content: "CHANGED RESULT".into(),
                         image_data_url: None,
@@ -1159,6 +1170,8 @@ mod tests {
         )
         .unwrap();
         let output = ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "late result".into(),
             image_data_url: None,

@@ -44,10 +44,6 @@ pub enum StartupMode {
     ServiceDaemon,
     /// Session worker process - launched by ServiceDaemon in target desktop
     SessionWorker,
-    /// Read-only MCP server over stdio (local AI agent integration). stdin /
-    /// stdout carry the MCP JSON-RPC framing, so this mode must never log to
-    /// stdout (see `is_headless_startup_mode`).
-    McpStdio,
 }
 
 #[cfg(test)]
@@ -56,7 +52,7 @@ mod tests {
 
     /// Every mode and the exact name it takes on the wire. Control ends compare
     /// against these spellings, so each one is a contract; the list is also the
-    /// place a seventh mode has to be added, which is why it enumerates rather
+    /// place a new mode has to be added, which is why it enumerates rather
     /// than deriving from the type.
     const WIRE_NAMES: &[(StartupMode, &str)] = &[
         (StartupMode::Default, "default"),
@@ -64,7 +60,6 @@ mod tests {
         (StartupMode::DeskServer, "desk-server"),
         (StartupMode::ServiceDaemon, "service-daemon"),
         (StartupMode::SessionWorker, "session-worker"),
-        (StartupMode::McpStdio, "mcp-stdio"),
     ];
 
     #[test]
@@ -83,6 +78,7 @@ mod tests {
 
     #[test]
     fn every_wire_name_deserializes_back_to_its_mode() {
+        assert!(serde_json::from_str::<StartupMode>(r#""mcp-stdio""#).is_err());
         for (mode, name) in WIRE_NAMES {
             let json = serde_json::Value::String((*name).to_string());
             let back: StartupMode = serde_json::from_value(json).unwrap();

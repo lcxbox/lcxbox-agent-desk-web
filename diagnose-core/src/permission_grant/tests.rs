@@ -822,11 +822,24 @@ fn compile(
 
 #[test]
 fn approved_ui_root_id_matches_resolved_read_on_both_surfaces() {
+    assert_ui_read_binding(
+        serde_json::json!({"root_id":"session-id","queries":["计算器","Calculator"]}),
+    );
+}
+
+#[test]
+fn ui_wait_uses_one_exact_grant_on_both_surfaces() {
+    assert_ui_read_binding(
+        serde_json::json!({"element_id":"element","element_only":true,"wait":{"condition":"toggle_is","desired":true}}),
+    );
+}
+
+fn assert_ui_read_binding(input: serde_json::Value) {
     use crate::chat::{ChatMessage, ToolCall, ToolCallRef};
     use crate::provider_preflight::{ProviderCallSubject, read::ReadCallPreflight};
     let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let input = serde_json::json!({"root_id":"session-id","queries":["计算器","Calculator"]});
+    let waiting = input.get("wait").is_some();
     let request = fixture_request(
         &ToolCall { id: "request".into(), name: "request_permissions".into(), arguments_json: serde_json::json!({"items":[{"item_id":"inspect","tool_name":"inspect_desktop_ui","exact_input":input,"reason":"Find Calculator"}]}).to_string() },
         &registry, "permission-1".into(), 1, "2026-08-30T00:00:00Z".into(),
@@ -904,11 +917,28 @@ fn approved_ui_root_id_matches_resolved_read_on_both_surfaces() {
             readiness_revision: 7,
             now_unix_ms: 1000,
         };
-        for changed in [false, true] {
-            let mut arguments = input.clone();
-            if changed {
-                arguments["queries"] = serde_json::json!(["another application"]);
+        let mut inputs = vec![input.clone()];
+        if waiting {
+            assert_eq!(grants[0].use_policy, CapabilityGrantUsePolicy::OneShotExact);
+            assert_eq!(grants[0].remaining_uses, 1);
+            for (field, value) in [
+                ("desired", serde_json::json!(false)),
+                ("timeout_ms", serde_json::json!(500)),
+            ] {
+                let mut changed = input.clone();
+                changed["wait"][field] = value;
+                inputs.push(changed);
             }
+            let mut ordinary = input.clone();
+            ordinary.as_object_mut().unwrap().remove("wait");
+            inputs.push(ordinary);
+        } else {
+            let mut changed = input.clone();
+            changed["queries"] = serde_json::json!(["another application"]);
+            inputs.push(changed);
+        }
+        for arguments in inputs {
+            let changed = arguments != input;
             let call = crate::ui_model_ids::resolve_call(
                 &ToolCall {
                     id: "inspect".into(),
@@ -925,6 +955,18 @@ fn approved_ui_root_id_matches_resolved_read_on_both_surfaces() {
                 &preflight.grant_call(&subject).unwrap(),
             );
             assert_eq!(result.is_ok(), !changed);
+            if waiting && !changed {
+                let mut generic = grants[0].clone();
+                generic.use_policy = CapabilityGrantUsePolicy::Reusable;
+                generic.canonical_input_digest_sha256 = None;
+                assert!(
+                    crate::capability_grant::match_capability_grant(
+                        &generic,
+                        &preflight.grant_call(&subject).unwrap()
+                    )
+                    .is_err()
+                );
+            }
         }
     }
 }
@@ -2033,4 +2075,80 @@ fn only_a_non_retryable_policy_refusal_turns_an_owner_approval_into_a_system_ref
                 .all(|item| matches!(item.decision, PermissionItemDecision::Approve { .. }))
         );
     }
+}
+
+#[test]
+fn tool_authorization_is_bound_to_the_consumed_item_in_a_mixed_batch() {
+    use crate::dynamic_run::{
+        PermissionDecisionActor as Actor, PermissionDecisionProjection, PermissionItemDisposition,
+    };
+    use desk_agent_protocol::agent_event::ToolAuthority;
+    let (mut session, mut request, decisions) = decision_fixture();
+    let mut grant = compile(
+        ProductSurface::OssPersonalOwner,
+        &session,
+        &request,
+        &decisions,
+        true,
+    )
+    .unwrap()
+    .remove(0);
+    let mut another = request.items[0].clone();
+    another.item_id = "other".into();
+    request.items.push(another);
+    let mut second = request.clone();
+    second.request_id = "newer".into();
+    let item = |id: &str, actor| PermissionItemDisposition {
+        item_id: id.into(),
+        approved: true,
+        actor,
+        reason_code: None,
+    };
+    session.permission_decisions = vec![
+        PermissionDecisionProjection {
+            request_id: request.request_id.clone(),
+            input_revision: 1,
+            actor: Actor::Mixed,
+            items: vec![
+                item("other", Actor::Owner),
+                item("inspect", Actor::AiApproval),
+            ],
+        },
+        PermissionDecisionProjection {
+            request_id: second.request_id.clone(),
+            input_revision: 1,
+            actor: Actor::Owner,
+            items: vec![item("inspect", Actor::Owner)],
+        },
+    ];
+    session.permission_requests = vec![request.clone(), second];
+    let shown = tool_authorization(&session, &grant, true).unwrap();
+    assert_eq!(shown.authority, ToolAuthority::AiApproval);
+    assert!(shown.concrete_call_reviewed);
+    grant.grant_id = permission_item_grant_id(&grant.run_id, &request, "other");
+    assert_eq!(
+        tool_authorization(&session, &grant, false)
+            .unwrap()
+            .authority,
+        ToolAuthority::OwnerApproval
+    );
+    session.permission_decisions[0].items[0].approved = false;
+    session.permission_decisions[0].items[0].actor = Actor::System;
+    assert_eq!(tool_authorization(&session, &grant, false), None);
+    grant.issued_by = CapabilityGrantIssuer::ApprovalExemption(
+        desk_agent_protocol::exec::ApprovalExemption::CommandTemplate,
+    );
+    assert_eq!(
+        tool_authorization(&session, &grant, false)
+            .unwrap()
+            .authority,
+        ToolAuthority::CommandTemplate
+    );
+    grant.issued_by = CapabilityGrantIssuer::PolicyAuto;
+    assert_eq!(
+        tool_authorization(&session, &grant, false)
+            .unwrap()
+            .authority,
+        ToolAuthority::PolicyAuto
+    );
 }

@@ -39,7 +39,12 @@ pub(super) async fn supported(
     role: &str,
     states: &[u32],
 ) -> Result<Vec<UiSemanticActionKind>> {
-    if role == "password text" || state(states, 6) || !state(states, 8) || !state(states, 25) {
+    if role == "password text"
+        || state(states, 6)
+        || state(states, 27)
+        || !state(states, 8)
+        || !state(states, 25)
+    {
         return Ok(Vec::new());
     }
     let accessible = bus.proxy(object).await?;
@@ -62,7 +67,9 @@ pub(super) async fn supported(
             .any(|(name, _, _)| matches!(name.as_str(), "click" | "press" | "activate"))
         {
             actions.push(UiSemanticActionKind::Invoke);
-            if matches!(role, "check box" | "toggle button" | "check menu item") {
+            if matches!(role, "check box" | "toggle button" | "check menu item")
+                && checked(states).is_some()
+            {
                 actions.push(UiSemanticActionKind::Toggle);
             }
         }
@@ -141,7 +148,7 @@ pub(crate) fn apply_action(
             let bus = Bus::connect().await?;
             let object = locate(&bus, pid, &executable, &fingerprint).await?;
             let before = validate(&bus, &object, &action).await?;
-            if matches!(&action, UiSemanticAction::Toggle { desired } if state(&before, 4) == *desired)
+            if matches!(&action, UiSemanticAction::Toggle { desired } if checked(&before) == Some(*desired))
             {
                 verification::revalidate_target(
                     &bus,

@@ -3,13 +3,12 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle } from 'lucide-react';
 import { Disclosure } from '@/components/ui/disclosure';
 import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
-import { hasUnknownOutcome } from './action-result-status';
-import { isHistoricalPermissionSkip, useDecisionLabel } from './agent-tool-call';
+import { useDecisionLabel } from './agent-tool-call';
 import { outcomeUnknownReason, toolLimitReason, toolResultSummary } from './agent-result-summary';
 
 export function toolGroupStatus(tool: AiAgentToolActivity) {
-    if (hasUnknownOutcome(tool.output, tool.callId)) return 'uncertain';
-    if (tool.permissionReview || tool.decision || isHistoricalPermissionSkip(tool.output)) return 'review';
+    if (tool.toolStatus === 'unknown') return 'uncertain';
+    if (tool.permissionReview || tool.decision || tool.toolStatus === 'skipped') return 'review';
     return tool.status;
 }
 

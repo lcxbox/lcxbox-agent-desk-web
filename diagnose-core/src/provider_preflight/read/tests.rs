@@ -17,6 +17,8 @@ fn destination() -> DestinationIdentity {
 fn output_digest_accepts_equivalent_json_and_defaults_but_binds_business_content() {
     let session = crate::ai_agent::test_support::personal_session("7", "run", "11");
     let output = crate::seam::ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
         content: "original result".into(),
         image_data_url: None,
@@ -67,10 +69,14 @@ fn output_digest_accepts_equivalent_json_and_defaults_but_binds_business_content
     }
     for changed in [
         crate::seam::ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             content: "different".into(),
             ..output.clone()
         },
         crate::seam::ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             image_data_url: Some("data:image/png;base64,eA==".into()),
             ..output.clone()
         },

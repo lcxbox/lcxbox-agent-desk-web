@@ -157,11 +157,22 @@ impl SignalAiAgentTools {
                 let Some((output, receipt)) = self.exec_store().command_result(&task).await? else {
                     return Ok(ExecOutcome::Unknown(action));
                 };
-                Ok(ExecOutcome::Executed {
-                    output,
-                    event_id: Some(task.event_id),
-                    data_envelope: Some(receipt.envelope),
-                })
+                let failed = crate::agent_exec_store::command_failed(&task);
+                let event_id = Some(task.event_id);
+                let data_envelope = Some(receipt.envelope);
+                if failed {
+                    Ok(ExecOutcome::Failed {
+                        output,
+                        event_id,
+                        data_envelope,
+                    })
+                } else {
+                    Ok(ExecOutcome::Executed {
+                        output,
+                        event_id,
+                        data_envelope,
+                    })
+                }
             }
             _ => Ok(ExecOutcome::Unknown(action)),
         }
@@ -462,6 +473,9 @@ impl SignalAiAgentTools {
                 )
             })?;
         Ok(StopTaskOutcome::Stopped {
+            action: receipt.action,
+            failed: crate::agent_exec_store::command_failed(&task),
+            original_call_id: task.tool_call_id,
             output,
             event_id: task.event_id,
             data_envelope: Some(receipt.envelope),

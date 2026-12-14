@@ -141,7 +141,7 @@ fn artifact_for_origin(
         let mut label = request.messages[1].data_envelope.clone().unwrap();
         label.envelope_id = "private-evidence".into();
         label.provenance.source_provider_id = "fixture-device".into();
-        label.provenance.source_tool_name = "read_recent_logs".into();
+        label.provenance.source_tool_name = "read_terminal_output".into();
         label.provenance.source_object_id = None;
         label.content = desk_agent_protocol::data_lineage::ContentRef::ImmutableBlob {
             blob_id: "private-evidence".into(),

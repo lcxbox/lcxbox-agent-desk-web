@@ -111,36 +111,51 @@ pub fn bind_request(
     request: &mut crate::dynamic_run::PermissionRequest,
     messages: &[crate::chat::ChatMessage],
 ) -> Result<(), AgentError> {
+    bind_observed_request(request, messages, &Default::default(), "")
+}
+
+pub(crate) fn bind_observed_request(
+    request: &mut crate::dynamic_run::PermissionRequest,
+    messages: &[crate::chat::ChatMessage],
+    references: &crate::ui_references::UiReferenceState,
+    device: &str,
+) -> Result<(), AgentError> {
     for item in &mut request.items {
         let Some(mut scope) = from_canonical(&item.tool_name, item.canonical_input_json.as_deref())
         else {
             continue;
         };
-        let name = messages
-            .iter()
-            .rev()
-            .filter(|m| m.role == crate::chat::ChatRole::Tool)
-            .find_map(|message| {
-                let output =
-                    crate::ui_model_output::deserialize(&message.trusted_tool_result().text)
-                        .ok()?;
-                match output {
-                    desk_agent_protocol::OperationOutput::ReadContext(
-                        desk_agent_protocol::ReadContextOutput::DesktopUiInspect(ui),
-                    ) => ui
-                        .nodes
-                        .into_iter()
-                        .find(|node| node.object_ref == scope.application)
-                        .and_then(|node| node.name),
-                    desk_agent_protocol::OperationOutput::ReadContext(
-                        desk_agent_protocol::ReadContextOutput::DesktopSessionInspect(desktop),
-                    ) if desktop.active_application.as_ref() == Some(&scope.application) => {
-                        desktop.active_application_name
+        let name = if references.desktop_indexed(&scope.application) {
+            references
+                .application_label(&scope.application, device)
+                .map(str::to_owned)
+        } else {
+            messages
+                .iter()
+                .rev()
+                .filter(|m| m.role == crate::chat::ChatRole::Tool)
+                .find_map(|message| {
+                    let output =
+                        crate::ui_model_output::deserialize(&message.trusted_tool_result().text)
+                            .ok()?;
+                    match output {
+                        desk_agent_protocol::OperationOutput::ReadContext(
+                            desk_agent_protocol::ReadContextOutput::DesktopUiInspect(ui),
+                        ) => ui
+                            .nodes
+                            .into_iter()
+                            .find(|node| node.object_ref == scope.application)
+                            .and_then(|node| node.name),
+                        desk_agent_protocol::OperationOutput::ReadContext(
+                            desk_agent_protocol::ReadContextOutput::DesktopSessionInspect(desktop),
+                        ) if desktop.active_application.as_ref() == Some(&scope.application) => {
+                            desktop.active_application_name
+                        }
+                        _ => None,
                     }
-                    _ => None,
-                }
-            })
-            .ok_or_else(invalid)?;
+                })
+        }
+        .ok_or_else(invalid)?;
         scope.application_name = Some(name);
         let canonical = crate::permission_tools::canonical_permission_input_json(
             serde_json::to_value(PermissionInput {

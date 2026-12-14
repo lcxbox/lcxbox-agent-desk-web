@@ -485,7 +485,8 @@ async fn native_save_cannot_remove_an_already_persisted_agent_scope() {
     assert!(
         crate::agent_subagent_store::save_main_delegation_session(
             &frame.store.db,
-            &mut frame.session
+            &mut frame.session,
+            &[]
         )
         .await
         .is_err()

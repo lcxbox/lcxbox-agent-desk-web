@@ -104,11 +104,6 @@ catalog!(
         InlineOrAttachment
     ),
     (
-        "read_recent_logs",
-        "ReadContext.LogRecent",
-        InlineOrAttachment
-    ),
-    (
         "read_container_list",
         "ReadContext.ContainerList",
         InlineOrAttachment
@@ -222,6 +217,11 @@ catalog!(
         "read_text_file",
         "ReadContext.FileContentRead",
         InlineOrAttachment
+    ),
+    (
+        "create_work_directory",
+        "ComputerActionCompleted<FileDirectoryResolveOutput>",
+        InlineBackgroundOrAttachment
     ),
     (
         "create_text_file",

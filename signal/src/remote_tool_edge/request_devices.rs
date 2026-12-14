@@ -157,6 +157,30 @@ impl SignalAiAgentTools {
         Ok(policy)
     }
 
+    // Stop on a changed lease or version without decoding a session per poll.
+    async fn wait_for_ui_handoff(&self, session: &PersistedAgentSession) {
+        use sea_orm::QuerySelect;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let current = agent_session::Entity::find()
+                .select_only()
+                .column(agent_session::Column::Id)
+                .filter(agent_session::Column::ConversationId.eq(&session.conversation_id))
+                .filter(agent_session::Column::Version.eq(session.version))
+                .filter(agent_session::Column::LeaseToken.eq(session.lease_token as i64))
+                .filter(
+                    agent_session::Column::LeaseDeadline
+                        .gt(desk_agent_data_store::datetime::utc_now()),
+                )
+                .into_tuple::<i64>()
+                .one(&self.db)
+                .await;
+            if !matches!(current, Ok(Some(_))) {
+                return;
+            }
+        }
+    }
+
     pub(super) async fn read_request_device(
         &self,
         session: &PersistedAgentSession,
@@ -200,7 +224,18 @@ impl SignalAiAgentTools {
         let scoped =
             self.scoped_request_device(held, connection_id, readiness_revision, Vec::new(), 0);
         scoped.observation.set(&native_call, self.observed(call));
-        let result = scoped.read_outcome(&native_call).await;
+        let read = scoped.read_outcome(&native_call);
+        let result = if desk_diagnose_core::permission_tools::desktop_wait(
+            &native_call.name,
+            &native_call.arguments_json,
+        ) {
+            tokio::select! {
+                result=read=>result,
+                ()=desk_diagnose_core::future::boxed(||self.wait_for_ui_handoff(session))=>return Err(unavailable()),
+            }
+        } else {
+            read.await
+        };
         let (output, ok) = match result {
             Ok(ReadOutcome::Completed {
                 output,

@@ -16,7 +16,6 @@ cargo run -- --help
 | `desk-server` | Desk server only (controlled device). |
 | `service-daemon` | System service daemon (SYSTEM / root) that manages per-session workers. |
 | `session-worker` | Worker process launched by the daemon inside the user's desktop session. |
-| `mcp-stdio` | Read-only MCP server over stdio for local AI agents. |
 
 ## Default Mode
 
@@ -57,7 +56,3 @@ The dialog waits for the installer process to finish and reports completion, can
 **Uninstall Service** stops and disables the service and removes its systemd unit. Installed program files and configuration are retained. Administrator authorization is required for both installation and removal. For a command-line installation, run the server with administrator privileges and `--install-service --config-file-path /absolute/path/to/config.toml` (the first installation needs the current user configuration); use `--uninstall-service` for removal.
 
 Service installation does not grant desktop capture or input permissions. Linux AI desktop support targets a logged-in GNOME Wayland session; a successful installation does not establish login-screen access or complete unattended desktop support. Desktop authorization and real-machine installation/uninstallation need separate validation.
-
-## MCP stdio Mode
-
-`--startup-mode mcp-stdio` turns the device into a [read-only MCP server](/features/mcp-server). In this mode stdin/stdout carry MCP JSON-RPC, so the server must never log to stdout.

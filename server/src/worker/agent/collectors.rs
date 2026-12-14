@@ -10,7 +10,6 @@
 //! their implementation behind a platform trait as they land.
 
 pub mod container;
-pub mod log_recent;
 pub mod network_ports;
 pub mod process_list;
 pub mod screen_capture;

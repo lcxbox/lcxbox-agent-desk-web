@@ -3883,6 +3883,8 @@ async fn respond_to_selected_desktop(
         ));
         (
             ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                application_token: None,
+                wait: None,
                 snapshot_id: "fixture-window-snapshot".into(),
                 adapter: ComputerUseAdapterRef {
                     kind: ComputerUseAdapterKind::MacosAccessibility,
@@ -4664,7 +4666,7 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
         })
         .await;
     });
-    run_turn_inner(
+    let outcome = compose_turn(
         connections,
         db.clone(),
         "recall-transport".into(),
@@ -4680,21 +4682,30 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
             ..Default::default()
         },
         None,
+        None,
+        None,
+        None,
     )
-    .await;
-    tokio::time::timeout(SCENARIO_TIMEOUT, recall_gateway)
-        .await
-        .unwrap()
-        .unwrap();
+    .await
+    .unwrap();
     let recalled = sessions
         .read_snapshot(&session_key("memory-recall-entry"))
         .await
         .unwrap()
-        .unwrap();
+        .unwrap_or_else(|| panic!("recall session missing after {outcome:?}"));
+    assert!(
+        recalled.terminal_error.is_none(),
+        "{:?}",
+        recalled.terminal_error
+    );
     assert_eq!(
         latest_committed_answer(&recalled).as_deref(),
         Some("memory-recalled")
     );
+    tokio::time::timeout(SCENARIO_TIMEOUT, recall_gateway)
+        .await
+        .unwrap()
+        .unwrap();
     db.close().await.unwrap();
 }
 

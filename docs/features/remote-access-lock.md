@@ -18,7 +18,7 @@ central service; it cannot guess a lost lock ID and unlock directly.
 
 ## Local authentication
 
-Unlock is not available through HTTP, signaling, manager settings, MCP, or a
+Unlock is not available through HTTP, signaling, manager settings, or a
 remote terminal request. The Tauri shell starts an OS-native elevation prompt;
 Windows uses UAC, Linux uses polkit/PAM through `pkexec`, and macOS uses the
 administrator authentication dialog. The elevated installed helper then obtains

@@ -228,6 +228,8 @@ fn decode(
             return Err(invalid());
         }
         let output = ToolRunOutput {
+            directory_registration: terminal.receipt.directory_registration,
+            authorization: None,
             format: desk_diagnose_core::seam::ToolOutputFormat::Json,
             content: terminal.projection.content.clone(),
             image_data_url: None,
@@ -265,6 +267,8 @@ pub(super) fn terminal_result(
         work,
         original_call_id: binding.origin.tool_call_id.clone(),
         output: ToolRunOutput {
+            directory_registration: terminal.receipt.directory_registration,
+            authorization: payload.authorization,
             format: desk_diagnose_core::seam::ToolOutputFormat::Json,
             content: terminal.projection.content,
             image_data_url: None,
@@ -490,6 +494,31 @@ impl SignalCapabilityGrantStore {
             observed_at_unix_ms: now_ms,
         };
         let (work_status, outbox_status, result) = if let Some(projection) = projection {
+            let directory_registration = if payload.tool_name
+                == desk_diagnose_core::work_directory::TOOL
+                && work.status == CAPABILITY_WORK_DISPATCHING
+                && outbox.state == DISPATCH_OUTBOX_SENDING
+                && record.unknown.is_none()
+            {
+                let grant = agent_capability_grant::Entity::find()
+                    .filter(agent_capability_grant::Column::GrantId.eq(&payload.grant_id))
+                    .one(txn)
+                    .await?;
+                grant
+                    .as_ref()
+                    .map(decode_grant)
+                    .transpose()?
+                    .is_some_and(|g| {
+                        desk_diagnose_core::work_directory::eligible(
+                            completed,
+                            &g,
+                            &binding.plan.expires_at,
+                            now_ms,
+                        )
+                    })
+            } else {
+                false
+            };
             let receipt = binding
                 .origin
                 .receipt(
@@ -497,6 +526,8 @@ impl SignalCapabilityGrantStore {
                     1,
                     now_ms,
                     &ToolRunOutput {
+                        directory_registration,
+                        authorization: None,
                         format: desk_diagnose_core::seam::ToolOutputFormat::Json,
                         content: projection.content.clone(),
                         image_data_url: None,

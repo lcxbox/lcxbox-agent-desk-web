@@ -20,13 +20,13 @@ use crate::{
     },
 };
 use actix_web::web;
+use desk_agent_protocol::AgentOutcome;
 use desk_agent_protocol::browser_control::BrowserAction;
 use desk_agent_protocol::computer_use::{
     ComputerActionCompleted, ComputerActionKind, ComputerActionOutput, ComputerActionPhase,
     ComputerActionResultClass, ComputerActionStartDisposition, ComputerActionStarted,
     ComputerActionStateReport, ComputerActionStepFact, FilePatchAction,
 };
-use desk_agent_protocol::{AgentOutcome, DeviceAgent};
 use desk_input_injection::display_watcher;
 use desk_ipc_protocol::{
     dual_transport::{EventReceiver, EventSender, MediaSender, framed, inprocess},

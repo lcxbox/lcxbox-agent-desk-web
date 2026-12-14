@@ -334,7 +334,7 @@ pub(crate) fn file_tool(tool: &str) -> bool {
 }
 
 pub(crate) fn creation_tool(tool: &str) -> bool {
-    crate::provider_preflight::ArtifactCallPreflight::supports(tool)
+    crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
         || crate::document_model_ids::copy_tool(tool)
 }
 

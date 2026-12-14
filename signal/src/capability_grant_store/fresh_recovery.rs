@@ -285,6 +285,10 @@ async fn restore_computer_results_on(
                 &content,
                 Some(original.receipt.envelope.clone()),
                 original.output.format,
+                original.output.delivery(
+                    original.outcome
+                        == crate::capability_grant_store::CapabilityDispatchOutcome::Failed,
+                ),
                 now,
             );
         }

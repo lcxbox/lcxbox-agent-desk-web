@@ -21,7 +21,6 @@ pub fn require_device_observation(capability: Capability) -> Result<(), AgentErr
         | Capability::ProcessList
         | Capability::NetworkPorts
         | Capability::ServiceStatus
-        | Capability::LogRecent
         | Capability::ContainerList
         | Capability::SpreadsheetLiveInspect
         | Capability::DocumentLiveInspect
@@ -50,6 +49,7 @@ pub fn require_device_observation(capability: Capability) -> Result<(), AgentErr
         | Capability::PresentationLivePatchConfirmed
         | Capability::FilePatchConfirmed
         | Capability::FileCopyConfirmed
+        | Capability::WorkDirectoryCreateConfirmed
         | Capability::FileArtifactCreateConfirmed
         | Capability::CommunicationLocalDraftCreateConfirmed
         | Capability::CommunicationOutlookNewHandoffConfirmed

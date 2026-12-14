@@ -156,9 +156,10 @@ async fn reconcile_inner_on(
                 &task.execution_generation,
                 &call.id,
                 &task.exec_request_id,
-                output.content,
+                &output.content,
                 Some(receipt.envelope),
                 output.format,
+                output.delivery(crate::agent_exec_store::command_failed(&task)),
                 timestamp(now_ms)?.to_rfc3339(),
             );
         }

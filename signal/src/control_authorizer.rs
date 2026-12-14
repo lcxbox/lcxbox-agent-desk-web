@@ -75,14 +75,13 @@ fn starts_ai_agent_work(signaling_type: SignalingType) -> bool {
     )
 }
 
-/// The nine shared read-evidence capabilities exposed through Providers.
-fn read_evidence_capabilities() -> [Capability; 9] {
+/// The eight shared read-evidence capabilities exposed through Providers.
+fn read_evidence_capabilities() -> [Capability; 8] {
     [
         Capability::SystemInfo,
         Capability::ProcessList,
         Capability::NetworkPorts,
         Capability::ServiceStatus,
-        Capability::LogRecent,
         Capability::ContainerList,
         Capability::ContainerInspect,
         Capability::ContainerLogs,
@@ -921,9 +920,9 @@ mod tests {
     }
 
     #[test]
-    fn read_evidence_capabilities_are_the_nine_reads() {
+    fn read_evidence_capabilities_are_the_eight_reads() {
         let caps = read_evidence_capabilities();
-        assert_eq!(caps.len(), 9);
+        assert_eq!(caps.len(), 8);
         assert!(caps.contains(&Capability::SystemInfo));
         assert!(caps.contains(&Capability::ScreenCaptureCurrent));
         // No exec capability leaks into the read-evidence set.

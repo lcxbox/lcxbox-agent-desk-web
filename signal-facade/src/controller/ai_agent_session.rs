@@ -485,6 +485,10 @@ pub struct SnapshotMessageDto {
     pub tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_ok: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
     /// Server-issued id that correlates a delayed background completion with
     /// the task originally returned by `exec_command`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -841,6 +845,8 @@ impl From<ChatMessage> for SnapshotMessageDto {
                 .collect(),
             tool_call_id: message.tool_call_id,
             tool_ok: message.tool_ok,
+            tool_status: message.tool_status,
+            authorization: message.authorization,
             background_task_id: message.background_task_id,
         }
     }
@@ -2133,6 +2139,8 @@ pub struct GrantRequestItemDto {
     pub skill_materialize_confirmation:
         Option<desk_agent_protocol::computer_use::SkillBundleMaterializeConfirmationDto>,
     pub application_scope: Option<desk_agent_protocol::computer_use::UiApplicationScope>,
+    pub table_confirmation: Option<TableConfirmationDto>,
+    pub work_directory_confirmation: Option<WorkDirectoryConfirmationDto>,
     pub text_file_confirmation: Option<TextFileConfirmationDto>,
     pub restore_changes_confirmation: Option<RestoreChangesConfirmationDto>,
     pub wayland_output_confirmation: Option<WaylandOutputConfirmationDto>,
@@ -2145,6 +2153,9 @@ pub use browser_action_confirmation::{
 
 mod wayland_output_confirmation;
 pub use wayland_output_confirmation::WaylandOutputConfirmationDto;
+
+mod artifact_confirmation;
+pub use artifact_confirmation::{TableConfirmationDto, WorkDirectoryConfirmationDto};
 
 mod text_file_confirmation;
 pub use text_file_confirmation::TextFileConfirmationDto;
@@ -2271,38 +2282,7 @@ impl PermissionRequestDto {
                     })
             })
             .collect::<Vec<_>>();
-        let reviews = request
-            .items
-            .iter()
-            .map(|item| {
-                if item.provider_id != desk_diagnose_core::ai_agent::TEXT_FILE_PROVIDER_ID
-                    || item.validate().is_err()
-                {
-                    return (None, None);
-                }
-                if item.tool_name
-                    == desk_diagnose_core::provider_preflight::text_file::RESTORE_CHANGES_TOOL
-                {
-                    return (
-                        None,
-                        restore_changes_confirmation::project(item.canonical_input_json.as_deref()),
-                    );
-                }
-                (
-                    text_file_confirmation::project(
-                        &item.tool_name,
-                        item.canonical_input_json.as_deref(),
-                        messages,
-                    ),
-                    None,
-                )
-            })
-            .collect::<Vec<_>>();
-        let mut dto = Self::from(request);
-        for (item, (text, command_restore)) in dto.items.iter_mut().zip(reviews) {
-            item.text_file_confirmation = text;
-            item.restore_changes_confirmation = command_restore;
-        }
+        let mut dto = Self::project(request, Some(messages));
         for (item, exec_request_id) in dto.items.iter_mut().zip(interactive_ids) {
             if let (Some(interactive), Some(exec_request_id)) = (
                 item.command_confirmation
@@ -2521,6 +2501,15 @@ impl From<desk_diagnose_core::dynamic_run::PermissionRequestState> for Permissio
 
 impl From<desk_diagnose_core::dynamic_run::PermissionRequest> for PermissionRequestDto {
     fn from(request: desk_diagnose_core::dynamic_run::PermissionRequest) -> Self {
+        Self::project(request, None)
+    }
+}
+
+impl PermissionRequestDto {
+    fn project(
+        request: desk_diagnose_core::dynamic_run::PermissionRequest,
+        owner_messages: Option<&[desk_diagnose_core::chat::ChatMessage]>,
+    ) -> Self {
         Self {
             schema_version: request.schema_version,
             request_id: request.request_id,
@@ -2595,7 +2584,9 @@ impl From<desk_diagnose_core::dynamic_run::PermissionRequest> for PermissionRequ
                         item.canonical_input_json.as_deref(),
                     );
                     let wayland_output_confirmation = wayland_output_confirmation::project(&item);
-                    GrantRequestItemDto {
+                    let review = owner_messages
+                        .filter(|_| item.command_confirmation.is_none() && item.validate().is_ok());
+                    let mut dto = GrantRequestItemDto {
                         wayland_output_confirmation,
                         application_scope,
                         item_id: item.item_id,
@@ -2617,7 +2608,15 @@ impl From<desk_diagnose_core::dynamic_run::PermissionRequest> for PermissionRequ
                         skill_materialize_confirmation,
                         text_file_confirmation: None,
                         restore_changes_confirmation: None,
+                        table_confirmation: None,
+                        work_directory_confirmation: None,
+                    };
+                    if let Some(messages) = review
+                        && let Some(input) = item.canonical_input_json
+                    {
+                        dto.project_file_review(input, messages);
                     }
+                    dto
                 })
                 .collect(),
             created_at: request.created_at,
@@ -3581,10 +3580,20 @@ mod reasoning_display_tests {
     #[test]
     fn tool_completion_outcome_is_projected_without_inferencing_from_output() {
         let mut completed = ChatMessage::tool_result("result", "call", "opaque result");
+        use desk_agent_protocol::agent_event::{ToolAuthority, ToolAuthorization, ToolStatus};
         completed.tool_ok = Some(true);
+        completed.tool_status = Some(ToolStatus::Running);
+        completed.authorization = Some(ToolAuthorization {
+            authority: ToolAuthority::CommandTemplate,
+            concrete_call_reviewed: false,
+        });
         let projected = SnapshotMessageDto::from(completed);
         assert_eq!(projected.tool_ok, Some(true));
-        assert_eq!(serde_json::to_value(projected).unwrap()["toolOk"], true);
+        let wire = serde_json::to_value(projected).unwrap();
+        assert_eq!(wire["toolOk"], true);
+        assert_eq!(wire["toolStatus"], "running");
+        assert_eq!(wire["authorization"]["authority"], "command_template");
+        assert_eq!(wire["authorization"]["concrete_call_reviewed"], false);
 
         let old = SnapshotMessageDto::from(ChatMessage::tool_result(
             "old-result",
@@ -4116,6 +4125,58 @@ mod command_snapshot_card_tests {
             suggested_ttl_seconds: 60,
             suggested_max_uses: 1,
             reason: "requested".into(),
+        }
+    }
+
+    #[test]
+    fn only_owner_review_includes_exact_artifact_input_and_bounded_sample() {
+        use desk_diagnose_core::ai_agent::*;
+        let input = serde_json::json!({"file_name":"summary.xlsx", "table":{
+            "columns":["code","total","note","extra","hidden"],
+            "rows":vec![serde_json::json!(["001",{"decimal":"12.50"},null,"例".repeat(100),9]);5],
+        }})
+        .to_string();
+        for (tool, provider) in [
+            ("create_workbook", SPREADSHEET_ARTIFACT_PROVIDER_ID),
+            (
+                "create_formula_workbook",
+                SPREADSHEET_FORMULA_ARTIFACT_PROVIDER_ID,
+            ),
+            ("create_word_report", WORD_DOCUMENT_PROVIDER_ID),
+        ] {
+            let make = || request(item(tool, provider, input.clone()));
+            assert!(
+                PermissionRequestDto::from(make()).items[0]
+                    .table_confirmation
+                    .is_none()
+            );
+            let dto = PermissionRequestDto::with_file_evidence(make(), "run", &[]);
+            let card = dto.items[0].table_confirmation.as_ref().unwrap();
+            assert_eq!(card.input_json, input);
+            assert_eq!((card.columns, card.rows), (5, 5));
+            assert_eq!(card.sample.len(), 4);
+            assert_eq!(card.sample[0], ["code", "total", "note", "extra"]);
+            assert_eq!(&card.sample[1][..3], ["001", "12.50", ""]);
+            assert_eq!(card.sample[1][3].chars().count(), 64);
+        }
+        for (parent, path) in [("/work", "/work/new"), (r"C:\work", r"C:\work\new")] {
+            let make = || {
+                request(item(
+                    "create_work_directory",
+                    FILE_ARTIFACT_PROVIDER_ID,
+                    serde_json::json!({"parent_path":parent,"name":"new","purpose":"reports"})
+                        .to_string(),
+                ))
+            };
+            assert!(
+                PermissionRequestDto::from(make()).items[0]
+                    .work_directory_confirmation
+                    .is_none()
+            );
+            let dto = PermissionRequestDto::with_file_evidence(make(), "run", &[]);
+            let card = dto.items[0].work_directory_confirmation.as_ref().unwrap();
+            assert_eq!(card.path, path);
+            assert_eq!(card.purpose, "reports");
         }
     }
 

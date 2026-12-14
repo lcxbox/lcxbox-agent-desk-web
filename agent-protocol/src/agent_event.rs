@@ -10,6 +10,54 @@ use crate::document_conversion::DocumentPreviewFrame;
 use crate::provenance::AiProvenance;
 use crate::visual_evidence::VisualEvidenceFrame;
 
+/// Dispatch authority only. This grants no permission to retry the action.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolAuthority {
+    PolicyAuto,
+    CommandTemplate,
+    OwnerNoReview,
+    AiApproval,
+    OwnerApproval,
+    ScheduledRun,
+    DirectoryScope,
+}
+
+/// The review of an individual action is separate from the grant it consumed.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct ToolAuthorization {
+    pub authority: ToolAuthority,
+    pub concrete_call_reviewed: bool,
+}
+
+/// Host-authored facts about a call. Device output cannot set this field.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    Waiting,
+    NotLoaded,
+    Unavailable,
+    InvalidInput,
+    Skipped,
+    Superseded,
+    Denied,
+    NotExecuted,
+    Running,
+    PreflightRejected,
+    Unverified,
+    CreatedWithoutAccess,
+    Partial,
+    Unknown,
+    Completed,
+    Failed,
+}
+
 /// Kind of a streamed [`AgentEvent`] frame. `Answer`, `Error`, and `Retracted` are terminal.
 #[derive(
     Debug,
@@ -126,6 +174,10 @@ pub struct AgentEvent {
     /// error / rejection / unknown outcome).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_status: Option<ToolStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<ToolAuthorization>,
     /// `kind = ToolFinished`: the same redacted, bounded text returned to the
     /// model. It is Provider output, not trusted markup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +239,8 @@ impl AgentEvent {
             tool_call_id: None,
             awaiting_approval: false,
             tool_ok: None,
+            tool_status: None,
+            authorization: None,
             tool_output: None,
             background_task_id: None,
             visual_evidence: None,

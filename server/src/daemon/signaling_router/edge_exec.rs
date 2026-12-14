@@ -1072,6 +1072,30 @@ pub(super) async fn handle_invoke_agent_capability_inbound(
         return Ok(());
     }
 
+    if let OperationInput::ReadContext(input) = &request_data.operation.input
+        && let desk_agent_protocol::ContextKind::DesktopUiInspect(params) = &input.kind
+        && params.wait.is_some()
+    {
+        emit_agent_error(
+            ctx,
+            model,
+            agent_error(
+                AgentErrorKind::UnsupportedCapability,
+                "conditional waits require the AI Agent read route",
+                false,
+                true,
+            ),
+        );
+        return Ok(());
+    }
+    let policy = ctx.settings.read().await.collection_policy;
+    if let Err(error) =
+        crate::agent_adapter::remote_read::check_collection_policy(capability, &policy)
+    {
+        emit_agent_error(ctx, model, error);
+        return Ok(());
+    }
+
     // Stamp trusted fields and forward to the worker.
     let envelope = build_agent_envelope(
         &model.request_id,

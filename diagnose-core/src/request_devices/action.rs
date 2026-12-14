@@ -159,13 +159,21 @@ pub(super) fn permission_request(
         session.input_revision,
         created_at.into(),
     )?;
-    crate::application_ui::bind_request(&mut request, &session.conversation)?;
+    crate::application_ui::bind_observed_request(
+        &mut request,
+        &session.conversation,
+        &session.ui_references,
+        &target.device_id,
+    )?;
     crate::permission_tools::include_desktop_action_reads(&mut request, registry)?;
     for (index, item) in request.items.iter_mut().enumerate() {
         let descriptor = registry
             .capability_for_tool(&item.tool_name)
             .ok_or_else(invalid)?;
-        if !device.ready_for_read(descriptor, session, original) {
+        if !device.ready_for_read(descriptor, session, original)
+            || (item.operation_scope == [crate::permission_tools::UI_WAIT_OPERATION]
+                && !device.can_wait_for_ui())
+        {
             return Err(invalid());
         }
         if item.canonical_input_json.is_none()
@@ -244,6 +252,20 @@ pub(super) fn require_desktop_action_target(
     crate::ui_model_ids::references(input, &mut requested);
     if requested.is_empty() {
         return Err(crate::application_ui::invalid());
+    }
+    if requested
+        .iter()
+        .all(|reference| session.ui_references.desktop_observed(reference, device))
+    {
+        return Ok(());
+    }
+    if requested.iter().any(|reference| {
+        session.ui_references.desktop_indexed(reference)
+            && !session.ui_references.desktop_observed(reference, device)
+    }) {
+        return Err(crate::subagent::invalid(
+            "Desktop target changed. Observe this device again.",
+        ));
     }
     let mut observed = Vec::new();
     for message in &session.conversation {

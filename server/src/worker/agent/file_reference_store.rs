@@ -110,6 +110,8 @@ struct StoredFile {
     path: PathBuf,
     identity: FileIdentity,
     durable_artifact: bool,
+    pin: Option<std::sync::Arc<File>>,
+    creation_leaf: Option<String>,
 }
 
 struct StoreState {
@@ -232,13 +234,16 @@ enum DirectoryStep {
     Issue,
 }
 
+pub(crate) mod work_directory;
+
 type DirectoryOutput = desk_agent_protocol::computer_use::FileDirectoryResolveOutput;
 
 pub(super) async fn resolve_directory_request(
     target: FileDirectoryResolveParams,
 ) -> Result<DirectoryOutput, AgentError> {
     let path = match &target {
-        FileDirectoryResolveParams::Path { path } => {
+        FileDirectoryResolveParams::Path { path }
+        | FileDirectoryResolveParams::CreationParent { path, .. } => {
             validate_directory_candidate(path)?;
             PathBuf::from(path)
         }
@@ -281,6 +286,9 @@ fn resolve_directory_target(
     checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
 ) -> Result<DirectoryOutput, AgentError> {
     match target {
+        FileDirectoryResolveParams::CreationParent { path, name } => {
+            work_directory::anchor(Path::new(path), name, checkpoint)
+        }
         FileDirectoryResolveParams::Path { path } => {
             resolve_candidate_path(Path::new(path), checkpoint)
         }
@@ -551,6 +559,16 @@ fn issue_opened_with_lifetime(
     ttl_seconds: i64,
     durable_artifact: bool,
 ) -> Result<ObjectRef, AgentError> {
+    issue_reference(path, opened, ttl_seconds, durable_artifact, false, None)
+}
+fn issue_reference(
+    path: &Path,
+    opened: OpenedFile,
+    ttl_seconds: i64,
+    durable_artifact: bool,
+    pin: bool,
+    creation_leaf: Option<String>,
+) -> Result<ObjectRef, AgentError> {
     let object_kind = if opened.metadata.is_dir() {
         ObjectKind::Directory
     } else if opened.metadata.is_file() {
@@ -562,7 +580,7 @@ fn issue_opened_with_lifetime(
             false,
         ));
     };
-    let expires_at = (object_kind != ObjectKind::Directory)
+    let expires_at = (object_kind != ObjectKind::Directory || creation_leaf.is_some())
         .then(|| jiff::Timestamp::now() + jiff::SignedDuration::from_secs(ttl_seconds));
     let token = uuid::Uuid::new_v4().to_string();
     let mut state = store().lock().map_err(|_| {
@@ -572,12 +590,27 @@ fn issue_opened_with_lifetime(
             true,
         )
     })?;
-    state.objects.retain(|_, object| {
-        object.object_kind == ObjectKind::Directory
-            || object
-                .expires_at
-                .is_some_and(|expiry| expiry > jiff::Timestamp::now())
-    });
+    let now = jiff::Timestamp::now();
+    state
+        .objects
+        .retain(|_, object| object.expires_at.is_none_or(|expiry| expiry > now));
+    if pin {
+        let pins = state.objects.iter().filter(|(_, o)| {
+            o.pin.is_some() && o.creation_leaf.is_some() == creation_leaf.is_some()
+        });
+        if pins.clone().count() >= 128
+            && let Some(old) = pins
+                .min_by_key(|(_, o)| {
+                    o.snapshot_id
+                        .rsplit(':')
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                })
+                .map(|(key, _)| key.clone())
+        {
+            state.objects.remove(&old);
+        }
+    }
     if state.objects.len() >= MAX_FILE_REFS
         && !durable_artifact
         && let Some(evict_token) = state
@@ -616,6 +649,8 @@ fn issue_opened_with_lifetime(
             object_kind,
             path: path.to_path_buf(),
             identity: opened.identity,
+            pin: pin.then(|| std::sync::Arc::new(opened.handle)),
+            creation_leaf,
             durable_artifact,
         },
     );
@@ -675,6 +710,8 @@ fn reload_durable_artifacts(state: &mut StoreState) {
                 object_kind: record.object_kind,
                 path: record.path,
                 identity: record.identity,
+                pin: None,
+                creation_leaf: None,
                 durable_artifact: true,
             },
         );
@@ -2679,6 +2716,9 @@ pub fn create_text_artifact(
 }
 
 fn resolve(object_ref: &ObjectRef) -> Result<StoredFile, AgentError> {
+    resolve_with_leaf(object_ref, None)
+}
+fn resolve_with_leaf(object_ref: &ObjectRef, leaf: Option<&str>) -> Result<StoredFile, AgentError> {
     if !matches!(
         object_ref.object_kind,
         ObjectKind::File | ObjectKind::Directory
@@ -2697,10 +2737,9 @@ fn resolve(object_ref: &ObjectRef) -> Result<StoredFile, AgentError> {
         )
     })?;
     let now = jiff::Timestamp::now();
-    state.objects.retain(|_, object| {
-        object.object_kind == ObjectKind::Directory
-            || object.expires_at.is_some_and(|expiry| expiry > now)
-    });
+    state
+        .objects
+        .retain(|_, object| object.expires_at.is_none_or(|expiry| expiry > now));
     let stored = state.objects.get(&object_ref.token).ok_or_else(|| {
         error(
             AgentErrorKind::InvalidInput,
@@ -2708,7 +2747,8 @@ fn resolve(object_ref: &ObjectRef) -> Result<StoredFile, AgentError> {
             false,
         )
     })?;
-    if stored.snapshot_id != object_ref.snapshot_id
+    if stored.creation_leaf.as_deref() != leaf
+        || stored.snapshot_id != object_ref.snapshot_id
         || stored.object_kind != object_ref.object_kind
         || stored
             .expires_at
@@ -2723,7 +2763,11 @@ fn resolve(object_ref: &ObjectRef) -> Result<StoredFile, AgentError> {
             false,
         ));
     }
-    Ok(stored.clone())
+    let resolved = stored.clone();
+    if leaf.is_some() {
+        state.objects.remove(&object_ref.token);
+    }
+    Ok(resolved)
 }
 
 struct OpenedFile {
@@ -2770,11 +2814,8 @@ fn open_verified_with_access(
     share_mode: u32,
 ) -> Result<OpenedFile, AgentError> {
     use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
 
     let file = OpenOptions::new()
@@ -2783,6 +2824,16 @@ fn open_verified_with_access(
         .custom_flags((FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).0)
         .open(path)
         .map_err(|cause| io_error("open selected filesystem object", cause))?;
+    windows_opened(file)
+}
+
+#[cfg(windows)]
+fn windows_opened(file: File) -> Result<OpenedFile, AgentError> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, GetFileInformationByHandle,
+    };
     let metadata = file
         .metadata()
         .map_err(|cause| io_error("read selected filesystem metadata", cause))?;

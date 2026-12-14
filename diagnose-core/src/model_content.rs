@@ -664,7 +664,9 @@ impl crate::chat::ChatMessage {
         issuing: Option<&DataEnvelope>,
         source: crate::model_message_labels::ServerResultSource,
     ) -> Result<Self, AgentError> {
-        Self::tool_result(message_id, call_id, String::new()).with_content(
+        use crate::model_message_labels::ServerResultSource as Source;
+        use desk_agent_protocol::agent_event::ToolStatus as Status;
+        let mut message = Self::tool_result(message_id, call_id, String::new()).with_content(
             content,
             Labelling {
                 issuing,
@@ -672,7 +674,35 @@ impl crate::chat::ChatMessage {
                 source,
                 request_only: false,
             },
-        )
+        )?;
+        message.tool_status = Some(match source {
+            Source::UnloadedToolCall => Status::NotLoaded,
+            Source::UnavailableToolCall => Status::Unavailable,
+            Source::InvalidDesktopId
+            | Source::InvalidToolArguments
+            | Source::InvalidServerBoundWebEvidence => Status::InvalidInput,
+            Source::SupersedeToolCall | Source::SupersededToolCall => Status::Superseded,
+            Source::PermissionPauseToolCall
+            | Source::DirectoryPauseToolCall
+            | Source::PermissionResumeNotExecuted
+            | Source::ProposalPauseToolCall
+            | Source::HaltedToolCall
+            | Source::LeaseLostToolCall => Status::Skipped,
+            Source::PermissionDenied
+            | Source::TaskPermissionDenied
+            | Source::PermissionProposalRejected => Status::Denied,
+            Source::DirectoryProposalPending | Source::GoalOpenPending => Status::Waiting,
+            Source::ExecutionOutcomeUnknown | Source::BackgroundTaskOutcomeUnknown => {
+                Status::Unknown
+            }
+            Source::ToolBudgetAdmissionFailed
+            | Source::InactiveGrantToolCall
+            | Source::ApprovedInputMismatch
+            | Source::RepeatLimitToolCall
+            | Source::FreshVisualVerificationRequired => Status::NotExecuted,
+            _ => return Ok(message),
+        });
+        Ok(message)
     }
 }
 

@@ -73,6 +73,8 @@ async fn wait_selects_second_task_and_keeps_first_running() {
         vec![],
         vec![WaitOutcome::Completed {
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: "done".into(),
                 image_data_url: None,

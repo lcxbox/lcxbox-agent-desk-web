@@ -24,7 +24,6 @@ pub mod macos_agent;
 pub mod macos_autologin;
 #[cfg(target_os = "macos")]
 pub mod macos_permissions;
-pub mod mcp;
 pub mod model;
 pub mod openapi;
 pub(crate) mod redacted_placeholder;
@@ -187,7 +186,7 @@ pub struct ApiSurfaceOpts {
 /// the two conditions must never drift apart.
 ///
 /// `ServiceDaemon` opens it in its own bootstrap (`daemon.rs`) before the local
-/// API comes up; `SessionWorker` and `McpStdio` serve no HTTP API at all.
+/// API comes up; `SessionWorker` serves no HTTP API at all.
 /// Drain the independent observation writer during an embedded host shutdown.
 pub async fn shutdown_model_metrics() {
     desk_signal::model_metrics::runtime::shutdown().await;
@@ -259,7 +258,7 @@ pub(crate) fn spawn_signal_background_tasks(connection_map: &web::Data<SharedCon
 pub fn startup_mode_has_signal_db(mode: &StartupMode) -> bool {
     match mode {
         StartupMode::Default | StartupMode::Signaling | StartupMode::ServiceDaemon => true,
-        StartupMode::DeskServer | StartupMode::SessionWorker | StartupMode::McpStdio => false,
+        StartupMode::DeskServer | StartupMode::SessionWorker => false,
     }
 }
 
@@ -1697,11 +1696,7 @@ mod tests {
                 "{mode:?} opens the signal DB",
             );
         }
-        for mode in [
-            StartupMode::DeskServer,
-            StartupMode::SessionWorker,
-            StartupMode::McpStdio,
-        ] {
+        for mode in [StartupMode::DeskServer, StartupMode::SessionWorker] {
             assert!(
                 !startup_mode_has_signal_db(&mode),
                 "{mode:?} never opens the signal DB",

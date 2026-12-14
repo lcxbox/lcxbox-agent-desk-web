@@ -3,7 +3,7 @@
 use super::*;
 use desk_agent_protocol::{
     communication::LocalDraftDocument,
-    computer_use::{FilePatchAction, WordReportWebSource},
+    computer_use::{FilePatchAction, WordReportWebSource, table::TableSource},
     document_conversion::{DocumentConversionOptions, DocumentConvertAction},
 };
 
@@ -93,14 +93,12 @@ struct TextArgs {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpreadsheetArgs {
-    preview_id: String,
     file_name: String,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpreadsheetFormulaArgs {
-    preview_id: String,
     file_name: String,
     target_cell: String,
     formula: String,
@@ -110,7 +108,6 @@ struct SpreadsheetFormulaArgs {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WordArgs {
-    preview_id: String,
     file_name: String,
     title: String,
     #[serde(default)]
@@ -150,8 +147,30 @@ fn bounded_text(value: &str, max_bytes: usize) -> bool {
     !value.is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
 }
 
-fn preview_id(value: &str) -> bool {
-    bounded_text(value, 128)
+fn table_error(message: &'static str) -> AgentError {
+    error(AgentErrorKind::InvalidInput, message, false, true)
+}
+
+fn table_source(
+    call: &mut ToolCall,
+    columns: usize,
+    rows: usize,
+) -> Result<TableSource, AgentError> {
+    let mut args: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
+    let source = match (args.remove("preview_id"), args.remove("table")) {
+        (Some(serde_json::Value::String(id)), None) if bounded_text(&id, 128) => {
+            TableSource::PreviewId(id)
+        }
+        (None, Some(value)) => {
+            let table:desk_agent_protocol::computer_use::table::InlineTable=serde_json::from_value(value).map_err(|_| table_error("Supply table columns and rows. Use integers or {\"decimal\":\"12.50\"} for numbers."))?;
+            table.validate(columns, rows).map_err(table_error)?;
+            TableSource::Table(table)
+        }
+        _ => return Err(table_error("Supply exactly one of preview_id and table.")),
+    };
+    call.arguments_json = serde_json::Value::Object(args).to_string();
+    Ok(source)
 }
 
 /// Parse and validate one typed create-new action. The optional Word Search id
@@ -159,8 +178,15 @@ fn preview_id(value: &str) -> bool {
 /// resolves it against the original Web result and freezes that envelope in
 /// [`crate::action_result::ActionResultOrigin`] before dispatch.
 pub fn artifact_action_from_call(call: &ToolCall) -> Result<FilePatchAction, AgentError> {
-    let call = without_directory_selector(call)?;
+    let mut call = without_directory_selector(call)?;
     match call.name.as_str() {
+        crate::work_directory::TOOL => {
+            let args = crate::work_directory::parse(&call)?;
+            Ok(FilePatchAction::CreateWorkDirectory {
+                parent_path: args.parent_path,
+                name: args.name,
+            })
+        }
         crate::tool_names::CREATE_TEXT_FILE => {
             let args: TextArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
@@ -173,38 +199,47 @@ pub fn artifact_action_from_call(call: &ToolCall) -> Result<FilePatchAction, Age
             })
         }
         "create_workbook" => {
+            let source = table_source(&mut call, 64, 1000)?;
             let args: SpreadsheetArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            if !preview_id(&args.preview_id) || !safe_leaf(&args.file_name, Some(".xlsx")) {
+            if !safe_leaf(&args.file_name, Some(".xlsx")) {
                 return Err(unavailable());
             }
             Ok(FilePatchAction::CreateSpreadsheetArtifact {
-                preview_id: args.preview_id,
+                source,
                 file_name: args.file_name,
             })
         }
         "create_formula_workbook" => {
+            let source = table_source(&mut call, 63, 1000)?;
             let args: SpreadsheetFormulaArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            if !preview_id(&args.preview_id) || !safe_leaf(&args.file_name, Some(".xlsx")) {
+            if !safe_leaf(&args.file_name, Some(".xlsx")) {
                 return Err(unavailable());
             }
+            let sheets = match &source {
+                TableSource::Table(_) => vec!["Merged".into()],
+                TableSource::PreviewId(_) => vec!["Merged".into(), "Statistics".into()],
+            };
             let validated = crate::spreadsheet_formula::validate_formula_patch(
                 &args.formula,
                 &args.target_cell,
                 &args.locale,
-                &["Merged".into(), "Statistics".into()],
+                &sheets,
             )
             .map_err(|_| unavailable())?;
             if !matches!(
                 &validated.target,
                 crate::spreadsheet_formula::FormulaExpr::Cell { reference }
-                    if reference.sheet.as_deref() == Some("Merged")
+                    if reference.sheet.as_deref() == Some("Merged") && match &source {
+                        TableSource::PreviewId(_) => true,
+                        TableSource::Table(table) => usize::from(reference.column) == table.columns.len()+1 && (2..=table.rows.len()+1).contains(&(reference.row as usize)),
+                    }
             ) {
                 return Err(unavailable());
             }
             Ok(FilePatchAction::CreateSpreadsheetFormulaArtifact {
-                preview_id: args.preview_id,
+                source,
                 file_name: args.file_name,
                 target_cell: args.target_cell,
                 formula: args.formula,
@@ -213,11 +248,13 @@ pub fn artifact_action_from_call(call: &ToolCall) -> Result<FilePatchAction, Age
             })
         }
         "create_word_report" => {
+            let source = table_source(&mut call, 16, 250)?;
             let args: WordArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            if !preview_id(&args.preview_id)
-                || !safe_leaf(&args.file_name, Some(".docx"))
-                || !bounded_text(&args.title, 160)
+            if !safe_leaf(&args.file_name, Some(".docx"))
+                || args.title.trim().is_empty()
+                || args.title.chars().count() > 160
+                || args.title.chars().any(char::is_control)
                 || args.web_search_call_id.is_some() == args.web_sources.is_empty()
                 || args
                     .web_search_call_id
@@ -242,7 +279,7 @@ pub fn artifact_action_from_call(call: &ToolCall) -> Result<FilePatchAction, Age
                 return Err(unavailable());
             }
             Ok(FilePatchAction::CreateWordReportArtifact {
-                preview_id: args.preview_id,
+                source,
                 file_name: args.file_name,
                 title: args.title,
                 web_sources: args.web_sources,
@@ -298,6 +335,9 @@ pub struct ArtifactCallPreflight {
 
 impl ArtifactCallPreflight {
     pub fn supports(tool_name: &str) -> bool {
+        tool_name == crate::work_directory::TOOL || Self::needs_directory(tool_name)
+    }
+    pub fn needs_directory(tool_name: &str) -> bool {
         matches!(
             tool_name,
             crate::tool_names::CREATE_TEXT_FILE
@@ -429,7 +469,13 @@ impl ArtifactCallPreflight {
             return Err(unavailable());
         }
         let target = directories[0].clone();
-        let expiry = u64::MAX;
+        let expiry = if call.name == crate::work_directory::TOOL {
+            crate::work_directory::expiry(&target)
+                .filter(|&t| t > now_unix_ms)
+                .ok_or_else(unavailable)?
+        } else {
+            u64::MAX
+        };
         let action = ComputerActionKind::File(artifact_action_from_call(call)?);
         if action.required_capability() != capability.required_capability {
             return Err(unavailable());
@@ -568,7 +614,8 @@ impl ArtifactCallPreflight {
     pub fn adapter_version(&self) -> &'static str {
         match &self.action {
             ComputerActionKind::File(
-                FilePatchAction::CreateTextArtifact { .. }
+                FilePatchAction::CreateWorkDirectory { .. }
+                | FilePatchAction::CreateTextArtifact { .. }
                 | FilePatchAction::CreateLocalCommunicationDraftArtifact { .. },
             ) => crate::ai_agent::FILE_ARTIFACT_ADAPTER_VERSION,
             ComputerActionKind::File(
@@ -661,4 +708,55 @@ pub fn verify_text_artifact_output(
         return Err("created artifact differs from its call");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod inline_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn require_one_valid_source_before_authorization() {
+        let action = |name: &str, args: Value| {
+            artifact_action_from_call(&ToolCall {
+                id: "create".into(),
+                name: name.into(),
+                arguments_json: args.to_string(),
+            })
+        };
+        let table = json!({"columns":["code","total"],"rows":[["001",{"decimal":"1.20"}]]});
+        assert!(matches!(
+            action(
+                "create_workbook",
+                json!({"file_name":"a.xlsx","table":table})
+            ),
+            Ok(FilePatchAction::CreateSpreadsheetArtifact {
+                source: TableSource::Table(_),
+                ..
+            })
+        ));
+        for args in [
+            json!({"file_name":"a.xlsx","table":table,"preview_id":"v1"}),
+            json!({"file_name":"a.xlsx"}),
+            json!({"file_name":"a.xlsx","table":null}),
+        ] {
+            assert!(action("create_workbook", args).is_err());
+        }
+        for bad in [
+            json!({"columns":[" a","a"],"rows":[[1,2]]}),
+            json!({"columns":["a"],"rows":[[1,2]]}),
+            json!({"columns":["a"],"rows":[[9999999999999999_i64]]}),
+            json!({"columns":["a"],"rows":[[1.5]]}),
+            json!({"columns":["a"],"rows":[["\u{1}"]]}),
+            json!({"columns":["a"],"rows":[["x".repeat(8193)]]}),
+        ] {
+            assert!(action("create_workbook", json!({"file_name":"a.xlsx","table":bad})).is_err());
+        }
+        let word = json!({"file_name":"a.docx","title":"Test","table":{"columns":["a"],"rows":vec![vec![1];251]}});
+        assert!(action("create_word_report", word).is_err());
+        let mut args = json!({"file_name":"a.xlsx","table":table,"formula":"=SUM(B2:B2)","target_cell":"Merged!C2","locale":"en-US-a1"});
+        assert!(action("create_formula_workbook", args.clone()).is_ok());
+        args["target_cell"] = json!("Merged!B2");
+        assert!(action("create_formula_workbook", args).is_err());
+    }
 }

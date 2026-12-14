@@ -39,6 +39,7 @@ class Reports(unittest.TestCase):
     def test_file_handles_require_executing_core_host_and_worker_frames(self):
         core = 'desk_diagnose_core::'
         server = 'lcxbox_agent_desk_server::worker::agent::file_reference_store::'
+        manager_save = '<lcxbox_agent_desk_manager::service::agent_session_store::AgentSessionStore as ' + core + 'seam::SessionSeam>::save'
         host_save = '<desk_signal::agent_session_store::SignalAgentSessionStore as ' + core + 'seam::SessionSeam>::save'
         for package, scope, name in [
                 ('desk-diagnose-core', report.protected, core + 'file_handles::file'),
@@ -47,7 +48,10 @@ class Reports(unittest.TestCase):
                 ('desk-diagnose-core', report.protected, core + 'ui_references::UiReferenceState::observe_file_history'),
                 ('desk-diagnose-core', report.protected, core + 'request_devices::infer_single_target'),
                 ('desk-diagnose-core', report.protected, core + 'model_input::describe_error_with_schema'),
-                ('desk-signal', report.protected, host_save + '::{closure#0}' * 3),
+                ('desk-signal', report.protected, host_save + '::{closure#0}'),
+                ('desk-signal', report.protected, host_save + '_response' + '::{closure#0}' * 3),
+                ('lcxbox-agent-desk-manager', report.protected, manager_save + '::{closure#0}'),
+                ('lcxbox-agent-desk-manager', report.protected, manager_save + '_response' + '::{closure#0}'),
                 ('lcxbox-agent-desk-server', consumer.protected, server + 'resolve_directory_target')]:
             with self.subTest(package=package, name=name):
                 self.assertTrue(scope(name))

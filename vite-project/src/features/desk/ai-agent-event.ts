@@ -1,4 +1,4 @@
-import type { ContentRef } from '@/services/types';
+import type { ContentRef, ToolAuthorization, ToolStatus } from '@/services/types';
 import type { AiProvenance } from '@/components/ai-generated-mark';
 
 export type AiAgentEventKind =
@@ -36,6 +36,9 @@ export type AiAgentEvent = {
     tool_call_id?: string | null;
     awaiting_approval?: boolean;
     tool_ok?: boolean | null;
+    tool_status?: ToolStatus | null;
+    authorization?: ToolAuthorization | null;
+    background_task_id?: string | null;
     tool_output?: string | null;
     visual_evidence?: AiAgentVisualEvidence | null;
     document_preview?: AiAgentDocumentPreview | null;

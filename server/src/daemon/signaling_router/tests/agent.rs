@@ -280,3 +280,90 @@ async fn invoke_agent_capability_without_local_gateway_proceeds_to_authorization
         other => panic!("unexpected outcome: {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn controller_reads_recheck_scope_and_current_collection_policy_before_forwarding() {
+    use super::exec_confirm::authz_block;
+    let (mut ctx, mut rx) = make_ctx_with_rx().await;
+    let (tx, mut ipc) = tokio::sync::mpsc::unbounded_channel();
+    ctx.worker_mgr.install_active_for_test(tx).await;
+    let frame = |kind: &str, params: serde_json::Value| {
+        invoke_agent_capability_model(serde_json::json!({
+            "operation": { "input": {
+                "kind":"read_context",
+                "params": {"kind":{"kind": kind, "params":params}}
+            }}
+        }))
+    };
+    let refused = |rx: &mut TestUpstream, kind| {
+        let response = read_response(rx);
+        assert_eq!(response.request_id, "req-ai-1");
+        let AgentOutcome::Err(error) = response.get_data::<AgentOutcome>().unwrap() else {
+            panic!("expected a read refusal")
+        };
+        assert_eq!(error.kind, kind);
+    };
+    for rejected in [
+        frame("log_recent", serde_json::json!({})),
+        frame(
+            "desktop_ui_inspect",
+            serde_json::json!({
+                "max_depth": 1, "max_nodes": 4, "max_bytes": 1024, "wait": {"condition":"appeared"}
+            }),
+        ),
+    ] {
+        handle_invoke_agent_capability_inbound(&ctx, &rejected)
+            .await
+            .unwrap();
+        refused(&mut rx, AgentErrorKind::UnsupportedCapability);
+        assert!(ipc.try_recv().is_err());
+    }
+    for (kind, capability) in [
+        ("container_logs", Capability::ContainerLogs),
+        ("container_inspect", Capability::ContainerInspect),
+        ("screen_capture_current", Capability::ScreenCaptureCurrent),
+        ("container_list", Capability::ContainerList),
+    ] {
+        let request = frame(kind, serde_json::json!({"container_id":"sample"}));
+        for allow in [false, true, false] {
+            {
+                let mut settings = ctx.settings.write().await;
+                settings.collection_policy.allow_logs = allow;
+                settings.collection_policy.allow_screen = !allow;
+            }
+            ctx.inbound_authz = Some(authz_block(
+                vec![],
+                vec![],
+                desk_agent_protocol::RiskLevel::Low,
+            ));
+            handle_invoke_agent_capability_inbound(&ctx, &request)
+                .await
+                .unwrap();
+            refused(&mut rx, AgentErrorKind::PermissionDenied);
+            assert!(ipc.try_recv().is_err());
+            ctx.inbound_authz = Some(authz_block(
+                vec![capability],
+                vec![],
+                desk_agent_protocol::RiskLevel::Low,
+            ));
+            handle_invoke_agent_capability_inbound(&ctx, &request)
+                .await
+                .unwrap();
+            let allowed = match capability {
+                Capability::ContainerList => true,
+                Capability::ScreenCaptureCurrent => !allow,
+                _ => allow,
+            };
+            if allowed {
+                let ServiceToWorker::InvokeAgentCapability(read) = ipc.try_recv().unwrap() else {
+                    panic!()
+                };
+                assert_eq!(read.request_id, "req-ai-1");
+                assert_eq!(read.envelope.scope.granted, vec![capability]);
+            } else {
+                refused(&mut rx, AgentErrorKind::PermissionDenied);
+                assert!(ipc.try_recv().is_err());
+            }
+        }
+    }
+}

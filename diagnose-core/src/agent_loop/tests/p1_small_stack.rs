@@ -61,6 +61,8 @@ impl ToolSeam for AliasAndReadTools {
             .borrow_mut()
             .push((call.name.clone(), call.arguments_json.clone()));
         Ok(ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: serde_json::json!({"ok": true}).to_string(),
             image_data_url: None,
@@ -77,6 +79,8 @@ impl ToolSeam for AliasAndReadTools {
         self.calls.borrow_mut().push((call.name.clone(), target));
         Ok(crate::seam::ReadOutcome::Completed {
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: serde_json::json!({"os": "macOS 15"}).to_string(),
                 image_data_url: None,

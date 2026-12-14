@@ -19,10 +19,36 @@ const MAX_MESSAGE_SIZE: u32 = 16 * 1024 * 1024;
 pub type IpcConfigType = Configuration<true, PREALLOCATION_SIZE_LIMIT_DISABLED>;
 pub const IPC_CONFIG: IpcConfigType = Configuration::new();
 
+// Check the layout before decoding any enum. A mismatch closes the channel.
+// The marker is outside the range of service and worker message discriminants.
+const IPC_FORMAT: [u8; 4] = *b"LCD2";
+
+pub(crate) fn encode_message<M>(message: &M) -> Result<Vec<u8>, wincode::error::WriteError>
+where
+    M: wincode::SchemaWrite<IpcConfigType, Src = M>,
+{
+    wincode::config::serialize(&(IPC_FORMAT, message), IPC_CONFIG)
+}
+
+pub(crate) fn decode_message<M>(bytes: &[u8]) -> io::Result<M>
+where
+    M: for<'de> wincode::SchemaRead<'de, IpcConfigType, Dst = M>,
+{
+    let payload = bytes
+        .strip_prefix(&IPC_FORMAT)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "incompatible IPC format"))?;
+    wincode::config::deserialize(payload, IPC_CONFIG).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Failed to decode message (wincode): {e}"),
+        )
+    })
+}
+
 /// Write a length-prefixed wincode message to an async writer.
 ///
 /// Wire format: little-endian `u32` length, followed by `length` bytes of
-/// wincode-encoded payload (FixInt + little-endian, preallocation limit
+/// format marker and wincode-encoded payload (FixInt + little-endian, preallocation limit
 /// disabled — see [`IPC_CONFIG`]).
 ///
 /// Frame size cap: `MAX_MESSAGE_SIZE` (16 MB).
@@ -31,7 +57,7 @@ where
     W: AsyncWrite + Unpin,
     M: wincode::SchemaWrite<IpcConfigType, Src = M>,
 {
-    let bytes = wincode::config::serialize(message, IPC_CONFIG).map_err(|e| {
+    let bytes = encode_message(message).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("Failed to encode message (wincode): {e}"),
@@ -82,13 +108,7 @@ where
     let mut buf = vec![0u8; len as usize];
     reader.read_exact(&mut buf).await?;
 
-    let msg = wincode::config::deserialize(&buf, IPC_CONFIG).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Failed to decode message (wincode): {e}"),
-        )
-    })?;
-    Ok(msg)
+    decode_message(&buf)
 }
 
 #[cfg(test)]

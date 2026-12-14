@@ -194,6 +194,8 @@ impl SignalCapabilityGrantStore {
             }
             let receipt = payload.command_receipt.as_ref().ok_or_else(invalid)?;
             let output = desk_diagnose_core::seam::ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::agent_exec_store::output_format(&task),
                 content: task.result_text.clone().ok_or_else(invalid)?,
                 image_data_url: None,

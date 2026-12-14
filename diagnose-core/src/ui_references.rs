@@ -1,5 +1,6 @@
 //! Session-owned model aliases. Native identities and authorization stay intact.
 
+mod desktop;
 use std::collections::{BTreeMap, BTreeSet};
 
 use desk_agent_protocol::{
@@ -13,6 +14,7 @@ use crate::chat::{ChatMessage, ChatRole, ToolCall};
 
 #[derive(Clone, Default, Serialize)]
 pub struct UiReferenceState {
+    desktop: Box<desktop::Desktop>,
     counters: BTreeMap<String, u64>,
     entries: BTreeMap<String, ReferenceEntry>,
     pub(crate) files: Box<crate::file_handles::FileHandles>,
@@ -40,6 +42,7 @@ impl PartialEq for UiReferenceState {
         self.counters == other.counters
             && self.entries == other.entries
             && self.files == other.files
+            && self.desktop == other.desktop
     }
 }
 
@@ -50,12 +53,15 @@ impl<'de> Deserialize<'de> for UiReferenceState {
         #[derive(Deserialize)]
         struct Stored {
             #[serde(default)]
+            desktop: Box<desktop::Desktop>,
+            #[serde(default)]
             files: Box<crate::file_handles::FileHandles>,
             counters: BTreeMap<String, u64>,
             entries: BTreeMap<String, ReferenceEntry>,
         }
         let stored = Stored::deserialize(deserializer)?;
         let mut state = Self {
+            desktop: stored.desktop,
             counters: stored.counters,
             files: stored.files,
             entries: stored.entries,
@@ -524,6 +530,7 @@ impl UiReferenceState {
             let (_, added) =
                 self.ensure_device_alias_with_binding(&device.target_ref, binding.as_deref())?;
             changed |= added;
+            changed |= self.desktop_identity(device);
         }
         Ok(changed)
     }
@@ -629,6 +636,7 @@ impl UiReferenceState {
     /// Ordering follows the result structure; request projection allocates no IDs.
     pub fn observe(&mut self, history: &[ChatMessage]) -> Result<bool, AgentError> {
         let before = self.entries.clone();
+        let mut desktop_changed = false;
         let verified = crate::result_model_ids::verified_results(history, 0);
         for message in history {
             let source = message.trusted_tool_result();
@@ -645,6 +653,8 @@ impl UiReferenceState {
                             )
                     })
                 });
+            let new_desktop = native && self.desktop_position(&message.message_id);
+            desktop_changed |= new_desktop;
             let accepted = message.tool_call_id.as_ref().and_then(|id| {
                 verified
                     .iter()
@@ -684,6 +694,18 @@ impl UiReferenceState {
             if let Some(error) = error {
                 return Err(error);
             }
+            if new_desktop
+                && message.tool_ok != Some(false)
+                && (message.tool_status.is_none() || message.is_tool_evidence())
+            {
+                desktop_changed |= self.observe_desktop(
+                    ReferenceSource::Message(message.message_id.clone()),
+                    &message.message_id,
+                    &value,
+                    source.tool_call_id.as_deref(),
+                    source.data_envelope.as_ref(),
+                );
+            }
             if data_tool.is_some() {
                 self.observe_records(&value, &message.message_id)?;
                 self.observe_conversations(
@@ -703,7 +725,7 @@ impl UiReferenceState {
         self.observe_selectors(history)?;
         self.observe_attachment_slots(history)?;
         self.observe_history_pages(history)?;
-        Ok(self.entries != before)
+        Ok(desktop_changed || self.entries != before)
     }
 
     /// Subagent, task, background task and preview ids issued in results
@@ -1031,8 +1053,18 @@ impl UiReferenceState {
         if crate::ai_agent::data_tools::is_data_tool(&envelope.provenance.source_tool_name) {
             self.observe_conversations(&value, source.clone())?;
         }
+        let desktop = matches!(
+            envelope.provenance.source_tool_name.as_str(),
+            crate::tool_names::INSPECT_DESKTOP_SESSION | crate::tool_names::INSPECT_DESKTOP_UI
+        ) && self.observe_desktop(
+            source.clone(),
+            &part.metadata.message_id,
+            &value,
+            part.metadata.source.tool_call_id(),
+            Some(envelope),
+        );
         self.observe_cursors(&envelope.provenance.source_tool_name, &value, source)?;
-        Ok(self.entries != before)
+        Ok(desktop || self.entries != before)
     }
 
     pub(crate) fn attachment_cursor_alias(&self, cursor: &str) -> Result<String, AgentError> {
@@ -1145,6 +1177,7 @@ impl UiReferenceState {
             retained
         });
         changed |= self.files.retain_messages(sources);
+        changed |= self.prune_desktop(sources);
         changed |= self.recycle_records(protected);
         self.rebuild_indexes();
         changed
@@ -1226,6 +1259,50 @@ impl UiReferenceState {
             }
         }
         Ok(())
+    }
+
+    /// The self-source distinguishes a child's result from message ids in
+    /// summaries, notices and history cursors. Retiring a result retires this source.
+    pub(crate) fn observe_evidence(&mut self, history: &[ChatMessage]) -> Result<bool, AgentError> {
+        let mut changed = false;
+        for message in history.iter().filter(|m| m.is_tool_evidence()) {
+            if self.evidence_alias(message).is_none() {
+                self.register_record(
+                    "message_id",
+                    MESSAGE_PREFIX,
+                    &message.message_id,
+                    &message.message_id,
+                )?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub(crate) fn evidence_alias(&self, message: &ChatMessage) -> Option<&str> {
+        self.alias(
+            MESSAGE_PREFIX,
+            &message.message_id,
+            Some(&message.message_id),
+        )
+    }
+
+    /// Keep structured results parseable and plain text independently labeled.
+    /// Only the authorized, redacted model copy receives this reference.
+    pub(crate) fn label_evidence(&self, message: &mut ChatMessage) {
+        if message.is_tool_evidence()
+            && let Some(alias) = self.evidence_alias(message)
+        {
+            if let Ok(Value::Object(mut object)) = serde_json::from_str(&message.text) {
+                object.insert("evidence_ref".into(), Value::String(alias.into()));
+                message.replace_identifiers(Value::Object(object).to_string());
+                return;
+            }
+            let prefix = format!("[evidence_ref={alias}]\n");
+            if !message.text.starts_with(&prefix) {
+                message.replace_identifiers(format!("{prefix}{}", message.text));
+            }
+        }
     }
 
     /// History pages name the messages they show and the paging cursor.
@@ -1612,6 +1689,13 @@ impl UiReferenceState {
                 && let Some(id) = value.get("attachment_id").and_then(Value::as_str)
             {
                 found.push(id.to_owned());
+            }
+            if tool == crate::subagent::tools::UPDATE_TASK {
+                found.extend(
+                    selector_ids(&value["evidence_refs"])
+                        .into_iter()
+                        .map(str::to_owned),
+                );
             }
             if tool == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
                 for field in ["before_message_id", "around_message_id"] {

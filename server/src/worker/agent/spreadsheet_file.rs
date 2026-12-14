@@ -17,6 +17,7 @@ use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
 use super::file_reference_store::read_verified_spreadsheet_inputs;
+use desk_agent_protocol::computer_use::table::{InlineTable, TableCell, TableSource};
 
 const MAX_WORKBOOK_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 512;
@@ -322,7 +323,14 @@ pub fn preview_merge(
     Ok(output)
 }
 
-pub fn materialize_preview_xlsx(preview_id: &str) -> Result<Vec<u8>, AgentError> {
+pub fn materialize_xlsx(source: &TableSource) -> Result<Vec<u8>, AgentError> {
+    match source {
+        TableSource::PreviewId(id) => materialize_preview_xlsx(id),
+        TableSource::Table(table) => inline_xlsx(table, None),
+    }
+}
+
+fn materialize_preview_xlsx(preview_id: &str) -> Result<Vec<u8>, AgentError> {
     let preview = load_preview(preview_id)?;
     if preview.truncated {
         return Err(invalid(
@@ -370,32 +378,55 @@ pub fn materialize_preview_xlsx(preview_id: &str) -> Result<Vec<u8>, AgentError>
         ]
     }));
 
-    let entries = [
-        ("[Content_Types].xml", content_types_xml()),
+    package_xlsx(
+        worksheet_xml(&merged_rows)?,
+        Some(worksheet_xml(&statistic_rows)?),
+        false,
+    )
+}
+
+fn package_xlsx(
+    sheet: String,
+    stats: Option<String>,
+    formula: bool,
+) -> Result<Vec<u8>, AgentError> {
+    let mut entries = vec![
+        ("[Content_Types].xml", content_types_xml(stats.is_some())),
         ("_rels/.rels", package_relationships_xml()),
-        ("xl/workbook.xml", workbook_xml()),
-        ("xl/_rels/workbook.xml.rels", workbook_relationships_xml()),
+        ("xl/workbook.xml", workbook_xml(stats.is_some(), formula)),
+        (
+            "xl/_rels/workbook.xml.rels",
+            workbook_relationships_xml(stats.is_some()),
+        ),
         ("xl/styles.xml", styles_xml()),
-        ("xl/worksheets/sheet1.xml", worksheet_xml(&merged_rows)?),
-        ("xl/worksheets/sheet2.xml", worksheet_xml(&statistic_rows)?),
+        ("xl/worksheets/sheet1.xml", sheet),
     ];
+    if let Some(stats) = stats {
+        entries.push(("xl/worksheets/sheet2.xml", stats));
+    }
+    office_package(entries)
+}
+
+fn office_package(
+    entries: impl IntoIterator<Item = (&'static str, String)>,
+) -> Result<Vec<u8>, AgentError> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
     for (name, contents) in entries {
         writer
             .start_file(name, options)
-            .map_err(|_| internal("start XLSX package entry"))?;
+            .map_err(|_| internal("start Office package entry"))?;
         writer
             .write_all(contents.as_bytes())
-            .map_err(|_| internal("write XLSX package entry"))?;
+            .map_err(|_| internal("write Office package entry"))?;
     }
     let bytes = writer
         .finish()
-        .map_err(|_| internal("finish XLSX package"))?
+        .map_err(|_| internal("finish Office package"))?
         .into_inner();
     if bytes.len() > 4 * 1024 * 1024 {
-        return Err(invalid("materialized XLSX exceeds the artifact ceiling"));
+        return Err(invalid("materialized Office exceeds the artifact ceiling"));
     }
     Ok(bytes)
 }
@@ -403,7 +434,85 @@ pub fn materialize_preview_xlsx(preview_id: &str) -> Result<Vec<u8>, AgentError>
 /// Materialize the same retained preview as a new XLSX copy with exactly one
 /// AST-approved formula cell. This is an inert package writer: it does not
 /// start Excel, evaluate the formula, or accept caller-provided OOXML.
-pub fn materialize_preview_formula_xlsx(
+pub fn materialize_formula_xlsx(
+    source: &TableSource,
+    target_cell: &str,
+    formula: &str,
+    locale: &str,
+    digest: &str,
+) -> Result<Vec<u8>, AgentError> {
+    match source {
+        TableSource::PreviewId(id) => {
+            materialize_preview_formula_xlsx(id, target_cell, formula, locale, digest)
+        }
+        TableSource::Table(table) => {
+            let validated = desk_diagnose_core::spreadsheet_formula::validate_formula_patch(
+                formula,
+                target_cell,
+                locale,
+                &["Merged".into()],
+            )
+            .map_err(|e| invalid(e.message()))?;
+            let desk_diagnose_core::spreadsheet_formula::FormulaExpr::Cell { reference } =
+                &validated.target
+            else {
+                return Err(invalid("expected one formula target"));
+            };
+            if validated.ast_digest_sha256 != digest
+                || reference.sheet.as_deref() != Some("Merged")
+                || usize::from(reference.column) != table.columns.len() + 1
+                || !(2..=table.rows.len() + 1).contains(&(reference.row as usize))
+            {
+                return Err(invalid("invalid sealed formula or target"));
+            }
+            let text = formula
+                .strip_prefix('=')
+                .ok_or_else(|| invalid("expected a formula"))?;
+            inline_xlsx(
+                table,
+                Some((reference.row as usize, usize::from(reference.column), text)),
+            )
+        }
+    }
+}
+
+fn inline_rows(table: &InlineTable) -> Vec<Vec<String>> {
+    std::iter::once(table.columns.clone())
+        .chain(table.rows.iter().map(|row| {
+            row.iter()
+                .map(|cell| match cell {
+                    TableCell::Blank => String::new(),
+                    TableCell::Integer(n) => n.to_string(),
+                    TableCell::Text(t) | TableCell::Decimal { decimal: t } => t.clone(),
+                })
+                .collect()
+        }))
+        .collect()
+}
+
+fn inline_xlsx(
+    table: &InlineTable,
+    formula: Option<(usize, usize, &str)>,
+) -> Result<Vec<u8>, AgentError> {
+    table
+        .validate(if formula.is_some() { 63 } else { 64 }, 1000)
+        .map_err(invalid)?;
+    let mut rows = inline_rows(table);
+    if formula.is_some() {
+        rows[0].push("AI Formula".into());
+        for row in &mut rows[1..] {
+            row.push(String::new());
+        }
+    }
+    let sheet = worksheet_xml_with_optional_formula(&rows, formula, Some(table))?;
+    let bytes = package_xlsx(sheet, None, formula.is_some())?;
+    if let Some((row, column, text)) = formula {
+        verify_formula(&bytes, row, column, text)?;
+    }
+    Ok(bytes)
+}
+
+fn materialize_preview_formula_xlsx(
     preview_id: &str,
     target_cell: &str,
     formula: &str,
@@ -490,56 +599,32 @@ pub fn materialize_preview_formula_xlsx(
     let formula_text = formula
         .strip_prefix('=')
         .ok_or_else(|| invalid("formula must start with equals"))?;
-    let entries = [
-        ("[Content_Types].xml", content_types_xml()),
-        ("_rels/.rels", package_relationships_xml()),
-        ("xl/workbook.xml", formula_workbook_xml()),
-        ("xl/_rels/workbook.xml.rels", workbook_relationships_xml()),
-        ("xl/styles.xml", styles_xml()),
-        (
-            "xl/worksheets/sheet1.xml",
-            worksheet_xml_with_formula(
-                &merged_rows,
-                usize::try_from(reference.row).map_err(|_| invalid("formula row overflow"))?,
-                usize::from(reference.column),
-                formula_text,
-            )?,
-        ),
-        ("xl/worksheets/sheet2.xml", worksheet_xml(&statistic_rows)?),
-    ];
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for (name, contents) in entries {
-        writer
-            .start_file(name, options)
-            .map_err(|_| internal("start formula XLSX package entry"))?;
-        writer
-            .write_all(contents.as_bytes())
-            .map_err(|_| internal("write formula XLSX package entry"))?;
-    }
-    let bytes = writer
-        .finish()
-        .map_err(|_| internal("finish formula XLSX package"))?
-        .into_inner();
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Err(invalid(
-            "materialized formula XLSX exceeds the artifact ceiling",
-        ));
-    }
-    let mut package = ZipArchive::new(Cursor::new(bytes.as_slice()))
-        .map_err(|_| internal("reopen formula XLSX package"))?;
+    let row = reference.row as usize;
+    let column = usize::from(reference.column);
+    let bytes = package_xlsx(
+        worksheet_xml_with_formula(&merged_rows, row, column, formula_text)?,
+        Some(worksheet_xml(&statistic_rows)?),
+        true,
+    )?;
+    verify_formula(&bytes, row, column, formula_text)?;
+    Ok(bytes)
+}
+
+fn verify_formula(
+    bytes: &[u8],
+    row: usize,
+    column: usize,
+    formula_text: &str,
+) -> Result<(), AgentError> {
+    let mut package =
+        ZipArchive::new(Cursor::new(bytes)).map_err(|_| internal("reopen formula XLSX package"))?;
     let mut sheet_xml = String::new();
     package
         .by_name("xl/worksheets/sheet1.xml")
         .map_err(|_| internal("reopen generated formula worksheet"))?
         .read_to_string(&mut sheet_xml)
         .map_err(|_| internal("read generated formula worksheet"))?;
-    let address = format!(
-        "{}{}",
-        column_name(usize::from(reference.column))?,
-        reference.row
-    );
+    let address = format!("{}{}", column_name(column)?, row);
     let expected = format!(
         r#"<c r="{address}"><f>{}</f></c>"#,
         escape_xml(formula_text)
@@ -549,47 +634,57 @@ pub fn materialize_preview_formula_xlsx(
             "generated formula worksheet did not read back as exactly one sealed formula cell",
         ));
     }
-    drop(package);
-    Ok(bytes)
+    Ok(())
 }
 
 /// Build a deterministic Word business report from the same immutable preview
 /// that backs XLSX creation. No caller-controlled OOXML, relationship, field,
 /// macro, image, or embedded object is accepted by this boundary.
-pub fn materialize_preview_docx(
-    preview_id: &str,
+pub fn materialize_docx(
+    source: &TableSource,
     title: &str,
     web_sources: &[WordReportWebSource],
 ) -> Result<Vec<u8>, AgentError> {
-    let preview = load_preview(preview_id)?;
     let title = title.trim();
     if title.is_empty()
         || title.chars().count() > 160
         || !is_safe_word_text(title)
-        || preview.truncated
-        || preview.columns.is_empty()
-        || preview.columns.len() > 16
-        || preview.rows.len() > 250
-        || preview
-            .rows
-            .iter()
-            .any(|row| row.len() != preview.columns.len())
-        || preview.lineage.len() != preview.rows.len()
-        || preview.statistics.len() > 64
         || web_sources.len() > 8
     {
-        return Err(invalid(
-            "spreadsheet preview or report title is not safe to materialize as DOCX",
-        ));
+        return Err(invalid("invalid report title or source count"));
     }
-    if preview
-        .columns
-        .iter()
-        .chain(preview.rows.iter().flatten())
-        .chain(preview.warnings.iter())
-        .any(|value| value.chars().count() > 8_192 || !is_safe_word_text(value))
-    {
-        return Err(invalid("report text exceeds the safe DOCX boundary"));
+    let preview = match source {
+        TableSource::PreviewId(id) => Some(load_preview(id)?),
+        TableSource::Table(table) => {
+            table.validate(16, 250).map_err(invalid)?;
+            None
+        }
+    };
+    if let Some(preview) = &preview {
+        if preview.truncated
+            || preview.columns.is_empty()
+            || preview.columns.len() > 16
+            || preview.rows.len() > 250
+            || preview
+                .rows
+                .iter()
+                .any(|row| row.len() != preview.columns.len())
+            || preview.lineage.len() != preview.rows.len()
+            || preview.statistics.len() > 64
+        {
+            return Err(invalid(
+                "spreadsheet preview or report title is not safe to materialize as DOCX",
+            ));
+        }
+        if preview
+            .columns
+            .iter()
+            .chain(preview.rows.iter().flatten())
+            .chain(preview.warnings.iter())
+            .any(|value| value.chars().count() > 8_192 || !is_safe_word_text(value))
+        {
+            return Err(invalid("report text exceeds the safe DOCX boundary"));
+        }
     }
     for source in web_sources {
         let title = source.title.trim();
@@ -611,7 +706,14 @@ pub fn materialize_preview_docx(
         }
     }
 
-    let document = word_document_xml(&preview, title, web_sources)?;
+    let mut body = String::new();
+    word_paragraph(&mut body, title, Some("Title"), false);
+    if let Some(preview) = &preview {
+        word_preview_body(&mut body, preview)?;
+    } else if let TableSource::Table(table) = source {
+        word_table(&mut body, &inline_rows(table))?;
+    }
+    let document = word_document_xml(body, web_sources);
     let entries = [
         ("[Content_Types].xml", word_content_types_xml()),
         ("_rels/.rels", word_package_relationships_xml()),
@@ -625,25 +727,7 @@ pub fn materialize_preview_docx(
             word_document_relationships_xml(),
         ),
     ];
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
-    for (name, contents) in entries {
-        writer
-            .start_file(name, options)
-            .map_err(|_| internal("start DOCX package entry"))?;
-        writer
-            .write_all(contents.as_bytes())
-            .map_err(|_| internal("write DOCX package entry"))?;
-    }
-    let bytes = writer
-        .finish()
-        .map_err(|_| internal("finish DOCX package"))?
-        .into_inner();
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Err(invalid("materialized DOCX exceeds the artifact ceiling"));
-    }
-    Ok(bytes)
+    office_package(entries)
 }
 
 fn is_safe_word_text(value: &str) -> bool {
@@ -652,22 +736,19 @@ fn is_safe_word_text(value: &str) -> bool {
     })
 }
 
-fn word_document_xml(
+fn word_preview_body(
+    body: &mut String,
     preview: &SpreadsheetMergePreviewOutput,
-    title: &str,
-    web_sources: &[WordReportWebSource],
-) -> Result<String, AgentError> {
-    let mut body = String::new();
-    word_paragraph(&mut body, title, Some("Title"), false);
+) -> Result<(), AgentError> {
     word_paragraph(
-        &mut body,
+        body,
         "AI Agent / Structured Data Brief",
         Some("Subtitle"),
         false,
     );
-    word_paragraph(&mut body, "Executive Summary", Some("Heading1"), false);
+    word_paragraph(body, "Executive Summary", Some("Heading1"), false);
     word_paragraph(
-        &mut body,
+        body,
         &format!(
             "This report consolidates {} data rows from {} immutable source workbook(s). {} duplicate row(s) were removed before reporting.",
             preview.rows.len(),
@@ -678,7 +759,7 @@ fn word_document_xml(
         false,
     );
     if !preview.statistics.is_empty() {
-        word_paragraph(&mut body, "Key Statistics", Some("Heading2"), false);
+        word_paragraph(body, "Key Statistics", Some("Heading2"), false);
         for statistic in &preview.statistics {
             let operation = format!("{:?}", statistic.operation).to_ascii_lowercase();
             let column = statistic.column.as_deref().unwrap_or("all rows");
@@ -693,17 +774,17 @@ fn word_document_xml(
             } else {
                 format!("{group} — {operation} of {column}: {}", statistic.value)
             };
-            word_paragraph(&mut body, &text, None, true);
+            word_paragraph(body, &text, None, true);
         }
     }
 
-    word_paragraph(&mut body, "Merged Data", Some("Heading1"), false);
+    word_paragraph(body, "Merged Data", Some("Heading1"), false);
     let mut merged_rows = Vec::with_capacity(preview.rows.len() + 1);
     merged_rows.push(preview.columns.clone());
     merged_rows.extend(preview.rows.clone());
-    word_table(&mut body, &merged_rows)?;
+    word_table(body, &merged_rows)?;
 
-    word_paragraph(&mut body, "Statistics", Some("Heading1"), false);
+    word_paragraph(body, "Statistics", Some("Heading1"), false);
     let mut statistic_rows = vec![vec![
         "Operation".into(),
         "Column".into(),
@@ -725,8 +806,35 @@ fn word_document_xml(
             statistic.row_count.to_string(),
         ]
     }));
-    word_table(&mut body, &statistic_rows)?;
+    word_table(body, &statistic_rows)?;
 
+    word_paragraph(body, "Data Lineage", Some("Heading1"), false);
+    for (index, source) in preview.lineage.iter().enumerate() {
+        let digest = source
+            .workbook_sha256
+            .get(..12)
+            .unwrap_or(&source.workbook_sha256);
+        word_paragraph(
+            body,
+            &format!(
+                "Report row {} — source {} / sheet {} / row {}",
+                index + 1,
+                digest,
+                source.sheet_name,
+                source.source_row
+            ),
+            None,
+            true,
+        );
+    }
+    word_paragraph(body, "Processing Notes", Some("Heading1"), false);
+    for warning in &preview.warnings {
+        word_paragraph(body, warning, None, true);
+    }
+    Ok(())
+}
+
+fn word_document_xml(mut body: String, web_sources: &[WordReportWebSource]) -> String {
     if !web_sources.is_empty() {
         word_paragraph(&mut body, "Public Web Sources", Some("Heading1"), false);
         word_paragraph(
@@ -745,35 +853,12 @@ fn word_document_xml(
         }
     }
 
-    word_paragraph(&mut body, "Data Lineage", Some("Heading1"), false);
-    for (index, source) in preview.lineage.iter().enumerate() {
-        let digest = source
-            .workbook_sha256
-            .get(..12)
-            .unwrap_or(&source.workbook_sha256);
-        word_paragraph(
-            &mut body,
-            &format!(
-                "Report row {} — source {} / sheet {} / row {}",
-                index + 1,
-                digest,
-                source.sheet_name,
-                source.source_row
-            ),
-            None,
-            true,
-        );
-    }
-    word_paragraph(&mut body, "Processing Notes", Some("Heading1"), false);
-    for warning in &preview.warnings {
-        word_paragraph(&mut body, warning, None, true);
-    }
     body.push_str(
         r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
     );
-    Ok(format!(
+    format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
-    ))
+    )
 }
 
 fn word_paragraph(xml: &mut String, text: &str, style: Option<&str>, bullet: bool) {
@@ -858,7 +943,7 @@ fn word_styles_xml() -> String {
 }
 
 fn worksheet_xml(rows: &[Vec<String>]) -> Result<String, AgentError> {
-    worksheet_xml_with_optional_formula(rows, None)
+    worksheet_xml_with_optional_formula(rows, None, None)
 }
 
 fn worksheet_xml_with_formula(
@@ -867,12 +952,13 @@ fn worksheet_xml_with_formula(
     target_column: usize,
     formula: &str,
 ) -> Result<String, AgentError> {
-    worksheet_xml_with_optional_formula(rows, Some((target_row, target_column, formula)))
+    worksheet_xml_with_optional_formula(rows, Some((target_row, target_column, formula)), None)
 }
 
 fn worksheet_xml_with_optional_formula(
     rows: &[Vec<String>],
     formula_cell: Option<(usize, usize, &str)>,
+    table: Option<&InlineTable>,
 ) -> Result<String, AgentError> {
     let mut xml = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
@@ -885,6 +971,14 @@ fn worksheet_xml_with_optional_formula(
                 return Err(invalid("spreadsheet cell text exceeds the XLSX limit"));
             }
             let address = format!("{}{}", column_name(column_index + 1)?, row_number);
+            let cell = table.and_then(|t| {
+                row_index
+                    .checked_sub(1)
+                    .and_then(|r| t.rows[r].get(column_index))
+            });
+            if matches!(cell, Some(TableCell::Blank)) {
+                continue;
+            }
             if formula_cell.is_some_and(|(target_row, target_column, _)| {
                 target_row == row_number && target_column == column_index + 1
             }) {
@@ -893,7 +987,13 @@ fn worksheet_xml_with_optional_formula(
                     r#"<c r="{address}"><f>{}</f></c>"#,
                     escape_xml(formula)
                 ));
-            } else if parse_decimal(value.trim()).is_some() && value.trim() == value {
+            } else if match table {
+                Some(_) => matches!(
+                    cell,
+                    Some(TableCell::Integer(_) | TableCell::Decimal { .. })
+                ),
+                None => parse_decimal(value.trim()).is_some() && value.trim() == value,
+            } {
                 xml.push_str(&format!(
                     r#"<c r="{address}"><v>{}</v></c>"#,
                     escape_xml(value)
@@ -931,24 +1031,46 @@ fn escape_xml(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn content_types_xml() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#.into()
+fn content_types_xml(stats: bool) -> String {
+    let statistics = if stats {
+        r#"<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>{statistics}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#
+    )
 }
 
 fn package_relationships_xml() -> String {
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.into()
 }
 
-fn workbook_xml() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Merged" sheetId="1" r:id="rId1"/><sheet name="Statistics" sheetId="2" r:id="rId2"/></sheets></workbook>"#.into()
+fn workbook_xml(stats: bool, formula: bool) -> String {
+    let calc = if formula {
+        r#"<calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/>"#
+    } else {
+        ""
+    };
+    let statistics = if stats {
+        r#"<sheet name="Statistics" sheetId="2" r:id="rId2"/>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Merged" sheetId="1" r:id="rId1"/>{statistics}</sheets>{calc}</workbook>"#
+    )
 }
 
-fn formula_workbook_xml() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Merged" sheetId="1" r:id="rId1"/><sheet name="Statistics" sheetId="2" r:id="rId2"/></sheets><calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>"#.into()
-}
-
-fn workbook_relationships_xml() -> String {
-    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.into()
+fn workbook_relationships_xml(stats: bool) -> String {
+    let statistics = if stats {
+        r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>"#
+    } else {
+        ""
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>{statistics}<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#
+    )
 }
 
 fn styles_xml() -> String {
@@ -1738,6 +1860,55 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn inline_office_sources_need_no_file_or_preview_and_preserve_cell_types() {
+        fn part(bytes: &[u8], path: &str) -> String {
+            let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+            let mut xml = String::new();
+            zip.by_name(path).unwrap().read_to_string(&mut xml).unwrap();
+            xml
+        }
+        let source: TableSource = serde_json::from_value(serde_json::json!({"table":{
+            "columns":["编号","金额"],"rows":[["001",120],["=1+1",45],[null,{"decimal":"88.00"}]]
+        }}))
+        .unwrap();
+        let bytes = materialize_xlsx(&source).unwrap();
+        let sheet = part(&bytes, "xl/worksheets/sheet1.xml");
+        assert!(sheet.contains(">001</t>") && sheet.contains(">=1+1</t>"));
+        assert!(!sheet.contains("<f>") && !sheet.contains("r=\"A4\""));
+        assert_eq!(
+            sheet
+                .split("<v>")
+                .skip(1)
+                .map(|n| n.split('<').next().unwrap().parse::<f64>().unwrap())
+                .sum::<f64>(),
+            253.0
+        );
+        assert!(!part(&bytes, "xl/workbook.xml").contains("Statistics"));
+        assert!(!part(&bytes, "xl/_rels/workbook.xml.rels").contains("sheet2"));
+        assert!(!part(&bytes, "[Content_Types].xml").contains("sheet2"));
+        let formula = "=SUM(B2:B4)";
+        let target = "Merged!C2";
+        let digest = desk_diagnose_core::spreadsheet_formula::validate_formula_patch(
+            formula,
+            target,
+            "en-US-a1",
+            &["Merged".into()],
+        )
+        .unwrap()
+        .ast_digest_sha256;
+        let bytes =
+            materialize_formula_xlsx(&source, target, formula, "en-US-a1", &digest).unwrap();
+        let sheet = part(&bytes, "xl/worksheets/sheet1.xml");
+        assert!(sheet.contains(r#"<c r="C2"><f>SUM(B2:B4)</f></c>"#));
+        assert_eq!(sheet.matches("<f>").count(), 1);
+        assert!(materialize_formula_xlsx(&source, target, formula, "en-US-a1", "invalid").is_err());
+        let bytes = materialize_docx(&source, "报价 & 统计", &[]).unwrap();
+        let doc = part(&bytes, "word/document.xml");
+        assert!(doc.contains("报价 &amp; 统计") && doc.contains("001") && doc.contains("88.00"));
+        assert!(!doc.contains("Data Lineage") && !doc.contains("immutable source"));
+    }
+
+    #[test]
     fn delimited_parser_handles_quotes_newlines_and_formula_candidates() {
         let rows =
             parse_delimited("name,value\r\n\"a,b\",\"line1\nline2\"\r\nunsafe,=1+1", ',').unwrap();
@@ -2026,9 +2197,12 @@ mod tests {
             title: "Public regional benchmark".into(),
             url: "https://example.com/public-benchmark".into(),
         }];
-        let docx =
-            materialize_preview_docx(&output.preview_id, "Regional Revenue Brief", &web_sources)
-                .expect("retained preview materializes as a Word report");
+        let docx = materialize_docx(
+            &TableSource::PreviewId(output.preview_id.clone()),
+            "Regional Revenue Brief",
+            &web_sources,
+        )
+        .expect("retained preview materializes as a Word report");
         let mut word_package = ZipArchive::new(Cursor::new(docx)).unwrap();
         let mut document_xml = String::new();
         word_package
@@ -2050,10 +2224,14 @@ mod tests {
         assert!(!document_xml.contains("fldSimple"));
         drop(document_xml);
         drop(word_package);
-        let docx = materialize_preview_docx(&output.preview_id, "Unsafe\u{1}Title", &[]);
+        let docx = materialize_docx(
+            &TableSource::PreviewId(output.preview_id.clone()),
+            "Unsafe\u{1}Title",
+            &[],
+        );
         assert!(docx.is_err());
-        let docx = materialize_preview_docx(
-            &output.preview_id,
+        let docx = materialize_docx(
+            &TableSource::PreviewId(output.preview_id.clone()),
             "Safe title",
             &[WordReportWebSource {
                 title: "Unsafe source".into(),

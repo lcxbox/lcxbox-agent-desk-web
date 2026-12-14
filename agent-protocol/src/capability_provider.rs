@@ -236,7 +236,6 @@ pub enum CapabilityDataCategory {
     ProcessMetadata,
     NetworkMetadata,
     ServiceMetadata,
-    LogContent,
     ContainerMetadata,
     CommandOutput,
     ExternalContent,

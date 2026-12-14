@@ -76,6 +76,8 @@ impl ToolSeam for TransactionalTools<'_> {
             _ => {}
         }
         let output = ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "confirmed result".into(),
             image_data_url: None,

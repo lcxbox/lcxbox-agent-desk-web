@@ -7,36 +7,28 @@ import { Button } from '@/components/ui/button';
 import { decisionCardId, type AgentDecisionReceipt } from './agent-decision-receipt';
 import type { AiAgentToolActivity } from './use-ai-agent-chat';
 import { toolLimitReason } from './agent-result-summary';
-import { hasUnknownOutcome } from './action-result-status';
-
-export function isHistoricalPermissionSkip(output: string | null | undefined): boolean {
-    return output?.startsWith('not executed: waiting for user permission decision')
-        || output?.startsWith('not executed: waiting for the existing user permission decision')
-        || false;
-}
-
+// The server supplies the outcome. Read step counts only for the matching batch detail.
 function batchResult(tool: AiAgentToolActivity) {
     if (!['execute_ui_actions', 'send_background_input'].includes(tool.name) || !tool.output) return null;
+    const status = tool.toolStatus;
+    if (status === 'not_executed') return { key: 'batchNotStarted', count: 0 };
+    if (status === 'unknown') return { key: 'batchOutcomeUnknown', count: 0 };
+    if (!status || !['failed', 'preflight_rejected', 'partial', 'unverified'].includes(status)) return null;
     try {
-        let value = JSON.parse(tool.output);
-        if (typeof value.message === 'string') {
-            try { value = JSON.parse(value.message); }
-            catch {
-                if (value.result === 'definitely_not_started') return { key: 'batchNotStarted', count: 0 };
-                if (value.result === 'outcome_unknown') return { key: 'batchOutcomeUnknown', count: 0 };
-                return null;
-            }
+        const body = JSON.parse(tool.output);
+        const value = typeof body.message === 'string' ? JSON.parse(body.message) : body;
+        const completed = value.completed_steps;
+        if (status === 'unverified') {
+            return Number.isInteger(completed) ? { key: 'batchCompleted', count: completed } : null;
         }
-        if (value.status === 'completed' && Number.isInteger(value.completed_steps)) return { key: 'batchCompleted', count: value.completed_steps };
-        if (value.status === 'stopped_on_error' && Number.isInteger(value.failed_step_number)) {
-            const counted = value.failed_step_number > 0 && value.failed_step_number <= 20
-                && value.completed_steps === value.failed_step_number - 1;
-            const stage = counted && value.effect === 'may_have_effect' ? 'batchOutcomeUnknown'
-                : counted && value.effect === 'no_effect' ? (value.completed_steps === 0 ? 'batchNotStarted' : 'batchPartiallyDispatched') : null;
-            return { key: 'batchFailed', count: value.failed_step_number, stage, completed: value.completed_steps };
-        }
-    } catch { /* Unstructured transport errors use the original payload. */ }
-    return null;
+        const count = value.failed_step_number;
+        if (!Number.isInteger(count) || count < 1 || count > 20) return null;
+        const stage = status === 'preflight_rejected' ? 'batchNotStarted'
+            : completed !== count - 1 ? null
+            : status === 'partial' && completed > 0 ? 'batchPartiallyDispatched'
+            : completed === 0 ? 'batchNotStarted' : null;
+        return { key: 'batchFailed', count, stage, completed };
+    } catch { return null; }
 }
 
 const decisionIcons = {
@@ -96,16 +88,18 @@ export function AgentToolCall({ tool, running, displayName, initialOpen = false 
     const prefix = 'pages.aiAgent.toolCall.';
     const batch = batchResult(tool);
     const limitReason = tool.status === 'failed' && toolLimitReason(tool.name, tool.output);
-    const permissionSkip = isHistoricalPermissionSkip(tool.output);
-    const outcomeUnknown = hasUnknownOutcome(tool.output, tool.callId);
-    const status = tool.status === 'running' && !running ? 'missing' : tool.status;
+    const permissionSkip = tool.toolStatus === 'skipped';
+    const outcomeUnknown = tool.toolStatus === 'unknown';
+    const status = !tool.toolStatus && tool.status === 'running' && !running ? 'missing' : tool.status;
     const displayStatus = tool.permissionReview?.state === 'approved' ? 'ok'
         : tool.permissionReview?.state === 'denied' ? 'failed'
         : status;
     const StatusIcon = permissionSkip || outcomeUnknown ? CircleHelp : displayStatus === 'ok' ? CheckCircle2 : displayStatus === 'failed' ? XCircle : displayStatus === 'running' ? Loader2 : displayStatus === 'returned' ? CircleDot : CircleHelp;
+    const detail = tool.toolStatus && !['completed', 'failed', 'running', 'skipped', 'unknown'].includes(tool.toolStatus)
+        ? t(`pages.aiAgent.toolStatus.${tool.toolStatus}`) : null;
     const statusLabel = tool.permissionReview
         ? t(`pages.aiAgent.permissionState.${tool.permissionReview.state}`)
-        : t(`${prefix}${permissionSkip ? 'skippedForPermission' : outcomeUnknown ? 'outcomeUnknown' : displayStatus === 'ok' ? 'success' : displayStatus === 'failed' ? 'failure' : displayStatus === 'running' ? 'waiting' : displayStatus === 'returned' ? 'returned' : 'missing'}`);
+        : detail ?? t(`${prefix}${permissionSkip ? 'skippedForPermission' : outcomeUnknown ? 'outcomeUnknown' : displayStatus === 'ok' ? 'success' : displayStatus === 'failed' ? 'failure' : displayStatus === 'running' ? 'waiting' : displayStatus === 'returned' ? 'returned' : 'missing'}`);
     const statusClass = permissionSkip || outcomeUnknown ? 'text-amber-700 dark:text-amber-300' : displayStatus === 'ok' ? 'text-green-600 dark:text-green-400' : displayStatus === 'failed' ? 'text-destructive' : 'text-muted-foreground';
     return <Disclosure open={open} onOpenChange={setOpen} className="min-w-0 rounded-md border bg-muted/30 px-3 py-2" title={<>
             <span role="img" aria-label={statusLabel} title={statusLabel} className={`mr-2 inline-flex align-middle ${statusClass}`}>
@@ -113,7 +107,7 @@ export function AgentToolCall({ tool, running, displayName, initialOpen = false 
             </span>
             {t(`${prefix}title`)} · {tool.name === 'unknown' ? t(`${prefix}unknown`) : displayName ?? tool.name}
             {limitReason && <span className="text-destructive"> · {t(limitReason)}</span>}
-            {(permissionSkip || tool.permissionReview) && <> · {statusLabel}</>}
+            {(permissionSkip || detail || tool.permissionReview) && <> · {statusLabel}</>}
             {outcomeUnknown && !batch && <> · {t(`${prefix}inspectBeforeRetry`)}</>}
             {batch && <> · {t(`${prefix}${batch.key}`, { count: batch.count })}</>}
             {batch?.stage && <> · {t(`${prefix}${batch.stage}`, { count: batch.completed })}</>}
@@ -123,6 +117,10 @@ export function AgentToolCall({ tool, running, displayName, initialOpen = false 
             {permissionSkip && <p className="text-amber-700 dark:text-amber-300">{t('pages.aiAgent.historicalPermissionSkip')}</p>}
             {tool.permissionReason && <p className="whitespace-pre-wrap break-words">{t('pages.aiAgent.permissionReasonLabel', { reason: tool.permissionReason })}</p>}
             <AgentCodeBlock label={t(`${prefix}input`)} text={tool.name === 'unknown' ? t(`${prefix}missingInput`) : tool.argumentsJson} />
+            {tool.authorization && <p className="text-muted-foreground">
+                {t(`pages.aiAgent.authority.${tool.authorization.authority}`)}
+                {tool.authorization.concrete_call_reviewed && <> · {t('pages.aiAgent.authority.reviewed')}</>}
+            </p>}
             {tool.permissionReview?.source && <p className="text-muted-foreground">{t(`pages.aiAgent.permissionDecisionSource.${tool.permissionReview.source}`)}</p>}
             {tool.output === null
                 ? <p className="text-muted-foreground">{statusLabel}</p>

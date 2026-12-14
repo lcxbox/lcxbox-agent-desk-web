@@ -226,6 +226,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         agent_data::fresh_access(deps, session, current_unix_ms(deps.clock)?).await?;
     }
 
+    let first = state.physical_model_attempt == 0;
+    crate::future::phase(|| toggle_readback::consume(deps, session, turn_id, first)).await?;
+
     let disclosure_enabled = session.surface == AgentSessionSurface::AiAgent
         && deps.provider_registry.is_some()
         && deps.capability_inventory.is_some();
@@ -514,10 +517,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     } else {
         false
     };
-    let selected_reads = if !goal_control_only
+    let allow_device_reads = !goal_control_only
         && planning_goal.is_none()
-        && crate::request_devices::accepts_device_reads(session)
-    {
+        && crate::request_devices::accepts_device_reads(session);
+    let selected_reads = if allow_device_reads {
         crate::request_devices::read_tools(
             &request_devices,
             session,
@@ -1095,7 +1098,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             let advertised = exposed.iter().map(|tool| tool.name()).collect();
             // The index and details come from the server's registry and
             // readiness state.
-            let index = crate::capability_disclosure::capability_name_index_prompt(
+            let mut index = crate::capability_disclosure::capability_name_index_prompt(
                 providers,
                 inventory,
                 &raw_provider_exposed,
@@ -1110,6 +1113,18 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 safe_for_model: true,
                 error_code: None,
             })?;
+            if allow_device_reads && !adjustment {
+                index.push_str(&crate::request_devices::prerequisite_hints(
+                    &request_devices,
+                    session,
+                    providers,
+                    deps.model.supports_image_input(),
+                    deps.tools.original_read_context(),
+                    &advertised,
+                    crate::capability_disclosure::MAX_CAPABILITY_INDEX_BYTES
+                        .saturating_sub(index.len()),
+                ));
+            }
             crate::runtime_context::append(
                 &mut system_prompt,
                 &crate::model_content::ModelContent::server_text(format!("\n\n{index}")),
@@ -2602,6 +2617,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         let mut attachment_read_budget = pinned_context
                             .max_context_bytes
                             .saturating_sub(assembled_request_cost.saturating_add(4096));
+                        let seen = crate::subagent::seen::accepted_tasks(session, &turn);
                         match disposition {
                             TurnDisposition::Answer => {
                                 let mut message = ChatMessage::text(
@@ -2659,7 +2675,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                     sink.on_answer_committed(&turn.text);
                                     return Ok(Some(LoopOutcome::DecisionRequested { pause }));
                                 }
-                                deps.session_seam.save(session).await?;
+                                deps.session_seam.save_response(session, &seen).await?;
                                 if session.trigger_origin == TriggerOrigin::GoalContinuation
                                     && !state.goal_correction_attempted
                                     && !session.turn_step_budget_exhausted(deps.max_steps_per_turn)
@@ -2744,7 +2760,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 // Persist every agent tool-call and its replay disposition
                                 // before any tool lifecycle event or external action.
                                 session.advance_steering_phase();
-                                deps.session_seam.save(session).await?;
+                                deps.session_seam.save_response(session, &seen).await?;
                                 tool_batch.bind_message(&response_message_id);
                                 if deps.content_safety.is_enforced() {
                                     sink.on_partial_committed();

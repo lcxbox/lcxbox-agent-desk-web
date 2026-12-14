@@ -32,7 +32,7 @@ describe('agent tool activity summary', () => {
             execution_generation: 'generation', result: 'outcome_unknown', facts: [], output: null });
         render(<AgentToolGroup
             messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-            tools={[{ callId: 'call-1', name: 'execute_ui_actions', status: 'ok',
+            tools={[{ callId: 'call-1', name: 'execute_ui_actions', status: 'returned', toolStatus: 'unknown',
                 argumentsJson: '{}', output }]}
             renderMessage={() => <div>Details</div>} />);
         expect(screen.getByText('pages.aiAgent.workspace.toolGroupOutcomeUnknown')).toBeTruthy();
@@ -68,7 +68,7 @@ describe('agent tool activity summary', () => {
         ]) {
             const { unmount } = render(<AgentToolGroup
                 messages={[{ id: 'call', role: 'tool_call', toolCallId: 'call-1', text: '' }]}
-                tools={[{ callId: 'call-1', name: 'restore_changes', status: 'failed', argumentsJson: '{}', output }]}
+                tools={[{ callId: 'call-1', name: 'restore_changes', status: 'returned', toolStatus: 'unknown', argumentsJson: '{}', output }]}
                 renderMessage={() => <div>Details</div>} />);
             expect(screen.getByText('pages.aiAgent.workspace.toolGroupOutcomeUnknown')).toBeTruthy();
             expect(screen.queryByText('pages.aiAgent.workspace.toolGroupFailed')).toBeNull();

@@ -13,6 +13,5 @@ cargo run -- --help
   - `desk-server` — desk server mode only.
   - `service-daemon` — system service daemon (SYSTEM / root) that manages session workers.
   - `session-worker` — worker process launched by the daemon inside the user's desktop session.
-  - `mcp-stdio` — read-only MCP server over stdio.
 
 See [Startup Modes](/guide/startup-modes) for what each mode does and when to use it.

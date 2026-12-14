@@ -396,8 +396,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                     &call_text(call, parent_envelope, message),
                     ServerResultSource::InvalidToolArguments,
                 )?;
+                record_tool_completion(session, &call.id, false);
                 deps.session_seam.save(session).await?;
-                finish_tool(session, &call.id, false, sink);
+                notify_tool_completion(session, &call.id, false, sink);
                 continue;
             }
             tool_batch.stage(
@@ -432,8 +433,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                 &call_text(call, parent_envelope, error.message().to_owned()),
                 ServerResultSource::InvalidToolArguments,
             )?;
+            record_tool_completion(session, &call.id, false);
             deps.session_seam.save(session).await?;
-            finish_tool(session, &call.id, false, sink);
+            notify_tool_completion(session, &call.id, false, sink);
             continue;
         }
         session
@@ -466,8 +468,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                         .describe(call, parent_envelope),
                     ServerResultSource::InvalidDesktopId,
                 )?;
+                record_tool_completion(session, &call.id, false);
                 deps.session_seam.save(session).await?;
-                finish_tool(session, &call.id, false, sink);
+                notify_tool_completion(session, &call.id, false, sink);
                 continue;
             }
         };
@@ -480,6 +483,35 @@ pub(super) async fn run<M: FnMut() -> String>(
         }
         crate::file_handles::remember_call(session, call, &resolved_call);
         let call = &resolved_call;
+        if call.name == crate::work_directory::TOOL {
+            let now = current_unix_ms(deps.clock)?;
+            let prepared = if calls.len() != 1 {
+                Err(crate::work_directory::invalid())
+            } else {
+                crate::future::boxed(|| {
+                    crate::work_directory::prepare(session, deps.tools, call, now)
+                })
+                .await
+            };
+            match prepared {
+                Ok(true) => deps.session_seam.save(session).await?,
+                Ok(false) => {}
+                Err(error) => {
+                    append_internal_tool_result(
+                        session,
+                        parent_envelope,
+                        (state.mint)(),
+                        &call.id,
+                        &crate::model_content::ToolError::validation(&error)
+                            .describe(call, parent_envelope),
+                        ServerResultSource::InvalidToolArguments,
+                    )?;
+                    finish_tool(session, &call.id, false, sink);
+                    deps.session_seam.save(session).await?;
+                    continue;
+                }
+            }
+        }
         let selected_device_read = crate::request_devices::is_selected_read_tool(tool, session);
 
         let selected_browser = crate::request_devices::is_selected_action_tool(tool, session);
@@ -696,8 +728,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                         }
                         Err(error) => return Err(error),
                     };
+                    record_tool_completion(session, &call.id, ok);
                     deps.session_seam.save(session).await?;
-                    finish_tool(session, &call.id, ok, sink);
+                    notify_tool_completion(session, &call.id, ok, sink);
                     Ok(None)
                 })
             }
@@ -728,11 +761,13 @@ pub(super) async fn run<M: FnMut() -> String>(
                         }
                         Err(error) => return Err(error),
                     };
+                    // Snapshot receipts are immutable after the first save, including their status.
                     if !replayed {
                         session.conversation.push(message);
                     }
+                    record_tool_completion(session, &call.id, ok);
                     deps.session_seam.save(session).await?;
-                    finish_tool(session, &call.id, ok, sink);
+                    notify_tool_completion(session, &call.id, ok, sink);
                     Ok(None)
                 })
             }
@@ -825,8 +860,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 call,
                                 &crate::model_content::ToolError::validation(&error),
                             )?;
+                            record_tool_completion(session, &call.id, false);
                             deps.session_seam.save(session).await?;
-                            finish_tool(session, &call.id, false, sink);
+                            notify_tool_completion(session, &call.id, false, sink);
                         }
                     }
 
@@ -985,8 +1021,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 ),
                                 ServerResultSource::ControlGoal,
                             )?;
+                            record_tool_completion(session, &call.id, false);
                             deps.session_seam.save(session).await?;
-                            finish_tool(session, &call.id, false, sink);
+                            notify_tool_completion(session, &call.id, false, sink);
                             return Ok(None);
                         }
                         let claimed_goal = deps.session_seam.load_claimed_goal(session).await?;
@@ -1022,8 +1059,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                                     ),
                                     ServerResultSource::ControlGoal,
                                 )?;
+                                record_tool_completion(session, &call.id, false);
                                 deps.session_seam.save(session).await?;
-                                finish_tool(session, &call.id, false, sink);
+                                notify_tool_completion(session, &call.id, false, sink);
                                 return Ok(None);
                             };
                             crate::goal::GoalControl::WaitForWork {
@@ -1097,8 +1135,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                             call,
                             &crate::model_content::ToolError::validation(&error),
                         )?;
+                        record_tool_completion(session, &call.id, false);
                         deps.session_seam.save(session).await?;
-                        finish_tool(session, &call.id, false, sink);
+                        notify_tool_completion(session, &call.id, false, sink);
                     }
                 }
 
@@ -1202,8 +1241,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 call,
                                 &crate::model_content::ToolError::validation(&error),
                             )?;
+                            record_tool_completion(session, &call.id, false);
                             deps.session_seam.save(session).await?;
-                            finish_tool(session, &call.id, false, sink);
+                            notify_tool_completion(session, &call.id, false, sink);
                         }
                     }
 
@@ -1382,8 +1422,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                                             .describe(call, parent_envelope),
                                         ServerResultSource::GoalOpenFailed,
                                     )?;
+                                    record_tool_completion(session, &call.id, false);
                                     deps.session_seam.save(session).await?;
-                                    finish_tool(session, &call.id, false, sink);
+                                    notify_tool_completion(session, &call.id, false, sink);
                                 }
                             }
                         }
@@ -1397,8 +1438,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                                     .describe(call, parent_envelope),
                                 ServerResultSource::GoalOpenFailed,
                             )?;
+                            record_tool_completion(session, &call.id, false);
                             deps.session_seam.save(session).await?;
-                            finish_tool(session, &call.id, false, sink);
+                            notify_tool_completion(session, &call.id, false, sink);
                         }
                     }
 
@@ -1437,8 +1479,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 ServerResultSource::ScheduleProposalFailed
                             },
                         )?;
+                        record_tool_completion(session, &call.id, false);
                         deps.session_seam.save(session).await?;
-                        finish_tool(session, &call.id, false, sink);
+                        notify_tool_completion(session, &call.id, false, sink);
                     } else {
                         // The proposal transaction already stored a labelled
                         // result. Do not append a second success message.
@@ -1480,8 +1523,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                             call,
                             &crate::model_content::ToolError::validation(&error),
                         )?;
+                        record_tool_completion(session, &call.id, false);
                         deps.session_seam.save(session).await?;
-                        finish_tool(session, &call.id, false, sink);
+                        notify_tool_completion(session, &call.id, false, sink);
                         return Ok(None);
                     }
                 };
@@ -1554,8 +1598,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 call,
                                 &error,
                             )?;
+                            record_tool_completion(session, &call.id, false);
                             deps.session_seam.save(session).await?;
-                            finish_tool(session, &call.id, false, sink);
+                            notify_tool_completion(session, &call.id, false, sink);
                             return Ok(None);
                         }
                     };
@@ -1585,8 +1630,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 .describe(call, parent_envelope),
                             ServerResultSource::DirectoryProposalFailed,
                         )?;
+                        record_tool_completion(session, &call.id, false);
                         deps.session_seam.save(session).await?;
-                        finish_tool(session, &call.id, false, sink);
+                        notify_tool_completion(session, &call.id, false, sink);
                         return Ok(None);
                     }
                     if let Some(alias) =
@@ -1615,8 +1661,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                         "not executed: this step paused for a decision on an earlier call; call it again after that decision if still needed",
                         ServerResultSource::DirectoryPauseToolCall,
                     )?;
+                    record_tool_completion(session, &call.id, true);
                     deps.session_seam.save(session).await?;
-                    finish_tool(session, &call.id, true, sink);
+                    notify_tool_completion(session, &call.id, true, sink);
                     sink.on_permission_requested(&request_id, 1);
                     // A scheduled run pauses for its durable approval
                     // flow; every other turn ends for a decision that
@@ -1702,8 +1749,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                             &crate::model_content::ToolError::validation(&error),
                         )?,
                     }
+                    record_tool_completion(session, &call.id, ok);
                     deps.session_seam.save(session).await?;
-                    finish_tool(session, &call.id, ok, sink);
+                    notify_tool_completion(session, &call.id, ok, sink);
                     Ok(None)
                 })
             }
@@ -1758,8 +1806,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                             &crate::model_content::ToolError::validation(&error),
                         )?,
                     }
+                    record_tool_completion(session, &call.id, ok);
                     deps.session_seam.save(session).await?;
-                    finish_tool(session, &call.id, ok, sink);
+                    notify_tool_completion(session, &call.id, ok, sink);
 
                     Ok(None)
                 })
@@ -1786,8 +1835,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                 if call.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL {
                     retain_latest_session_image(session)?;
                 }
+                record_tool_completion(session, &call.id, ok);
                 deps.session_seam.save(session).await?;
-                finish_tool(session, &call.id, ok, sink);
+                notify_tool_completion(session, &call.id, ok, sink);
                 Ok(None)
             }),
         };

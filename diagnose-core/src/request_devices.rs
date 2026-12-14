@@ -92,6 +92,97 @@ pub fn default_read_source_tools(registry: &ProviderRegistry) -> impl Iterator<I
         .map(|descriptor| descriptor.wire.tool_name.as_str())
 }
 
+fn admitted_descriptors<'a>(
+    session: &'a PersistedAgentSession,
+    registry: &'a ProviderRegistry,
+    image_input: bool,
+) -> impl Iterator<Item = &'a crate::provider_registry::CapabilityDescriptor> {
+    registry
+        .providers()
+        .flat_map(|provider| &provider.capabilities)
+        .filter(move |descriptor| {
+            selected_read_descriptor(descriptor) || permits_selected_action(session, descriptor)
+        })
+        .filter(move |descriptor| {
+            image_input || descriptor.required_capability != Capability::ScreenCaptureCurrent
+        })
+}
+
+/// Device prerequisites describe omissions without adding a permission,
+/// definition, loadable name or implicit target to this turn.
+pub(crate) fn prerequisite_hints(
+    devices: &[RequestDevice],
+    session: &PersistedAgentSession,
+    registry: &ProviderRegistry,
+    image_input: bool,
+    original: Option<&crate::input_read_context::ReadContextSelection>,
+    advertised: &std::collections::BTreeSet<&str>,
+    remaining_bytes: usize,
+) -> String {
+    use desk_agent_protocol::computer_use::ComputerUseReadinessReason as Reason;
+    use std::collections::BTreeMap;
+
+    let mut hints = String::new();
+    for device in devices {
+        let Some(alias) = session.ui_references.device_alias(&device.target_ref) else {
+            continue;
+        };
+        let mut reasons = BTreeMap::<&str, Vec<&str>>::new();
+        let mut hint = serde_json::json!({"target_ref": alias});
+        if !device.online {
+            hint["status"] = "offline".into();
+        } else if device.read_target.is_none() {
+            hint["status"] = "no_current_report".into();
+        } else {
+            let reports = device
+                .native_readiness
+                .as_ref()
+                .map_or(&[][..], |report| report.capabilities.as_slice());
+            for descriptor in admitted_descriptors(session, registry, image_input) {
+                let name = descriptor.wire.tool_name.as_str();
+                let reason = if !device.ready_for(descriptor) {
+                    match reports
+                        .iter()
+                        .find(|report| report.capability == descriptor.required_capability)
+                        .and_then(|report| report.reason)
+                    {
+                        Some(Reason::DisabledByLocalCeiling) => "policy_disabled",
+                        Some(Reason::AdapterUnavailable) => "adapter_unavailable",
+                        _ => continue,
+                    }
+                } else if (crate::file_model_input::is_read(name)
+                    && !device.ready_for_read(descriptor, session, original))
+                    || (crate::provider_preflight::ArtifactCallPreflight::needs_directory(name)
+                        && !device.has_directory(session))
+                {
+                    "needs_directory"
+                } else {
+                    continue;
+                };
+                reasons.entry(reason).or_default().push(name);
+            }
+            if reasons.is_empty() {
+                continue;
+            }
+            if reasons.contains_key("needs_directory")
+                && advertised.contains(crate::directory_tools::REQUEST_DIRECTORY)
+                && device
+                    .ready_capabilities
+                    .contains(&Capability::FileMetadataRead)
+            {
+                hint["directory_tool"] = crate::directory_tools::REQUEST_DIRECTORY.into();
+            }
+            hint["prerequisites"] = serde_json::json!(reasons);
+        }
+        let line = format!("\nDevice availability: {hint}");
+        if hints.len() + line.len() > remaining_bytes.min(2048) {
+            break;
+        }
+        hints.push_str(&line);
+    }
+    hints
+}
+
 pub(crate) fn read_tools(
     devices: &[RequestDevice],
     session: &PersistedAgentSession,
@@ -99,15 +190,7 @@ pub(crate) fn read_tools(
     image_input: bool,
     original: Option<&crate::input_read_context::ReadContextSelection>,
 ) -> Vec<(RegisteredTool, bool)> {
-    registry
-        .providers()
-        .flat_map(|provider| &provider.capabilities)
-        .filter(|descriptor| {
-            selected_read_descriptor(descriptor) || permits_selected_action(session, descriptor)
-        })
-        .filter(|descriptor| {
-            image_input || descriptor.required_capability != Capability::ScreenCaptureCurrent
-        })
+    admitted_descriptors(session, registry, image_input)
         .filter_map(|descriptor| {
             let ready = devices
                 .iter()
@@ -123,15 +206,7 @@ pub(crate) fn read_tools(
             use desk_agent_protocol::capability_grant::CapabilityRiskTier;
             let callable = floor == CapabilityRiskTier::R0
                 || (crate::file_model_input::is_directory_tree_read(&descriptor.wire.tool_name)
-                    && ready.iter().any(|device| {
-                        device.read_target.as_ref().is_some_and(|target| {
-                            session.file_scope.records().iter().any(|record| {
-                                record.device_id == target.device_id
-                                    && record.state
-                                        == crate::file_scope::DirectoryConsentState::Approved
-                            })
-                        })
-                    }))
+                    && ready.iter().any(|device| device.has_directory(session)))
                 || (selected_action_descriptor(descriptor)
                     && !descriptor.wire.effect.is_side_effecting()
                     && floor == CapabilityRiskTier::R1)
@@ -141,6 +216,12 @@ pub(crate) fn read_tools(
                         .contains(&descriptor.wire.tool_name)
                 });
             let mut tool = descriptor.registered_tool();
+            if tool.spec.name == crate::tool_names::INSPECT_DESKTOP_UI
+                && !ready.iter().any(|device| device.can_wait_for_ui())
+                && let Some(properties) = tool.spec.parameters_schema["properties"].as_object_mut()
+            {
+                properties.remove("wait");
+            }
             add_target_selector(&mut tool, !has_single_target(session));
             Some((tool, callable))
         })
@@ -318,11 +399,18 @@ fn resource_devices(
                         .iter()
                         .find(|message| message.message_id == id)
                         .and_then(&receipt_device),
-                    ReferenceSource::Attachment { id, .. } => session
-                        .context_attachments
+                    ReferenceSource::Attachment { id, ref message } => session
+                        .conversation
                         .iter()
-                        .find(|attachment| attachment.attachment_id == id)
-                        .map(|attachment| attachment.device_id.clone()),
+                        .find(|m| &m.message_id == message)
+                        .and_then(&receipt_device)
+                        .or_else(|| {
+                            session
+                                .context_attachments
+                                .iter()
+                                .find(|attachment| attachment.attachment_id == id)
+                                .map(|attachment| attachment.device_id.clone())
+                        }),
                     ReferenceSource::Record | ReferenceSource::Device(_) => None,
                 })
                 .collect();
@@ -890,8 +978,19 @@ fn require_observed_desktop_target(
     session
         .resolve_agent_action_device(None, Some(device_id))
         .map_err(|_| invalid())?;
-    let mut observed_reference = reference.is_none();
-    let mut observed_element = element.is_none();
+    let mut observed_reference = reference
+        .as_ref()
+        .is_none_or(|reference| session.ui_references.desktop_observed(reference, device_id));
+    let mut observed_element =
+        element.is_none_or(|element| session.ui_references.desktop_element(element, device_id));
+    if observed_reference && observed_element {
+        return Ok(());
+    }
+    // Waits require a current identity. Single reads can still be bound by
+    // an exact, device-labelled observation not yet in the alias index.
+    if input.get("wait").is_some() {
+        return Err(invalid());
+    }
     for message in session.conversation.iter().rev() {
         let result = message.trusted_tool_result();
         let Some((call_id, source)) = result.tool_call_id.as_deref().zip(
@@ -959,6 +1058,24 @@ pub struct SelectedDeviceTarget {
 }
 
 impl RequestDevice {
+    fn can_wait_for_ui(&self) -> bool {
+        self.native_readiness.as_ref().is_some_and(|readiness| {
+            readiness
+                .context_references
+                .iter()
+                .any(|reference| reference.capability == Capability::DesktopUiInspect)
+        })
+    }
+
+    fn has_directory(&self, session: &PersistedAgentSession) -> bool {
+        self.read_target.as_ref().is_some_and(|target| {
+            session.file_scope.records().iter().any(|record| {
+                record.device_id == target.device_id
+                    && record.state == crate::file_scope::DirectoryConsentState::Approved
+            })
+        })
+    }
+
     fn ready_for_read(
         &self,
         descriptor: &crate::provider_registry::CapabilityDescriptor,
@@ -973,14 +1090,14 @@ impl RequestDevice {
             return permits_selected_action(session, descriptor);
         }
         if crate::file_model_input::is_read(name) {
-            return self.read_target.as_ref().is_some_and(|target| {
-                session.file_scope.records().iter().any(|record| {
-                    record.device_id == target.device_id
-                        && record.state == crate::file_scope::DirectoryConsentState::Approved
-                }) || original.is_some_and(|selection| {
-                    selection.has_device_objects_for_tool(name, &target.device_id)
-                })
-            });
+            return self.has_directory(session)
+                || self
+                    .read_target
+                    .as_ref()
+                    .zip(original)
+                    .is_some_and(|(target, selection)| {
+                        selection.has_device_objects_for_tool(name, &target.device_id)
+                    });
         }
         descriptor.exposure != crate::tool_exposure::ExposureRequirement::SelectedContext
             || self
@@ -1107,6 +1224,11 @@ pub fn require_current_read_target(
                 item.tool_name == call.name
                     && (item.canonical_input_json.as_deref() == Some(canonical.as_str())
                         || item.canonical_input_json.is_none()
+                            && !crate::permission_tools::is_toggle_readback(call)
+                            && !crate::permission_tools::desktop_wait(
+                                &call.name,
+                                &call.arguments_json,
+                            )
                             && crate::permission_tools::permission_input_mode(descriptor)
                                 == "optional_exact_input")
             })

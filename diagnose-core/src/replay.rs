@@ -185,6 +185,9 @@ impl ReplayDisposition {
 /// Provider metadata normalized by stream scanners.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderResponseMeta {
+    /// Server-observed list results for this attempt only. Never persisted.
+    #[serde(skip)]
+    pub seen_tasks: Vec<crate::subagent::seen::SeenTask>,
     pub context_observation: Option<crate::thinking_context::ProviderContextObservation>,
     pub thinking_prefix: Option<crate::thinking_context::ThinkingPrefixObservation>,
     #[serde(skip)]
@@ -216,6 +219,7 @@ pub struct ProviderResponseMeta {
 impl Default for ProviderResponseMeta {
     fn default() -> Self {
         Self {
+            seen_tasks: Vec::new(),
             normalized_inputs: Default::default(),
             context_observation: None,
             thinking_prefix: None,

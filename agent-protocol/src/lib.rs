@@ -368,8 +368,6 @@ pub enum Capability {
     NetworkPorts,
     #[serde(rename = "service.status")]
     ServiceStatus,
-    #[serde(rename = "log.recent")]
-    LogRecent,
     #[serde(rename = "container.list")]
     ContainerList,
     #[serde(rename = "container.inspect")]
@@ -450,6 +448,7 @@ pub enum Capability {
     FileCopyConfirmed,
     #[serde(rename = "file.artifact.create.confirmed")]
     FileArtifactCreateConfirmed,
+    WorkDirectoryCreateConfirmed,
     #[serde(rename = "communication.local_draft.create.confirmed")]
     CommunicationLocalDraftCreateConfirmed,
     /// Open the Windows Outlook (new) compose surface with bounded, plain-text
@@ -532,7 +531,6 @@ impl OperationInput {
                 ContextKind::ProcessList(_) => Capability::ProcessList,
                 ContextKind::NetworkPorts(_) => Capability::NetworkPorts,
                 ContextKind::ServiceStatus(_) => Capability::ServiceStatus,
-                ContextKind::LogRecent(_) => Capability::LogRecent,
                 ContextKind::ContainerList(_) => Capability::ContainerList,
                 ContextKind::ContainerInspect(_) => Capability::ContainerInspect,
                 ContextKind::ContainerLogs(_) => Capability::ContainerLogs,
@@ -600,7 +598,6 @@ pub enum ContextKind {
     ProcessList(ProcessListParams),
     NetworkPorts(NetworkPortsParams),
     ServiceStatus(ServiceStatusParams),
-    LogRecent(LogRecentParams),
     ContainerList(ContainerListParams),
     ContainerInspect(ContainerInspectParams),
     ContainerLogs(ContainerLogsParams),
@@ -632,13 +629,13 @@ pub enum ReadContextOutput {
     ProcessList(ProcessListOutput),
     NetworkPorts(NetworkPortsOutput),
     ServiceStatus(ServiceStatusOutput),
-    LogRecent(LogRecentOutput),
     ContainerList(ContainerListOutput),
     ContainerInspect(ContainerInspectOutput),
     ContainerLogs(ContainerLogsOutput),
     ScreenCaptureCurrent(ScreenCaptureOutput),
     DesktopSessionInspect(computer_use::DesktopSessionInspectOutput),
     DesktopUiInspect(computer_use::UiInspectOutput),
+    DesktopUiWaitUnmatched(computer_use::UiWaitReport),
     OfficeDocumentInspect(computer_use::OfficeInspectOutput),
     SpreadsheetLiveInspect(computer_use::LiveDocumentInspectOutput),
     DocumentLiveInspect(computer_use::LiveDocumentInspectOutput),
@@ -716,28 +713,6 @@ pub enum ProcessSort {
 pub struct NetworkPortsParams {
     /// Filter to a single transport; `None` returns both.
     pub protocol: Option<String>,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-pub struct LogRecentParams {
-    pub source: Option<String>,
-    pub since_minutes: Option<u32>,
-    pub limit: Option<u32>,
-    #[serde(default)]
-    pub severity: Vec<LogSeverity>,
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum LogSeverity {
-    Error,
-    Warning,
-    Info,
-    Debug,
 }
 
 #[derive(
@@ -848,27 +823,6 @@ pub struct PortEntry {
     pub local_port: u16,
     pub pid: Option<u32>,
     pub process_name: Option<String>,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-pub struct LogRecentOutput {
-    pub events: Vec<LogEvent>,
-    pub truncated: bool,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-pub struct LogEvent {
-    pub timestamp: String,
-    pub source: String,
-    pub severity: LogSeverity,
-    pub message: String,
-    /// Names of fields scrubbed from `message` (e.g. `["path", "username"]`).
-    #[serde(default)]
-    pub redactions: Vec<String>,
 }
 
 #[derive(
@@ -1459,10 +1413,6 @@ mod tests {
                 Capability::ServiceStatus,
             ),
             (
-                ContextKind::LogRecent(LogRecentParams::default()),
-                Capability::LogRecent,
-            ),
-            (
                 ContextKind::ContainerList(ContainerListParams::default()),
                 Capability::ContainerList,
             ),
@@ -1486,6 +1436,7 @@ mod tests {
             ),
             (
                 ContextKind::DesktopUiInspect(computer_use::UiInspectParams {
+                    wait: None,
                     allow_unfiltered: false,
                     overview: false,
                     query: None,

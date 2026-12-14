@@ -50,6 +50,8 @@ mod scan_fs;
 #[path = "scan_windows.rs"]
 mod scan_fs;
 pub use scan_fs::create_directories;
+#[cfg(windows)]
+pub use scan_fs::create_new_directory;
 mod snapshot;
 pub use snapshot::{
     ChangeKind, FileChange, MAX_COMMAND_BYTES, MAX_ROOT_PATH_BYTES, PendingSnapshot,

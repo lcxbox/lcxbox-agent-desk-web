@@ -83,11 +83,8 @@ describe('startupModeLabel', () => {
         expect(startupModeLabel(startupModeEnum['service-daemon'])).toBe('Service Daemon');
     });
 
-    // `session-worker` and `mcp-stdio` never serve a console, so they have no
-    // badge text to show.
     it('falls back to an empty badge for a mode with no console', () => {
         expect(startupModeLabel(undefined)).toBe('');
         expect(startupModeLabel(startupModeEnum['session-worker'])).toBe('');
-        expect(startupModeLabel(startupModeEnum['mcp-stdio'])).toBe('');
     });
 });

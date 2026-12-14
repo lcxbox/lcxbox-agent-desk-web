@@ -1,6 +1,6 @@
 # 介绍
 
-**LCXBOX Agent Desk** 是一款开源远程桌面。你可以用浏览器操作远程设备，也可以让内置 AI 智能体检查设备状态并按权限执行任务。外部智能体通过只读 [MCP](https://modelcontextprotocol.io/) 服务获取信息。
+**LCXBOX Agent Desk** 是一款开源远程桌面。你可以用浏览器操作远程设备，也可以让内置 AI 智能体检查设备状态并按权限执行任务。
 
 后端使用 Rust 和 Actix Web，前端使用 React、Vite 与 Tailwind CSS。
 
@@ -24,7 +24,6 @@ AI 层是**安全优先、模型无关**的（兼容 OpenAI 与 Anthropic API）
 ## 核心功能
 
 - **AI 诊断**：用自然语言排查本人设备的问题。系统在发送给模型前替换可识别的凭据。符合条件的只读模板命令直接执行，其他命令按[会话审批模式](/zh/features/agent-approval)处理。
-- **只读 MCP 服务**——`--startup-mode mcp-stdio` 向本地 AI 智能体暴露一个静态白名单的只读工具集，无执行或写入权限。
 - **高性能串流**——基于 WebRTC，支持 AV1 / H.264 / VP8 / VP9 编码与 Opus 音频。
 - **远程终端**——内置基于 xterm.js 的终端，支持完整的命令行交互。
 - **文件管理**——上传、下载、删除，并带回收站机制。

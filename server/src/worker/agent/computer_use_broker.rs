@@ -13,6 +13,7 @@ mod linux_output;
 #[cfg(target_os = "linux")]
 pub use linux_input_control::LinuxInputControlReceipt;
 mod ui_platform;
+mod ui_wait;
 use crate::user_home;
 #[cfg(windows)]
 mod windows_excel;
@@ -313,6 +314,7 @@ pub struct ComputerUseBroker {
     readiness_changed: Arc<tokio::sync::Notify>,
     active_session_incarnation: Mutex<Option<String>>,
     screen_capture_gate: Mutex<ScreenCaptureGateState>,
+    ui_wait: Arc<tokio::sync::Semaphore>,
     human_input_epoch: AtomicU64,
     /// Set only while the input-ownership monitor runs and observes input.
     input_ownership_ready: Arc<AtomicBool>,
@@ -372,6 +374,7 @@ impl ComputerUseBroker {
             readiness_changed,
             active_session_incarnation: Mutex::new(None),
             screen_capture_gate: Mutex::new(ScreenCaptureGateState::default()),
+            ui_wait: Arc::new(tokio::sync::Semaphore::new(1)),
             human_input_epoch: AtomicU64::new(0),
             input_ownership_ready: Arc::new(AtomicBool::new(false)),
             input_window: Mutex::new(None),
@@ -771,17 +774,10 @@ impl ComputerUseBroker {
         &self,
         steps: &[desk_agent_protocol::computer_use::ComputerActionStep],
         ceiling: &ComputerUseSettings,
-    ) -> Result<(), AgentError> {
+    ) -> Result<(), String> {
         for (index, step) in steps.iter().enumerate() {
             self.preflight_application_step(step, ceiling)
-                .map_err(|mut error| {
-                    error.message = format!(
-                        "Batch preflight rejected step {}: {}. No steps were executed.",
-                        index + 1,
-                        error.message
-                    );
-                    error
-                })?;
+                .map_err(|error| super::application_batch::rejected(index + 1, &error))?;
         }
         Ok(())
     }
@@ -1538,7 +1534,7 @@ impl ComputerUseBroker {
             )
         } else if !desktop_provider_supported {
             (false, Some(ComputerUseReadinessReason::UnsupportedPlatform))
-        } else if observation.is_some_and(|result| result.is_ok()) {
+        } else if observation.as_ref().is_some_and(Result::is_ok) {
             (true, None)
         } else {
             (
@@ -1736,12 +1732,6 @@ impl ComputerUseBroker {
             } else {
                 ComputerUseReadinessReason::AdapterUnavailable
             });
-        let log_recent_ready = core_diagnostics_supported && super::collectors::log_recent::ready();
-        let log_recent_reason = (!log_recent_ready).then_some(if !core_diagnostics_supported {
-            ComputerUseReadinessReason::UnsupportedPlatform
-        } else {
-            ComputerUseReadinessReason::AdapterUnavailable
-        });
         let command_shells_available = !crate::exec_shells::available_exec_shells().is_empty();
         let command_ready = terminal_provider_supported && command_shells_available;
         let command_reason = (!command_ready).then_some(if !terminal_provider_supported {
@@ -1749,6 +1739,21 @@ impl ComputerUseBroker {
         } else {
             ComputerUseReadinessReason::AdapterUnavailable
         });
+        let ui_session = observation
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .filter(|_| ui_ready)
+            .and_then(|desktop| {
+                self.issue_ref(
+                    "",
+                    &interactive_session_incarnation,
+                    ObjectKind::DesktopSession,
+                    ResolvedObject::DesktopSession {
+                        session_id: desktop.session_id.clone(),
+                    },
+                )
+                .ok()
+            });
         let mut readiness = ComputerUseReadiness {
             schema_version: COMPUTER_USE_SCHEMA_VERSION,
             revision: 0,
@@ -1790,13 +1795,6 @@ impl ComputerUseBroker {
                     supported: core_diagnostics_supported,
                     ready: service_status_ready,
                     reason: service_status_reason,
-                },
-                ComputerUseCapabilityReadiness {
-                    capability: Capability::LogRecent,
-                    adapter: diagnostic_adapter.clone(),
-                    supported: core_diagnostics_supported,
-                    ready: log_recent_ready,
-                    reason: log_recent_reason,
                 },
                 ComputerUseCapabilityReadiness {
                     capability: Capability::ContainerList,
@@ -2220,6 +2218,18 @@ impl ComputerUseBroker {
                     reason: artifact_reason,
                 },
                 ComputerUseCapabilityReadiness {
+                    capability: Capability::WorkDirectoryCreateConfirmed,
+                    adapter: ComputerUseAdapterRef {
+                        kind: ComputerUseAdapterKind::FileSystem,
+                        version: file_artifact_adapter_version.clone(),
+                    },
+                    supported: file_provider_supported
+                        && cfg!(any(target_os = "macos", target_os = "linux", windows)),
+                    ready: file_provider_supported
+                        && cfg!(any(target_os = "macos", target_os = "linux", windows)),
+                    reason: artifact_reason,
+                },
+                ComputerUseCapabilityReadiness {
                     capability: Capability::SkillBundleMaterializeConfirmed,
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::FileSystem,
@@ -2295,6 +2305,10 @@ impl ComputerUseBroker {
                     capability: Capability::OfficeDocumentInspect,
                     object_ref,
                 })
+                .chain(ui_session.map(|object_ref| ComputerUseContextReference {
+                    capability: Capability::DesktopUiInspect,
+                    object_ref,
+                }))
                 .chain(numbers_ref.into_iter().flat_map(|object_ref| {
                     [
                         Capability::SpreadsheetLiveInspect,
@@ -3311,6 +3325,19 @@ impl ComputerUseBroker {
         params: &UiInspectParams,
         ceiling: &ComputerUseSettings,
     ) -> Result<UiInspectOutput, AgentError> {
+        match self.inspect_ui_sample(params, ceiling, None)? {
+            desk_agent_protocol::ReadContextOutput::DesktopUiInspect(output) => Ok(output),
+            _ => unreachable!("single UI sample"),
+        }
+    }
+
+    fn inspect_ui_sample(
+        &self,
+        params: &UiInspectParams,
+        ceiling: &ComputerUseSettings,
+        mut report: Option<desk_agent_protocol::computer_use::UiWaitReport>,
+    ) -> Result<desk_agent_protocol::ReadContextOutput, AgentError> {
+        use desk_agent_protocol::{ReadContextOutput, computer_use::UiWaitStatus};
         params
             .validate_selection()
             .map_err(|message| error(AgentErrorKind::InvalidInput, message, false))?;
@@ -3364,7 +3391,9 @@ impl ComputerUseBroker {
                     false,
                 ));
             }
-            return self.inspect_application_catalog(session_id, params, ceiling);
+            return self
+                .inspect_application_catalog(session_id, params, ceiling)
+                .map(ReadContextOutput::DesktopUiInspect);
         }
         let selected_application = ui_platform::selected_application(resolved_root.as_ref())?;
         let application = selected_application
@@ -3432,9 +3461,19 @@ impl ComputerUseBroker {
                 native_params.element_only = true;
             }
         }
+        if let Some(report) = &report {
+            native_params.max_nodes -= report.visited_nodes;
+            native_params.max_bytes -= report.read_bytes;
+        }
         let (mut collected, adapter_kind, adapter_version, adapter_name) =
             ui_platform::collect(&application, &native_params, selected_window.as_deref())?;
 
+        if let Some(usage) = report.as_mut() {
+            ui_wait::record_sample(params, usage, &collected);
+            if usage.status != UiWaitStatus::Matched {
+                return Ok(ReadContextOutput::DesktopUiWaitUnmatched(usage.clone()));
+            }
+        }
         let collapsed = if params.overview && params.query.is_none() && !params.element_only {
             fold_ui_collections(&mut collected)
         } else {
@@ -3526,6 +3565,7 @@ impl ComputerUseBroker {
                 value: node.value,
                 is_protected: node.is_protected,
                 enabled: node.enabled,
+                toggle_state: node.toggle_state,
                 supported_actions: node.supported_actions,
             };
             let projection_bytes = serde_json::to_vec(&projection).map_err(|_| {
@@ -3560,7 +3600,20 @@ impl ComputerUseBroker {
                 owner_selectable_windows.push(window);
             }
         }
+        let application_ref = self.issue_ref(
+            &snapshot_id,
+            &incarnation,
+            ObjectKind::Application,
+            ResolvedObject::Application {
+                window_handle: application.window_handle,
+                process_id: application.process_id,
+                image_path: application.image_path,
+                process_started_at: application.process_started_at,
+            },
+        )?;
         let mut output = UiInspectOutput {
+            application_token: Some(application_ref.token),
+            wait: report,
             snapshot_id,
             adapter: ComputerUseAdapterRef {
                 kind: adapter_kind,
@@ -3580,8 +3633,16 @@ impl ComputerUseBroker {
                     )
                 })?
                 .len();
+            if let Some(mut wait) = output.wait.clone()
+                && (output.truncated
+                    || encoded_len > params.max_bytes as usize
+                    || output.nodes.is_empty())
+            {
+                wait.status = UiWaitStatus::Indeterminate;
+                return Ok(ReadContextOutput::DesktopUiWaitUnmatched(wait));
+            }
             if encoded_len <= params.max_bytes as usize {
-                return Ok(output);
+                return Ok(ReadContextOutput::DesktopUiInspect(output));
             }
             if output.nodes.pop().is_none() && output.owner_selectable_windows.pop().is_none() {
                 return Err(error(
@@ -4630,12 +4691,15 @@ pub(super) struct CollectedUiNode {
     pub(super) name: Option<String>,
     pub(super) value: Option<String>,
     pub(super) is_protected: bool,
-    pub(super) enabled: bool,
+    pub(super) enabled: Option<bool>,
+    pub(super) toggle_state: Option<bool>,
     pub(super) supported_actions: Vec<desk_agent_protocol::computer_use::UiSemanticActionKind>,
     pub(super) fingerprint: String,
 }
 
 pub(super) struct CollectedUiTree {
+    pub(super) visited: u32,
+    pub(super) read_bytes: u32,
     pub(super) nodes: Vec<CollectedUiNode>,
     pub(super) truncated: bool,
 }
@@ -4764,7 +4828,7 @@ fn path_eq(left: &str, right: &str) -> bool {
 
 /// Exact selectors never infer missing names or native identifiers.
 /// Match native text and explicit bilingual control-type aliases in one OR set.
-fn ui_matching_terms(
+pub(super) fn ui_matching_terms(
     terms: &[String],
     name: Option<&str>,
     native_id: Option<&str>,
@@ -4944,11 +5008,14 @@ mod tests {
             name: None,
             value: None,
             is_protected: false,
-            enabled: true,
+            toggle_state: None,
+            enabled: Some(true),
             supported_actions: vec![],
             fingerprint: id.into(),
         };
         let mut tree = CollectedUiTree {
+            visited: 0,
+            read_bytes: 0,
             nodes: vec![
                 node("AXWindow", None, "window"),
                 node("AXGrid", Some(0), "grid"),
@@ -5043,7 +5110,8 @@ mod tests {
             name: None,
             value: None,
             is_protected: false,
-            enabled: true,
+            toggle_state: None,
+            enabled: Some(true),
             supported_actions: vec![],
             fingerprint: "date".into(),
         };
@@ -5069,7 +5137,8 @@ mod tests {
             name: Some("Display".into()),
             value: Some("16".into()),
             is_protected: false,
-            enabled: true,
+            toggle_state: None,
+            enabled: Some(true),
             supported_actions: vec![],
             fingerprint: "opaque".into(),
         };
@@ -5212,6 +5281,7 @@ mod tests {
             })
             .unwrap();
         let params = UiInspectParams {
+            wait: None,
             allow_unfiltered: false,
             overview: true,
             query: Some(desk_agent_protocol::computer_use::UiInspectQuery {
@@ -5243,6 +5313,7 @@ mod tests {
     fn ui_search_is_required_and_opt_in_does_not_grant_observation() {
         let broker = ComputerUseBroker::new();
         let mut params = UiInspectParams {
+            wait: None,
             allow_unfiltered: false,
             overview: true,
             query: None,
@@ -5283,6 +5354,7 @@ mod tests {
         let error = broker
             .inspect_desktop_ui(
                 &UiInspectParams {
+                    wait: None,
                     allow_unfiltered: true,
                     overview: false,
                     query: None,
@@ -5310,6 +5382,7 @@ mod tests {
                 process_started_at: Some(1),
             },
             &UiInspectParams {
+                wait: None,
                 allow_unfiltered: true,
                 overview: false,
                 query: None,
@@ -6054,6 +6127,7 @@ mod tests {
                     | Capability::SpreadsheetWorkbookCreateConfirmed
                     | Capability::SpreadsheetFormulaWorkbookCreateConfirmed
                     | Capability::WordDocumentCreateConfirmed
+                    | Capability::WorkDirectoryCreateConfirmed
                     | Capability::FileArtifactCreateConfirmed
                     | Capability::SkillBundleMaterializeConfirmed
                     | Capability::CommunicationLocalDraftCreateConfirmed
@@ -6071,10 +6145,6 @@ mod tests {
                 entry.ready
                     == (cfg!(any(windows, target_os = "linux", target_os = "macos"))
                         && crate::worker::agent::collectors::service_status::ready())
-            } else if entry.capability == Capability::LogRecent {
-                entry.ready
-                    == (cfg!(any(windows, target_os = "linux", target_os = "macos"))
-                        && crate::worker::agent::collectors::log_recent::ready())
             } else if entry.capability == Capability::ShellExecConfirmed {
                 entry.ready
                     == (cfg!(any(windows, target_os = "linux", target_os = "macos"))
@@ -6090,7 +6160,6 @@ mod tests {
                     | Capability::ProcessList
                     | Capability::NetworkPorts
                     | Capability::ServiceStatus
-                    | Capability::LogRecent
                     | Capability::ContainerList
                     | Capability::DesktopSessionInspect
                     | Capability::DesktopUiInspect
@@ -6112,6 +6181,7 @@ mod tests {
                     | Capability::SpreadsheetWorkbookCreateConfirmed
                     | Capability::SpreadsheetFormulaWorkbookCreateConfirmed
                     | Capability::WordDocumentCreateConfirmed
+                    | Capability::WorkDirectoryCreateConfirmed
                     | Capability::FileArtifactCreateConfirmed
                     | Capability::SkillBundleMaterializeConfirmed
                     | Capability::FilePatchConfirmed
@@ -6649,6 +6719,7 @@ mod tests {
             )
             .unwrap();
         let mut params = UiInspectParams {
+            wait: None,
             allow_unfiltered: true,
             overview: false,
             query: None,
@@ -6820,6 +6891,7 @@ mod tests {
         let output = broker
             .inspect_desktop_ui(
                 &UiInspectParams {
+                    wait: None,
                     allow_unfiltered: true,
                     overview: false,
                     query: None,

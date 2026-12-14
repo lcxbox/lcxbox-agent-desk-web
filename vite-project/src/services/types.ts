@@ -2838,6 +2838,38 @@ export type SnapshotMessagePageDto = {
     nextBeforeMessageId?: string | null;
 };
 
+export const toolAuthorityEnum = {
+    policy_auto: "policy_auto",
+    command_template: "command_template",
+    owner_no_review: "owner_no_review",
+    ai_approval: "ai_approval",
+    owner_approval: "owner_approval",
+    scheduled_run: "scheduled_run",
+    directory_scope: "directory_scope"
+} as const;
+
+export type ToolAuthorityEnumKey = (typeof toolAuthorityEnum)[keyof typeof toolAuthorityEnum];
+
+/**
+ * @description Dispatch authority only. This grants no permission to retry the action.
+*/
+export type ToolAuthority = ToolAuthorityEnumKey;
+
+/**
+ * @description The review of an individual action is separate from the grant it consumed.
+*/
+export type ToolAuthorization = {
+    /**
+     * @description Dispatch authority only. This grants no permission to retry the action.
+     * @type string
+    */
+    authority: ToolAuthority;
+    /**
+     * @type boolean
+    */
+    concrete_call_reviewed: boolean;
+};
+
 export type SnapshotToolCallDto = {
     /**
      * @type string
@@ -2852,6 +2884,32 @@ export type SnapshotToolCallDto = {
     */
     name: string;
 };
+
+export const toolStatusEnum = {
+    waiting: "waiting",
+    not_loaded: "not_loaded",
+    unavailable: "unavailable",
+    invalid_input: "invalid_input",
+    skipped: "skipped",
+    superseded: "superseded",
+    denied: "denied",
+    not_executed: "not_executed",
+    running: "running",
+    preflight_rejected: "preflight_rejected",
+    unverified: "unverified",
+    created_without_access: "created_without_access",
+    partial: "partial",
+    unknown: "unknown",
+    completed: "completed",
+    failed: "failed"
+} as const;
+
+export type ToolStatusEnumKey = (typeof toolStatusEnum)[keyof typeof toolStatusEnum];
+
+/**
+ * @description Host-authored facts about a call. Device output cannot set this field.
+*/
+export type ToolStatus = ToolStatusEnumKey;
 
 export type MessageUploadDto = {
     /**
@@ -2879,6 +2937,7 @@ export type MessageUploadDto = {
 };
 
 export type SnapshotMessageDto = {
+    authorization?: (null | ToolAuthorization);
     /**
      * @description Server-issued id that correlates a delayed background completion with\nthe task originally returned by `exec_command`.
      * @type string,null
@@ -2923,6 +2982,7 @@ export type SnapshotMessageDto = {
      * @type boolean,null
     */
     toolOk?: boolean | null;
+    toolStatus?: (null | ToolStatus);
     /**
      * @type string,null
     */
@@ -3709,6 +3769,32 @@ export type SkillBundleMaterializeConfirmationDto = {
     totalBytes: number;
 };
 
+export type TableConfirmationDto = {
+    /**
+     * @minLength 0
+     * @type integer
+    */
+    columns: number;
+    /**
+     * @type string
+    */
+    fileName: string;
+    /**
+     * @type string
+    */
+    inputJson: string;
+    /**
+     * @minLength 0
+     * @type integer
+    */
+    rows: number;
+    /**
+     * @description Heading row followed by at most three data rows.
+     * @type array
+    */
+    sample: string[][];
+};
+
 /**
  * @description One exact edit, matched in the result of the edits before it.
 */
@@ -3968,6 +4054,17 @@ export type WaylandOutputConfirmationDto = {
     wholeOutput: boolean;
 };
 
+export type WorkDirectoryConfirmationDto = {
+    /**
+     * @type string
+    */
+    path: string;
+    /**
+     * @type string
+    */
+    purpose: string;
+};
+
 export type GrantRequestItemDto = {
     applicationScope?: (null | UiApplicationScope);
     browserActionConfirmation?: (null | BrowserActionConfirmationDto);
@@ -4017,12 +4114,14 @@ export type GrantRequestItemDto = {
      * @type integer, int32
     */
     suggestedTtlSeconds: number;
+    tableConfirmation?: (null | TableConfirmationDto);
     textFileConfirmation?: (null | TextFileConfirmationDto);
     /**
      * @type string
     */
     toolName: string;
     waylandOutputConfirmation?: (null | WaylandOutputConfirmationDto);
+    workDirectoryConfirmation?: (null | WorkDirectoryConfirmationDto);
 };
 
 export const permissionRequestStateDtoEnum = {
@@ -6748,7 +6847,7 @@ export type CapabilityGrantRevokeBody = {
 */
 export type CollectionPolicySettings = {
     /**
-     * @description Whether logs (`log.recent`, `container.logs`, raw `container.inspect`) may\nbe collected and sent to a model. Default `false`.
+     * @description Allow collection of container logs and raw container inspection data. Off by default.
      * @default false
      * @type boolean | undefined
     */
@@ -10219,8 +10318,7 @@ export const startupModeEnum = {
     signaling: "signaling",
     "desk-server": "desk-server",
     "service-daemon": "service-daemon",
-    "session-worker": "session-worker",
-    "mcp-stdio": "mcp-stdio"
+    "session-worker": "session-worker"
 } as const;
 
 export type StartupModeEnumKey = (typeof startupModeEnum)[keyof typeof startupModeEnum];
@@ -15159,7 +15257,7 @@ export type RestResponseCollectionPolicySettings = {
     */
     data?: {
         /**
-         * @description Whether logs (`log.recent`, `container.logs`, raw `container.inspect`) may\nbe collected and sent to a model. Default `false`.
+         * @description Allow collection of container logs and raw container inspection data. Off by default.
          * @default false
          * @type boolean | undefined
         */

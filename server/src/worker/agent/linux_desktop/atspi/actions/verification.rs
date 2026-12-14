@@ -26,7 +26,7 @@ pub(super) async fn read_back(
     // may have become protected while the native call was in flight.
     let states = validate(bus, object, action).await?;
     Ok(match action {
-        UiSemanticAction::Toggle { desired } => state(&states, 4) == *desired,
+        UiSemanticAction::Toggle { desired } => checked(&states) == Some(*desired),
         UiSemanticAction::Focus => state(&states, 12),
         UiSemanticAction::Select => state(&states, 23),
         UiSemanticAction::SetValue { value } => {

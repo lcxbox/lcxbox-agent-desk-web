@@ -207,6 +207,10 @@ pub fn select_device_directory(
     call: &crate::chat::ToolCall,
     now_unix_ms: u64,
 ) -> Result<ObjectRef, FileScopeError> {
+    if call.name == crate::work_directory::TOOL {
+        return crate::work_directory::parent(session, device_id, call, now_unix_ms)
+            .ok_or(FileScopeError::NotApproved);
+    }
     let subject =
         session.file_scope_subject(&session.actor_id, device_id, &session.conversation_id)?;
     let value: serde_json::Value =
@@ -264,6 +268,9 @@ pub fn validate_device_artifact_scope(
     resources: &[String],
     now_unix_ms: u64,
 ) -> Result<(), FileScopeError> {
+    if tool_name == crate::work_directory::TOOL {
+        return crate::work_directory::validate_scope(session, device_id, resources, now_unix_ms);
+    }
     let expected_resources = if tool_name == crate::tool_names::CONVERT_DOCUMENT {
         2
     } else if crate::provider_preflight::ArtifactCallPreflight::supports(tool_name)
@@ -406,7 +413,6 @@ impl SessionFileScope {
         &self.records
     }
 
-    #[cfg(test)]
     pub(crate) fn records_mut(&mut self) -> &mut [DirectoryConsent] {
         &mut self.records
     }

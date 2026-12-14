@@ -159,7 +159,7 @@ show_mouse = true             # 是否显示鼠标指针
 enabled = false               # 是否启用虚拟显示器
 ```
 
-> 实际首次启动会在平台默认 profile 生成包含全部字段的 `config.toml`。默认路径不随 portable、desk-server、service-daemon、MCP 等启动模式变化。上面仅列出常用项。
+> 实际首次启动会在平台默认 profile 生成包含全部字段的 `config.toml`。默认路径不随 portable、desk-server、service-daemon 等启动模式变化。上面仅列出常用项。
 
 #### 构建并运行服务器
 
@@ -325,14 +325,13 @@ cargo run -p lcxbox-agent-desk-server -- dump-openapi --out openapi.json
 
 项目采用模块化设计，主要分为以下几个部分：
 
-- **server/**: 主服务器应用（支持 `default` / `signaling` / `desk-server` / `service-daemon` / `session-worker` / `mcp-stdio` 多种启动模式）
+- **server/**: 主服务器应用（支持 `default` / `signaling` / `desk-server` / `service-daemon` / `session-worker` 多种启动模式）
   - **controller/**: 处理 HTTP 请求和路由
   - **model/**: 数据模型定义
   - **service/**: 业务逻辑实现
   - **daemon/** 与 **worker/**: 系统服务守护进程与会话工作进程
 - **signal/** 与 **signal-facade/**: WebRTC 信令、中心 AI 编排与信令协议共享模型
 - **agent-protocol/** / **diagnose-core/** / **agent-data-store/**: 设备能力/执行协议、跨宿主纯逻辑 AI 核心与个人智能体 SeaORM 存储规则
-- **mcp-server/**: 只读 MCP stdio 服务（`desk-mcp-server`）
 - **file-recovery/** / **office-batch/** / **document-conversion/**: 文件备份恢复、内存内 Office 转换与文档沙箱转换
 - **turn/**: TURN/STUN 服务
 - **capture-engine/** / **input-injection/** / **ipc-protocol/** / **wayland-portal/**: 屏幕/音频采集编码、输入注入与剪贴板、守护进程 ↔ 工作进程 IPC 与 Linux Wayland Portal 授权持久化
@@ -491,7 +490,6 @@ cargo run -p lcxbox-agent-desk-server -- --help
   - `desk-server`: 仅桌面服务器
   - `service-daemon`: 系统服务守护进程（SYSTEM / root），管理会话工作进程
   - `session-worker --pipe <NAME>`: 由守护进程在用户桌面会话中启动的工作进程
-  - `mcp-stdio`: 只读 MCP stdio JSON-RPC 服务（禁止向 stdout 写日志）
 - `--prod-frontend` / `--dev-frontend` / `--hidden`: 前端资源来源切换及静默启动（用于开机自启）
 - 系统服务管理（Windows / Linux）：`--install-service`、`--uninstall-service`、`--update-service`（仅 Windows）、`--install-path <DIR>`、`--install-idd-driver`
 - 一次性子命令：`dump-openapi [--out <PATH>]`、`access`、`reset-password`、`browser-host {register|status|uninstall}`、`ai-input-control`（Linux）与由 Chrome 拉起的 `browser-native-host`

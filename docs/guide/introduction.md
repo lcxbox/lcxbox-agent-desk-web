@@ -1,6 +1,6 @@
 # Introduction
 
-**LCXBOX Agent Desk** is an open-source remote desktop. Use a browser to control a remote device, or ask the built-in agent to inspect its state and perform authorized tasks. External agents can read information through the read-only [MCP](https://modelcontextprotocol.io/) service.
+**LCXBOX Agent Desk** is an open-source remote desktop. Use a browser to control a remote device, or ask the built-in agent to inspect its state and perform authorized tasks.
 
 The backend is written in Rust (Actix-Web); the frontend with React + Vite + Tailwind CSS.
 
@@ -24,7 +24,6 @@ See the [AI Security Model](/security/ai-security-model) for the full picture.
 ## Key Features
 
 - **AI diagnostics** — troubleshoot your own devices in natural language. Recognizable credentials are replaced before data reaches the model. Eligible read-only template commands run directly. Other commands follow the [conversation approval mode](/features/agent-approval).
-- **Read-Only MCP Server** — `--startup-mode mcp-stdio` exposes a static whitelist of read-only tools to local AI agents, with no execution or write permissions.
 - **High-Performance Streaming** — WebRTC with AV1 / H.264 / VP8 / VP9 encoding and Opus audio.
 - **Remote Terminal** — a built-in xterm.js terminal supporting full shell interactions.
 - **File Management** — uploads, downloads, deletions, and a recycle-bin mechanism.

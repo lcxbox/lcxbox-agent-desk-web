@@ -14,6 +14,7 @@ impl Drop for Fixture {
 
 fn params() -> UiInspectParams {
     UiInspectParams {
+        wait: None,
         allow_unfiltered: true,
         overview: false,
         query: None,

@@ -42,7 +42,8 @@ export function validTextFileReview(input: unknown): input is TextFileReview {
     return v.write == null ? validTextEdits(v.edits) : typeof v.write === 'string' && v.edits == null;
 }
 
-export function fileApprovalBlocked(item: { toolName: string; textFileConfirmation?: unknown; restoreChangesConfirmation?: unknown }): boolean {
+export function fileApprovalBlocked(item: { toolName: string; suggestedMaxUses?: number; workDirectoryConfirmation?: unknown; textFileConfirmation?: unknown; restoreChangesConfirmation?: unknown }): boolean {
+    if (item.toolName === 'create_work_directory') return !item.workDirectoryConfirmation || item.suggestedMaxUses !== 1;
     if (item.toolName === COMMAND_RESTORE_TOOL) return commandRestoreApprovalBlocked(item);
     const expected = TOOL_OPERATIONS[item.toolName];
     if (!expected) return false;

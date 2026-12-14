@@ -55,6 +55,7 @@ impl SignalAgentSessionStore {
             result_text,
             None,
             desk_diagnose_core::seam::ToolOutputFormat::Text,
+            Default::default(),
             None,
             now,
         )
@@ -74,6 +75,7 @@ impl SignalAgentSessionStore {
         result_text: &str,
         result_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
         result_format: desk_diagnose_core::seam::ToolOutputFormat,
+        metadata: desk_diagnose_core::seam::ToolDelivery,
         input: Option<CompletionInput>,
         now: &str,
     ) -> Result<EventAppend, AgentError> {
@@ -178,6 +180,7 @@ impl SignalAgentSessionStore {
                         result_text,
                         result_envelope.clone(),
                         result_format,
+                        metadata,
                         now,
                     ) {
                         return Err(internal("completion has no valid conversation destination"));

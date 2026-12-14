@@ -10,6 +10,8 @@ use crate::{
 fn authorized(with_background: bool) -> (ModelEgressPolicy, AuthorizedModelRequest, DataEnvelope) {
     let tool = crate::web_research::WEB_FETCH_TOOL_NAME;
     let output = ToolRunOutput {
+        directory_registration: false,
+        authorization: None,
         format: ToolOutputFormat::Text,
         content: "bounded public result".into(),
         image_data_url: None,

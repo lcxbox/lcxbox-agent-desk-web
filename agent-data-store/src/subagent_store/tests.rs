@@ -720,3 +720,117 @@ async fn explicit_forks_have_independent_slots_until_each_task_ends() {
         1
     );
 }
+
+#[tokio::test]
+async fn named_wait_filters_before_both_mailbox_limits_and_preserves_unrelated_entries() {
+    use desk_diagnose_core::{
+        session::PersistedAgentSession,
+        subagent::wait::{SubAgentWait, WaitTarget},
+    };
+    let db = db().await;
+    let (agent, _) = create(&db, "child").await.unwrap();
+    for task in ["selected", "other"] {
+        assign_on(
+            &db,
+            &agent,
+            task,
+            "group",
+            &format!("assign:{task}"),
+            &assign(task),
+            &label(),
+            None,
+            1,
+        )
+        .await
+        .unwrap();
+    }
+    let mut root = PersistedAgentSession::new(
+        "root",
+        "1",
+        "",
+        1,
+        desk_agent_protocol::AgentScope {
+            granted: Vec::new(),
+            expires_at: None,
+            policy_name: None,
+        },
+        "2026-11-26T00:00:00Z",
+    );
+    let selected = vec!["selected".to_owned()];
+    root.subagent_wait = Some(SubAgentWait {
+        wait_id: "wait".into(),
+        tool_call_id: "call".into(),
+        result_message_id: "receipt".into(),
+        target: WaitTarget::Updates {
+            task_ids: selected.clone(),
+        },
+    });
+    assert!(!updates_unavailable_on(&db, &root, &selected).await.unwrap());
+    for n in 0..20 {
+        send_message_on(
+            &db,
+            &agent,
+            MailboxDirection::ToMain,
+            &format!("other-{n}"),
+            Some("other"),
+            &"a".repeat(8192),
+            &label(),
+            None,
+            2,
+        )
+        .await
+        .unwrap();
+    }
+    assert!(main_page_on(&db, &root).await.unwrap().0.is_empty());
+    assert!(
+        updates_unavailable_on(&db, &root, &["ended".into()])
+            .await
+            .unwrap()
+    );
+    let matching = send_message_on(
+        &db,
+        &agent,
+        MailboxDirection::ToMain,
+        "matching",
+        Some("selected"),
+        "ready",
+        &label(),
+        None,
+        3,
+    )
+    .await
+    .unwrap();
+    let question = send_message_on(
+        &db,
+        &agent,
+        MailboxDirection::ToMain,
+        "question",
+        None,
+        "need input",
+        &label(),
+        None,
+        4,
+    )
+    .await
+    .unwrap();
+    assert!(
+        !updates_unavailable_on(&db, &root, &["ended".into()])
+            .await
+            .unwrap()
+    );
+    let (rows, entries) = main_page_on(&db, &root).await.unwrap();
+    assert_eq!(rows, [matching, question]);
+    assert_eq!(entries.len(), 2);
+    consume_on(&db, &rows, "turn", 5).await.unwrap();
+    assert!(main_page_on(&db, &root).await.unwrap().0.is_empty());
+    assert_eq!(
+        pending(&db, MailboxDirection::ToMain, "root").await.len(),
+        20
+    );
+    root.subagent_wait = None;
+    let (page, entries) = main_page_on(&db, &root).await.unwrap();
+    assert!(
+        !entries.is_empty() && entries.len() < desk_diagnose_core::subagent::MAX_CLAIMED_ENTRIES
+    );
+    assert_eq!(entries.len(), page.len());
+}

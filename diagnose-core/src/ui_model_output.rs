@@ -47,8 +47,8 @@ pub fn serialize(output: &OperationOutput) -> Result<String, serde_json::Error> 
             }
             let fields = node.as_object_mut().expect("serialized UI node");
             fields.retain(|key, value| {
-                // Nulls and default-valued flags carry no information for the model.
-                let redundant = value.is_null()
+                // A null enabled state must survive expansion of the true default.
+                let redundant = (key != "enabled" && value.is_null())
                     || (key == "enabled" && value == &Value::Bool(true))
                     || (key == "is_protected" && value == &Value::Bool(false))
                     || (key == "supported_actions" && value.as_array().is_some_and(Vec::is_empty));
@@ -164,6 +164,8 @@ mod tests {
         ] {
             let output = OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(
                 UiInspectOutput {
+                    application_token: None,
+                    wait: None,
                     snapshot_id: "catalog".into(),
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::MacosAccessibility,
@@ -187,7 +189,8 @@ mod tests {
                         name: Some("Calendar".into()),
                         value: None,
                         is_protected: false,
-                        enabled: true,
+                        toggle_state: None,
+                        enabled: Some(true),
                         supported_actions: vec![],
                     }],
                     owner_selectable_windows: vec![],
@@ -220,6 +223,8 @@ mod tests {
         for truncated in [false, true] {
             let output = OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(
                 UiInspectOutput {
+                    application_token: None,
+                    wait: None,
                     snapshot_id: "snapshot".into(),
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::MacosAccessibility,
@@ -264,12 +269,15 @@ mod tests {
                 name: Some(i.to_string()),
                 value: None,
                 is_protected: i == 99,
-                enabled: i != 99,
+                enabled: (i != 98).then_some(i != 99),
+                toggle_state: (i == 97).then_some(false),
                 supported_actions: vec![],
             })
             .collect();
         let output =
             OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                application_token: None,
+                wait: None,
                 snapshot_id: "snapshot".into(),
                 adapter: ComputerUseAdapterRef {
                     kind: ComputerUseAdapterKind::MacosAccessibility,
@@ -297,6 +305,8 @@ mod tests {
             );
         }
         assert_eq!(body["nodes"][99]["enabled"], false);
+        assert_eq!(body["nodes"][98].get("enabled"), Some(&Value::Null));
+        assert_eq!(body["nodes"][97]["toggle_state"], false);
         assert_eq!(body["nodes"][99]["is_protected"], true);
         assert!(encoded.len() < serde_json::to_string(&output).unwrap().len() * 2 / 3);
     }

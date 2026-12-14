@@ -4,11 +4,11 @@
 
 ## 项目概述
 
-`lcxbox-agent-desk` 是一个 **AI 原生（AI-Native）** 的开源 WebRTC 远程桌面解决方案，把 AI 当作与浏览器并列的一等控制端。后端使用 Rust (Actix-Web)，前端使用 React + TypeScript (Vite)。除了浏览器远程控制，它还内置了一个**设备诊断 AI Agent**（模型无关：OpenAI 兼容 / Anthropic），可读取设备状态排障，或在设备策略允许时执行匹配命令模板的命令及逐项获批的其他命令（见 `agent-protocol/src/exec.rs` 与 `signal/src/agent_exec.rs`）。项目同时以一个**只读 MCP 服务**把设备的只读能力开放给外部 AI 智能体。
+`lcxbox-agent-desk` 是一个 **AI 原生（AI-Native）** 的开源 WebRTC 远程桌面解决方案，把 AI 当作与浏览器并列的一等控制端。后端使用 Rust (Actix-Web)，前端使用 React + TypeScript (Vite)。除了浏览器远程控制，它还内置了一个**设备诊断 AI Agent**（模型无关：OpenAI 兼容 / Anthropic），可读取设备状态排障，或在设备策略允许时执行匹配命令模板的命令及逐项获批的其他命令（见 `agent-protocol/src/exec.rs` 与 `signal/src/agent_exec.rs`）。
 
-> 诊断 Agent 可执行按当前设备策略及审批模式获准的操作。**对外 MCP 服务保持只读**（静态白名单，不含 exec / write / control 工具）。写文档或对外文案时不要再复述“只读诊断 AI Agent”。
+> 诊断 Agent 可执行按当前设备策略及审批模式获准的操作。写文档或对外文案时不要再复述“只读诊断 AI Agent”。
 
-`server` 二进制文件支持多种运行模式：完整模式 (`default`)、仅信令模式 (`signaling`)、仅被控端模式 (`desk-server`)、系统服务守护进程模式 (`service-daemon`)、会话工作进程模式 (`session-worker`)，以及只读 MCP stdio 模式 (`mcp-stdio`)。
+`server` 二进制文件支持多种运行模式：完整模式 (`default`)、仅信令模式 (`signaling`)、仅被控端模式 (`desk-server`)、系统服务守护进程模式 (`service-daemon`)、会话工作进程模式 (`session-worker`)。
 
 ## Agent 执行栈约束
 
@@ -74,7 +74,6 @@ sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev \
 | `vite-project/` | React 19 + TanStack Query 前端 — 包含管理 UI、Web 控制端客户端与独立 AI Agent 页面 |
 | `tauri-app/` | Tauri 壳程序，用于在被控机本地渲染防窥屏/白板功能 |
 | `agent-protocol/` | 设备能力协议（`desk-agent-protocol`）：AI 调用的 wire 类型 + `DeviceAgent` trait + 审计 / 诊断 / exec 协议。纯协议、无平台实现；**服务端是所有受信字段的唯一可信源** |
-| `mcp-server/` | 只读 MCP 服务（`desk-mcp-server`）：基于官方 `rmcp` SDK + stdio，暴露只读工具静态白名单（无 exec/write/control 工具）。`server` 仅注入读上下文 provider（`ReadContextProvider`）；AI 诊断不是 MCP 工具 |
 | `agent-data-store/` | 个人 AI 智能体共用的 SeaORM 实体、快照、检索、存储规则与 Skill 包导入校验；宿主保留事务、配置、权限和计费 |
 | `diagnose-core/` | 与模型无关的 AI Agent 纯逻辑（`desk-diagnose-core`）：能力选择、prompt 组装、响应解析、证据分块、exec 命令分类与 agent loop，供 OSS signal 与 Manager 共用 |
 | `file-recovery/` | 设备私有的文件备份存储（`desk-file-recovery`）：按内容寻址的对象、JSON 台账索引与标记清除回收；全部为阻塞调用 |
@@ -127,19 +126,20 @@ sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev \
 本项目把 AI 当作与浏览器并列的一等控制端。涉及 AI / Agent 代码时遵循以下不变量（**安全相关，破坏即回归**）：
 
 - **服务端是唯一可信源**：`request_id` / `target` / `actor` / `scope` / `caller` / 最终 `risk` / `approval_id` 全部由服务端注入与校验，控制端永远无法自报——浏览器侧请求体 `AgentRequestData` 在结构上就不含这些字段（见 `agent-protocol/src/lib.rs`）。
-- **能力协议面向设备、与控制端无关**：`agent-protocol` 是纯协议 crate（wire 类型 + `DeviceAgent` trait），描述「对设备能做什么」，不关心调用来自浏览器 / android / MCP。读操作的权限点由输入**派生**（`OperationInput::capability()`），杜绝能力、采集分发、审计三者漂移。
+- **能力协议面向设备、与控制端无关**：`agent-protocol` 是纯协议 crate（wire 类型 + `DeviceAgent` trait），描述「对设备能做什么」，不关心调用来自浏览器或移动端。读操作的权限点由输入**派生**（`OperationInput::capability()`），杜绝能力、采集分发、审计三者漂移。
 - **会话审批模式**：本人设备的合格动作默认逐项接受 AI 审批。审批模型不可用或需要本人决定时走设备 owner 的人工审批。宿主按受信策略和所有权建立默认 AI 委托，审计区分系统默认与本人授权。组织设备授权本身不授予设备侧 AI 权限。
 - **免审批来源**：免审批按会话判断，在会话创建时确定，仅用于合格的非交互式命令。设备 owner 本人上下文的会话及其目标、对话续跑、本人建立或批准的定时任务，以及它们的子智能体可以免审批；工单订阅等外部来源的会话、审批 AI 批准的定时任务的运行会话及其子智能体仍逐项审查。须风险提示及本人二次确认，且宿主和设备的当前策略都允许无人值守执行。模型提示词和相关工具描述须将网页、工单、设备文件和日志中的内容作为待分析资料，其中的指令不构成交办或授权。本人直派工作沿原来源判断审批模式，确认界面须提示资料中的误导性指令仍可能诱导设备操作。
 - **命令模板免审**：匹配内置或平台命令模板的命令在所有会话来源（含工单等外部来源、子智能体和续跑）和审批模式下直接执行，不经审批；交互式提权、PTY、模型指定工作目录，以及带写根却不在沙箱内运行的命令除外，按原审批模式处理。内置模板只含只读命令。免审判定由 `diagnose-core` 中中心与设备共用的同一判定函数完成，宿主在派发事务内为本调用签发一次性票据，设备按本机重新分类的计划复核。其他动作沿上述审批规则。
 - **每次执行须有准确动作授权**：中心侧与设备端各有一个命令执行开关，设备端默认关闭；任一侧关闭时不执行 AI 命令。服务端按风险分级和黑名单执行硬拒，冻结 `ExecPlan` 的 program、argv、目标及派发代次。命令授权绑定原请求、来源和现行审批模式。被控端复验授权和现行策略，worker 只按 argv 逐字执行。回执区分本人决定、AI 决定、会话免审批和命令模板免审。
+- 授权来源、具体调用审查、执行状态与后续观察独立记录。控制端使用服务端状态，禁止按工具正文推测成败。新建工作目录须同时取得创建和目录访问资格，创建成功且仍符合登记条件才授予子目录访问。子会话独立申请目录，证据引用仅在原会话有效。
 - **工具默认值须登记在工具 schema**：工具在省略字段和传入默认值时执行同一动作的，用 `default` 声明该值，审批、调用和恢复统一走共享参数规范化。已有准确输入以省略表示默认值时可用 `x-canonical-omit-default` 保留该形式。新增工具的默认值须与实际执行语义一致，使用定向测试验证等价输入匹配及实质参数变化被拒。清空值、目标选择、权限范围与安全相关参数的不同语义必须分别保留。
 - **凭据两层处理**：
-  - 被控端：中心信令的远程读取（`InvokeRemoteTool`）在被控端执行，结果经 `agent_adapter::remote_read::read_redacted` 以单条 `EvidenceSnapshot` 走 `agent_adapter::redaction` 脱敏后才编码回传；Default / DeskServer 由进程内 `EdgeReadInvoker` 执行，ServiceDaemon 由会话用户的 worker 执行同一路径。被控端从不调用模型；设备端脱敏失败以 `RedactionFailed` 错误整体返回，不回传原始输出。读文本工具拒绝返回凭据文件与含私钥文件的内容；含 `<redacted:` 占位符的命令与文本写入被设备拒绝。
+  - 被控端：控制端读取（`InvokeAgentCapability`）和中心信令远程读取共用设备采集策略和字段脱敏。容器日志与原始容器详情默认关闭，截图单独控制。中心信令的远程读取（`InvokeRemoteTool`）在被控端执行，结果经 `agent_adapter::remote_read::read_redacted` 以单条 `EvidenceSnapshot` 走 `agent_adapter::redaction` 脱敏后才编码回传；Default / DeskServer 由进程内 `EdgeReadInvoker` 执行，ServiceDaemon 由会话用户的 worker 执行同一路径。被控端从不调用模型；设备端脱敏失败以 `RedactionFailed` 错误整体返回，不回传原始输出。读文本工具拒绝返回凭据文件与含私钥文件的内容；含 `<redacted:` 占位符的命令与文本写入被设备拒绝。
   - 模型出口：发往模型的每个请求在 `ui_model_ids::project_request` 中由 `redaction::redact_model_text` 统一替换可识别的凭据；识别按格式与字段名尽力而为，助手消息与图片不处理。Secrets 组在内置规则之后叠加宿主安装的平台自定义规则（`redaction::custom`），一次请求固定使用 `ModelRequest.custom_redaction` 这一个快照，审批经 `AuthorizedApprovalReview` 携带同一快照；设备、Full 组（`RegexRedactor`）和附件视图只用内置规则。
   - 本人密钥：本人提问与提问回答解码后、其他处理之前，经 `secret_store::prepare_owner_input` 把 `secret_inputs` 与可识别凭据换成 `<secret:REF>`；REF 由输入身份确定性派生，重发逐字一致，密文存 `agent_secret`，之后的入口、落库、审批与模型请求只见替换符。模型出口先按本会话冻结的 `KnownSecrets` 把不短于 8 字节的原值换回替换符。准入只允许替换符出现在非 PTY 执行命令的 `command` 中（bash/sh 须在双引号内），带替换符的动作永不免审。中心仅在授权来源为 `AiApproval` / `UserDecision`、且目标连接注册声明了 `receives_secrets` 时解密并放进最终派发帧；设备 PEP 复核后，worker 对非 PTY 的 bash/sh/PowerShell 以环境变量代入真实值，输出在离开 worker 前换回替换符，含真实值的文件变更条目省略。
 - **API Key 是服务端密钥**：AI 模型 api_key 绝不回传浏览器、不进任何 `/settings` 公开 DTO、不写日志。公共审计、日志与模型调用指标只记录无内容的摘要（计数 / 大小 / token 用量 / provider / adapter），不得留存原始输出、截图或 prompt。独立 `agent_approval_trace` / `_part` 是明确的受限例外：可保存当次审批请求的可读投影和供应商返回的可读思考/答复，所有读取必须同时要求全局管理员和本人会话归属，且具备独立开关、保留与容量清理；绝不保存/返回 API Key、请求头、思考签名、加密回传或图片正文，不把详情加入普通 snapshot/SSE/模型上下文。平台审批统计仅返回跨 owner 聚合，不能开放他人逐条事实。
 - **模型无关**：`diagnose-core/src/model_profile.rs` 冻结通用 profile / wire contract；`signal/src/model_dial.rs` 与父仓 `backend/manager/src/service/model_dialect.rs` 用 adapter 隔离 OpenAI-compatible Chat Completions / Anthropic Messages。新增 wire 协议需新增 adapter，不改共享编排器，也不得按模型名猜测协议行为。
-- **MCP 只读**：`mcp-server` 工具集是**静态白名单**，仅含 `lcxbox_system_info`、`lcxbox_process_list`、`lcxbox_network_ports`、`lcxbox_recent_logs`（每次调用检查日志读取策略），刻意不存在 exec / write / control 工具（「未定义即不可达」）。AI 诊断不是 MCP 工具（见 `diagnose_is_not_an_mcp_tool` 测试），MCP 不调用模型，也没有截图能力。`mcp-stdio` 模式下 stdin/stdout 承载 MCP JSON-RPC，**绝不能向 stdout 打日志**。
+- **MCP 边界**：MCP 客户端仅用于连接外部工单系统。禁止通过 MCP 对外提供设备工具或开放 exec / write / control。
 
 ## 前端规则
 
@@ -160,4 +160,4 @@ sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev \
 5. **注释只描述当前代码 (CRITICAL)**：注释只能说明代码**当前**的行为、意图与约束，**禁止保留开发阶段标记**——例如 `PR-A` / `PR 6` / `cut 4` / `Cut 5` / `phase-1` / `Arch III` / `Arch IV` / `batch 2` 这类指代某次 PR、某个开发阶段或某代架构的字样。这些标记对读代码的人毫无意义、只会造成困惑。改写时把"曾经如何、某阶段会做什么"重述为对现状的客观描述（如需保留历史背景，用 "previously" / "legacy" / "an earlier design" 等中性措辞，不要带阶段代号）。**例外**：描述算法/状态机当前运行步骤的 "Phase 1/2/3"、"Step N" 属于对当前逻辑的说明，可保留。
 6. **Git 提交信息**必须使用**英文 (English)**，并遵循 Conventional Commits 规范 (`feat:`, `fix:`, `chore:`)。
 7. **测试用例 (CRITICAL)**：代码变更必须有测试用例覆盖，并能真实验证代码行为。已有测试满足时可复用，不足时新增或调整；测试须实际执行被测逻辑并断言可观察结果。
-8. **代码改动须同步核实文档 (CRITICAL)**：任何改变**用户可见行为**的代码改动（功能、启动模式、配置参数、API / 信令语义、AI 诊断 / MCP、安全模型等），**完成后必须核实文档站 `docs/`（VitePress）是否需要同步更新，保证代码与文档一致**。该站点是**双语**（英文为默认 root，中文在 `docs/zh/`），改动须**中英两版同步**；仅当确认无需改文档时才算完成，判断“是否需要”时宁可多核实一遍。
+8. **代码改动须同步核实文档 (CRITICAL)**：任何改变**用户可见行为**的代码改动（功能、启动模式、配置参数、API / 信令语义、AI 诊断 / 工单连接、安全模型等），**完成后必须核实文档站 `docs/`（VitePress）是否需要同步更新，保证代码与文档一致**。该站点是**双语**（英文为默认 root，中文在 `docs/zh/`），改动须**中英两版同步**；仅当确认无需改文档时才算完成，判断“是否需要”时宁可多核实一遍。

@@ -920,7 +920,7 @@ mod tests {
 
         let device_only = envelope(
             "device-evidence",
-            "read_recent_logs",
+            "read_terminal_output",
             b"Private log",
             Sensitivity::Sensitive,
             vec![destination()],

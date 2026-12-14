@@ -610,6 +610,8 @@ async fn host_model_egress_policy_history_recall_exports_current_and_filters_cro
                 arguments_json: r#"{"command":"uptime"}"#.into(),
             },
             &ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: ToolOutputFormat::Text,
                 content: t_ok.text.clone(),
                 image_data_url: None,

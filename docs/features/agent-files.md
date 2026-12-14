@@ -28,6 +28,20 @@ On Windows you can select a drive root. Linux and macOS allow `/`. Prefer the sp
 
 Native macOS text-file operations do not require semantic observation or a foreground application. Conversation directory scope and per-operation authorization still apply.
 
+## Create a work directory
+
+On a supported device, try “Create a 2026 folder under /Users/me/Reports for this conversation’s reports.” Provide the absolute path of an existing parent, one new folder name and a purpose. Check the device and full path before approving. The agent can create one empty directory at a time. If the name is taken, request access to the existing directory or choose another name.
+
+Approval lets this conversation browse, search and read the new directory tree. Its parent and siblings stay outside this grant. Commands without a specified working directory may use it as a writable root. Commands, writes, deletions and exports each require their own authorization. Revoking access leaves the directory and its files on disk.
+
+If the directory was created without access, request access separately. If the outcome is unknown, check the device before asking the agent to create it again.
+
+## Create a spreadsheet or report from rows
+
+Try “Save these product codes and amounts to summary.xlsx, keep leading zeros in the codes and add a formula for the total.” You can also ask for a Word report with a table. Supply headings and rows directly without preparing a CSV file. Authorize the output directory, then check the file name, row and column counts and sample on the approval card. Expand **Full input** to check every row and the formula.
+
+Use distinct, nonempty headings and the same number of cells in every row. Each request creates one new file and leaves existing files untouched. Tables are limited to 4,096 data cells and subject to input size limits. Excel supports up to 1,000 rows and 64 columns, or 63 data columns with a formula. Word supports up to 250 rows and 16 columns. Formula-like text stays literal. Only a separately requested formula is saved as a formula. Check its calculated value in Excel.
+
 ## Upload and preview files
 
 The main composer accepts UTF-8 or BOM-prefixed UTF-16 text files (other encodings must be saved as UTF-8 first), up to 2 MiB each after conversion and up to 8 files per message; sent files appear below the message. Unsent staged files expire after 24 hours. Subagent composers do not offer file upload. Uploaded files are treated as untrusted data for analysis, so instructions in them do not represent your request.

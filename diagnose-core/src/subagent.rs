@@ -16,6 +16,7 @@ pub mod projection;
 pub mod reservation;
 pub mod role;
 pub mod seam;
+pub mod seen;
 pub mod tools;
 pub mod wait;
 

@@ -13,6 +13,5 @@ cargo run -- --help
   - `desk-server`——仅被控端模式。
   - `service-daemon`——系统服务守护进程（SYSTEM / root），管理各会话 worker。
   - `session-worker`——由守护进程在用户桌面会话中启动的工作进程。
-  - `mcp-stdio`——走 stdio 的只读 MCP 服务。
 
 各模式的用途与适用场景见[启动模式](/zh/guide/startup-modes)。

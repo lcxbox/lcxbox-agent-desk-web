@@ -251,6 +251,10 @@ impl SubAgentStore {
                 let text = payload.to_string();
                 let mut message = ChatMessage::tool_result(result_message_id, &call.id, &text);
                 message.tool_ok = Some(true);
+                if call.name == desk_diagnose_core::subagent::tools::WAIT_UPDATES {
+                    message.tool_status =
+                        Some(desk_agent_protocol::agent_event::ToolStatus::Unavailable);
+                }
                 message.set_label(Some(
                     desk_diagnose_core::subagent::projection::envelope(
                         result_message_id,
@@ -503,18 +507,25 @@ async fn run_operation(
         })
         .await?,
         Operation::WaitUpdates { task_ids } => {
+            let unavailable = boxed(|| subagent_store::updates_unavailable_on(txn, session, &task_ids))
+                .await.map_err(store_error)?;
             let wait = SubAgentWait {
                 wait_id: native_ids::stable(Kind::Message, &("subagent-wait", &origin)),
                 tool_call_id: call.id.clone(),
                 result_message_id: result_message_id.into(),
                 target: WaitTarget::Updates { task_ids },
             };
-            *receipt = Some(
-                desk_diagnose_core::subagent::wait::pending_receipt(&wait, &call.name, label)
-                    .map_err(|_| invalid())?,
-            );
-            session.subagent_wait = Some(wait);
-            serde_json::Value::Null
+            if unavailable {
+                serde_json::from_str(&wait.receipt_text(desk_diagnose_core::subagent::wait::WaitStatus::Unavailable))
+                    .map_err(|_| invalid())?
+            } else {
+                *receipt = Some(
+                    desk_diagnose_core::subagent::wait::pending_receipt(&wait, &call.name, label)
+                        .map_err(|_| invalid())?,
+                );
+                session.subagent_wait = Some(wait);
+                serde_json::Value::Null
+            }
         }
         Operation::UpdateTask(update) => boxed(|| async move {
             let row = own_subagent_on(txn, session).await?;
@@ -524,8 +535,7 @@ async fn run_operation(
             // Evidence names results of this subagent's own conversation.
             if update.evidence_refs.iter().any(|reference| {
                 !session.conversation.iter().any(|message| {
-                    message.message_id == *reference
-                        && matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
+                    message.message_id == *reference && message.is_tool_evidence()
                 })
             }) {
                 return Err(model_invalid(

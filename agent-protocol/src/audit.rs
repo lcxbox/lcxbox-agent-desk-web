@@ -706,7 +706,6 @@ pub fn summarize_output(output: &OperationOutput) -> String {
             ),
             R::NetworkPorts(o) => format!("network.ports: {} ports", o.ports.len()),
             R::ServiceStatus(o) => format!("service.status: {} services", o.services.len()),
-            R::LogRecent(o) => format!("log.recent: {} events", o.events.len()),
             R::ContainerList(o) => format!("container.list: {} containers", o.containers.len()),
             R::ContainerInspect(o) => {
                 format!("container.inspect: {} bytes", o.details_json.len())
@@ -723,6 +722,10 @@ pub fn summarize_output(output: &OperationOutput) -> String {
             R::DesktopSessionInspect(o) => format!(
                 "desktop.session.inspect: active_application={}",
                 o.active_application.is_some()
+            ),
+            R::DesktopUiWaitUnmatched(o) => format!(
+                "desktop.ui.wait: {} samples, {} nodes, {} bytes",
+                o.samples, o.visited_nodes, o.read_bytes
             ),
             R::DesktopUiInspect(o) => format!(
                 "desktop.ui.inspect: {} nodes{}",
@@ -811,7 +814,6 @@ pub fn count_redactions(output: &OperationOutput) -> i32 {
                 .iter()
                 .filter(|p| p.command_line_redacted)
                 .count(),
-            R::LogRecent(o) => o.events.iter().map(|e| e.redactions.len()).sum(),
             R::ContainerInspect(o) => o.redactions.len(),
             R::ContainerLogs(o) => o.redactions.len(),
             _ => 0,
@@ -830,7 +832,6 @@ impl Capability {
             Capability::ProcessList => "process.list",
             Capability::NetworkPorts => "network.ports",
             Capability::ServiceStatus => "service.status",
-            Capability::LogRecent => "log.recent",
             Capability::ContainerList => "container.list",
             Capability::ContainerInspect => "container.inspect",
             Capability::ContainerLogs => "container.logs",
@@ -869,6 +870,7 @@ impl Capability {
             Capability::PresentationLivePatchConfirmed => "presentation.live.patch.confirmed",
             Capability::FilePatchConfirmed => "file.patch.confirmed",
             Capability::FileCopyConfirmed => "file.copy.confirmed",
+            Capability::WorkDirectoryCreateConfirmed => "file.work_directory.create.confirmed",
             Capability::FileArtifactCreateConfirmed => "file.artifact.create.confirmed",
             Capability::CommunicationLocalDraftCreateConfirmed => {
                 "communication.local_draft.create.confirmed"
@@ -912,9 +914,9 @@ mod tests {
     use super::*;
     use crate::{
         ActorRef, ActorType, AgentOperation, AgentScope, AuditMeta, CallerRef, CallerType,
-        ContainerLogsOutput, ContextKind, LogEvent, LogRecentOutput, LogSeverity, OperationInput,
-        ProcessEntry, ProcessListOutput, ProcessListParams, ProtocolVersion, ReadContextInput,
-        ReadContextOutput, RequestId, RiskLevel, SystemInfoParams, TargetRef, TaskId,
+        ContainerLogsOutput, ContextKind, OperationInput, ProcessEntry, ProcessListOutput,
+        ProcessListParams, ProtocolVersion, ReadContextInput, ReadContextOutput, RequestId,
+        RiskLevel, SystemInfoParams, TargetRef, TaskId,
     };
 
     fn envelope(input: OperationInput) -> AgentEnvelope {
@@ -1164,35 +1166,14 @@ mod tests {
     use crate::AgentErrorKind;
 
     #[test]
-    fn redaction_count_sums_log_and_container_markers() {
-        let logs = OperationOutput::ReadContext(ReadContextOutput::LogRecent(LogRecentOutput {
-            events: vec![
-                LogEvent {
-                    timestamp: "t".into(),
-                    source: "s".into(),
-                    severity: LogSeverity::Error,
-                    message: "m".into(),
-                    redactions: vec!["path".into(), "user".into()],
-                },
-                LogEvent {
-                    timestamp: "t".into(),
-                    source: "s".into(),
-                    severity: LogSeverity::Info,
-                    message: "m".into(),
-                    redactions: vec!["token".into()],
-                },
-            ],
-            truncated: false,
-        }));
-        assert_eq!(count_redactions(&logs), 3);
-
+    fn redaction_count_sums_container_markers() {
         let container_logs =
             OperationOutput::ReadContext(ReadContextOutput::ContainerLogs(ContainerLogsOutput {
                 lines: vec!["a".into()],
-                redactions: vec!["secret".into()],
+                redactions: vec!["path".into(), "user".into(), "secret".into()],
                 truncated: false,
             }));
-        assert_eq!(count_redactions(&container_logs), 1);
+        assert_eq!(count_redactions(&container_logs), 3);
     }
 
     #[test]

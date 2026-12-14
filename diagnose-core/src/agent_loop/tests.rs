@@ -1019,6 +1019,8 @@ impl ToolSeam for BackgroundReadTools {
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.reads.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: format!("{}: ok", call.name),
             image_data_url: None,
@@ -1057,6 +1059,8 @@ impl ToolSeam for BackgroundReadTools {
         crate::seam::ReadCompletion {
             outcome: Ok(crate::seam::ReadOutcome::Completed {
                 output: ToolRunOutput {
+                    directory_registration: false,
+                    authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
                     content: crate::chat::background_task_running_result(
                         "read-task",
@@ -1107,6 +1111,8 @@ impl ToolSeam for RecordingTools {
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.calls.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: format!("{}: {}", call.name, self.reply),
             image_data_url: None,
@@ -1129,7 +1135,7 @@ fn read_tool(name: &str, cap: Capability) -> RegisteredTool {
 
 fn scope() -> AgentScope {
     AgentScope {
-        granted: vec![Capability::SystemInfo, Capability::LogRecent],
+        granted: vec![Capability::SystemInfo, Capability::ContainerLogs],
         expires_at: None,
         policy_name: None,
     }
@@ -4160,37 +4166,39 @@ async fn failed_read_tool_result_is_offered_for_data_envelope_labeling() {
 /// conversation stays well-formed) rather than the call being executed.
 #[tokio::test]
 async fn unexposed_tool_call_becomes_error_result() {
-    let sess = MemSession::default();
-    let model = ScriptModel {
-        turns: RefCell::new([tool_use("c1", "ungranted"), answer("ok")].into()),
-        requests: Rc::new(RefCell::new(vec![])),
-    };
-    let tools = RecordingTools {
-        calls: Rc::new(RefCell::new(vec![])),
-        reply: "x".into(),
-    };
-    // Registry has a tool the scope does NOT grant.
-    let reg = vec![read_tool("ungranted", Capability::ContainerList)];
-    let clock = || "t".to_string();
-    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
-    let user = ChatMessage::text("u", ChatRole::User, "q");
-    let outcome = run_agent_turn(
-        &deps(&sess, &model, &tools, &reg, &clock),
-        claim(),
-        user,
-        &mut sink,
-    )
-    .await
-    .unwrap();
-    assert_eq!(outcome, LoopOutcome::Answered("ok".into()));
-    assert!(
-        tools.calls.borrow().is_empty(),
-        "no read ran for an unexposed tool"
-    );
-    let s = sess.inner.borrow();
-    let s = s.as_ref().unwrap();
-    assert_eq!(s.conversation[2].role, ChatRole::Tool);
-    assert!(s.conversation[2].text.contains("tool_not_advertised"));
+    for name in ["ungranted", "read_recent_logs"] {
+        let sess = MemSession::default();
+        let model = ScriptModel {
+            turns: RefCell::new([tool_use("c1", name), answer("ok")].into()),
+            requests: Rc::new(RefCell::new(vec![])),
+        };
+        let tools = RecordingTools {
+            calls: Rc::new(RefCell::new(vec![])),
+            reply: "x".into(),
+        };
+        // Registry has a tool the scope does NOT grant.
+        let reg = vec![read_tool("ungranted", Capability::ContainerList)];
+        let clock = || "t".to_string();
+        let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+        let user = ChatMessage::text("u", ChatRole::User, "q");
+        let outcome = run_agent_turn(
+            &deps(&sess, &model, &tools, &reg, &clock),
+            claim(),
+            user,
+            &mut sink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, LoopOutcome::Answered("ok".into()));
+        assert!(
+            tools.calls.borrow().is_empty(),
+            "no read ran for an unexposed tool"
+        );
+        let s = sess.inner.borrow();
+        let s = s.as_ref().unwrap();
+        assert_eq!(s.conversation[2].role, ChatRole::Tool);
+        assert!(s.conversation[2].text.contains("tool_not_advertised"));
+    }
 }
 
 /// The per-turn step budget stops a model that keeps calling tools forever.
@@ -4212,7 +4220,7 @@ async fn step_budget_circuit_breaks() {
     };
     let reg = vec![
         read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::LogRecent),
+        read_tool("logs", Capability::ContainerLogs),
         read_tool("ports", Capability::NetworkPorts),
     ];
     // A scope granting all three so each tool is exposed.
@@ -4220,7 +4228,7 @@ async fn step_budget_circuit_breaks() {
     params.current_pdp_scope = AgentScope {
         granted: vec![
             Capability::SystemInfo,
-            Capability::LogRecent,
+            Capability::ContainerLogs,
             Capability::NetworkPorts,
         ],
         expires_at: None,
@@ -4269,14 +4277,14 @@ async fn tight_step_budget_circuit_breaks_at_two() {
     };
     let reg = vec![
         read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::LogRecent),
+        read_tool("logs", Capability::ContainerLogs),
         read_tool("ports", Capability::NetworkPorts),
     ];
     let mut params = claim();
     params.current_pdp_scope = AgentScope {
         granted: vec![
             Capability::SystemInfo,
-            Capability::LogRecent,
+            Capability::ContainerLogs,
             Capability::NetworkPorts,
         ],
         expires_at: None,
@@ -5017,6 +5025,8 @@ impl ToolSeam for ScriptedTools {
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.reads.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: format!("{}: ok", call.name),
             image_data_url: None,
@@ -5166,6 +5176,8 @@ async fn mutating_executes_then_answers() {
     let scripted = tools(vec![ExecOutcome::Executed {
         data_envelope: None,
         output: ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "exit_code=0".into(),
             image_data_url: None,
@@ -5710,6 +5722,8 @@ async fn wait_for_task_completes_clears_executing_and_acks() {
         vec![],
         vec![WaitOutcome::Completed {
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: "exit_code=0".into(),
                 image_data_url: None,
@@ -5878,6 +5892,8 @@ async fn executed_keys_the_result_message_on_the_delivery_id() {
     let scripted = tools(vec![ExecOutcome::Executed {
         data_envelope: None,
         output: ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "exit_code=0".into(),
             image_data_url: None,
@@ -6263,6 +6279,8 @@ async fn retryable_mutating_error_returns_to_model_for_correction() {
                 Ok(ExecOutcome::Executed {
                     data_envelope: None,
                     output: ToolRunOutput {
+                        directory_registration: false,
+                        authorization: None,
                         format: crate::seam::ToolOutputFormat::Text,
                         content: "exit_code=0".into(),
                         image_data_url: None,
@@ -6464,7 +6482,7 @@ async fn adaptive_read_closes_with_background_identity_and_keeps_followup_reads_
     };
     let registry = vec![
         read_tool("long_read", Capability::SystemInfo),
-        read_tool("read_sys", Capability::LogRecent),
+        read_tool("read_sys", Capability::ContainerLogs),
     ];
     let clock = || "2026-08-31T00:00:00Z".to_string();
     let log = Rc::new(RefCell::new(vec![]));
@@ -6521,6 +6539,8 @@ async fn streams_awaiting_approval_event() {
     let scripted = tools(vec![ExecOutcome::Executed {
         data_envelope: None,
         output: ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "exit_code=0".into(),
             image_data_url: None,
@@ -7072,7 +7092,7 @@ async fn enforced_model_turn_block_reviews_once_and_persists_only_fixed_placehol
     };
     let registry = vec![
         read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::LogRecent),
+        read_tool("logs", Capability::ContainerLogs),
     ];
     let safety = SafetyScript {
         model_turn_results: RefCell::new(
@@ -7326,6 +7346,8 @@ impl ToolSeam for ImageTools {
     ) -> Result<ToolRunOutput, desk_agent_protocol::AgentError> {
         self.calls.borrow_mut().push(call.id.clone());
         Ok(ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: self.raw_content.clone(),
             image_data_url: Some(self.image_data_url.clone()),
@@ -7372,7 +7394,7 @@ async fn rejected_tool_image_is_not_persisted_and_remaining_calls_are_paired() {
     };
     let registry = vec![
         read_tool("first", Capability::SystemInfo),
-        read_tool("second", Capability::LogRecent),
+        read_tool("second", Capability::ContainerLogs),
     ];
     let safety = SafetyScript {
         model_turn_results: RefCell::new(
@@ -7468,6 +7490,8 @@ async fn rejected_mutating_result_image_is_not_persisted_and_delivery_is_acked()
     let scripted = tools(vec![ExecOutcome::Executed {
         data_envelope: None,
         output: ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: RAW_TOOL_CONTENT.into(),
             image_data_url: Some(image_data_url.clone()),
@@ -7573,6 +7597,8 @@ async fn unavailable_wait_result_image_fails_closed_clears_task_and_acks() {
         vec![],
         vec![WaitOutcome::Completed {
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: RAW_TOOL_CONTENT.into(),
                 image_data_url: Some(image_data_url.clone()),
@@ -9038,6 +9064,8 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: "xlsx created".into(),
                 image_data_url: None,
@@ -9048,6 +9076,8 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: "docx created".into(),
                 image_data_url: None,
@@ -9058,6 +9088,8 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: "outlook handed off".into(),
                 image_data_url: None,
@@ -9068,6 +9100,8 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
                 content: "form filled".into(),
                 image_data_url: None,
@@ -9842,6 +9876,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         "bg done",
         Some(late_env),
         crate::seam::ToolOutputFormat::Text,
+        Default::default(),
         "2026-12-09T00:07:00Z",
     ));
     let ContextBuildPlan::Ready(after_late) = plan_model_context(

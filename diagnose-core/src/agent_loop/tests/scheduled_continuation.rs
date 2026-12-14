@@ -483,6 +483,8 @@ impl ToolSeam for ExpiringTools<'_> {
         self.calls.set(self.calls.get() + 1);
         self.heartbeat.current.set(false);
         Ok(ToolRunOutput {
+            directory_registration: false,
+            authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
             content: "first result".into(),
             image_data_url: None,
@@ -791,7 +793,7 @@ async fn a_scheduled_turn_that_runs_out_of_steps_fails_with_its_reason() {
     };
     let registry = vec![
         read_tool("sysinfo", Capability::SystemInfo),
-        read_tool("logs", Capability::LogRecent),
+        read_tool("logs", Capability::ContainerLogs),
     ];
     let clock = || "2026-09-06T00:00:01Z".to_string();
     let heartbeat = ScheduledHeartbeat {
