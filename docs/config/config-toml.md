@@ -266,7 +266,7 @@ The file contains API keys. Public settings responses still return only whether 
 
 ## Secret encryption `[secret_store]` {#secret-store}
 
-`key` encrypts [secrets you enter](/features/ai-diagnostics#owner-secrets). It is the base64 encoding of 32 bytes. The service generates it on first start and writes it to this file; no settings page or API shows or changes it, and no environment variable overrides it.
+`key` encrypts [secrets you enter](/features/agent-secrets#owner-secrets). It is the base64 encoding of 32 bytes. The service generates it on first start and writes it to this file; no settings page or API shows or changes it, and no environment variable overrides it.
 
 - If the value is not the base64 encoding of 32 bytes, the configuration is refused and the service does not start.
 - If the value is removed or replaced, the service uses a new key, previously saved secrets can no longer be decrypted, and commands that use them ask for the secret to be entered again.
@@ -306,7 +306,7 @@ max_output_tokens = 512
 
 ### Thinking request profile
 
-The current profile schema is `2`. Set `reasoning_contract` explicitly to `conservative`, `openai_chat`, `deepseek_chat` or `anthropic_messages`, matching `wire_protocol`. `anthropic_prefix_binding` defaults to `false`; enable it only for an Anthropic endpoint that binds signed thinking to the request prefix. Thinking effort and optional native clearing remain inside `request_options_json`; see [AI diagnostics](../features/ai-diagnostics.md#thinking-replay-clearing-and-short-references). Both the main and approval gateways use these fields.
+The current profile schema is `2`. Set `reasoning_contract` explicitly to `conservative`, `openai_chat`, `deepseek_chat` or `anthropic_messages`, matching `wire_protocol`. `anthropic_prefix_binding` defaults to `false`; enable it only for an Anthropic endpoint that binds signed thinking to the request prefix. Thinking effort and optional native clearing remain inside `request_options_json`; see [AI diagnostics](../features/agent-models.md#thinking-replay-clearing-and-short-references). Both the main and approval gateways use these fields.
 
 Agent data policy files use the same field checks as the management API. Invalid values report their fields; startup and successful policy updates log only matching warnings. See [AI Agent memory and history policy](#agent-data-policy) for warning semantics and shared read budgets.
 

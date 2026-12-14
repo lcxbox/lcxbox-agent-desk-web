@@ -2,7 +2,7 @@
 
 There are three ways to get LCXBOX Agent Desk running. Pick the one that matches your network.
 
-## Option 1: Download and Run the Host (Recommended)
+## Option 1: Download and Run the Host (Recommended) {#desktop-install}
 
 **Best when the controlled device is on your LAN or has a public IP of its own.** The host bundles signaling, STUN / TURN, and the web console, so no extra server is involved and the browser connects to it directly.
 

@@ -39,7 +39,7 @@ cd tauri-app
 cargo tauri dev
 ```
 
-见[快速开始 → Tauri 桌面客户端](/zh/guide/quick-start#方式二-tauri-桌面客户端)。
+见[快速开始中的桌面客户端下载与安装](/zh/guide/quick-start#desktop-install)。
 
 ### Linux 输入阻断
 

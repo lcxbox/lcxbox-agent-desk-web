@@ -1,6 +1,6 @@
 # Introduction
 
-**LCXBOX Agent Desk** is an **AI-native**, open-source, high-performance remote desktop. It treats AI as a **first-class control plane alongside the browser**: beyond browser-based remote control, it ships a built-in AI agent that reads device state and runs commands — vetted read-only template commands directly, other commands only after approval — while exposing only the read capabilities to external AI agents via a read-only [MCP](https://modelcontextprotocol.io/) server.
+**LCXBOX Agent Desk** is an open-source remote desktop. Use a browser to control a remote device, or ask the built-in agent to inspect its state and perform authorized tasks. External agents can read information through the read-only [MCP](https://modelcontextprotocol.io/) service.
 
 The backend is written in Rust (Actix-Web); the frontend with React + Vite + Tailwind CSS.
 
@@ -23,7 +23,7 @@ See the [AI Security Model](/security/ai-security-model) for the full picture.
 
 ## Key Features
 
-- **AI Diagnostics** — ask troubleshooting questions in plain language; the system collects read-only state for analysis, with recognizable credentials replaced before it reaches the model. On the owner's own device, the agent may also run read-only template commands directly, or request another supported-shell command, which remains blocked until that exact command is approved under the conversation's approval mode.
+- **AI diagnostics** — troubleshoot your own devices in natural language. Recognizable credentials are replaced before data reaches the model. Eligible read-only template commands run directly. Other commands follow the [conversation approval mode](/features/agent-approval).
 - **Read-Only MCP Server** — `--startup-mode mcp-stdio` exposes a static whitelist of read-only tools to local AI agents, with no execution or write permissions.
 - **High-Performance Streaming** — WebRTC with AV1 / H.264 / VP8 / VP9 encoding and Opus audio.
 - **Remote Terminal** — a built-in xterm.js terminal supporting full shell interactions.

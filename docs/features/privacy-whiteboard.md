@@ -39,7 +39,7 @@ cd tauri-app
 cargo tauri dev
 ```
 
-See [Quick Start → Tauri Desktop Client](/guide/quick-start#option-2-tauri-desktop-client).
+See [Download and install the desktop client](/guide/quick-start#desktop-install).
 
 ### Linux input blocking
 
