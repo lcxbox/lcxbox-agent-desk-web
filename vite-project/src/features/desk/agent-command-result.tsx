@@ -92,9 +92,10 @@ export function parseFileSearchSummary(text: string): FileSearchSummary | null {
     }
 }
 
-export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup, onViewChanges }: {
+export function AgentCommandResult({ text, tool, toolStatus = tool?.toolStatus, onLocateCall, onExportBackup, onViewChanges }: {
     text: string;
     tool?: AiAgentToolActivity;
+    toolStatus?: AiAgentToolActivity['toolStatus'];
     onLocateCall?: () => void;
     onExportBackup?: (id: string) => Promise<void>;
     /** Opens a device backup record of this session; absent outside a device session page. */
@@ -113,7 +114,7 @@ export function AgentCommandResult({ text, tool, onLocateCall, onExportBackup, o
     const fileReceipt = useMemo(() => parseFileReceipt(text), [text]);
     const fileChange = useMemo(() => tool?.name === 'update_text_file' ? parseTextFileChange(tool.argumentsJson) : null, [tool]);
     const launchReceipt = useMemo(() => parseLaunchReceipt(text), [text]);
-    const outcomeUnknown = tool?.toolStatus === 'unknown';
+    const outcomeUnknown = toolStatus === 'unknown';
     const readWindow = useMemo(() => parseReadWindow(text), [text]);
     const fileSearch = useMemo(() => parseFileSearchSummary(text), [text]);
     const restoreReceipt = useMemo(() => parseCommandRestoreReceipt(text), [text]);

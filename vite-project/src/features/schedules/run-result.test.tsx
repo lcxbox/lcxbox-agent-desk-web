@@ -23,12 +23,24 @@ describe('scheduled run conversation', () => {
             action_request_id: 'call', execution_generation: 'generation', facts: [] });
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
             code: deskErrorCodeEnum.SUCCESS, data: { ...fullSnapshotSections(), sessionId: 'private-session', seq: 1,
-                messages: [{ id: 'output', role: 'tool', text, turnId: 'run-turn' }],
+                messages: [{ id: 'output', role: 'tool', toolStatus: 'unknown', text, turnId: 'run-turn' }],
                 messagePage: { hasMore: false } },
         }) }));
         render(<RunResult scheduleId="task" runId="run" connected onBack={() => {}} />);
         expect(await screen.findByRole('button', { name: /Outcome unknown; check the output or current state before retrying/ })).toBeVisible();
         expect(screen.queryByRole('button', { name: /File result from device.*Succeeded/ })).not.toBeInTheDocument();
+    });
+    it('does not infer an unknown outcome from the raw receipt without server status', async () => {
+        const text = JSON.stringify({ result: 'outcome_unknown', work_id: 'work',
+            action_request_id: 'call', execution_generation: 'generation', facts: [] });
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+            code: deskErrorCodeEnum.SUCCESS, data: { ...fullSnapshotSections(), sessionId: 'private-session', seq: 1,
+                messages: [{ id: 'output', role: 'tool', text, turnId: 'run-turn' }],
+                messagePage: { hasMore: false } },
+        }) }));
+        render(<RunResult scheduleId="task" runId="run" connected onBack={() => {}} />);
+        expect(await screen.findByRole('button', { name: 'Command result (from device)' })).toBeVisible();
+        expect(screen.queryByText(/Outcome unknown; check the output/)).not.toBeInTheDocument();
     });
     it.each(['xlsx', 'docx', 'pptx'])('uses the shared file result card for a scheduled %s artifact', async extension => {
         const fileName = `报告 副本.${extension}`;
