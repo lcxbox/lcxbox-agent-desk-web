@@ -15,6 +15,28 @@ pub(super) fn owns(deps: &LoopDeps<'_>, id: &str) -> bool {
     })
 }
 
+// Permission status is also a successful tool result. Only the provider's
+// receipt bound to this snapshot can satisfy a host-prepared read.
+fn read_completed(
+    message: &ChatMessage,
+    snapshot: &crate::context_attachment::ContextAttachment,
+) -> bool {
+    let label = match &message.raw_result {
+        Some(raw) if raw.restorable => raw.original_envelope.as_ref(),
+        Some(_) => return false,
+        None => message.data_envelope.as_ref(),
+    };
+    message.tool_ok == Some(true)
+        && message.tool_call_id.as_deref() == Some(&snapshot.attachment_id)
+        && label.is_some_and(|label| {
+            label.provenance.source_tool_name == TOOL
+                && label
+                    .provenance
+                    .source_envelope_ids
+                    .contains(&snapshot.envelope.envelope_id)
+        })
+}
+
 fn unavailable() -> AgentError {
     AgentError {
         kind: AgentErrorKind::PermissionDenied,
@@ -59,7 +81,7 @@ pub(super) async fn prepare<M: FnMut() -> String>(
             .rev()
             .find(|msg| msg.tool_call_id.as_deref() == Some(&call.id))
         {
-            if result.tool_ok != Some(true) {
+            if !read_completed(result, item) {
                 return Err(unavailable());
             }
             continue;
@@ -174,11 +196,60 @@ pub(super) async fn prepare<M: FnMut() -> String>(
         if outcome.is_some() {
             return Ok(outcome);
         }
-        if !session.conversation.last().is_some_and(|msg| {
-            msg.tool_ok == Some(true) && msg.tool_call_id.as_deref() == Some(&call.id)
-        }) {
+        if !session
+            .conversation
+            .last()
+            .is_some_and(|msg| read_completed(msg, item))
+        {
             return Err(unavailable());
         }
     }
     Ok(None)
+}
+
+#[test]
+fn approved_status_cannot_replace_a_terminal_read() {
+    use desk_agent_protocol::{
+        computer_use::{ObjectKind, ObjectRef},
+        data_lineage::DestinationIdentity,
+    };
+    let reference = ObjectRef {
+        token: "original".into(),
+        snapshot_id: "worker".into(),
+        object_kind: ObjectKind::TerminalOutput,
+        expires_at: "2030-01-01T00:00:00Z".into(),
+    };
+    let mut input = crate::input_read_context::ReadContextSelection::default();
+    assert!(
+        input
+            .clone()
+            .replay_terminal_outputs("message", Some(&reference))
+            .is_err()
+    );
+    input
+        .select_terminal(
+            &reference,
+            "message",
+            "actor",
+            "device",
+            &DestinationIdentity::Model {
+                connection_id: "gateway".into(),
+                connection_revision: 1,
+                model_id: "model".into(),
+                profile_revision: 1,
+            },
+            1000,
+        )
+        .unwrap();
+    let snapshot = &input.terminal_outputs[0];
+    let mut status = ChatMessage::tool_result_from(
+        "result",
+        &snapshot.attachment_id,
+        &crate::permission_tools::existing_request_result("permission", "approved").unwrap(),
+        Some(&snapshot.envelope),
+        crate::model_message_labels::ServerResultSource::PermissionRequestStatus,
+    )
+    .unwrap();
+    status.tool_ok = Some(true);
+    assert!(!read_completed(&status, snapshot));
 }

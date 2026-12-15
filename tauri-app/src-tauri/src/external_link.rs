@@ -8,8 +8,82 @@
 //! origin is handed to the OS browser and cancelled in-webview, while
 //! same-origin navigations proceed normally.
 
-use tauri::{AppHandle, Runtime, Url};
+use tauri::{
+    AppHandle, Runtime, Url, WebviewUrl, WebviewWindowBuilder, Wry,
+    webview::{NewWindowFeatures, NewWindowResponse},
+};
 use tauri_plugin_opener::OpenerExt;
+
+pub(crate) const AGENT_WINDOW_PREFIX: &str = "agent-page-";
+
+fn is_agent_page(target: &Url, frontend: &Url) -> bool {
+    if !matches!(target.scheme(), "http" | "https")
+        || is_external_navigation(target, frontend)
+        || !target.username().is_empty()
+        || target.password().is_some()
+    {
+        return false;
+    }
+    let path = target
+        .path()
+        .strip_prefix("/console")
+        .filter(|rest| rest.starts_with('/'))
+        .unwrap_or(target.path());
+    matches!(
+        path,
+        "/ai-agent/personalization" | "/ai-agent/skills" | "/schedules" | "/system/ai-model"
+    ) || path
+        .strip_prefix("/desk/device/")
+        .and_then(|rest| rest.strip_suffix("/browser-setup"))
+        .is_some_and(|device| !device.is_empty() && !device.contains('/'))
+}
+
+/// Keep internal pages in the opener's browser session. The platform supplies
+/// the target URL after the related webview has been returned to it.
+pub(crate) fn frontend_window<'a>(
+    app: &'a AppHandle,
+    label: &str,
+    mut frontend: Url,
+    popup: Option<NewWindowFeatures>,
+) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
+    let builder = if let Some(features) = popup {
+        WebviewWindowBuilder::new(
+            app,
+            label,
+            WebviewUrl::External("about:blank".parse().unwrap()),
+        )
+        .window_features(features)
+    } else {
+        WebviewWindowBuilder::new(app, label, WebviewUrl::External(frontend.clone()))
+    };
+    // The initial login query belongs to the main page only.
+    frontend.set_query(None);
+    let handle = app.clone();
+    builder
+        .title(rust_i18n::t!("app_title"))
+        .inner_size(1200.0, 800.0)
+        .center()
+        .on_navigation(external_link_navigation_handler(
+            handle.clone(),
+            frontend.clone(),
+        ))
+        .on_new_window(move |target, features| {
+            if !is_agent_page(&target, &frontend) {
+                return NewWindowResponse::Deny;
+            }
+            let label = format!("{AGENT_WINDOW_PREFIX}{}", uuid::Uuid::new_v4());
+            match frontend_window(&handle, &label, frontend.clone(), Some(features)).build() {
+                Ok(window) => {
+                    crate::webview_webrtc::enable_webrtc_if_needed(&window, &label);
+                    NewWindowResponse::Create { window }
+                }
+                Err(error) => {
+                    log::error!("Failed to open agent page: {error}");
+                    NewWindowResponse::Deny
+                }
+            }
+        })
+}
 
 /// Returns true when `target` leaves the app's own `frontend_origin`
 /// (scheme + host + port) over http(s) — an external link that should open in
@@ -58,6 +132,43 @@ mod tests {
 
     fn origin() -> Url {
         Url::parse("http://127.0.0.1:8082").unwrap()
+    }
+
+    #[test]
+    fn agent_windows_accept_only_same_origin_workspace_destinations() {
+        let frontend = origin().join("init?tauri=1").unwrap();
+        for path in [
+            "/ai-agent/personalization",
+            "/ai-agent/skills",
+            "/system/ai-model",
+            "/schedules?resume_conversation=example&resume_revision=2",
+            "/schedules?kind=conversation_resume",
+            "/desk/device/id%2F1/browser-setup",
+            "/console/ai-agent/skills",
+        ] {
+            assert!(
+                is_agent_page(&frontend.join(path).unwrap(), &frontend),
+                "{path}"
+            );
+        }
+        for path in [
+            "/desk/device//browser-setup",
+            "/desk/device/a/b/browser-setup",
+            "/unrelated/ai-agent/skills",
+            "/private-screen",
+            "/ai-agent/history",
+            "/api/my/ai-agent-session",
+            "about:blank",
+            "https://127.0.0.1:8082/ai-agent/skills",
+            "http://127.0.0.1:5173/ai-agent/skills",
+            "http://example.com:8082/schedules",
+            "http://user@127.0.0.1:8082/schedules",
+        ] {
+            assert!(
+                !is_agent_page(&frontend.join(path).unwrap(), &frontend),
+                "{path}"
+            );
+        }
     }
 
     #[test]

@@ -70,6 +70,43 @@ impl ReadContextSelection {
         Ok(())
     }
 
+    /// Native resends reuse the accepted metadata, including its original clock.
+    /// A receipt lookup never extends the lifetime of a device read.
+    pub fn replay_terminal_outputs(
+        self,
+        message: &str,
+        reference: Option<&ObjectRef>,
+    ) -> Result<Vec<ContextAttachment>, AgentError> {
+        match (self.terminal_outputs.as_slice(), reference) {
+            ([], None) => {}
+            ([item], Some(reference))
+                if item.client_request_id == message
+                    && serde_json::from_str::<ObjectRef>(&item.object_ref.opaque_token)
+                        .is_ok_and(|original| original == *reference) => {}
+            _ => {
+                return Err(invalid(
+                    "Retry changed the terminal output selected for this message.",
+                ));
+            }
+        }
+        Ok(self.terminal_outputs)
+    }
+
+    /// Two hosts can prepare the same message before either commits. Only
+    /// the local attachment creation clock may differ. The stored deadline,
+    /// reference, lineage and every other selected input must still match.
+    pub fn matches_receipt(mut stored: Option<Self>, incoming: Option<&Self>) -> bool {
+        if let (Some(original), Some(candidate)) = (&mut stored, incoming)
+            && let ([previous], [next]) = (
+                original.terminal_outputs.as_mut_slice(),
+                candidate.terminal_outputs.as_slice(),
+            )
+        {
+            previous.created_at_unix_ms = next.created_at_unix_ms;
+        }
+        stored.as_ref() == incoming
+    }
+
     pub fn include_terminal_outputs(
         &mut self,
         outputs: impl IntoIterator<Item = ContextAttachment>,

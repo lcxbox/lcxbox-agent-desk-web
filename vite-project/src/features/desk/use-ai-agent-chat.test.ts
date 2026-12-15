@@ -69,7 +69,7 @@ describe('useAiAgentChat', () => {
         expect(fetchMock.mock.calls.every(([url]) => url.includes('/ai-agent-session/requests?'))).toBe(true);
     });
 
-    it.each(['desk-1', ''])('freezes terminal output only on fixed-device input and retries it unchanged (%s)', async deskId => {
+    it.each(['desk-1', ''])('keeps the unconfirmed input and its original fixed-device output across tab changes (%s)', async deskId => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
         const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!)
             .mockImplementationOnce(() => { throw new Error('offline'); });
@@ -79,7 +79,13 @@ describe('useAiAgentChat', () => {
         const { result } = renderHook(() => useAiAgentChat({ deskId, conversationStorageScope: 'terminal',
             subscribe: () => () => undefined, sendMessage, terminalOutput }));
         act(() => { expect(result.current.start('Explain')).toBe(true); });
+        const conversation = result.current.conversationId;
         latest = { ...first, token: 'opaque-token-B' };
+        for (const newValue of ['another-conversation', null]) {
+            act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'ai-agent-conversation:terminal', newValue })); });
+            expect(result.current.conversationId).toBe(conversation);
+            expect(result.current.deliveryState).toBe('unconfirmed');
+        }
         await act(async () => { await result.current.retryDelivery(); });
         expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
         expect(terminalOutput).toHaveBeenCalledTimes(deskId ? 1 : 0);
@@ -88,6 +94,21 @@ describe('useAiAgentChat', () => {
         if (deskId) expect(payload).toMatchObject({ question: 'Explain', terminal_output_ref: first });
         else expect(payload).not.toHaveProperty('terminal_output_ref');
         expect(JSON.stringify(localStorage)).not.toContain('opaque-token');
+    });
+
+    it('keeps a new temporary conversation selected when another tab selects a saved conversation', () => {
+        const sendMessage = vi.fn((_type: number, _payload: unknown) => 'request');
+        const { result } = renderHook(() => useAiAgentChat({ deskId: 'temporary-device',
+            subscribe: () => () => undefined, sendMessage }));
+        act(() => { result.current.reset(true); });
+        act(() => { window.dispatchEvent(new StorageEvent('storage', {
+            key: 'ai-agent-conversation:temporary-device', newValue: 'saved',
+        })); });
+        expect(result.current.temporaryConversation).toBe(true);
+        act(() => { expect(result.current.start('Temporary question')).toBe(true); });
+        const ask = sendMessage.mock.calls.find(([type]) => type === SIGNALING_TYPE_CODE_ASK_AI_AGENT);
+        expect(result.current.conversationId).not.toBe('saved');
+        expect(ask?.[1]).toMatchObject({ temporary_conversation: true, conversation_id: result.current.conversationId });
     });
 
     it('freezes issue selections with the original message when delivery is retried', async () => {
@@ -327,6 +348,11 @@ describe('useAiAgentChat', () => {
             subscribe: () => () => undefined, sendMessage: () => 'request' }));
         try {
             await waitFor(() => expect(result.current.temporaryConversation).toBe(true));
+            act(() => { window.dispatchEvent(new StorageEvent('storage', {
+                key: 'ai-agent-conversation:temporary-restore', newValue: null,
+            })); });
+            expect(result.current.conversationId).toBe('conversation');
+            expect(result.current.temporaryConversation).toBe(true);
             act(() => { result.current.reset(); });
             expect(result.current.temporaryConversation).toBe(false);
         } finally { unmount(); }

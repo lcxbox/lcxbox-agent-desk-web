@@ -1697,9 +1697,14 @@ export function useAiAgentChat({
 
     useEffect(() => {
         const onStorage = (event: StorageEvent) => {
+            // A tab switch cannot transfer a temporary conversation or a frozen request payload.
             if (
                 event.key !== storageKey(conversationStorageScope)
                 || event.newValue === conversationId.current
+                || temporaryConversationRef.current
+                || pendingDelivery.current
+                || restoredInputs.current.size > 0
+                || promotionLocks.current.size > 0
             ) {
                 return;
             }
@@ -1737,8 +1742,6 @@ export function useAiAgentChat({
             queueStreamIds.current.clear();
             resetSteering();
             clearDeliveryRetry();
-            pendingDelivery.current = null;
-            setDeliveryState(null);
             setAcceptedInput(null);
             removeSentInputs(() => true);
             setRequestQueue(null);
@@ -1748,8 +1751,6 @@ export function useAiAgentChat({
             setMessagePage({ hasMore: false, nextBeforeMessageId: null });
             setLoadingOlderMessages(false);
             conversationId.current = event.newValue;
-            temporaryConversationRef.current = false;
-            setTemporaryConversation(false);
             lastSeq.current = -1;
             setMessages([]);
             setTools([]);

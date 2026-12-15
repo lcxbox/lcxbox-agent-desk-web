@@ -11,11 +11,12 @@ use tauri::WebviewWindow;
 
 /// Whether the page at `label` uses WebRTC (`RTCPeerConnection`).
 ///
-/// Only the main desk window does. The overlay windows (`whiteboard`,
+/// The main desk and agent windows can navigate to remote control. Overlay windows (`whiteboard`,
 /// `private-screen`, `security-approval-*`) render canvas / static / form pages
 /// that never create a peer connection.
 pub(crate) fn label_hosts_webrtc(label: &str) -> bool {
     label == crate::MAIN_WINDOW_LABEL
+        || label.starts_with(crate::external_link::AGENT_WINDOW_PREFIX)
 }
 
 /// Enable WebRTC on a freshly built window when its page needs it.
@@ -53,6 +54,7 @@ mod tests {
     #[test]
     fn main_window_hosts_webrtc() {
         assert!(label_hosts_webrtc(crate::MAIN_WINDOW_LABEL));
+        assert!(label_hosts_webrtc("agent-page-example"));
     }
 
     #[test]

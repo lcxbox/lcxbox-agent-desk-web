@@ -1147,6 +1147,10 @@ pub(crate) fn equivalent_permission_request(
             !matched[*index]
                 && left_item.provider_id == right_item.provider_id
                 && left_item.tool_name == right_item.tool_name
+                // The host binds each terminal read to one owner message. Its
+                // server-resolved scope is identical on the wire until approval.
+                && (left_item.tool_name != "read_terminal_output"
+                    || left_item.item_id == right_item.item_id)
                 && left_item.expected_effect == right_item.expected_effect
                 && left_item.resource_scope == right_item.resource_scope
                 && left_item.operation_scope == right_item.operation_scope
@@ -1634,6 +1638,32 @@ mod tests {
         assert_eq!(planning.id, call.id);
         assert_eq!(planning.name, REQUEST_CAPABILITY_GRANTS_TOOL_NAME);
         serde_json::from_str(&planning.arguments_json).unwrap()
+    }
+
+    #[test]
+    fn reusable_terminal_approval_is_bound_to_the_host_selected_message() {
+        let registry = crate::ai_agent::ai_agent_provider_registry();
+        let request = |id: &str| {
+            let mut call = direct("read_terminal_output", json!({}));
+            call.id = id.into();
+            build_permission_request(
+                &synthesize_request_call(&call, &registry, &[], 8).unwrap(),
+                &registry,
+                format!("request-{id}"),
+                1,
+                "2026-11-11T00:00:00Z".into(),
+            )
+            .unwrap()
+        };
+        let first = request("snapshot-a");
+        let next = request("snapshot-b");
+        assert!(first.items[0].suggested_max_uses > 1);
+        assert_eq!(first.items[0].resource_scope, next.items[0].resource_scope);
+        assert!(equivalent_permission_request(
+            &first,
+            &request("snapshot-a")
+        ));
+        assert!(!equivalent_permission_request(&first, &next));
     }
 
     #[test]

@@ -3967,12 +3967,47 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
     struct TerminalRead {
         input: ReadContextSelection,
         fail_at: Option<usize>,
+        wrong_receipt: bool,
         calls: std::cell::Cell<usize>,
     }
     #[async_trait(?Send)]
     impl ToolSeam for TerminalRead {
         fn original_read_context(&self) -> Option<&ReadContextSelection> {
             Some(&self.input)
+        }
+        fn read_data_envelope(
+            &self,
+            call: &ToolCall,
+            output: &ToolRunOutput,
+        ) -> Result<Option<desk_agent_protocol::data_lineage::DataEnvelope>, AgentError> {
+            let label = crate::model_message_labels::read_result_envelope(
+                crate::ai_agent::ai_agent_provider_registry_ref(),
+                call,
+                output,
+                crate::model_message_labels::ReadResultLabel {
+                    envelope_id: format!("result-{}", call.id),
+                    observation_id: format!("observation-{}", call.id),
+                    source_object_id: None,
+                    observed_at_unix_ms: 2000,
+                },
+            )?;
+            let item = self
+                .input
+                .terminal_outputs
+                .iter()
+                .find(|item| item.attachment_id == call.id)
+                .unwrap();
+            let mut label = crate::input_read_context::object_read::ObjectReadBinding {
+                original: &self.input,
+                device_id: &item.device_id,
+                destination: &item.envelope.allowed_destinations[0],
+                now_unix_ms: 2000,
+            }
+            .label(call, output, label)?;
+            if self.wrong_receipt {
+                label.provenance.source_envelope_ids = vec!["other-snapshot".into()];
+            }
+            Ok(Some(label))
         }
         async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
             self.calls.set(self.calls.get() + 1);
@@ -4007,11 +4042,12 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
         model_id: "model".into(),
         profile_revision: 1,
     };
-    for (earlier, fail_at) in [
-        (false, None),
-        (false, Some(1)),
-        (true, None),
-        (true, Some(2)),
+    for (earlier, fail_at, wrong_receipt) in [
+        (false, None, false),
+        (false, Some(1), false),
+        (true, None, false),
+        (true, Some(2), false),
+        (false, None, true),
     ] {
         let mut input = ReadContextSelection::default();
         for message in ["user", "earlier"]
@@ -4036,6 +4072,7 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
         }
         let tools = TerminalRead {
             input,
+            wrong_receipt,
             fail_at,
             calls: Default::default(),
         };
@@ -4093,7 +4130,7 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
             tools.input.terminal_outputs.len(),
             "{result:?}"
         );
-        let success = fail_at.is_none();
+        let success = fail_at.is_none() && !wrong_receipt;
         assert_eq!(
             model.requests.borrow().len(),
             usize::from(success),

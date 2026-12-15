@@ -30,7 +30,7 @@ use lcxbox_agent_desk_server::model::settings::{Args, Settings};
 #[cfg(not(target_os = "macos"))]
 use lcxbox_agent_desk_server::model::settings::StartupMode;
 use private_screen::PrivateScreenManager;
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::Manager;
 use whiteboard::WhiteboardManager;
 
 use crate::error::DeskTauriError;
@@ -459,19 +459,12 @@ fn run_tauri_service_shell(settings: &Settings) -> Result<(), DeskTauriError> {
                             if handle_inner.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
                                 return;
                             }
-                            let frontend_origin = window_url.parse().unwrap();
-                            match WebviewWindowBuilder::new(
+                            match external_link::frontend_window(
                                 &handle_inner,
                                 MAIN_WINDOW_LABEL,
-                                WebviewUrl::External(window_url.parse().unwrap()),
+                                window_url.parse().unwrap(),
+                                None,
                             )
-                            .on_navigation(external_link::external_link_navigation_handler(
-                                handle_inner.clone(),
-                                frontend_origin,
-                            ))
-                            .title(rust_i18n::t!("app_title"))
-                            .inner_size(1200.0, 800.0)
-                            .center()
                             .visible(false)
                             .on_page_load(|window, event| {
                                 if let tauri::webview::PageLoadEvent::Finished = event.event() {
@@ -521,10 +514,8 @@ fn run_tauri_service_shell(settings: &Settings) -> Result<(), DeskTauriError> {
                 security_approval::on_approval_window_close(app, &label);
             }
         }
-        tauri::RunEvent::ExitRequested { api, .. } => {
-            if !IS_EXITING.load(Ordering::SeqCst) {
-                api.prevent_exit();
-            }
+        tauri::RunEvent::ExitRequested { api, .. } if !IS_EXITING.load(Ordering::SeqCst) => {
+            api.prevent_exit();
         }
         _ => {}
     });
@@ -1172,19 +1163,12 @@ pub fn run_tauri_app(settings: &Settings) -> Result<(), DeskTauriError> {
                         return;
                     }
 
-                    let frontend_origin = window_url.parse().unwrap();
-                    match WebviewWindowBuilder::new(
+                    match external_link::frontend_window(
                         &handle,
                         MAIN_WINDOW_LABEL,
-                        WebviewUrl::External(window_url.parse().unwrap()),
+                        window_url.parse().unwrap(),
+                        None,
                     )
-                    .on_navigation(external_link::external_link_navigation_handler(
-                        handle.clone(),
-                        frontend_origin,
-                    ))
-                    .title(rust_i18n::t!("app_title"))
-                    .inner_size(1200.0, 800.0)
-                    .center()
                     .visible(false) // hide window first to avoid long white screen
                     .on_page_load(move |window, event| {
                         if let tauri::webview::PageLoadEvent::Finished = event.event() {
@@ -1237,10 +1221,8 @@ pub fn run_tauri_app(settings: &Settings) -> Result<(), DeskTauriError> {
                     security_approval::on_approval_window_close(app, &label);
                 }
             }
-            tauri::RunEvent::ExitRequested { api, .. } => {
-                if !IS_EXITING.load(Ordering::SeqCst) {
-                    api.prevent_exit();
-                }
+            tauri::RunEvent::ExitRequested { api, .. } if !IS_EXITING.load(Ordering::SeqCst) => {
+                api.prevent_exit();
             }
             _ => {}
         }
