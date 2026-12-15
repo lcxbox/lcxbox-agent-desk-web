@@ -30,6 +30,7 @@ export function readQueue(limit: number) {
 export type Line = { entry: CatalogEntry; title: string; visible: boolean };
 type Props = {
     source: FlatSource; identity: string; lines: Line[]; anchor: string; run: ReturnType<typeof readQueue>;
+    saving?: string; setSaving: (key: string) => void;
     selected: Record<string, string>; select: (group: string, id: string) => void;
 };
 
@@ -60,7 +61,7 @@ export function InfoLine({ line }: { line: Line }) {
     </div>;
 }
 
-export function SourceRows({ source, identity, lines, anchor, run, selected, select }: Props) {
+export function SourceRows({ source, identity, lines, anchor, run, selected, select, saving, setSaving }: Props) {
     const { t, i18n } = useTranslation();
     const { toast } = useToast();
     const client = useQueryClient();
@@ -68,12 +69,11 @@ export function SourceRows({ source, identity, lines, anchor, run, selected, sel
     const root = useRef<HTMLDivElement>(null);
     const [seen, setSeen] = useState(false);
     const [manual, setManual] = useState(false);
-    const [saving, setSaving] = useState('');
     const pending = useRef(false);
     const [failure, setFailure] = useState<{ key: string; message: string }>();
     const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
     const dirty = Object.keys(drafts).length > 0;
-    useSettingsDraft(dirty || !!saving);
+    useSettingsDraft(dirty || lines.some(line => line.entry.key === saving));
     const visible = lines.some(line => line.visible);
     const direct = lines.some(line => line.visible && line.entry.key === anchor);
     useEffect(() => {
@@ -100,7 +100,7 @@ export function SourceRows({ source, identity, lines, anchor, run, selected, sel
         });
     };
     async function apply(key: string, field: FlatField, value: Value) {
-        if (pending.current || !field.save || field.disabled || query.isFetching || query.isError) return false;
+        if (saving || pending.current || !field.save || field.disabled || query.isFetching || query.isError) return false;
         const snapshot = query.data;
         const current = () => !!root.current && client.getQueryData(queryKey) === snapshot;
         const requestConfirm = async (description: string) => current() && await confirm({
