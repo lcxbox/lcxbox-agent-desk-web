@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -40,6 +40,51 @@ function numberValid(value: Scalar, range: Pick<Column, 'min' | 'max' | 'step'>)
         Math.abs(units - Math.round(units)) < 1e-7;
 }
 
+type NumberProps = Pick<Column, 'label' | 'min' | 'max' | 'step' | 'required' | 'placeholder'> & {
+    value: string;
+    disabled?: boolean;
+    invalid?: boolean;
+    inList?: boolean;
+    change: (value: number | '') => void;
+};
+
+function NumberInput({ label, min, max, step, required, placeholder, value, disabled, invalid, inList, change }: NumberProps) {
+    const { t } = useTranslation();
+    const input = useRef<HTMLInputElement>(null);
+    const id = useId();
+    const adjust = (up: boolean) => {
+        const el = input.current!;
+        el.focus({ preventScroll: true });
+        // Use the browser's numeric stepping rules, including fractional steps and bounds.
+        const before = el.value;
+        if (up) el.stepUp();
+        else el.stepDown();
+        if (el.value !== before) change(el.valueAsNumber);
+    };
+    return <div className={inList ? 'grid min-w-0 flex-[1_1_12rem] gap-1 text-xs text-muted-foreground' : 'w-48 max-w-full'}>
+        {inList && <label htmlFor={id}>{label}</label>}
+        <div className="relative">
+            <Input ref={input} id={id} type="number" aria-label={label} aria-invalid={invalid}
+                className="pr-9 text-foreground [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                min={min} max={max} step={step} required={required} placeholder={placeholder}
+                disabled={disabled} value={value}
+                onChange={e => change(e.target.value === '' ? '' : e.target.valueAsNumber)} />
+            <div className="absolute inset-y-px right-px grid w-7 grid-rows-2 overflow-hidden rounded-r-[calc(var(--radius)-1px)] border-l border-input text-muted-foreground">
+                {[true, false].map(up => {
+                    const Icon = up ? ChevronUp : ChevronDown;
+                    const atLimit = up ? max != null && Number(value) >= max : min != null && Number(value) <= min;
+                    return <Button key={up ? 'up' : 'down'} type="button" variant="ghost" size="icon" tabIndex={-1}
+                        aria-label={t(up ? 'flags.increase' : 'flags.decrease', { label })}
+                        className="h-full w-full rounded-none active:bg-primary/15 active:text-primary [&_svg]:size-3.5"
+                        disabled={disabled || (value !== '' && atLimit)} onClick={() => adjust(up)}>
+                        <Icon aria-hidden="true" />
+                    </Button>;
+                })}
+            </div>
+        </div>
+    </div>;
+}
+
 function ListInput({ field, items, change, disabled }: {
     field: FlatField; items: Item[]; change: (values: Item[]) => void; disabled: boolean;
 }) {
@@ -55,6 +100,8 @@ function ListInput({ field, items, change, disabled }: {
                     disabled: disabled || col.readOnly, 'aria-label': col.label, value: String(value ?? ''),
                     placeholder: col.placeholder, required: col.required,
                 };
+                if (col.kind === 'number') return <NumberInput key={col.name} inList {...col}
+                    value={props.value} disabled={props.disabled} change={next => update(next === '' ? null : next)} />;
                 return <label key={col.name} className="grid min-w-0 flex-[1_1_12rem] gap-1 text-xs text-muted-foreground">
                     {col.label}
                     {col.kind === 'select'
@@ -63,8 +110,7 @@ function ListInput({ field, items, change, disabled }: {
                             ? <Textarea {...props} className="text-foreground" onChange={e => update(e.target.value)} />
                             : <Input {...props} className="h-9 text-foreground" type={col.kind}
                                 autoComplete={col.kind === 'password' ? 'new-password' : 'off'}
-                                min={col.min} max={col.max} step={col.step}
-                                onChange={e => update(col.kind === 'number' ? e.target.value === '' ? null : e.target.valueAsNumber : e.target.value)} />}
+                                onChange={e => update(e.target.value)} />}
                 </label>;
             })}
             {!field.fixed && <Button variant="ghost" size="icon" type="button" aria-label={t('flags.removeValue')}
@@ -139,7 +185,11 @@ export function FlatControl({ field, label, busy, draft, edit, apply }: {
                     aria-label={t(secret ? 'flags.clearValue' : 'flags.reset')} onClick={() => void submit(null)}>
                     {secret ? t('flags.clearValue') : <><RotateCcw className="size-3.5" />{t('flags.default')}</>}
                 </Button>}
-                {list ? <>
+                {field.kind === 'number' ? <>
+                    {draft && <div className="order-last flex items-center gap-2 sm:order-none">{buttons}</div>}
+                    <NumberInput label={label} value={String(value ?? '')} placeholder={placeholder}
+                        min={field.min} max={field.max} step={field.step} invalid={!!error} disabled={blocked} change={changed} />
+                </> : list ? <>
                     <Button type="button" size="sm" variant="outline" className="h-9 w-48 max-w-full whitespace-normal" disabled={busy} onClick={() => {
                         if (!expanded && !items.length && field.fixed && field.newItem && !blocked) changed([{ ...field.newItem }]);
                         setExpanded(!expanded);
@@ -151,10 +201,10 @@ export function FlatControl({ field, label, busy, draft, edit, apply }: {
                         placeholder={placeholder} onChange={e => changed(e.target.value)} /> :
                     <Input type={field.kind} className="h-9 w-48 max-w-full" aria-label={label}
                         autoComplete={secret ? 'new-password' : 'off'} placeholder={placeholder}
-                        min={field.min} max={field.max} step={field.step} aria-invalid={!!error}
+                        aria-invalid={!!error}
                         disabled={blocked} value={String(value ?? '')}
-                        onChange={e => changed(field.kind === 'number' && e.target.value !== '' ? e.target.valueAsNumber : e.target.value)} />}
-                {buttons}
+                        onChange={e => changed(e.target.value)} />}
+                {field.kind !== 'number' && buttons}
             </>}
         {error && <div role="alert" className="w-full text-sm text-destructive">{error}</div>}
     </div>;

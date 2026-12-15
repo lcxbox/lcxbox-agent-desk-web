@@ -1,4 +1,6 @@
 export default {
+  'flags.increase': "增大{{label}}",
+  'flags.decrease': "减小{{label}}",
   'flags.module.system': "系统",
   'flags.module.desk': "远程桌面",
   'flags.module.billing': "计费",
