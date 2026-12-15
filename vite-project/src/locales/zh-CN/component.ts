@@ -1,4 +1,7 @@
 export default {
+  'component.input.value': '数值',
+  'component.input.increase': '增大{{label}}',
+  'component.input.decrease': '减小{{label}}',
   'component.tagSelect.expand': '展开',
   'component.tagSelect.collapse': '收起',
   'component.tagSelect.all': '全部',

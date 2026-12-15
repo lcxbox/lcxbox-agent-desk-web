@@ -1,4 +1,7 @@
 export default {
+  'component.input.value': 'value',
+  'component.input.increase': 'Increase {{label}}',
+  'component.input.decrease': 'Decrease {{label}}',
   'component.tagSelect.expand': 'Expand',
   'component.tagSelect.collapse': 'Collapse',
   'component.tagSelect.all': 'All',

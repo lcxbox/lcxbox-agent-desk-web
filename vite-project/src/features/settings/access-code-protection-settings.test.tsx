@@ -29,11 +29,11 @@ describe('access-code protection settings', () => {
         await waitFor(() => expect(input).toHaveValue(5));
         for (const value of ['0', '100001', '2.5', '']) {
             fireEvent.change(input, { target: { value } });
-            expect(screen.getByRole('button')).toBeDisabled();
+            expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
         }
         fireEvent.change(input, { target: { value: '3' } });
         fireEvent.change(screen.getByLabelText('Maximum lock (seconds)'), { target: { value: '30' } });
-        expect(screen.getByRole('button')).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
         expect(api.updateAccessCodeProtection).not.toHaveBeenCalled();
     });
     it('uses Manager clients and exposes the account limit', async () => {
@@ -43,7 +43,7 @@ describe('access-code protection settings', () => {
         render(<AccessCodeProtectionSettingsCard loadSettings={load} saveSettings={save} />);
         fireEvent.change(await screen.findByLabelText('Attempts per account'), { target: { value: '4' } });
         fireEvent.click(screen.getByRole('switch'));
-        fireEvent.click(screen.getByRole('button'));
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(save).toHaveBeenCalledWith({ expected_revision: 9, policy: { ...manager, user_max_attempts: 4, backoff_enabled: false } }));
         expect(api.getAccessCodeProtection).not.toHaveBeenCalled();
     });
@@ -54,7 +54,7 @@ describe('access-code protection settings', () => {
         fireEvent.change(input, { target: { value: '3' } });
         api.updateAccessCodeProtection.mockResolvedValue({ success: false });
         api.getAccessCodeProtection.mockResolvedValue({ success: true, data: { revision: 8, policy: { ...policy, network_max_attempts: 9 } } });
-        fireEvent.click(screen.getByRole('button'));
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(input).toHaveValue(9));
         expect(screen.getByRole('alert')).toHaveTextContent('Access-code settings were not saved');
         expect(screen.queryByRole('status')).toBeNull();
