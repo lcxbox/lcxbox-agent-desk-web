@@ -289,3 +289,64 @@ it('never transfers an editable value or draft into another organization with re
     expect(screen.queryByDisplayValue('draft')).toBeNull();
     expect(save).not.toHaveBeenCalled();
 });
+
+it('groups namespaces across sources and excludes unrelated rows and empty headings when filtered', async () => {
+    const rows: Entry[] = [
+        { ...entries[0], group: 'security', key: 'security.allow_terminal' },
+        { ...entries[0], group: 'security', key: 'config.device_codes.length' },
+        { ...entries[0], group: 'security', key: 'config.security.enforce_public_tls', origin: 'required' },
+        { ...entries[0], group: 'security', key: 'security.approval_timeout', access: 'read_only', origin: 'required' },
+        { ...entries[0], group: 'outbound', key: 'system.manager_enabled' },
+        { ...entries[0], group: 'system', key: 'system.port' },
+        { ...entries[0], group: 'billing-timing', key: 'billing.settle_lag_minutes' },
+        { ...entries[0], group: 'billing-currency', key: 'billing.currency' },
+        entries[0], entries[1],
+    ];
+    mount(rows, entry => ({ id: entry.key, load: async () => ({ [entry.key]: { kind: 'text', value: '', save: vi.fn() } }) }));
+    const keys = (name: string) => Array.from(document.querySelectorAll(
+        '[data-settings-module="' + name + '"] [data-setting-key]'), el => el.getAttribute('data-setting-key'));
+    await screen.findByRole('heading', { name: /Security and permissions security/ });
+    expect(keys('security')).toEqual(['security.allow_terminal', 'config.security.enforce_public_tls', 'security.approval_timeout']);
+    expect(keys('device_codes')).toEqual(['config.device_codes.length']);
+    expect(keys('system')).toEqual(['system.manager_enabled', 'system.port']);
+    expect(keys('billing')).toEqual(['billing.settle_lag_minutes', 'billing.currency']);
+    expect(keys('ice')).toEqual([entries[0].key]);
+    expect(screen.queryByRole('heading', { name: /watchdog/ })).toBeNull();
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'outbound' } });
+    expect(keys('system')).toEqual(['system.manager_enabled']);
+    fireEvent.change(search, { target: { value: 'security' } });
+    expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
+    expect(keys('security')).toHaveLength(3);
+    fireEvent.click(screen.getByRole('checkbox', { name: /Customized only/ }));
+    await waitFor(() => expect(keys('security')).toEqual(['security.allow_terminal']));
+    fireEvent.change(search, { target: { value: 'config.security.enforce_public_tls' } });
+    expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
+});
+
+it('shares one read and one write guard between namespaces using the same endpoint', async () => {
+    const rows = [
+        { ...entries[0], key: 'system.port', group: 'system' },
+        { ...entries[0], key: 'desk.display_name', group: 'system' },
+    ];
+    let finish!: () => void;
+    const save = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const load = vi.fn(async (): Promise<Fields> => ({
+        'system.port': { kind: 'number', value: 8080, save },
+        'desk.display_name': { kind: 'text', value: 'Office', save },
+    }));
+    mount(rows, () => ({ id: 'shared', load }));
+    const port = await screen.findByRole('spinbutton');
+    const name = await screen.findByRole('textbox');
+    expect(port.closest('section')).not.toBe(name.closest('section'));
+    expect(load).toHaveBeenCalledTimes(1);
+    fireEvent.change(name, { target: { value: 'Pending' } });
+    fireEvent.change(port, { target: { value: '8090' } });
+    fireEvent.keyDown(port, { key: 'Enter' });
+    await waitFor(() => expect(name).toBeDisabled());
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    await waitFor(() => expect(name).toBeEnabled());
+    expect(name).toHaveValue('Pending');
+    expect(load).toHaveBeenCalledTimes(2);
+});

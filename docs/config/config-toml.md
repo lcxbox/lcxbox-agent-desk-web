@@ -4,7 +4,7 @@ Server settings use a startup-mode-independent platform default: `%ProgramData%\
 
 ## Edit settings in the console {#advanced-settings}
 
-Sign in as the device administrator and open **System settings → Advanced settings** (`/system/flags`). Search by name or configuration key and edit the value in its row. The advanced view shares its configuration with the individual settings pages.
+Sign in as the device administrator and open **System settings → Advanced settings** (`/system/flags`). Settings are grouped by module. For example, `security` includes remote control and terminal permissions. Search by module, setting name or configuration key and edit the value in its row. The advanced view shares its configuration with the individual settings pages.
 
 Selecting an option submits it immediately. For numbers and single-line text, press Enter or select **Save**. For lists and multi-line text, select **Save**. Press Esc to discard the draft in that row. Filtering preserves drafts. You can cancel navigation to keep editing. Review the prompt before confirming changes to permissions or credentials.
 

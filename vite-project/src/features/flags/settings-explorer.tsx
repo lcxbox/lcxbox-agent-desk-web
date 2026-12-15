@@ -25,6 +25,19 @@ export default function SettingsExplorer(props: Props) {
     return <ScopedExplorer key={props.identity} {...props} />;
 }
 
+type Batch = { source?: FlatSource; lines: Line[] };
+type Module = { label: string; visible: boolean; batches: Map<string, Batch> };
+
+// The catalog group selects an editor. Namespaces can span several of those groups.
+function moduleName({ key, group }: Entry) {
+    const path = key.replace(/^config\./, '');
+    const name = path.includes('.') || path !== key ? path.split('.')[0] : group;
+    // These fields share one provider/model selection and its draft guard.
+    if (name === 'model_provider' || name === 'request_options' || key === 'ai.providers'
+        || key === 'model_providers' || key === 'ai_platform_access_mode' || key === 'ai_platform_fallback') return 'model';
+    return name;
+}
+
 const normalize = (s: string) => s.toLocaleLowerCase().replaceAll('_', ' ');
 
 function ScopedExplorer({ scope, identity, resolve, readOnly, load, labelFor, user, org }: Props) {
@@ -40,6 +53,7 @@ function ScopedExplorer({ scope, identity, resolve, readOnly, load, labelFor, us
         setCustom(false);
     }, [hash]);
     const [selected, setSelected] = useState<Record<string, string>>({});
+    const [saving, setSaving] = useState<Record<string, string>>({});
     const catalog = useQuery({
         queryKey: ['settings-catalog', identity, 'all'],
         queryFn: async ({ signal }) => (await load(false, signal)).data!.entries,
@@ -79,24 +93,42 @@ function ScopedExplorer({ scope, identity, resolve, readOnly, load, labelFor, us
     const failed = catalog.isError || (custom && overrides.isError);
     const keys = custom ? new Set(overrides.data?.map(e => e.key)) : undefined;
     const words = normalize(search.trim()).split(/\s+/);
-    const batches = new Map<string, { source?: FlatSource; lines: Line[] }>();
+    const modules = new Map<string, Module>();
     const ctx = { scope, identity, user, org, t, selected };
     const anchor = hash.slice(1);
     let permitted = false;
     let count = 0;
-    for (const entry of entries) {
+    // Preserve catalog order within each access level, keeping editable settings first.
+    const names = new Set(entries.map(moduleName));
+    const ordered = [...entries].sort((a, b) => Number(a.access !== 'editable') - Number(b.access !== 'editable'));
+    for (const entry of ordered) {
         const { key, group, access } = entry;
         const title = lookup(key) || key.split('.').pop()!.replaceAll('_', ' ');
-        const text = normalize([key, title, group, lookup(group),
+        const name = moduleName(entry);
+        let section = modules.get(name);
+        if (!section) {
+            const label = t('flags.module.' + name, { defaultValue: '' });
+            section = {
+                label: label && label !== 'flags.module.' + name ? label : lookup(name) || lookup(group),
+                visible: false, batches: new Map(),
+            };
+            modules.set(name, section);
+        }
+        const topic = names.has(group) ? '' : group + ' ' + lookup(group);
+        const text = normalize([key, title, name, section.label, topic,
             key === 'config.registry_timing' ? 'heartbeat_interval_secs liveness_window_secs ' + t('flags.heartbeat') + ' ' + t('flags.window') : '',
         ].join(' '));
         const visible = !pending && !failed && (access !== 'inapplicable' || (inactive && !custom))
             && (!keys || keys.has(key)) && words.every(w => text.includes(w));
-        if (visible) count++;
+        if (visible) {
+            count++;
+            section.visible = true;
+        }
         if (visible && key === anchor && access !== 'inapplicable') permitted = true;
         const source = access === 'editable' ? controllerSource(entry, ctx) ?? resolve(entry, ctx)
             : access === 'read_only' ? readOnly?.(entry, ctx) : undefined;
         const id = source?.id ?? 'info:' + key;
+        const { batches } = section;
         const batch = batches.get(id) ?? { source, lines: [] };
         batch.lines.push({ entry: keys?.has(key) ? { ...entry, origin: 'overridden' } : entry, title, visible });
         batches.set(id, batch);
@@ -143,11 +175,19 @@ function ScopedExplorer({ scope, identity, resolve, readOnly, load, labelFor, us
         {failed ? <div role="alert">{t('flags.loadFailed')} <Button variant="outline" onClick={() => void (catalog.isError ? catalog : overrides).refetch()}>{t('flags.retry')}</Button></div>
             : pending ? <p role="status" className="py-6 text-center">{t('flags.loading')}</p> : count === 0 &&
                 <p role="status" className="py-6 text-center text-muted-foreground">{t('flags.noResults')}</p>}
-        <div className="divide-y">
-            {[...batches].sort(([, a], [, b]) => Number(!a.source) - Number(!b.source)).map(([id, { source, lines }]) => source ?
-                <SourceRows key={id} {...{ source, lines, identity, run, selected, anchor }}
-                    select={(name, value) => setSelected(prev => ({ ...prev, [name]: value }))} />
-                : lines[0].visible && <InfoLine key={id} line={lines[0]} />)}
-        </div>
+        {[...modules].sort(([a], [b]) => Number(a === 'deployment') - Number(b === 'deployment')).map(([name, section]) =>
+            <section key={name} hidden={!section.visible} data-settings-module={name}>
+                {section.visible && <h2 className="flex flex-wrap items-baseline gap-x-2 border-b pb-2 pt-6 text-base font-semibold">
+                    {section.label}{' '}
+                    <code className="break-all text-sm font-normal text-muted-foreground">{name}</code>
+                </h2>}
+                <div className="divide-y">
+                    {[...section.batches].map(([id, { source, lines }]) => source ?
+                        <SourceRows key={id} {...{ source, lines, identity, run, selected, anchor }}
+                            saving={saving[id]} setSaving={key => setSaving(prev => ({ ...prev, [id]: key }))}
+                            select={(name, value) => setSelected(prev => ({ ...prev, [name]: value }))} />
+                        : lines[0].visible && <InfoLine key={id} line={lines[0]} />)}
+                </div>
+            </section>)}
     </div>;
 }
